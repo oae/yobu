@@ -10,7 +10,7 @@ Rectangle {
     signal clicked
 
     implicitWidth: labelText.implicitWidth + 28
-    implicitHeight: 34
+    implicitHeight: 40
     radius: 13
     opacity: enabled ? 1 : 0.42
     color: {
@@ -28,7 +28,7 @@ Rectangle {
         anchors.centerIn: parent
         text: root.label
         color: root.primary ? root.theme.primaryText : (root.destructive ? root.theme.error : root.theme.text)
-        font.pixelSize: 11
+        font.pixelSize: 13
         font.weight: Font.DemiBold
     }
 
@@ -41,4 +41,3 @@ Rectangle {
         onClicked: root.clicked()
     }
 }
-

@@ -50,4 +50,6 @@ explicit pinning exempt an item from ordinary time/count/budget retention.
 - Search response under 25 ms p95 for 10,000 indexed records.
 - No payload decode, OCR, desktop-file scan, or database migration on open.
 - Preview/OCR work is asynchronous, bounded, cached, and cancelable.
-
+- QML layer-shell surfaces are bounded to the visible provider canvas; the
+  closed window is a masked 1×1 surface and no full-monitor alpha dimmer is
+  rendered.

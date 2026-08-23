@@ -5,9 +5,9 @@ is its first rich provider, not its architectural boundary: applications ship
 in v1, while commands, files, password-manager references, and third-party
 providers can join through a constrained plugin protocol.
 
-The interface is a standalone Quickshell/QML drawer with a Caelestia-inspired
-Material look. It reads Caelestia's generated palette when available, but has
-no runtime dependency on Caelestia Shell.
+The interface is a standalone Quickshell/QML command canvas with a
+Caelestia-inspired Material look. It reads Caelestia's generated palette when
+available, but has no runtime dependency on Caelestia Shell.
 
 ## Current v1 surface
 
@@ -30,8 +30,18 @@ See [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md), and the
 
 ## Design direction
 
-The checked-in mockups capture the provider-first direction; the live QML uses
-the same compact chips, adaptive cards, source identity, and edge geometry.
+The live QML combines the checked-in provider mockups with Paste's desktop
+interaction model. Clipboard opens as a low, resizable-style bottom shelf: a
+horizontal visual timeline, colored content headers, quick-paste numbers,
+source application identity, and collection-like tabs. A single click selects,
+double-click/Enter pastes, and right-click or Space opens metadata and actions
+on demand. All and Applications retain the taller provider canvas with grouped
+results and an inspector. Every surface uses the live Caelestia palette.
+
+Yobu never creates a full-monitor dimming layer. Its Wayland surface is only as
+large as the visible canvas and collapses to a non-interactive 1×1 surface when
+closed. This keeps video and compositor frame pacing stable on high-resolution
+monitors.
 
 | Unified providers | Clipboard focus |
 | --- | --- |
@@ -76,8 +86,9 @@ only.
 
 The generated user config is `~/.config/yobu/config.toml`. Defaults retain 1000
 unpinned items for 30 days under a 256 MiB soft budget. Metadata-only oversized
-entries expire after 24 hours. The configurable edge can be `left`, `right`,
-`top`, or `bottom`.
+entries expire after 24 hours. The current provider canvases enter from the
+bottom edge; additional directional layouts can be added without changing the
+daemon or provider contract.
 
 ## Development
 

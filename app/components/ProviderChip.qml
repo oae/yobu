@@ -9,7 +9,7 @@ Rectangle {
     signal clicked
 
     implicitWidth: labelText.implicitWidth + 44
-    implicitHeight: 36
+    implicitHeight: 40
     radius: 18
     color: selected ? theme.primary : (mouse.containsMouse ? theme.surfaceHigh : theme.surface)
     border.width: selected ? 0 : 1
@@ -20,7 +20,7 @@ Rectangle {
         anchors.centerIn: parent
         text: root.label
         color: root.selected ? root.theme.primaryText : root.theme.text
-        font.pixelSize: 12
+        font.pixelSize: 14
         font.weight: Font.DemiBold
     }
 
@@ -32,4 +32,3 @@ Rectangle {
         onClicked: root.clicked()
     }
 }
-

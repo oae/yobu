@@ -13,10 +13,14 @@ PanelWindow {
     property string requestedProvider: "clipboard"
     property string category: "all"
     property var selectedIds: ({})
-    property var quickLookItem: null
+    property var currentItem: null
+    property bool inspectorVisible: false
     readonly property bool overlayActive: overlayVisible && (!targetMonitor || targetMonitor === screen.name)
-    readonly property bool horizontal: yobuData.edge === "top" || yobuData.edge === "bottom"
-    readonly property var filteredItems: category === "all" ? yobuData.items : yobuData.items.filter(item => item.kind === category)
+    readonly property bool clipboardMode: yobuData.provider === "clipboard"
+    readonly property var filteredItems: category === "all" ? yobuData.items : (category === "favorite" ? yobuData.items.filter(item => item.favorite) : yobuData.items.filter(item => item.kind === category))
+    readonly property var clipboardItems: filteredItems.filter(item => item.provider === "clipboard")
+    readonly property var applicationItems: filteredItems.filter(item => item.provider === "applications")
+    readonly property var activeItem: currentItem || (filteredItems.length > 0 ? filteredItems[0] : null)
 
     signal closeRequested
 
@@ -25,10 +29,20 @@ PanelWindow {
         yobuData.provider = requestedProvider;
         yobuData.query = "";
         category = "all";
-        quickLookItem = null;
+        currentItem = null;
+        inspectorVisible = false;
         selectedIds = ({});
         searchInput.text = "";
-        Qt.callLater(() => searchInput.forceActiveFocus());
+        pasteSearchInput.text = "";
+        Qt.callLater(() => (clipboardMode ? pasteSearchInput : searchInput).forceActiveFocus());
+    }
+
+    function setProvider(provider) {
+        category = "all";
+        currentItem = null;
+        inspectorVisible = false;
+        yobuData.provider = provider;
+        Qt.callLater(() => (clipboardMode ? pasteSearchInput : searchInput).forceActiveFocus());
     }
 
     function toggleSelection(id) {
@@ -40,232 +54,294 @@ PanelWindow {
         selectedIds = updated;
     }
 
-    function activateCurrent() {
-        const item = filteredItems[resultList.currentIndex];
+    function activate(item, action) {
         if (!item)
             return;
-        yobuData.activate(item, item.provider === "applications" ? "launch" : "paste");
+        yobuData.activate(item, action || (item.provider === "applications" ? "launch" : "paste"));
         if (item.provider === "applications" || yobuData.directPaste)
             closeRequested();
+    }
+
+    function ensureSelection() {
+        if (!currentItem && filteredItems.length > 0)
+            currentItem = filteredItems[0];
+    }
+
+    function quickActivate(index) {
+        if (index >= 0 && index < filteredItems.length)
+            activate(filteredItems[index]);
     }
 
     visible: true
     color: "transparent"
     mask: overlayActive ? null : emptyRegion
+    implicitWidth: overlayActive ? (clipboardMode ? Math.min(screen.width - 56, 4600) : Math.min(screen.width - 72, 3000)) : 1
+    implicitHeight: overlayActive ? (clipboardMode ? Math.min(screen.height - 56, 760) : Math.min(screen.height - 56, 1600)) : 1
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: overlayActive ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
-    anchors.top: true
     anchors.bottom: true
-    anchors.left: true
-    anchors.right: true
+    anchors.right: !clipboardMode
+    margins.bottom: 28
+    margins.right: clipboardMode ? 0 : 28
 
     Region { id: emptyRegion }
+
+    onFilteredItemsChanged: ensureSelection()
+
+    Connections {
+        target: root.yobuData
+        function onItemsChanged() { Qt.callLater(() => root.ensureSelection()); }
+    }
 
     Shortcut {
         sequence: "Escape"
         enabled: root.overlayActive
         context: Qt.ApplicationShortcut
         onActivated: {
-            if (root.quickLookItem)
-                root.quickLookItem = null;
+            if (root.inspectorVisible)
+                root.inspectorVisible = false;
             else
                 root.closeRequested();
         }
     }
 
-    Shortcut {
-        sequence: "Ctrl+F"
-        enabled: root.overlayActive
-        context: Qt.ApplicationShortcut
-        onActivated: searchInput.forceActiveFocus()
-    }
+    Shortcut { sequence: "Ctrl+F"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: (root.clipboardMode ? pasteSearchInput : searchInput).forceActiveFocus() }
+    Shortcut { sequence: "Ctrl+1"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(0) }
+    Shortcut { sequence: "Ctrl+2"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(1) }
+    Shortcut { sequence: "Ctrl+3"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(2) }
+    Shortcut { sequence: "Ctrl+4"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(3) }
+    Shortcut { sequence: "Ctrl+5"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(4) }
+    Shortcut { sequence: "Ctrl+6"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(5) }
+    Shortcut { sequence: "Ctrl+7"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(6) }
+    Shortcut { sequence: "Ctrl+8"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(7) }
+    Shortcut { sequence: "Ctrl+9"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(8) }
 
     Rectangle {
+        id: panel
         anchors.fill: parent
         visible: root.overlayActive
-        color: Qt.rgba(0, 0, 0, root.theme.transparent ? 0.36 : 0.58)
-
-        MouseArea {
-            anchors.fill: parent
-            onClicked: root.closeRequested()
-        }
-    }
-
-    Rectangle {
-        id: drawer
-        width: root.horizontal ? root.width - 56 : Math.min(820, root.width - 44)
-        height: root.horizontal ? Math.min(610, root.height - 44) : root.height - 32
-        x: {
-            if (root.yobuData.edge === "left")
-                return root.overlayActive ? 16 : -width - 24;
-            if (root.yobuData.edge === "right")
-                return root.overlayActive ? root.width - width - 16 : root.width + 24;
-            return 28;
-        }
-        y: {
-            if (root.yobuData.edge === "top")
-                return root.overlayActive ? 16 : -height - 24;
-            if (root.yobuData.edge === "bottom")
-                return root.overlayActive ? root.height - height - 16 : root.height + 24;
-            return 16;
-        }
-        radius: 28
-        color: Qt.alpha(root.theme.background, root.theme.transparent ? 0.96 : 1)
+        radius: 32
+        color: root.theme.background
         border.width: 2
-        border.color: Qt.alpha(root.theme.primary, 0.36)
+        border.color: Qt.alpha(root.theme.primary, 0.38)
         clip: true
-
-        MouseArea {
-            anchors.fill: parent
-            onClicked: event => event.accepted = true
-        }
 
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: 22
-            spacing: 14
+            spacing: 16
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 12
+                spacing: 14
+                visible: !root.clipboardMode
 
                 Rectangle {
-                    width: 42
-                    height: 42
-                    radius: 15
+                    width: 38
+                    height: 38
+                    radius: 14
                     color: root.theme.primary
-                    Text {
-                        anchors.centerIn: parent
-                        text: "Y"
-                        color: root.theme.primaryText
-                        font.pixelSize: 20
-                        font.weight: Font.Bold
-                    }
+                    Text { anchors.centerIn: parent; text: "よ"; color: root.theme.primaryText; font.pixelSize: 19; font.weight: Font.Bold }
                 }
+                Text { text: "Yobu"; color: root.theme.text; font.pixelSize: 22; font.weight: Font.DemiBold }
+                Rectangle { width: 1; height: 28; color: root.theme.outline }
 
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 0
-                    Text {
-                        text: "Yobu"
-                        color: root.theme.text
-                        font.pixelSize: 22
-                        font.weight: Font.DemiBold
-                    }
-                    Text {
-                        text: "Clipboard, apps, and whatever comes next"
-                        color: root.theme.muted
-                        font.pixelSize: 10
-                    }
-                }
+                ProviderChip { theme: root.theme; label: "◎  All"; selected: root.yobuData.provider === "all"; onClicked: root.setProvider("all") }
+                ProviderChip { theme: root.theme; label: "▣  Clipboard"; selected: root.yobuData.provider === "clipboard"; onClicked: root.setProvider("clipboard") }
+                ProviderChip { theme: root.theme; label: "⌘  Apps"; selected: root.yobuData.provider === "applications"; onClicked: root.setProvider("applications") }
+                ProviderChip { theme: root.theme; label: "⌁  Commands"; selected: false }
+                ProviderChip { theme: root.theme; label: "♙  Vault"; selected: false }
+                Item { Layout.fillWidth: true }
 
                 Rectangle {
                     width: 38
                     height: 38
                     radius: 19
                     color: closeMouse.containsMouse ? root.theme.surfaceHigh : "transparent"
-                    Text { anchors.centerIn: parent; text: "×"; color: root.theme.text; font.pixelSize: 25 }
-                    MouseArea {
-                        id: closeMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.closeRequested()
-                    }
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: 52
-                radius: 18
-                color: root.theme.surface
-                border.width: searchInput.activeFocus ? 2 : 1
-                border.color: searchInput.activeFocus ? root.theme.primary : root.theme.outline
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 16
-                    anchors.rightMargin: 12
-                    spacing: 10
-
-                    Text { text: "⌕"; color: root.theme.primary; font.pixelSize: 25 }
-                    TextInput {
-                        id: searchInput
-                        Layout.fillWidth: true
-                        color: root.theme.text
-                        selectionColor: root.theme.primary
-                        selectedTextColor: root.theme.primaryText
-                        font.pixelSize: 15
-                        clip: true
-                        text: root.yobuData.query
-                        onTextChanged: root.yobuData.query = text
-                        Keys.onPressed: event => {
-                            if (event.key === Qt.Key_Down) {
-                                resultList.currentIndex = Math.min(resultList.count - 1, resultList.currentIndex + 1);
-                                resultList.forceActiveFocus();
-                                event.accepted = true;
-                            } else if (event.key === Qt.Key_Up) {
-                                resultList.currentIndex = Math.max(0, resultList.currentIndex - 1);
-                                resultList.forceActiveFocus();
-                                event.accepted = true;
-                            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                root.activateCurrent();
-                                event.accepted = true;
-                            }
-                        }
-                        Text {
-                            anchors.fill: parent
-                            visible: !searchInput.text && !searchInput.activeFocus
-                            text: "Search clips, applications, and providers…"
-                            color: root.theme.muted
-                            font: searchInput.font
-                        }
-                    }
-                    Text {
-                        text: root.yobuData.loading ? "···" : `${root.filteredItems.length}`
-                        color: root.theme.muted
-                        font.pixelSize: 11
-                    }
+                    Text { anchors.centerIn: parent; text: "×"; color: root.theme.text; font.pixelSize: 24 }
+                    MouseArea { id: closeMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.closeRequested() }
                 }
             }
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 7
-                ProviderChip { theme: root.theme; label: "All"; selected: root.yobuData.provider === "all"; onClicked: root.yobuData.provider = "all" }
-                ProviderChip { theme: root.theme; label: "Clipboard"; selected: root.yobuData.provider === "clipboard"; onClicked: root.yobuData.provider = "clipboard" }
-                ProviderChip { theme: root.theme; label: "Applications"; selected: root.yobuData.provider === "applications"; onClicked: root.yobuData.provider = "applications" }
-                Item { Layout.fillWidth: true }
-                Text { text: "☷"; color: root.theme.muted; font.pixelSize: 18 }
-            }
+                spacing: 12
+                visible: !root.clipboardMode
 
-            Flickable {
-                Layout.fillWidth: true
-                implicitHeight: 34
-                contentWidth: categoryRow.width
-                clip: true
+                Rectangle {
+                    Layout.preferredWidth: root.clipboardMode ? Math.min(900, panel.width * 0.42) : -1
+                    Layout.fillWidth: !root.clipboardMode
+                    implicitHeight: 52
+                    radius: 18
+                    color: root.theme.surface
+                    border.width: searchInput.activeFocus ? 2 : 1
+                    border.color: searchInput.activeFocus ? root.theme.primary : root.theme.outline
 
-                Row {
-                    id: categoryRow
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 13
+                        spacing: 10
+                        Text { text: "⌕"; color: root.theme.primary; font.pixelSize: 24 }
+
+                        TextInput {
+                            id: searchInput
+                            Layout.fillWidth: true
+                            color: root.theme.text
+                            selectionColor: root.theme.primary
+                            selectedTextColor: root.theme.primaryText
+                            font.pixelSize: 16
+                            clip: true
+                            text: root.yobuData.query
+                            onTextChanged: root.yobuData.query = text
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                    root.activate(root.activeItem);
+                                    event.accepted = true;
+                                } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Right) {
+                                    root.ensureSelection();
+                                    clipboardList.forceActiveFocus();
+                                    event.accepted = true;
+                                }
+                            }
+                            Text { anchors.fill: parent; visible: !searchInput.text; text: root.clipboardMode ? "Search clipboard" : "Search everything"; color: root.theme.muted; font: searchInput.font }
+                        }
+                        Text { text: root.yobuData.loading ? "···" : `${root.filteredItems.length}`; color: root.theme.muted; font.pixelSize: 10 }
+                    }
+                }
+
+                RowLayout {
+                    visible: root.clipboardMode
                     spacing: 6
                     Repeater {
-                        model: [
-                            {id: "all", name: "Recent"}, {id: "text", name: "Text"},
-                            {id: "image", name: "Images"}, {id: "url", name: "Links"},
-                            {id: "code", name: "Code"}, {id: "color", name: "Colors"},
-                            {id: "file", name: "Files"}
-                        ]
+                        model: [{ id: "all", name: "All" }, { id: "text", name: "Text" }, { id: "image", name: "Images" }, { id: "code", name: "Code" }, { id: "url", name: "Links" }, { id: "file", name: "Files" }]
                         ProviderChip {
                             required property var modelData
                             theme: root.theme
                             label: modelData.name
                             selected: root.category === modelData.id
-                            implicitHeight: 30
                             onClicked: root.category = modelData.id
                         }
                     }
+                }
+                Item { visible: root.clipboardMode; Layout.fillWidth: true }
+                ProviderChip { visible: root.clipboardMode; theme: root.theme; label: "Ⅱ"; selected: false }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                implicitHeight: 54
+                spacing: 10
+                visible: root.clipboardMode
+
+                Rectangle {
+                    width: 38
+                    height: 38
+                    radius: 14
+                    color: root.theme.primary
+                    Text { anchors.centerIn: parent; text: "よ"; color: root.theme.primaryText; font.pixelSize: 18; font.weight: Font.Bold }
+                }
+
+                Rectangle {
+                    Layout.preferredWidth: 500
+                    implicitHeight: 44
+                    radius: 15
+                    color: root.theme.surface
+                    border.width: pasteSearchInput.activeFocus ? 2 : 1
+                    border.color: pasteSearchInput.activeFocus ? root.theme.primary : root.theme.outline
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 12
+                        spacing: 9
+                        Text { text: "⌕"; color: root.theme.primary; font.pixelSize: 20 }
+                        TextInput {
+                            id: pasteSearchInput
+                            Layout.fillWidth: true
+                            color: root.theme.text
+                            selectionColor: root.theme.primary
+                            selectedTextColor: root.theme.primaryText
+                            font.pixelSize: 14
+                            clip: true
+                            text: root.yobuData.query
+                            onTextChanged: root.yobuData.query = text
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                    root.activate(root.activeItem);
+                                    event.accepted = true;
+                                } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Right) {
+                                    root.ensureSelection();
+                                    clipboardList.forceActiveFocus();
+                                    event.accepted = true;
+                                }
+                            }
+                            Text { anchors.fill: parent; visible: !pasteSearchInput.text; text: "Search clipboard"; color: root.theme.muted; font: pasteSearchInput.font }
+                        }
+                    }
+                }
+
+                Rectangle { width: 1; height: 30; color: root.theme.outline }
+
+                Repeater {
+                    model: [
+                        { id: "all", name: "Clipboard History", dot: root.theme.primary },
+                        { id: "favorite", name: "Favorites", dot: root.theme.tertiary },
+                        { id: "url", name: "Useful Links", dot: root.theme.secondary },
+                        { id: "image", name: "Images", dot: root.theme.error },
+                        { id: "code", name: "Code Snippets", dot: root.theme.primary }
+                    ]
+
+                    Rectangle {
+                        required property var modelData
+                        implicitWidth: pasteTabLabel.implicitWidth + 36
+                        implicitHeight: 40
+                        radius: 14
+                        color: root.category === modelData.id ? root.theme.surfaceHigh : (pasteTabMouse.containsMouse ? root.theme.surface : "transparent")
+                        border.width: root.category === modelData.id ? 1 : 0
+                        border.color: root.theme.outline
+
+                        RowLayout {
+                            anchors.centerIn: parent
+                            spacing: 8
+                            Rectangle { width: 10; height: 10; radius: 5; color: modelData.dot }
+                            Text { id: pasteTabLabel; text: modelData.name; color: root.theme.text; font.pixelSize: 13; font.weight: root.category === modelData.id ? Font.DemiBold : Font.Normal }
+                        }
+
+                        MouseArea {
+                            id: pasteTabMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                root.category = modelData.id;
+                                root.currentItem = null;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 40
+                    height: 40
+                    radius: 14
+                    color: addMouse.containsMouse ? root.theme.surfaceHigh : "transparent"
+                    Text { anchors.centerIn: parent; text: "+"; color: root.theme.text; font.pixelSize: 21 }
+                    MouseArea { id: addMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                ProviderChip { theme: root.theme; label: "All providers"; selected: false; onClicked: root.setProvider("all") }
+
+                Rectangle {
+                    width: 38
+                    height: 38
+                    radius: 19
+                    color: pasteCloseMouse.containsMouse ? root.theme.surfaceHigh : "transparent"
+                    Text { anchors.centerIn: parent; text: "×"; color: root.theme.text; font.pixelSize: 24 }
+                    MouseArea { id: pasteCloseMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.closeRequested() }
                 }
             }
 
@@ -274,206 +350,271 @@ PanelWindow {
                 implicitHeight: root.yobuData.warning ? 42 : 0
                 visible: root.yobuData.warning !== ""
                 radius: 13
-                color: Qt.alpha(root.theme.error, 0.12)
-                Text {
-                    anchors.fill: parent
-                    anchors.margins: 10
-                    text: root.yobuData.warning
-                    color: root.theme.error
-                    font.pixelSize: 10
-                    wrapMode: Text.Wrap
-                }
+                color: root.theme.surfaceHigh
+                Text { anchors.fill: parent; anchors.margins: 10; text: root.yobuData.warning; color: root.theme.error; font.pixelSize: 10; wrapMode: Text.Wrap }
             }
 
-            ListView {
-                id: resultList
+            RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 9
-                clip: true
-                model: root.filteredItems
-                currentIndex: count > 0 ? 0 : -1
-                boundsBehavior: Flickable.StopAtBounds
-                cacheBuffer: 500
+                spacing: 16
+                visible: root.clipboardMode
 
-                delegate: ItemCard {
-                    required property var modelData
-                    required property int index
-                    width: resultList.width
-                    theme: root.theme
-                    item: modelData
-                    current: resultList.currentIndex === index
-                    selected: root.selectedIds[modelData.id] ?? false
-                    onActivated: action => {
-                        resultList.currentIndex = index;
-                        root.yobuData.activate(modelData, action);
-                        if (modelData.provider === "applications" || root.yobuData.directPaste)
-                            root.closeRequested();
+                ListView {
+                    id: clipboardList
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    orientation: ListView.Horizontal
+                    spacing: 12
+                    clip: true
+                    model: root.filteredItems
+                    currentIndex: count > 0 ? 0 : -1
+                    boundsBehavior: Flickable.StopAtBounds
+                    cacheBuffer: width
+
+                    delegate: ClipboardCard {
+                        required property var modelData
+                        required property int index
+                        width: Math.min(680, clipboardList.height * 1.02)
+                        height: clipboardList.height
+                        theme: root.theme
+                        item: modelData
+                        ordinal: index
+                        current: root.activeItem?.id === modelData.id && root.activeItem?.provider === modelData.provider
+                        selected: root.selectedIds[modelData.id] ?? false
+                        onSelectedItem: root.currentItem = modelData
+                        onActivated: action => { root.currentItem = modelData; root.activate(modelData, action); }
+                        onSelectionToggled: root.toggleSelection(modelData.id)
+                        onInspected: {
+                            root.currentItem = modelData;
+                            root.inspectorVisible = true;
+                        }
                     }
-                    onSelectionToggled: root.toggleSelection(modelData.id)
-                    onQuickLook: root.quickLookItem = modelData
+
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Right || event.key === Qt.Key_Down) {
+                            currentIndex = Math.min(count - 1, currentIndex + 1);
+                            root.currentItem = root.filteredItems[currentIndex];
+                            positionViewAtIndex(currentIndex, ListView.Contain);
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Up) {
+                            if (currentIndex <= 0)
+                                searchInput.forceActiveFocus();
+                            else {
+                                currentIndex--;
+                                root.currentItem = root.filteredItems[currentIndex];
+                                positionViewAtIndex(currentIndex, ListView.Contain);
+                            }
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            root.activate(root.activeItem);
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Space) {
+                            root.inspectorVisible = !root.inspectorVisible;
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Delete && root.activeItem?.provider === "clipboard") {
+                            root.yobuData.activate(root.activeItem, "delete");
+                            event.accepted = true;
+                        }
+                    }
+
+                    Text { anchors.centerIn: parent; visible: clipboardList.count === 0 && !root.yobuData.loading; text: root.yobuData.query ? "Nothing found" : "Your clipboard history will appear here"; color: root.theme.muted; font.pixelSize: 14 }
                 }
 
-                Keys.onPressed: event => {
-                    if (event.key === Qt.Key_Down) {
-                        currentIndex = Math.min(count - 1, currentIndex + 1);
-                        positionViewAtIndex(currentIndex, ListView.Contain);
-                        event.accepted = true;
-                    } else if (event.key === Qt.Key_Up) {
-                        if (currentIndex <= 0)
-                            searchInput.forceActiveFocus();
-                        else
-                            currentIndex--;
-                        event.accepted = true;
-                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        root.activateCurrent();
-                        event.accepted = true;
-                    } else if (event.key === Qt.Key_Space) {
-                        root.quickLookItem = root.filteredItems[currentIndex];
-                        event.accepted = true;
-                    } else if (event.key === Qt.Key_Delete) {
-                        const item = root.filteredItems[currentIndex];
-                        if (item?.provider === "clipboard")
-                            root.yobuData.activate(item, "delete");
-                        event.accepted = true;
-                    } else if (event.modifiers & Qt.ControlModifier && event.key === Qt.Key_C) {
-                        const item = root.filteredItems[currentIndex];
-                        if (item?.provider === "clipboard")
-                            root.yobuData.activate(item, "copy");
-                        event.accepted = true;
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 16
+                visible: !root.clipboardMode
+
+                Rectangle {
+                    Layout.preferredWidth: 260
+                    Layout.fillHeight: true
+                    radius: 22
+                    color: root.theme.surfaceLow
+                    border.width: 1
+                    border.color: root.theme.outline
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 8
+                        Text { text: "PROVIDERS"; color: root.theme.muted; font.pixelSize: 9; font.weight: Font.Bold; leftPadding: 10 }
+
+                        Repeater {
+                            model: [{ id: "all", label: "◎   All", count: root.yobuData.items.length }, { id: "clipboard", label: "▣   Clipboard", count: root.clipboardItems.length }, { id: "applications", label: "⌘   Applications", count: root.applicationItems.length }]
+                            Rectangle {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: 48
+                                radius: 15
+                                color: root.yobuData.provider === modelData.id ? root.theme.surfaceHigh : (navMouse.containsMouse ? root.theme.surface : "transparent")
+                                border.width: root.yobuData.provider === modelData.id ? 1 : 0
+                                border.color: root.yobuData.provider === modelData.id ? root.theme.primary : "transparent"
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 13
+                                    anchors.rightMargin: 12
+                                    Text { Layout.fillWidth: true; text: modelData.label; color: root.theme.text; font.pixelSize: 12; font.weight: Font.DemiBold }
+                                    Text { text: modelData.count; color: root.theme.muted; font.pixelSize: 10 }
+                                }
+                                MouseArea { id: navMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.setProvider(modelData.id) }
+                            }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; height: 1; color: root.theme.outline }
+                        Text { text: "COMING NEXT"; color: root.theme.muted; font.pixelSize: 9; font.weight: Font.Bold; leftPadding: 10 }
+                        Text { text: "⌁   Commands"; color: root.theme.muted; font.pixelSize: 12; leftPadding: 10 }
+                        Text { text: "♙   Vault"; color: root.theme.muted; font.pixelSize: 12; leftPadding: 10 }
+                        Item { Layout.fillHeight: true }
+                        Text { text: "Encrypted on this device"; color: root.theme.muted; font.pixelSize: 9; leftPadding: 10 }
                     }
                 }
 
-                Text {
-                    anchors.centerIn: parent
-                    visible: resultList.count === 0 && !root.yobuData.loading
-                    text: root.yobuData.query ? "Nothing found" : "Your history will appear here"
-                    color: root.theme.muted
-                    font.pixelSize: 14
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 12
+                    Text { visible: root.clipboardItems.length > 0; text: "Clipboard"; color: root.theme.text; font.pixelSize: 14; font.weight: Font.DemiBold }
+
+                    ListView {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.clipboardItems.length > 0 ? 380 : 0
+                        visible: root.clipboardItems.length > 0
+                        orientation: ListView.Horizontal
+                        spacing: 12
+                        clip: true
+                        model: root.clipboardItems
+                        boundsBehavior: Flickable.StopAtBounds
+                        delegate: ClipboardCard {
+                            required property var modelData
+                            required property int index
+                            width: 400
+                            height: ListView.view.height
+                            theme: root.theme
+                            item: modelData
+                            ordinal: index
+                            current: root.activeItem?.id === modelData.id && root.activeItem?.provider === modelData.provider
+                            selected: root.selectedIds[modelData.id] ?? false
+                            onSelectedItem: root.currentItem = modelData
+                            onActivated: action => { root.currentItem = modelData; root.activate(modelData, action); }
+                            onSelectionToggled: root.toggleSelection(modelData.id)
+                            onInspected: root.currentItem = modelData
+                        }
+                    }
+
+                    Text { visible: root.applicationItems.length > 0; text: "Applications"; color: root.theme.text; font.pixelSize: 14; font.weight: Font.DemiBold }
+
+                    GridView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        visible: root.applicationItems.length > 0
+                        model: root.applicationItems
+                        cellWidth: 460
+                        cellHeight: 210
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        delegate: Rectangle {
+                            required property var modelData
+                            width: 444
+                            height: 194
+                            radius: 18
+                            color: appMouse.containsMouse || (root.activeItem?.id === modelData.id && root.activeItem?.provider === modelData.provider) ? root.theme.surfaceHigh : root.theme.surface
+                            border.width: root.activeItem?.id === modelData.id && root.activeItem?.provider === modelData.provider ? 2 : 1
+                            border.color: root.activeItem?.id === modelData.id && root.activeItem?.provider === modelData.provider ? root.theme.primary : root.theme.outline
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: 14
+                                spacing: 12
+                                Rectangle {
+                                    width: 72
+                                    height: 72
+                                    radius: 20
+                                    color: root.theme.surfaceLow
+                                    Image { anchors.centerIn: parent; width: 48; height: 48; source: Quickshell.iconPath(modelData.icon, "application-x-executable"); sourceSize.width: 48; sourceSize.height: 48 }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    Text { Layout.fillWidth: true; text: modelData.title; textFormat: Text.PlainText; color: root.theme.text; font.pixelSize: 17; font.weight: Font.DemiBold; elide: Text.ElideRight }
+                                    Text { Layout.fillWidth: true; text: modelData.subtitle; textFormat: Text.PlainText; color: root.theme.muted; font.pixelSize: 13; elide: Text.ElideRight }
+                                    Text { text: "Applications"; color: root.theme.primary; font.pixelSize: 11; font.weight: Font.DemiBold }
+                                }
+                            }
+                            MouseArea {
+                                id: appMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.currentItem = modelData
+                                onDoubleClicked: root.activate(modelData, "launch")
+                            }
+                        }
+                    }
+
+                    Text { Layout.fillWidth: true; Layout.fillHeight: true; visible: root.filteredItems.length === 0 && !root.yobuData.loading; text: root.yobuData.query ? "Nothing found" : "Providers will appear here"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; color: root.theme.muted; font.pixelSize: 14 }
                 }
+
+                InspectorPane { Layout.preferredWidth: 520; Layout.fillHeight: true; theme: root.theme; yobuData: root.yobuData; item: root.activeItem; onCloseRequested: root.closeRequested() }
             }
 
             Rectangle {
                 Layout.fillWidth: true
-                implicitHeight: Object.keys(root.selectedIds).length > 0 ? 48 : 0
-                visible: implicitHeight > 0
+                implicitHeight: 48
                 radius: 16
-                color: root.theme.surfaceHigh
+                color: root.theme.surfaceLow
+                border.width: 1
+                border.color: root.theme.outline
+                visible: !root.clipboardMode
                 RowLayout {
                     anchors.fill: parent
-                    anchors.margins: 9
-                    Text {
-                        Layout.fillWidth: true
-                        text: `${Object.keys(root.selectedIds).length} in Paste Stack`
-                        color: root.theme.text
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                    }
-                    Text { text: "Enter paste · Space preview · Ctrl+C copy"; color: root.theme.muted; font.pixelSize: 9 }
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    spacing: 10
+                    Text { text: Object.keys(root.selectedIds).length > 0 ? `${Object.keys(root.selectedIds).length} in Paste Stack` : "Enter"; color: Object.keys(root.selectedIds).length > 0 ? root.theme.primary : root.theme.text; font.pixelSize: 10; font.weight: Font.DemiBold }
+                    Text { text: root.clipboardMode ? "Paste" : "Action"; color: root.theme.muted; font.pixelSize: 10 }
+                    Item { Layout.fillWidth: true }
+                    Text { text: "Shift + Enter   Plain"; color: root.theme.muted; font.pixelSize: 10 }
+                    Text { text: "Tab   Providers"; color: root.theme.muted; font.pixelSize: 10 }
+                    Text { text: "Esc   Close"; color: root.theme.muted; font.pixelSize: 10 }
                 }
             }
         }
 
-        Behavior on x { NumberAnimation { duration: root.theme.normal; easing.type: Easing.OutCubic } }
-        Behavior on y { NumberAnimation { duration: root.theme.normal; easing.type: Easing.OutCubic } }
-    }
-
-    Rectangle {
-        id: quickLook
-        visible: root.overlayActive && root.quickLookItem !== null
-        width: Math.min(500, root.width - 80)
-        height: Math.min(420, root.height - 80)
-        anchors.centerIn: parent
-        radius: 26
-        color: root.theme.background
-        border.width: 2
-        border.color: root.theme.primary
-        z: 20
-
-        ColumnLayout {
+        Rectangle {
             anchors.fill: parent
-            anchors.margins: 24
-            spacing: 12
-            RowLayout {
-                Layout.fillWidth: true
-                TextInput {
-                    id: quickTitle
-                    Layout.fillWidth: true
-                    text: root.quickLookItem?.title ?? ""
-                    color: root.theme.text
-                    selectionColor: root.theme.primary
-                    selectedTextColor: root.theme.primaryText
-                    font.pixelSize: 21
-                    font.weight: Font.DemiBold
-                    readOnly: root.quickLookItem?.provider !== "clipboard"
-                    clip: true
-                    onAccepted: {
-                        if (root.quickLookItem?.provider === "clipboard" && text !== root.quickLookItem.title)
-                            root.yobuData.activate(root.quickLookItem, "rename", text);
-                    }
-                }
-                Text { text: "×"; color: root.theme.text; font.pixelSize: 25; MouseArea { anchors.fill: parent; anchors.margins: -10; onClicked: root.quickLookItem = null } }
+            visible: root.clipboardMode && root.inspectorVisible
+            color: Qt.rgba(0, 0, 0, 0.34)
+            z: 20
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: root.inspectorVisible = false
             }
-            Rectangle { Layout.fillWidth: true; height: 1; color: root.theme.outline }
-            Flickable {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                contentHeight: previewText.implicitHeight
-                clip: true
-                Text {
-                    id: previewText
-                    width: parent.width
-                    text: root.quickLookItem?.preview ?? ""
-                    textFormat: Text.PlainText
-                    color: root.theme.text
-                    font.pixelSize: 14
-                    wrapMode: Text.WrapAnywhere
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 7
-                Text {
-                    Layout.fillWidth: true
-                    text: root.quickLookItem?.source ? `From ${root.quickLookItem.source.name}` : root.quickLookItem?.subtitle ?? ""
-                    textFormat: Text.PlainText
-                    color: root.theme.muted
-                    font.pixelSize: 11
-                    elide: Text.ElideRight
-                }
-                ActionButton {
-                    visible: root.quickLookItem?.provider === "clipboard"
-                    theme: root.theme
-                    label: root.quickLookItem?.favorite ? "Unfavorite" : "Favorite"
-                    onClicked: root.yobuData.activate(root.quickLookItem, root.quickLookItem.favorite ? "unfavorite" : "favorite")
-                }
-                ActionButton {
-                    visible: root.quickLookItem?.provider === "clipboard"
-                    theme: root.theme
-                    label: "Copy"
-                    enabled: !(root.quickLookItem?.placeholder ?? true)
-                    onClicked: root.yobuData.activate(root.quickLookItem, "copy")
-                }
-                ActionButton {
-                    theme: root.theme
-                    label: root.quickLookItem?.provider === "applications" ? "Launch" : "Paste"
-                    primary: true
-                    enabled: !(root.quickLookItem?.placeholder ?? false)
-                    onClicked: {
-                        root.yobuData.activate(root.quickLookItem, root.quickLookItem.provider === "applications" ? "launch" : "paste");
-                        root.quickLookItem = null;
-                        root.closeRequested();
-                    }
-                }
-                ActionButton {
-                    visible: root.quickLookItem?.provider === "clipboard"
-                    theme: root.theme
-                    label: "Delete"
-                    destructive: true
-                    onClicked: {
-                        root.yobuData.activate(root.quickLookItem, "delete");
-                        root.quickLookItem = null;
-                    }
+
+            InspectorPane {
+                width: Math.min(560, parent.width * 0.32)
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                anchors.margins: 18
+                theme: root.theme
+                yobuData: root.yobuData
+                item: root.activeItem
+                onCloseRequested: root.closeRequested()
+
+                Rectangle {
+                    width: 34
+                    height: 34
+                    radius: 17
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    anchors.margins: 12
+                    color: inspectorCloseMouse.containsMouse ? root.theme.surfaceHigh : root.theme.surface
+                    Text { anchors.centerIn: parent; text: "×"; color: root.theme.text; font.pixelSize: 21 }
+                    MouseArea { id: inspectorCloseMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.inspectorVisible = false }
                 }
             }
         }

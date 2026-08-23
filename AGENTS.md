@@ -25,6 +25,9 @@ the presentation layer.
   normal retention cleanup.
 - Keep the legacy cliphist database untouched. Migration is an explicit future
   operation, never an install side effect.
+- Keep overlay surfaces bounded to the visible command canvas. Do not restore
+  a full-monitor alpha dimmer; the closed layer must remain masked and 1×1 so
+  high-resolution video and compositor frame pacing are unaffected.
 - Live desktop integration and the tracked Archer snapshot must remain
   identical after deliberate Hyprland changes.
 
@@ -42,4 +45,3 @@ rtk git diff --check
 
 Use Conventional Commits. Never commit generated databases, clipboard
 contents, secrets, runtime sockets, or captured application/session data.
-
