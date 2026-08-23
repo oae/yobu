@@ -34,6 +34,11 @@ explicit one-time capture. Unknown binary capture is disabled. Exceeding a
 normal limit creates a non-pasteable metadata-only entry with the offered MIME,
 source, timestamp, and lower size bound. It expires after 24 hours.
 
+Successful ingestion and clipboard mutations replace a payload-free generation
+token under the private runtime directory. The resident QML process watches the
+token only as invalidation state and issues a debounced query while visible;
+clipboard contents never cross that notification channel.
+
 ## Storage and search
 
 SQLCipher encrypts the entire persistent database. Its 256-bit random key is

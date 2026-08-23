@@ -26,6 +26,7 @@ PanelWindow {
 
     function open(provider) {
         requestedProvider = provider || "clipboard";
+        const providerChanged = yobuData.provider !== requestedProvider;
         yobuData.provider = requestedProvider;
         yobuData.query = "";
         category = "all";
@@ -34,6 +35,8 @@ PanelWindow {
         selectedIds = ({});
         searchInput.text = "";
         pasteSearchInput.text = "";
+        if (!providerChanged)
+            yobuData.queryNow();
         Qt.callLater(() => (clipboardMode ? clipboardList : searchInput).forceActiveFocus());
     }
 
@@ -76,7 +79,7 @@ PanelWindow {
     color: "transparent"
     mask: overlayActive ? null : emptyRegion
     implicitWidth: overlayActive ? (clipboardMode ? screen.width - 48 : Math.min(screen.width - 72, 3000)) : 1
-    implicitHeight: overlayActive ? (clipboardMode ? Math.min(screen.height - 40, 900) : Math.min(screen.height - 56, 1600)) : 1
+    implicitHeight: overlayActive ? (clipboardMode ? Math.min(screen.height - 40, 720) : Math.min(screen.height - 56, 1600)) : 1
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: overlayActive ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
@@ -377,6 +380,10 @@ PanelWindow {
                     Layout.fillHeight: true
                     orientation: ListView.Horizontal
                     spacing: 18
+                    leftMargin: 4
+                    rightMargin: 4
+                    topMargin: 8
+                    bottomMargin: 8
                     clip: true
                     model: root.filteredItems
                     currentIndex: count > 0 ? 0 : -1
@@ -386,8 +393,8 @@ PanelWindow {
                     delegate: ClipboardCard {
                         required property var modelData
                         required property int index
-                        width: Math.min(760, clipboardList.height * 0.98)
-                        height: clipboardList.height
+                        width: Math.min(520, clipboardList.height * 0.82)
+                        height: clipboardList.height - clipboardList.topMargin - clipboardList.bottomMargin
                         theme: root.theme
                         item: modelData
                         loadPreview: root.overlayActive && root.clipboardMode

@@ -56,9 +56,22 @@ pub fn active_source() -> SourceApp {
     let id = sanitize_identifier(&raw_id);
     SourceApp {
         name: friendly_app_name(&id),
-        icon: id.to_lowercase(),
+        icon: source_icon(&id, &id.to_lowercase()),
         id,
         confidence: 0.75,
+    }
+}
+
+pub fn source_icon(id: &str, fallback: &str) -> String {
+    match id.to_ascii_lowercase().as_str() {
+        "zen" | "zen-browser" => "zen-browser".into(),
+        "com.mitchellh.ghostty" | "ghostty" => "com.mitchellh.ghostty".into(),
+        "code" | "visual-studio-code" => "visual-studio-code".into(),
+        "vesktop" => "vesktop".into(),
+        "spotify" => "spotify".into(),
+        "1password" => "1password".into(),
+        _ if fallback.is_empty() => "application-x-executable".into(),
+        _ => fallback.into(),
     }
 }
 
@@ -221,7 +234,17 @@ fn is_local_mount(path: &Path) -> bool {
 mod tests {
     use std::{fs, os::unix::fs::symlink};
 
-    use super::write_private;
+    use super::{source_icon, write_private};
+
+    #[test]
+    fn normalizes_known_source_icons() {
+        assert_eq!(source_icon("zen", "zen"), "zen-browser");
+        assert_eq!(
+            source_icon("com.mitchellh.ghostty", "com.mitchellh.ghostty"),
+            "com.mitchellh.ghostty"
+        );
+        assert_eq!(source_icon("custom-app", "custom-icon"), "custom-icon");
+    }
 
     #[test]
     fn private_write_refuses_symlink_target() {

@@ -15,6 +15,7 @@ Scope {
     property bool directPaste: true
     property string focusedMonitor: ""
     property int generation: 0
+    property bool active: false
 
     signal actionFinished(bool ok)
 
@@ -106,5 +107,15 @@ Scope {
         watchChanges: true
         onFileChanged: reload()
         onLoaded: root.focusedMonitor = text().trim()
+    }
+
+    FileView {
+        path: `${Quickshell.env("XDG_RUNTIME_DIR")}/yobu/generation`
+        watchChanges: true
+        onFileChanged: {
+            reload();
+            if (root.active)
+                root.refresh();
+        }
     }
 }

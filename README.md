@@ -31,13 +31,20 @@ See [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md), and the
 ## Design direction
 
 The live QML combines the checked-in provider mockups with Paste's desktop
-interaction model. Clipboard opens as a low, resizable-style bottom shelf: a
-horizontal visual timeline, colored content headers, quick-paste numbers,
-source application identity, real image thumbnails, and collection-like tabs.
+interaction model. Clipboard opens as a low, dense bottom shelf: a horizontal
+visual timeline, rounded cards, contrast-safe content headers, quick-paste
+numbers, source application identity, real image thumbnails with local
+dimensions/size metadata, and collection-like tabs. URL cards derive safe
+host/path metadata locally; Yobu never fetches remote titles or previews.
 A single click selects, double-click/Enter pastes, and right-click or Space
 opens metadata and actions on demand. All and Applications retain the taller
 provider canvas with grouped results and an inspector. Every surface uses a
 wallpaper-derived Caelestia palette, with harmonized per-content accents.
+
+The daemon publishes a payload-free generation token in its private runtime
+directory after clipboard mutations. While the shelf is open, Quickshell
+watches that token and refreshes the timeline immediately; opening the shelf
+also performs a fresh query, so background copies never leave stale results.
 
 Yobu never creates a full-monitor dimming layer. Its Wayland surface is only as
 large as the visible canvas and collapses to a non-interactive 1×1 surface when

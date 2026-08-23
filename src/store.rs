@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::{
     config::{Config, data_dir},
     model::{Action, CaptureRecord, Item, QueryResponse, SourceApp},
-    security::{database_key, secure_dir},
+    security::{database_key, secure_dir, source_icon},
 };
 
 pub struct Store {
@@ -467,9 +467,9 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         icon: kind_icon(row.get::<_, String>(2)?.as_str()).into(),
         created_at: row.get(6)?,
         source: Some(SourceApp {
+            icon: source_icon(&source_id, &row.get::<_, String>(9)?),
             id: source_id,
             name: row.get(8)?,
-            icon: row.get(9)?,
             confidence: row.get(10)?,
         }),
         favorite,

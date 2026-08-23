@@ -32,6 +32,10 @@ plugins are all plausible.
   atomic, and the plaintext compressed image exists only under the user's
   mode-0700 runtime directory with mode 0600. The cache is cleared whenever
   the daemon starts and never enters persistent storage or logs.
+- Live UI invalidation contains only a random generation token in that private
+  runtime directory. It carries no item ID, MIME label, source, or clipboard
+  content. URL-card labels come only from local URL parsing; remote metadata is
+  never requested.
 
 ## Huge and deceptive items
 

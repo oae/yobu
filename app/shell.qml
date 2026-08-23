@@ -31,7 +31,10 @@ ShellRoot {
     }
 
     Theme { id: themeService }
-    YobuData { id: dataService }
+    YobuData {
+        id: dataService
+        active: root.overlayVisible
+    }
 
     IpcHandler {
         target: "yobu"

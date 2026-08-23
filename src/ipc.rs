@@ -33,6 +33,7 @@ pub fn socket_path() -> PathBuf {
 
 pub fn serve(runtime: Arc<Runtime>) -> Result<()> {
     crate::security::secure_dir(&runtime_dir())?;
+    publish_generation()?;
     let previews = runtime_dir().join("previews");
     if previews.exists() {
         fs::remove_dir_all(&previews).context("unable to clear stale thumbnail cache")?;
@@ -156,6 +157,7 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
                 }
                 _ => bail!("unsupported clipboard action"),
             }
+            publish_generation()?;
             Ok(Response::ok(
                 serde_json::json!({"activated": id, "action": action}),
             ))
@@ -197,6 +199,7 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
                 .lock()
                 .unwrap()
                 .insert(record, &runtime.config)?;
+            publish_generation()?;
             Ok(Response::ok(serde_json::json!({"id": id})))
         }
         Request::Thumbnail { id } => {
@@ -210,7 +213,7 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
             if mime != "image/png" {
                 bail!("thumbnail format is not supported")
             }
-            validate_png_preview(&bytes)?;
+            let (width, height) = validate_png_preview(&bytes)?;
             let preview_dir = runtime_dir().join("previews");
             crate::security::secure_dir(&preview_dir)?;
             let path = preview_dir.join(format!("{id}.png"));
@@ -222,7 +225,13 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
                 crate::security::write_private(&temporary, &bytes)?;
                 fs::rename(&temporary, &path).context("unable to publish thumbnail atomically")?;
             }
-            Ok(Response::ok(serde_json::json!({"path": path})))
+            Ok(Response::ok(serde_json::json!({
+                "path": path,
+                "width": width,
+                "height": height,
+                "mime": mime,
+                "size": bytes.len()
+            })))
         }
         Request::Status => Ok(Response::ok(runtime.store.lock().unwrap().stats()?)),
         Request::Shutdown => {
@@ -235,7 +244,16 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
     }
 }
 
-fn validate_png_preview(bytes: &[u8]) -> Result<()> {
+fn publish_generation() -> Result<()> {
+    let token = format!(
+        "{}-{}\n",
+        chrono::Utc::now().timestamp_micros(),
+        rand::random::<u64>()
+    );
+    crate::security::write_private(&runtime_dir().join("generation"), token.as_bytes())
+}
+
+fn validate_png_preview(bytes: &[u8]) -> Result<(u32, u32)> {
     const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
     if bytes.len() < 24 || &bytes[..8] != PNG_SIGNATURE || &bytes[12..16] != b"IHDR" {
         bail!("invalid PNG preview")
@@ -246,7 +264,7 @@ fn validate_png_preview(bytes: &[u8]) -> Result<()> {
     if width == 0 || height == 0 || width > 8_192 || height > 8_192 || pixels > 20_000_000 {
         bail!("PNG preview dimensions exceed the safe bound")
     }
-    Ok(())
+    Ok((width, height))
 }
 
 fn copy_item(store: &Store, id: i64, paste: bool) -> Result<()> {
@@ -335,7 +353,10 @@ mod tests {
 
     #[test]
     fn bounds_png_preview_dimensions() {
-        assert!(validate_png_preview(&png_header(5_120, 2_160)).is_ok());
+        assert_eq!(
+            validate_png_preview(&png_header(5_120, 2_160)).unwrap(),
+            (5_120, 2_160)
+        );
         assert!(validate_png_preview(&png_header(20_000, 20_000)).is_err());
         assert!(validate_png_preview(b"not a png").is_err());
     }
