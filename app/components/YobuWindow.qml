@@ -498,7 +498,7 @@ PanelWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     orientation: ListView.Horizontal
-                    spacing: 5
+                    spacing: 8
                     leftMargin: 2
                     rightMargin: 2
                     topMargin: 2
@@ -552,7 +552,7 @@ PanelWindow {
 
                         ClipboardCard {
                             anchors.fill: parent
-                            anchors.margins: 5
+                            anchors.margins: 4
                             theme: root.theme
                             item: modelData
                             loadPreview: root.overlayActive && root.clipboardMode

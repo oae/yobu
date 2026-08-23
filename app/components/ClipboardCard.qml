@@ -38,11 +38,15 @@ Rectangle {
         return shiftedColour(shifts[item.kind] ?? 0);
     }
     readonly property color accentText: contrastText(accent)
-    readonly property color bodyBase: item.kind === "color" ? item.title : Qt.tint(theme.surfaceLow, Qt.alpha(accent, 0.10))
-    readonly property color bodyColour: Qt.rgba(bodyBase.r, bodyBase.g, bodyBase.b, item.kind === "color" ? 0.88 : 0.74)
+    readonly property color headerColour: blendColours(theme.surfaceHigh, accent, item.kind === "color" ? 0.30 : 0.16, 0.92)
+    readonly property color bodyBase: item.kind === "color" ? item.title : theme.surface
+    readonly property color bodyColour: Qt.rgba(bodyBase.r, bodyBase.g, bodyBase.b, item.kind === "color" ? 0.82 : 0.80)
     readonly property color bodyText: contrastText(bodyColour)
     readonly property string sourceIcon: item.source ? Quickshell.iconPath(item.source.icon, "application-x-executable") : Quickshell.iconPath(item.icon, "edit-paste")
     readonly property bool actionsVisible: current || cardHover.hovered
+    readonly property string codePreview: item.kind === "code" ? compactCodePreview(item.preview) : ""
+    readonly property string codeLanguage: item.kind === "code" ? detectCodeLanguage(codePreview) : ""
+    readonly property string highlightedCode: item.kind === "code" ? highlightCode(codePreview) : ""
 
     signal selectedItem
     signal activated(string action)
@@ -52,6 +56,143 @@ Rectangle {
     function shiftedColour(offset) {
         const hue = (theme.primary.hslHue + offset) % 1.0;
         return Qt.hsla(hue, Math.max(0.48, theme.primary.hslSaturation), 0.66, 1);
+    }
+
+    function blendColours(base, tint, amount, alpha) {
+        return Qt.rgba(
+            base.r * (1 - amount) + tint.r * amount,
+            base.g * (1 - amount) + tint.g * amount,
+            base.b * (1 - amount) + tint.b * amount,
+            alpha
+        );
+    }
+
+    function compactCodePreview(value) {
+        const lines = String(value || "").replace(/\r\n?/g, "\n").split("\n");
+        while (lines.length > 0 && lines[0].trim() === "")
+            lines.shift();
+        while (lines.length > 0 && lines[lines.length - 1].trim() === "")
+            lines.pop();
+        return lines.filter(line => line.trim() !== "").join("\n");
+    }
+
+    function detectCodeLanguage(value) {
+        const code = String(value || "");
+        if (/^\s*package\s+\w+/m.test(code) && /\bimport\s*(?:\(|")/.test(code))
+            return "Go";
+        if (/\b(?:fn|impl|trait|enum|struct)\s+\w+/.test(code) || /\buse\s+(?:crate|std)::/.test(code))
+            return "Rust";
+        if (/^\s*(?:def|class|from\s+\S+\s+import)\b/m.test(code))
+            return "Python";
+        if (/^\s*#!/.test(code) || /\b(?:fi|esac|then)\b/.test(code))
+            return "Shell";
+        if (/\b(?:interface|type)\s+\w+\s*[={]/.test(code) || /:\s*(?:string|number|boolean)\b/.test(code))
+            return "TypeScript";
+        if (/\b(?:const|let|var|function)\s+[$A-Za-z_]/.test(code) || /=>/.test(code))
+            return "JavaScript";
+        if (/^\s*(?:SELECT|INSERT|UPDATE|DELETE|CREATE)\b/im.test(code))
+            return "SQL";
+        if (/^\s*[\[{]/.test(code) && /[}\]]\s*$/.test(code))
+            return "JSON";
+        return "Code";
+    }
+
+    function escapeStyled(value) {
+        return String(value)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/\n/g, "<br>");
+    }
+
+    function highlightedSpan(value, colour) {
+        return `<font color="${String(colour)}">${escapeStyled(value)}</font>`;
+    }
+
+    function identifierStart(character) {
+        if (!character)
+            return false;
+        const code = character.charCodeAt(0);
+        return character === "_" || character === "$" || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+    }
+
+    function identifierPart(character) {
+        if (identifierStart(character))
+            return true;
+        const code = character ? character.charCodeAt(0) : 0;
+        return code >= 48 && code <= 57;
+    }
+
+    function highlightCode(value) {
+        const code = String(value || "").slice(0, 1200);
+        const keywords = ({
+            "as": 1, "async": 1, "await": 1, "break": 1, "case": 1, "catch": 1,
+            "class": 1, "const": 1, "continue": 1, "def": 1, "defer": 1, "do": 1,
+            "else": 1, "enum": 1, "export": 1, "extends": 1, "fn": 1, "for": 1,
+            "from": 1, "func": 1, "function": 1, "if": 1, "impl": 1, "import": 1,
+            "in": 1, "interface": 1, "let": 1, "match": 1, "mod": 1, "package": 1,
+            "pub": 1, "return": 1, "select": 1, "static": 1, "struct": 1, "switch": 1,
+            "throw": 1, "trait": 1, "try": 1, "type": 1, "use": 1, "var": 1,
+            "while": 1, "yield": 1
+        });
+        const constants = ({ "false": 1, "nil": 1, "None": 1, "null": 1, "true": 1 });
+        let output = "";
+        let index = 0;
+        while (index < code.length) {
+            const character = code[index];
+            const next = code[index + 1] || "";
+            if (character === "/" && next === "/") {
+                const end = code.indexOf("\n", index);
+                const stop = end < 0 ? code.length : end;
+                output += highlightedSpan(code.slice(index, stop), root.theme.muted);
+                index = stop;
+            } else if (character === "/" && next === "*") {
+                const end = code.indexOf("*/", index + 2);
+                const stop = end < 0 ? code.length : end + 2;
+                output += highlightedSpan(code.slice(index, stop), root.theme.muted);
+                index = stop;
+            } else if (character === "#" && next !== "[" && (index === 0 || code[index - 1] === "\n")) {
+                const end = code.indexOf("\n", index);
+                const stop = end < 0 ? code.length : end;
+                output += highlightedSpan(code.slice(index, stop), root.theme.muted);
+                index = stop;
+            } else if (character === "\"" || character === "'" || character === "`") {
+                const quote = character;
+                let stop = index + 1;
+                while (stop < code.length) {
+                    if (code[stop] === "\\") {
+                        stop += 2;
+                        continue;
+                    }
+                    if (code[stop++] === quote)
+                        break;
+                }
+                output += highlightedSpan(code.slice(index, stop), root.theme.secondary);
+                index = stop;
+            } else if (character >= "0" && character <= "9") {
+                let stop = index + 1;
+                while (stop < code.length && /[0-9A-Fa-f_xX.]/.test(code[stop]))
+                    stop++;
+                output += highlightedSpan(code.slice(index, stop), root.theme.tertiary);
+                index = stop;
+            } else if (identifierStart(character)) {
+                let stop = index + 1;
+                while (stop < code.length && identifierPart(code[stop]))
+                    stop++;
+                const token = code.slice(index, stop);
+                if (keywords[token])
+                    output += highlightedSpan(token, root.theme.primary);
+                else if (constants[token])
+                    output += highlightedSpan(token, root.theme.tertiary);
+                else
+                    output += escapeStyled(token);
+                index = stop;
+            } else {
+                output += escapeStyled(character);
+                index++;
+            }
+        }
+        return output;
     }
 
     function linearChannel(channel) {
@@ -287,25 +428,29 @@ Rectangle {
         }
     }
 
-    radius: 24
-    color: Qt.rgba(theme.surfaceLow.r, theme.surfaceLow.g, theme.surfaceLow.b, 0.76)
-    border.width: 1
-    border.color: Qt.alpha(theme.outline, 0.75)
+    radius: cardMouse.pressed ? 20 : 28
+    color: Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0.84)
+    border.width: 0
     clip: true
+
+    Behavior on color { ColorAnimation { duration: root.theme.fast } }
+    Behavior on radius { NumberAnimation { duration: root.theme.fast; easing.type: Easing.OutCubic } }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: root.border.width
+        anchors.margins: 0
         spacing: 0
 
         ClippingRectangle {
             Layout.fillWidth: true
-            implicitHeight: 52
-            color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.88)
-            topLeftRadius: Math.max(0, root.radius - root.border.width)
-            topRightRadius: Math.max(0, root.radius - root.border.width)
+            implicitHeight: 46
+            color: root.headerColour
+            topLeftRadius: root.radius
+            topRightRadius: root.radius
             bottomLeftRadius: 0
             bottomRightRadius: 0
+
+            Behavior on color { ColorAnimation { duration: root.theme.fast } }
 
             Item {
                 anchors.fill: parent
@@ -314,30 +459,29 @@ Rectangle {
                     anchors.left: parent.left
                     anchors.leftMargin: 11
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 32
-                    height: 32
-                    radius: 11
-                    color: Qt.rgba(0.02, 0.025, 0.03, 0.70)
-                    border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.18)
+                    width: 30
+                    height: 30
+                    radius: 15
+                    color: Qt.alpha(root.theme.text, 0.10)
+                    border.width: 0
 
                     Image {
                         anchors.centerIn: parent
-                        width: 19
-                        height: 19
+                        width: 17
+                        height: 17
                         source: root.kindIconSource()
-                        sourceSize.width: 19
-                        sourceSize.height: 19
+                        sourceSize.width: 17
+                        sourceSize.height: 17
                         fillMode: Image.PreserveAspectFit
                     }
                 }
 
                 Text {
                     anchors.left: parent.left
-                    anchors.leftMargin: 52
+                    anchors.leftMargin: 50
                     anchors.verticalCenter: parent.verticalCenter
-                    text: root.relativeTime(root.item.createdAt)
-                    color: Qt.alpha(root.accentText, 0.78)
+                    text: root.item.kind === "code" ? `${root.relativeTime(root.item.createdAt)} · ${root.codeLanguage}` : root.relativeTime(root.item.createdAt)
+                    color: root.theme.muted
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                 }
@@ -370,6 +514,8 @@ Rectangle {
             Layout.fillHeight: true
             color: root.bodyColour
             clip: true
+
+            Behavior on color { ColorAnimation { duration: root.theme.fast } }
 
             Image {
                 anchors.fill: parent
@@ -751,12 +897,14 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     visible: root.item.kind !== "url" && root.item.kind !== "color" && root.item.kind !== "emoji" && root.item.kind !== "file"
-                    text: root.item.preview
-                    textFormat: Text.PlainText
+                    text: root.item.kind === "code" ? root.highlightedCode : root.item.preview
+                    textFormat: root.item.kind === "code" ? Text.StyledText : Text.PlainText
                     color: root.theme.text
-                    font.pixelSize: root.item.kind === "code" ? 13 : 14
+                    font.pixelSize: root.item.kind === "code" ? 12 : 14
                     font.family: root.item.kind === "code" ? "monospace" : "sans-serif"
-                    maximumLineCount: 10
+                    lineHeight: root.item.kind === "code" ? 1.14 : 1.0
+                    lineHeightMode: Text.ProportionalHeight
+                    maximumLineCount: root.item.kind === "code" ? 16 : 10
                     wrapMode: Text.WrapAnywhere
                     elide: Text.ElideRight
                 }
@@ -767,12 +915,14 @@ Rectangle {
 
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: 42
-            color: Qt.rgba(root.theme.surface.r, root.theme.surface.g, root.theme.surface.b, 0.72)
+            implicitHeight: 44
+            color: Qt.rgba(root.theme.surfaceHigh.r, root.theme.surfaceHigh.g, root.theme.surfaceHigh.b, 0.76)
             topLeftRadius: 0
             topRightRadius: 0
-            bottomLeftRadius: Math.max(0, root.radius - root.border.width)
-            bottomRightRadius: Math.max(0, root.radius - root.border.width)
+            bottomLeftRadius: root.radius
+            bottomRightRadius: root.radius
+
+            Behavior on color { ColorAnimation { duration: root.theme.fast } }
 
             RowLayout {
                 anchors.fill: parent
@@ -799,9 +949,9 @@ Rectangle {
                 Rectangle {
                     width: 30
                     height: 30
-                    radius: 10
+                    radius: 15
                     visible: root.actionsVisible
-                    color: copyMouse.containsMouse ? root.theme.surfaceHigh : "transparent"
+                    color: copyMouse.containsMouse ? Qt.alpha(root.theme.text, 0.10) : "transparent"
                     Image { anchors.centerIn: parent; width: 15; height: 15; source: Quickshell.iconPath("edit-copy", "edit-copy"); sourceSize.width: 15; sourceSize.height: 15 }
                     MouseArea { id: copyMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.activated("copy") }
                 }
@@ -809,9 +959,9 @@ Rectangle {
                 Rectangle {
                     width: 30
                     height: 30
-                    radius: 10
+                    radius: 15
                     visible: root.item.kind === "url" && root.actionsVisible
-                    color: openMouse.containsMouse ? root.theme.surfaceHigh : "transparent"
+                    color: openMouse.containsMouse ? Qt.alpha(root.theme.text, 0.10) : "transparent"
                     Image { anchors.centerIn: parent; width: 15; height: 15; source: Quickshell.iconPath("internet-web-browser", "internet-web-browser"); sourceSize.width: 15; sourceSize.height: 15 }
                     MouseArea { id: openMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.activated("open") }
                 }
@@ -819,9 +969,9 @@ Rectangle {
                 Rectangle {
                     width: 30
                     height: 30
-                    radius: 10
+                    radius: 15
                     visible: root.actionsVisible
-                    color: favoriteMouse.containsMouse ? root.theme.surfaceHigh : "transparent"
+                    color: favoriteMouse.containsMouse ? Qt.alpha(root.theme.text, 0.10) : "transparent"
                     Image { anchors.centerIn: parent; width: 15; height: 15; source: Quickshell.iconPath(root.item.favorite ? "starred" : "non-starred", "starred"); sourceSize.width: 15; sourceSize.height: 15 }
                     MouseArea { id: favoriteMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.activated(root.item.favorite ? "unfavorite" : "favorite") }
                 }
@@ -829,7 +979,7 @@ Rectangle {
                 Rectangle {
                     width: 30
                     height: 30
-                    radius: 10
+                    radius: 15
                     visible: root.actionsVisible
                     color: deleteMouse.containsMouse ? Qt.alpha(root.theme.error, 0.20) : "transparent"
                     Image { anchors.centerIn: parent; width: 15; height: 15; source: Quickshell.iconPath("user-trash", "user-trash"); sourceSize.width: 15; sourceSize.height: 15 }
@@ -839,10 +989,9 @@ Rectangle {
                 Rectangle {
                     width: 30
                     height: 30
-                    radius: 10
-                    color: root.selected ? root.theme.primary : (selectMouse.containsMouse ? root.theme.surfaceHigh : "transparent")
-                    border.width: root.selected ? 0 : 1
-                    border.color: root.theme.outline
+                    radius: 15
+                    color: root.selected ? root.theme.primary : (selectMouse.containsMouse ? Qt.alpha(root.theme.text, 0.10) : "transparent")
+                    border.width: 0
 
                     Text {
                         anchors.centerIn: parent
@@ -866,11 +1015,12 @@ Rectangle {
     Rectangle {
         anchors.fill: parent
         radius: root.radius
-        color: "transparent"
-        border.width: root.current ? 3 : 0
-        border.color: root.theme.primary
-        visible: root.current
+        color: root.current ? Qt.alpha(root.theme.primary, 0.14) : Qt.alpha(root.theme.text, cardHover.hovered ? 0.08 : 0)
+        border.width: 0
+        visible: root.current || cardHover.hovered
         z: 20
+
+        Behavior on color { ColorAnimation { duration: root.theme.fast } }
     }
 
     HoverHandler {

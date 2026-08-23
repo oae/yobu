@@ -33,16 +33,17 @@ See [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md), and the
 
 The live QML combines the checked-in provider mockups with Paste's desktop
 interaction model. Clipboard opens as a low, dense, edge-to-edge bottom shelf:
-a horizontal
-visual timeline, rounded cards, contrast-safe content headers, quick-paste
+a horizontal visual timeline, rounded cards, contrast-safe content headers, quick-paste
 SVG type badges, source application identity, real image thumbnails with local
 dimensions/size metadata, and collection-like tabs. URL cards derive safe
 host/path metadata locally and can optionally ask the separately permissioned
-URL-preview provider for bounded remote titles, descriptions, and images.
+URL-preview provider for bounded remote titles, descriptions, and images. Code
+cards compact blank lines in the visual preview and apply a bounded, single-pass
+syntax highlighter; neither operation changes the stored clipboard payload.
 A single click or Enter pastes, while right-click or Space opens metadata and
 actions on demand. Clicking outside dismisses the shelf through Hyprland's
-focus-grab protocol without creating a full-screen dimmer. All and Applications retain the taller
-provider canvas with grouped results and an inspector. Every surface uses a
+focus-grab protocol without creating a full-screen dimmer. All and Applications
+retain the taller provider canvas with grouped results and an inspector. Every surface uses a
 wallpaper-derived Caelestia palette, with harmonized per-content accents.
 The translucent shelf and cards use a dedicated `yobu` layer namespace so
 Hyprland can apply restrained background blur without affecting other

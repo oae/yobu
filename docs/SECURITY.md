@@ -40,6 +40,10 @@ plugins are all plausible.
   under the user's mode-0700 runtime directory with mode 0600. The cache is
   cleared whenever the daemon starts and never enters persistent storage or
   logs; the encrypted original is never materialized as a preview file.
+- Code-card highlighting is local, single-pass, and bounded to the existing
+  1,200-character preview. Clipboard text is escaped before the UI adds its own
+  restricted colour markup; preview-only blank-line compaction never mutates the
+  encrypted payload used by copy or paste actions.
 - Live UI invalidation contains only a random generation token in that private
   runtime directory. It carries no item ID, MIME label, source, or clipboard
   content. URL-card labels always have a local parsing fallback. Remote metadata
