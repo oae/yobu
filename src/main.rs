@@ -1,0 +1,388 @@
+mod capture;
+mod config;
+mod ipc;
+mod model;
+mod plugins;
+mod providers;
+mod security;
+mod store;
+mod tray;
+
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+    sync::Arc,
+};
+
+use anyhow::{Context, Result, bail};
+use chrono::Utc;
+use clap::{Parser, Subcommand};
+
+use crate::{
+    config::{Config, config_dir, runtime_dir, state_dir},
+    ipc::Runtime,
+    model::{Request, Response, WireCapture},
+    providers::applications::Applications,
+    store::Store,
+};
+
+#[derive(Parser)]
+#[command(
+    name = "yobu",
+    version,
+    about = "Secure provider-driven desktop command surface"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    Daemon,
+    #[command(hide = true)]
+    Ingest {
+        #[arg(long)]
+        mime: String,
+    },
+    Query {
+        #[arg(long, default_value = "clipboard")]
+        provider: String,
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long, default_value_t = 80)]
+        limit: usize,
+    },
+    Action {
+        provider: String,
+        id: String,
+        action: String,
+        #[arg(long)]
+        value: Option<String>,
+    },
+    Show {
+        #[arg(default_value = "clipboard")]
+        provider: String,
+    },
+    Toggle {
+        #[arg(default_value = "clipboard")]
+        provider: String,
+    },
+    Hide,
+    Pause {
+        #[arg(long, default_value_t = 10)]
+        minutes: u32,
+    },
+    Resume,
+    Status,
+    Doctor,
+    Plugins,
+    PluginCall {
+        id: String,
+        method: String,
+        #[arg(default_value = "{}")]
+        params: String,
+    },
+    Config,
+    UiConfig,
+    Clear,
+}
+
+fn main() {
+    // Clipboard payloads, sockets, database sidecars, and state must never be
+    // created with group/world access, even under an unusual login umask.
+    unsafe {
+        libc::umask(0o077);
+    }
+    if let Err(error) = run() {
+        eprintln!("yobu: {error:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Daemon => daemon(),
+        Commands::Ingest { mime } => ingest(&mime),
+        Commands::Query {
+            provider,
+            query,
+            limit,
+        } => print_response(ipc::request(&Request::Query {
+            provider,
+            query,
+            limit,
+        })?),
+        Commands::Action {
+            provider,
+            id,
+            action,
+            value,
+        } => print_response(ipc::request(&Request::Action {
+            provider,
+            id,
+            action,
+            value,
+        })?),
+        Commands::Show { provider } => ui_command("show", Some(&provider)),
+        Commands::Toggle { provider } => ui_command("toggle", Some(&provider)),
+        Commands::Hide => ui_command("hide", None),
+        Commands::Pause { minutes } => pause(minutes),
+        Commands::Resume => resume(),
+        Commands::Status => print_response(ipc::request(&Request::Status)?),
+        Commands::Doctor => doctor(),
+        Commands::Plugins => {
+            let manifests = plugins::discover()
+                .into_iter()
+                .map(|(_, manifest)| manifest)
+                .collect::<Vec<_>>();
+            println!("{}", serde_json::to_string_pretty(&manifests)?);
+            Ok(())
+        }
+        Commands::PluginCall { id, method, params } => {
+            let params = serde_json::from_str(&params).context("invalid plugin params JSON")?;
+            println!(
+                "{}",
+                serde_json::to_string(&plugins::call(&id, &method, params)?)?
+            );
+            Ok(())
+        }
+        Commands::Config => {
+            println!("{}", config_dir().join("config.toml").display());
+            Ok(())
+        }
+        Commands::UiConfig => {
+            let config = Config::load()?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "edge": config.edge,
+                    "directPaste": config.direct_paste,
+                    "ocrEnabled": config.ocr_enabled,
+                    "paused": is_paused(),
+                })
+            );
+            Ok(())
+        }
+        Commands::Clear => print_response(ipc::request(&Request::Action {
+            provider: "clipboard".into(),
+            id: "0".into(),
+            action: "clear".into(),
+            value: None,
+        })?),
+    }
+}
+
+fn daemon() -> Result<()> {
+    let config = Config::load()?;
+    let store = Store::open()?;
+    if let Some(warning) = &store.warning {
+        eprintln!("yobu: warning: {warning}");
+    }
+    let runtime = Arc::new(Runtime {
+        store: std::sync::Mutex::new(store),
+        applications: Applications::scan(),
+        config,
+    });
+    let executable = std::env::current_exe()?;
+    let _tray = tray::register(Arc::clone(&runtime), executable.clone())
+        .map_err(|error| {
+            eprintln!("yobu: tray unavailable: {error:#}");
+            error
+        })
+        .ok();
+    let mut watchers = ipc::spawn_capture_watchers(&executable);
+    let result = ipc::serve(runtime);
+    for watcher in &mut watchers {
+        let _ = watcher.kill();
+    }
+    result
+}
+
+fn ingest(mime: &str) -> Result<()> {
+    if is_paused() {
+        return Ok(());
+    }
+    let config = Config::load()?;
+    if let Some(record) = capture::read_capture(mime, &config)? {
+        let response = ipc::request(&Request::Ingest {
+            record: WireCapture::from(record),
+        })?;
+        if !response.ok {
+            bail!(response.error.unwrap_or_else(|| "capture rejected".into()));
+        }
+    }
+    Ok(())
+}
+
+fn print_response(response: Response) -> Result<()> {
+    if response.ok {
+        println!("{}", serde_json::to_string(&response.data)?);
+        Ok(())
+    } else {
+        bail!(response.error.unwrap_or_else(|| "request failed".into()))
+    }
+}
+
+fn ui_command(method: &str, provider: Option<&str>) -> Result<()> {
+    if matches!(method, "show" | "toggle") {
+        remember_focus()?;
+    }
+    let _ = Command::new("systemctl")
+        .args(["--user", "start", "yobu-ui.service"])
+        .status();
+    let ipc_method = match (method, provider.unwrap_or("clipboard")) {
+        ("show", "all") => "showAll",
+        ("show", "applications") => "showApplications",
+        ("show", _) => "showClipboard",
+        ("toggle", "all") => "toggleAll",
+        ("toggle", "applications") => "toggleApplications",
+        ("toggle", _) => "toggleClipboard",
+        ("hide", _) => "hide",
+        _ => bail!("unsupported UI command"),
+    };
+    let mut command = Command::new("qs");
+    command.args(["-c", "yobu", "ipc", "call", "yobu", ipc_method]);
+    let status = command.status().context("unable to call Yobu UI")?;
+    if !status.success() {
+        bail!("Yobu UI did not accept the command");
+    }
+    Ok(())
+}
+
+fn remember_focus() -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Window {
+        address: String,
+    }
+    let output = Command::new("hyprctl")
+        .args(["activewindow", "-j"])
+        .output()?;
+    let window: Window = serde_json::from_slice(&output.stdout)?;
+    security::write_private(
+        &runtime_dir().join("previous-focus"),
+        window.address.as_bytes(),
+    )?;
+    #[derive(serde::Deserialize)]
+    struct Monitor {
+        name: String,
+        focused: bool,
+    }
+    if let Ok(output) = Command::new("hyprctl").args(["monitors", "-j"]).output()
+        && let Ok(monitors) = serde_json::from_slice::<Vec<Monitor>>(&output.stdout)
+        && let Some(monitor) = monitors.into_iter().find(|monitor| monitor.focused)
+    {
+        security::write_private(
+            &runtime_dir().join("previous-monitor"),
+            monitor.name.as_bytes(),
+        )?;
+    }
+    Ok(())
+}
+
+fn pause(minutes: u32) -> Result<()> {
+    let until = Utc::now().timestamp() + i64::from(minutes.min(24 * 60)) * 60;
+    security::write_private(
+        &state_dir().join("pause-until"),
+        until.to_string().as_bytes(),
+    )?;
+    println!(
+        "Clipboard capture paused for {} minute(s)",
+        minutes.min(24 * 60)
+    );
+    Ok(())
+}
+
+fn resume() -> Result<()> {
+    let path = state_dir().join("pause-until");
+    if path.exists() {
+        fs::remove_file(path)?;
+    }
+    println!("Clipboard capture resumed");
+    Ok(())
+}
+
+fn is_paused() -> bool {
+    let path = state_dir().join("pause-until");
+    let Ok(contents) = fs::read_to_string(&path) else {
+        return false;
+    };
+    let until = contents.trim().parse::<i64>().unwrap_or_default();
+    if until > Utc::now().timestamp() {
+        true
+    } else {
+        let _ = fs::remove_file(path);
+        false
+    }
+}
+
+fn doctor() -> Result<()> {
+    let commands = [
+        "quickshell",
+        "wl-paste",
+        "wl-copy",
+        "hyprctl",
+        "ydotool",
+        "bwrap",
+    ];
+    let mut healthy = true;
+    for command in commands {
+        let found = command_exists(command);
+        healthy &= found;
+        println!("{:<12} {}", command, if found { "ok" } else { "missing" });
+    }
+    println!(
+        "secret-service {}",
+        if keyring::Entry::store_status().is_ok() {
+            "ok"
+        } else {
+            "unavailable"
+        }
+    );
+    let store = Store::open()?;
+    println!(
+        "storage      {}",
+        if store.memory_only {
+            "memory-only"
+        } else {
+            "SQLCipher"
+        }
+    );
+    println!("database     {} bytes", store.file_size());
+    println!(
+        "plugins      {} valid manifest(s)",
+        plugins::discover().len()
+    );
+    if !healthy {
+        bail!("required dependencies are missing")
+    }
+    Ok(())
+}
+
+fn command_exists(name: &str) -> bool {
+    Command::new("sh")
+        .args(["-c", "command -v \"$1\" >/dev/null 2>&1", "sh", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[allow(dead_code)]
+fn write_stdin(child: &mut std::process::Child, data: &[u8]) -> Result<()> {
+    child
+        .stdin
+        .take()
+        .context("child stdin unavailable")?
+        .write_all(data)?;
+    Ok(())
+}
+
+#[allow(dead_code)]
+fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+}

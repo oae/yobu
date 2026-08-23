@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Idempotently manage Yobu's small Caelestia Hyprland override block."""
+
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import tempfile
+
+START = "-- BEGIN yobu (managed)"
+END = "-- END yobu (managed)"
+BLOCK = """-- BEGIN yobu (managed)
+-- Open Yobu's Clipboard provider on the focused monitor.
+hl.bind("SUPER + SHIFT + V", hl.dsp.exec_cmd("yobu toggle clipboard"))
+-- Caelestia's stock exec module starts cliphist unconditionally. Retire only
+-- those legacy watchers; the old database remains untouched.
+hl.on("hyprland.start", function()
+    hl.exec_cmd("pkill -f '^wl-paste --type (text|image) --watch cliphist store$' || true")
+end)
+-- END yobu (managed)"""
+
+
+def replace_block(source: str, install: bool) -> str:
+    start = source.find(START)
+    end = source.find(END)
+    if (start < 0) != (end < 0):
+        raise ValueError("found only one Yobu managed marker")
+    if start >= 0:
+        end += len(END)
+        source = source[:start].rstrip() + "\n" + source[end:].lstrip("\n")
+    if install:
+        source = source.rstrip() + "\n\n" + BLOCK + "\n"
+    return source
+
+
+def write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=("install", "remove"))
+    parser.add_argument("paths", nargs="+")
+    args = parser.parse_args()
+    for raw in args.paths:
+        path = Path(raw).expanduser()
+        source = path.read_text(encoding="utf-8") if path.exists() else ""
+        result = replace_block(source, args.mode == "install")
+        if result != source:
+            write_atomic(path, result)
+            print(f"Updated {path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

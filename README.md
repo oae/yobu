@@ -1,0 +1,91 @@
+# Yobu
+
+Yobu is a fast, secure desktop command surface for Wayland. Clipboard history
+is its first rich provider, not its architectural boundary: applications ship
+in v1, while commands, files, password-manager references, and third-party
+providers can join through a constrained plugin protocol.
+
+The interface is a standalone Quickshell/QML drawer with a Caelestia-inspired
+Material look. It reads Caelestia's generated palette when available, but has
+no runtime dependency on Caelestia Shell.
+
+## Current v1 surface
+
+- Clipboard and Applications providers, plus a unified search view.
+- Text, HTML, image, URI, color, code, email, phone, and URL classification.
+- Favorites, colored collections, tags, automatic categories, manual titles,
+  multi-select, copy, direct paste, delete, and clear-unpinned actions.
+- Source application ID/name/icon with confidence; document and window titles
+  are never captured.
+- Bounded capture, safe oversized placeholders, local-only URI inspection,
+  sensitive-source filtering, and a reserved sandbox boundary for opt-in local
+  OCR (disabled until its review UI lands).
+- SQLCipher storage with a random key held by Secret Service. If a secure key
+  cannot be obtained, Yobu intentionally becomes memory-only for that session.
+- Provider plugins as sandboxed JSON-RPC subprocesses with declarative cards
+  and actions. Plugins cannot inject QML.
+
+See [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md), and the
+[plugin SDK](docs/PLUGIN-SDK.md) before extending the core.
+
+## Design direction
+
+The checked-in mockups capture the provider-first direction; the live QML uses
+the same compact chips, adaptive cards, source identity, and edge geometry.
+
+| Unified providers | Clipboard focus |
+| --- | --- |
+| ![Unified Yobu provider surface](assets/mockups/unified-provider-surface.png) | ![Yobu Clipboard surface](assets/mockups/clipboard-provider-surface.png) |
+
+## Install from source
+
+Arch Linux dependencies:
+
+```text
+base-devel cargo quickshell wl-clipboard ydotool libsecret bubblewrap
+```
+
+Optional: `tesseract` for OCR.
+
+```bash
+./install.sh
+```
+
+The installer builds release mode, links the QML app and user unit, starts
+Yobu under `graphical-session.target`, disables Caelestia's clipboard
+keybindings and legacy watchers, and installs `Super+Shift+V`. It does not run
+Caelestia's package installer and preserves cliphist's database.
+
+Useful commands:
+
+```bash
+yobu show clipboard
+yobu show all
+yobu query --provider clipboard --query 'invoice'
+yobu pause --minutes 10
+yobu status
+yobu doctor
+```
+
+Direct paste restores focus to the previously active Hyprland window, copies
+the selected item, and emits `Ctrl+V` through the existing user ydotool daemon.
+If focus restoration or ydotool is unavailable, Yobu safely falls back to copy
+only.
+
+## Configuration
+
+The generated user config is `~/.config/yobu/config.toml`. Defaults retain 1000
+unpinned items for 30 days under a 256 MiB soft budget. Metadata-only oversized
+entries expire after 24 hours. The configurable edge can be `left`, `right`,
+`top`, or `bottom`.
+
+## Development
+
+```bash
+cargo test
+quickshell -p app
+```
+
+The repository includes installation, systemd, desktop metadata, an AUR-ready
+PKGBUILD, architecture/security docs, and provider mockups under
+`assets/mockups/`.
