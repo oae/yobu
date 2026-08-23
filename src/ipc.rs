@@ -9,7 +9,7 @@ use std::{
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
@@ -23,6 +23,7 @@ use crate::{
 
 pub struct Runtime {
     pub store: Mutex<Store>,
+    pub thumbnail_lock: Mutex<()>,
     pub applications: Applications,
     pub config: Config,
 }
@@ -34,11 +35,13 @@ pub fn socket_path() -> PathBuf {
 pub fn serve(runtime: Arc<Runtime>) -> Result<()> {
     crate::security::secure_dir(&runtime_dir())?;
     publish_generation()?;
-    let previews = runtime_dir().join("previews");
-    if previews.exists() {
-        fs::remove_dir_all(&previews).context("unable to clear stale thumbnail cache")?;
+    for cache_name in ["previews", "url-previews", "file-previews"] {
+        let previews = runtime_dir().join(cache_name);
+        if previews.exists() {
+            fs::remove_dir_all(&previews).context("unable to clear stale preview cache")?;
+        }
+        crate::security::secure_dir(&previews)?;
     }
-    crate::security::secure_dir(&previews)?;
     let socket = socket_path();
     if socket.exists() {
         match UnixStream::connect(&socket) {
@@ -148,6 +151,7 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
             match action.as_str() {
                 "copy" => copy_item(&store, id, false)?,
                 "paste" => copy_item(&store, id, runtime.config.direct_paste)?,
+                "open" => copy_and_open_url(&store, id)?,
                 "favorite" => store.set_favorite(id, true)?,
                 "unfavorite" => store.set_favorite(id, false)?,
                 "rename" => store.rename(id, value.as_deref().context("missing title")?)?,
@@ -217,12 +221,16 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
             let preview_dir = runtime_dir().join("previews");
             crate::security::secure_dir(&preview_dir)?;
             let path = preview_dir.join(format!("{id}.png"));
+            let _thumbnail_guard = runtime.thumbnail_lock.lock().unwrap();
             let cached = fs::symlink_metadata(&path).ok().is_some_and(|metadata| {
-                metadata.file_type().is_file() && metadata.len() == bytes.len() as u64
+                metadata.file_type().is_file()
+                    && metadata.len() > 0
+                    && metadata.len() <= 8 * 1024 * 1024
             });
             if !cached {
+                let thumbnail = render_png_thumbnail(&bytes)?;
                 let temporary = preview_dir.join(format!(".{id}-{}.tmp", rand::random::<u64>()));
-                crate::security::write_private(&temporary, &bytes)?;
+                crate::security::write_private(&temporary, &thumbnail)?;
                 fs::rename(&temporary, &path).context("unable to publish thumbnail atomically")?;
             }
             Ok(Response::ok(serde_json::json!({
@@ -232,6 +240,135 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
                 "mime": mime,
                 "size": bytes.len()
             })))
+        }
+        Request::FilePreview { id } => {
+            const MAX_FILE_PREVIEW_BYTES: u64 = 16 * 1024 * 1024;
+            const MAX_TEXT_PREVIEW_BYTES: u64 = 256 * 1024;
+
+            let id: i64 = id.parse().context("invalid clipboard item ID")?;
+            let (mime, payload) = runtime
+                .store
+                .lock()
+                .unwrap()
+                .payload(id)?
+                .context("item has no file reference payload")?;
+            if mime != "text/uri-list" || payload.len() > 1024 * 1024 {
+                bail!("item is not a bounded file reference");
+            }
+            let uri_list = std::str::from_utf8(&payload).context("file URI list is not UTF-8")?;
+            let uris = uri_list
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .collect::<Vec<_>>();
+            if uris.len() != 1 {
+                return Ok(Response::ok(serde_json::json!({"previewKind": "none"})));
+            }
+
+            let (file, path) = crate::security::open_safe_local_file_uri(uris[0])?;
+            let metadata = file.metadata()?;
+            let size = metadata.len();
+            let read_limit = size.min(MAX_FILE_PREVIEW_BYTES);
+            let mut bytes = Vec::with_capacity(read_limit as usize);
+            file.take(MAX_FILE_PREVIEW_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            if size <= MAX_FILE_PREVIEW_BYTES && bytes.len() as u64 != size {
+                bail!("file changed while generating its preview");
+            }
+
+            if size <= MAX_FILE_PREVIEW_BYTES
+                && let Ok(format) = image::guess_format(&bytes)
+                && matches!(
+                    format,
+                    image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP
+                )
+            {
+                let modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |value| value.as_secs());
+                let preview_dir = runtime_dir().join("file-previews");
+                crate::security::secure_dir(&preview_dir)?;
+                let preview_path = preview_dir.join(format!("{id}-{size}-{modified}.png"));
+                let _thumbnail_guard = runtime.thumbnail_lock.lock().unwrap();
+                let cached = fs::symlink_metadata(&preview_path)
+                    .ok()
+                    .is_some_and(|cached| {
+                        cached.file_type().is_file()
+                            && cached.len() > 0
+                            && cached.len() <= 8 * 1024 * 1024
+                    });
+                let (width, height) = image_dimensions(&bytes, format)?;
+                if !cached {
+                    let thumbnail = render_image_thumbnail(&bytes, format)?;
+                    let temporary =
+                        preview_dir.join(format!(".{id}-{}.tmp", rand::random::<u64>()));
+                    crate::security::write_private(&temporary, &thumbnail)?;
+                    fs::rename(&temporary, &preview_path)
+                        .context("unable to publish file preview atomically")?;
+                }
+                return Ok(Response::ok(serde_json::json!({
+                    "previewKind": "image",
+                    "path": preview_path,
+                    "width": width,
+                    "height": height,
+                    "size": size
+                })));
+            }
+
+            let mut sample_end = bytes.len().min(MAX_TEXT_PREVIEW_BYTES as usize);
+            while sample_end > 0
+                && sample_end < bytes.len()
+                && bytes[sample_end] & 0b1100_0000 == 0b1000_0000
+            {
+                sample_end -= 1;
+            }
+            if let Ok(text) = std::str::from_utf8(&bytes[..sample_end])
+                && !text.contains('\0')
+                && !text.chars().any(|character| {
+                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                })
+                && !crate::security::looks_sensitive(text)
+            {
+                let mut characters = text.chars();
+                let mut excerpt = characters.by_ref().take(1_600).collect::<String>();
+                if characters.next().is_some() {
+                    excerpt.pop();
+                    excerpt.push('…');
+                }
+                return Ok(Response::ok(serde_json::json!({
+                    "previewKind": "text",
+                    "excerpt": excerpt,
+                    "size": size,
+                    "name": path.file_name().and_then(|name| name.to_str())
+                })));
+            }
+
+            Ok(Response::ok(serde_json::json!({
+                "previewKind": "none",
+                "size": size
+            })))
+        }
+        Request::UrlSource { id } => {
+            let id: i64 = id.parse().context("invalid clipboard item ID")?;
+            let (mime, bytes) = runtime
+                .store
+                .lock()
+                .unwrap()
+                .payload(id)?
+                .context("item has no URL payload")?;
+            if !mime.starts_with("text/") || bytes.len() > 16 * 1024 {
+                bail!("item is not a bounded URL");
+            }
+            let source = std::str::from_utf8(&bytes)
+                .context("URL is not valid UTF-8")?
+                .trim();
+            let parsed = url::Url::parse(source).context("item is not a URL")?;
+            if parsed.scheme() != "https" || parsed.host_str().is_none() {
+                bail!("only HTTPS URL previews are supported");
+            }
+            Ok(Response::ok(serde_json::json!({"url": source})))
         }
         Request::Status => Ok(Response::ok(runtime.store.lock().unwrap().stats()?)),
         Request::Shutdown => {
@@ -267,6 +404,42 @@ fn validate_png_preview(bytes: &[u8]) -> Result<(u32, u32)> {
     Ok((width, height))
 }
 
+fn render_png_thumbnail(bytes: &[u8]) -> Result<Vec<u8>> {
+    render_image_thumbnail(bytes, image::ImageFormat::Png)
+}
+
+fn image_dimensions(bytes: &[u8], format: image::ImageFormat) -> Result<(u32, u32)> {
+    use std::io::Cursor;
+
+    let dimensions = image::ImageReader::with_format(Cursor::new(bytes), format)
+        .into_dimensions()
+        .context("unable to read image preview dimensions")?;
+    let pixels = u64::from(dimensions.0) * u64::from(dimensions.1);
+    if dimensions.0 == 0
+        || dimensions.1 == 0
+        || dimensions.0 > 8_192
+        || dimensions.1 > 8_192
+        || pixels > 20_000_000
+    {
+        bail!("image preview dimensions exceed the safe bound");
+    }
+    Ok(dimensions)
+}
+
+fn render_image_thumbnail(bytes: &[u8], format: image::ImageFormat) -> Result<Vec<u8>> {
+    use std::io::Cursor;
+
+    image_dimensions(bytes, format)?;
+    let decoded = image::load_from_memory_with_format(bytes, format)
+        .context("unable to decode bounded image preview")?;
+    let thumbnail = decoded.thumbnail(640, 480);
+    let mut encoded = Cursor::new(Vec::new());
+    thumbnail
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .context("unable to encode PNG thumbnail")?;
+    Ok(encoded.into_inner())
+}
+
 fn copy_item(store: &Store, id: i64, paste: bool) -> Result<()> {
     let (mime, bytes) = store
         .payload(id)?
@@ -290,6 +463,29 @@ fn copy_item(store: &Store, id: i64, paste: bool) -> Result<()> {
     if paste {
         restore_focus_and_paste()?;
     }
+    Ok(())
+}
+
+fn copy_and_open_url(store: &Store, id: i64) -> Result<()> {
+    let (mime, bytes) = store.payload(id)?.context("item has no URL payload")?;
+    if !mime.starts_with("text/") || bytes.len() > 16 * 1024 {
+        bail!("item is not a bounded URL");
+    }
+    let value = std::str::from_utf8(&bytes)
+        .context("URL is not valid UTF-8")?
+        .trim();
+    let parsed = url::Url::parse(value).context("item is not a URL")?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        bail!("only HTTP and HTTPS links can be opened");
+    }
+    copy_item(store, id, false)?;
+    Command::new("xdg-open")
+        .arg(parsed.as_str())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("unable to open URL with the default browser")?;
     Ok(())
 }
 
@@ -323,6 +519,7 @@ fn restore_focus_and_paste() -> Result<()> {
 pub fn spawn_capture_watchers(executable: &std::path::Path) -> Vec<std::process::Child> {
     [
         ("text", "text/plain;charset=utf-8"),
+        ("text/uri-list", "text/uri-list"),
         ("image/png", "image/png"),
     ]
     .into_iter()
@@ -342,7 +539,11 @@ pub fn spawn_capture_watchers(executable: &std::path::Path) -> Vec<std::process:
 
 #[cfg(test)]
 mod tests {
-    use super::validate_png_preview;
+    use std::io::Cursor;
+
+    use image::{DynamicImage, ImageFormat};
+
+    use super::{render_png_thumbnail, validate_png_preview};
 
     fn png_header(width: u32, height: u32) -> Vec<u8> {
         let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
@@ -359,5 +560,16 @@ mod tests {
         );
         assert!(validate_png_preview(&png_header(20_000, 20_000)).is_err());
         assert!(validate_png_preview(b"not a png").is_err());
+    }
+
+    #[test]
+    fn cached_preview_is_a_small_thumbnail() {
+        let source = DynamicImage::new_rgba8(2_000, 1_000);
+        let mut encoded = Cursor::new(Vec::new());
+        source.write_to(&mut encoded, ImageFormat::Png).unwrap();
+
+        let thumbnail = render_png_thumbnail(&encoded.into_inner()).unwrap();
+        let decoded = image::load_from_memory_with_format(&thumbnail, ImageFormat::Png).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (640, 320));
     }
 }

@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::{
     config::{Config, data_dir},
     model::{Action, CaptureRecord, Item, QueryResponse, SourceApp},
-    security::{database_key, secure_dir, source_icon},
+    security::{database_key, secure_dir},
 };
 
 pub struct Store {
@@ -170,14 +170,20 @@ impl Store {
             .optional()?;
         if let Some(id) = existing {
             self.connection.execute(
-                "UPDATE clips SET updated_at=?1, created_at=?1, source_id=?2,
-                 source_name=?3, source_icon=?4, source_confidence=?5 WHERE id=?6",
+                "UPDATE clips SET updated_at=?1, created_at=?1, mime=?2, kind=?3,
+                 preview=?4, size=?5, source_id=?6, source_name=?7,
+                 source_icon=?8, source_confidence=?9, sensitive=?10 WHERE id=?11",
                 params![
                     now,
+                    record.mime,
+                    record.kind,
+                    record.preview,
+                    record.size as i64,
                     record.source.id,
                     record.source.name,
                     record.source.icon,
                     record.source.confidence,
+                    record.sensitive,
                     id
                 ],
             )?;
@@ -427,6 +433,7 @@ impl Store {
 fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let placeholder: bool = row.get(13)?;
     let favorite: bool = row.get(11)?;
+    let kind: String = row.get(2)?;
     let mut actions = Vec::new();
     if !placeholder {
         actions.push(Action {
@@ -441,6 +448,14 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
             icon: "edit-copy".into(),
             destructive: false,
         });
+        if kind == "url" {
+            actions.push(Action {
+                id: "open".into(),
+                label: "Copy and open".into(),
+                icon: "internet-web-browser".into(),
+                destructive: false,
+            });
+        }
     }
     actions.extend([
         Action {
@@ -460,14 +475,14 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     Ok(Item {
         id: row.get::<_, i64>(0)?.to_string(),
         provider: "clipboard".into(),
-        kind: row.get(2)?,
+        kind,
         title: row.get(3)?,
         subtitle: row.get(1)?,
         preview: row.get(4)?,
         icon: kind_icon(row.get::<_, String>(2)?.as_str()).into(),
         created_at: row.get(6)?,
         source: Some(SourceApp {
-            icon: source_icon(&source_id, &row.get::<_, String>(9)?),
+            icon: row.get(9)?,
             id: source_id,
             name: row.get(8)?,
             confidence: row.get(10)?,
@@ -489,6 +504,9 @@ fn kind_icon(kind: &str) -> &'static str {
         "file" => "text-x-generic",
         "code" => "text-x-script",
         "color" => "applications-graphics",
+        "emoji" => "face-smile",
+        "html" => "text-html",
+        "data-url" => "application-octet-stream",
         "email" => "mail-message-new",
         "phone" => "call-start",
         "oversize" => "dialog-warning",
@@ -545,6 +563,74 @@ mod tests {
         );
         store.set_favorite(id, true).unwrap();
         assert!(store.query_clipboard("", 20).unwrap().items[0].favorite);
+
+        let url = b"https://example.com".to_vec();
+        store
+            .insert(
+                CaptureRecord {
+                    mime: "text/plain".into(),
+                    kind: "url".into(),
+                    title: "example.com".into(),
+                    preview: "https://example.com".into(),
+                    payload: Some(url.clone()),
+                    size: url.len(),
+                    placeholder: false,
+                    sensitive: false,
+                    source: SourceApp::default(),
+                },
+                &Config::default(),
+            )
+            .unwrap();
+        let url_item = store.query_clipboard("example.com", 20).unwrap().items;
+        assert!(url_item[0].actions.iter().any(|action| action.id == "open"));
+    }
+
+    #[test]
+    fn duplicate_payload_refreshes_its_classification() {
+        let file = NamedTempFile::new().unwrap();
+        let key = [8_u8; 32];
+        let mut store = Store::open_at(file.path(), &key).unwrap();
+        let config = Config::default();
+        let payload = "🤗".as_bytes().to_vec();
+        let old_id = store
+            .insert(
+                CaptureRecord {
+                    mime: "text/plain".into(),
+                    kind: "text".into(),
+                    title: "🤗".into(),
+                    preview: "🤗".into(),
+                    payload: Some(payload.clone()),
+                    size: payload.len(),
+                    placeholder: false,
+                    sensitive: false,
+                    source: SourceApp::default(),
+                },
+                &config,
+            )
+            .unwrap()
+            .unwrap();
+        let refreshed_id = store
+            .insert(
+                CaptureRecord {
+                    mime: "text/plain;charset=utf-8".into(),
+                    kind: "emoji".into(),
+                    title: "Emoji".into(),
+                    preview: "🤗".into(),
+                    payload: Some(payload.clone()),
+                    size: payload.len(),
+                    placeholder: false,
+                    sensitive: false,
+                    source: SourceApp::default(),
+                },
+                &config,
+            )
+            .unwrap()
+            .unwrap();
+
+        let items = store.query_clipboard("", 20).unwrap().items;
+        assert_eq!(refreshed_id, old_id);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "emoji");
     }
 
     #[test]

@@ -6,8 +6,12 @@ plugins are all plausible.
 
 ## Guarantees
 
-- No application feature performs network requests. URLs are parsed only; no
-  DNS, HEAD, title, OpenGraph, or favicon lookup occurs.
+- The long-running daemon, clipboard provider, and application provider never
+  perform network requests. The optional URL-preview provider is disabled from
+  network access by default and requires its own explicit config permission.
+  When enabled it allows only credential-free HTTPS on port 443, pins validated
+  public DNS answers, revalidates redirects, bypasses proxies, and bounds time,
+  response bytes, formats, dimensions, and redirect count.
 - SQLCipher is mandatory for persistent mode. Secret Service failure triggers
   memory-only mode and a visible warning.
 - Capture uses streaming limits and never auto-decodes `data:` URLs. Unknown
@@ -15,7 +19,10 @@ plugins are all plausible.
   bounded compressed representation exists.
 - File URIs store the URI, never the file. Inspection uses `lstat` and
   `O_NOFOLLOW`, rejects symlinks, devices, sockets, FIFOs, traversal, and known
-  remote filesystems.
+  remote filesystems. A single regular local file may be previewed lazily:
+  supported images are bounded to 16 MiB, 8192 px per side, and 20 megapixels;
+  UTF-8 text is bounded to 256 KiB and suppressed when it resembles a secret.
+  Derived image previews live only in the private session cache.
 - Source metadata is restricted to application ID, friendly name, icon, and a
   confidence value. Window/document titles are forbidden.
 - Password managers and configured sensitive applications are excluded before
@@ -28,14 +35,16 @@ plugins are all plausible.
 - Logs include operational IDs and sizes only. Payloads, queries, URIs, titles,
   clipboard hashes, and keys are not logged.
 - Image cards request thumbnails lazily. PNG dimensions are validated before
-  Qt sees the file (8192 px per side and 20 megapixels maximum), publication is
-  atomic, and the plaintext compressed image exists only under the user's
-  mode-0700 runtime directory with mode 0600. The cache is cleared whenever
-  the daemon starts and never enters persistent storage or logs.
+  decoding (8192 px per side and 20 megapixels maximum), decoding is serialized,
+  and Qt receives only a derived image capped at 640x480. Publication is atomic
+  under the user's mode-0700 runtime directory with mode 0600. The cache is
+  cleared whenever the daemon starts and never enters persistent storage or
+  logs; the encrypted original is never materialized as a preview file.
 - Live UI invalidation contains only a random generation token in that private
   runtime directory. It carries no item ID, MIME label, source, or clipboard
-  content. URL-card labels come only from local URL parsing; remote metadata is
-  never requested.
+  content. URL-card labels always have a local parsing fallback. Remote metadata
+  is requested only by the separately permissioned URL-preview provider and is
+  kept in the private session cache.
 
 ## Huge and deceptive items
 

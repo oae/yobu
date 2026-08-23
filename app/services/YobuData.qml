@@ -13,6 +13,10 @@ Scope {
     property string warning: ""
     property string edge: "right"
     property bool directPaste: true
+    property bool urlPreviewEnabled: true
+    property bool urlPreviewShowRawUrl: true
+    property bool urlPreviewShowSiteBadge: true
+    property bool urlPreviewNetworkEnabled: false
     property string focusedMonitor: ""
     property int generation: 0
     property bool active: false
@@ -21,6 +25,12 @@ Scope {
 
     function refresh() {
         debounce.restart();
+    }
+
+    function reloadConfig() {
+        if (configProcess.running)
+            configProcess.running = false;
+        configProcess.running = true;
     }
 
     function queryNow() {
@@ -53,7 +63,7 @@ Scope {
     }
 
     Component.onCompleted: {
-        configProcess.running = true;
+        reloadConfig();
         queryNow();
     }
 
@@ -95,10 +105,23 @@ Scope {
                     const config = JSON.parse(text);
                     root.edge = ["left", "right", "top", "bottom"].includes(config.edge) ? config.edge : "right";
                     root.directPaste = config.directPaste ?? true;
+                    root.urlPreviewEnabled = config.urlPreview?.enabled ?? true;
+                    root.urlPreviewShowRawUrl = config.urlPreview?.showRawUrl ?? true;
+                    root.urlPreviewShowSiteBadge = config.urlPreview?.showSiteBadge ?? true;
+                    root.urlPreviewNetworkEnabled = config.urlPreview?.networkEnabled ?? false;
                 } catch (error) {
                     console.warn("Yobu: invalid UI config");
                 }
             }
+        }
+    }
+
+    FileView {
+        path: `${Quickshell.env("XDG_CONFIG_HOME") || `${Quickshell.env("HOME")}/.config`}/yobu/config.toml`
+        watchChanges: true
+        onFileChanged: {
+            reload();
+            root.reloadConfig();
         }
     }
 

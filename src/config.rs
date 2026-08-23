@@ -1,4 +1,4 @@
-use std::{env, fs, path::PathBuf};
+use std::{collections::HashMap, env, fs, path::PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -13,8 +13,45 @@ pub struct Config {
     pub oversize_expiry_hours: u32,
     pub ocr_enabled: bool,
     pub theme_source: String,
+    #[serde(default)]
+    pub url_preview: UrlPreviewConfig,
+    #[serde(default = "default_providers")]
+    pub providers: HashMap<String, ProviderPermission>,
     pub capture: CaptureConfig,
     pub plugins: PluginConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UrlPreviewConfig {
+    pub enabled: bool,
+    pub show_raw_url: bool,
+    pub show_site_badge: bool,
+}
+
+impl Default for UrlPreviewConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_raw_url: true,
+            show_site_badge: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderPermission {
+    pub enabled: bool,
+    pub network: bool,
+}
+
+fn default_providers() -> HashMap<String, ProviderPermission> {
+    HashMap::from([(
+        "url_preview".into(),
+        ProviderPermission {
+            enabled: true,
+            network: false,
+        },
+    )])
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +83,8 @@ impl Default for Config {
             oversize_expiry_hours: 24,
             ocr_enabled: false,
             theme_source: "auto".into(),
+            url_preview: UrlPreviewConfig::default(),
+            providers: default_providers(),
             capture: CaptureConfig {
                 text_limit_mib: 2,
                 html_limit_mib: 2,
@@ -124,4 +163,28 @@ pub fn state_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".local/state"))
         .join("yobu")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn legacy_config_uses_safe_url_preview_defaults() {
+        let mut value = toml::Value::try_from(Config::default()).expect("serialize config");
+        value
+            .as_table_mut()
+            .expect("config table")
+            .remove("url_preview");
+        value
+            .as_table_mut()
+            .expect("config table")
+            .remove("providers");
+
+        let parsed: Config = value.try_into().expect("parse legacy config");
+        assert!(parsed.url_preview.enabled);
+        assert!(parsed.url_preview.show_raw_url);
+        assert!(parsed.url_preview.show_site_badge);
+        assert!(!parsed.providers["url_preview"].network);
+    }
 }

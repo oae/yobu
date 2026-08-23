@@ -163,6 +163,12 @@ pub enum Request {
     Thumbnail {
         id: String,
     },
+    FilePreview {
+        id: String,
+    },
+    UrlSource {
+        id: String,
+    },
     Status,
     Shutdown,
 }

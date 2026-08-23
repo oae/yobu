@@ -54,24 +54,17 @@ pub fn active_source() -> SourceApp {
         .or(window.initial_class)
         .unwrap_or_else(|| "unknown".into());
     let id = sanitize_identifier(&raw_id);
+    let desktop = crate::providers::applications::identity_for_window_class(&id);
     SourceApp {
-        name: friendly_app_name(&id),
-        icon: source_icon(&id, &id.to_lowercase()),
+        name: desktop
+            .as_ref()
+            .map(|identity| identity.name.clone())
+            .unwrap_or_else(|| friendly_app_name(&id)),
+        icon: desktop
+            .map(|identity| identity.icon)
+            .unwrap_or_else(|| id.to_lowercase()),
         id,
         confidence: 0.75,
-    }
-}
-
-pub fn source_icon(id: &str, fallback: &str) -> String {
-    match id.to_ascii_lowercase().as_str() {
-        "zen" | "zen-browser" => "zen-browser".into(),
-        "com.mitchellh.ghostty" | "ghostty" => "com.mitchellh.ghostty".into(),
-        "code" | "visual-studio-code" => "visual-studio-code".into(),
-        "vesktop" => "vesktop".into(),
-        "spotify" => "spotify".into(),
-        "1password" => "1password".into(),
-        _ if fallback.is_empty() => "application-x-executable".into(),
-        _ => fallback.into(),
     }
 }
 
@@ -148,33 +141,39 @@ pub fn looks_sensitive(text: &str) -> bool {
 }
 
 pub fn safe_local_file_uri(uri: &str) -> bool {
+    open_safe_local_file_uri(uri).is_ok()
+}
+
+pub fn open_safe_local_file_uri(uri: &str) -> Result<(fs::File, PathBuf)> {
     let Ok(parsed) = url::Url::parse(uri) else {
-        return false;
+        bail!("invalid local file URI");
     };
     if parsed.scheme() != "file" || parsed.host_str().is_some_and(|host| !host.is_empty()) {
-        return false;
+        bail!("only hostless local file URIs are allowed");
     }
     let Ok(path) = parsed.to_file_path() else {
-        return false;
+        bail!("file URI cannot be converted to a local path");
     };
     if path
         .components()
         .any(|component| matches!(component, Component::ParentDir))
         || !is_local_mount(&path)
     {
-        return false;
+        bail!("file is outside the local preview boundary");
     }
-    let Ok(metadata) = fs::symlink_metadata(&path) else {
-        return false;
-    };
+    let metadata = fs::symlink_metadata(&path).context("unable to inspect local file")?;
     if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-        return false;
+        bail!("file preview target must be a regular non-symlink file");
     }
-    fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .is_ok()
+        .open(&path)
+        .context("unable to open local file safely")?;
+    if !file.metadata()?.file_type().is_file() {
+        bail!("opened preview target is not a regular file");
+    }
+    Ok((file, path))
 }
 
 fn is_local_mount(path: &Path) -> bool {
@@ -234,17 +233,7 @@ fn is_local_mount(path: &Path) -> bool {
 mod tests {
     use std::{fs, os::unix::fs::symlink};
 
-    use super::{source_icon, write_private};
-
-    #[test]
-    fn normalizes_known_source_icons() {
-        assert_eq!(source_icon("zen", "zen"), "zen-browser");
-        assert_eq!(
-            source_icon("com.mitchellh.ghostty", "com.mitchellh.ghostty"),
-            "com.mitchellh.ghostty"
-        );
-        assert_eq!(source_icon("custom-app", "custom-icon"), "custom-icon");
-    }
+    use super::write_private;
 
     #[test]
     fn private_write_refuses_symlink_target() {

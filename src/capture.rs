@@ -121,6 +121,9 @@ fn classify_text(text: &str, mime: &str) -> (String, String) {
     {
         return ("url".into(), url.host_str().unwrap_or("Link").into());
     }
+    if is_emoji_text(text) {
+        return ("emoji".into(), "Emoji".into());
+    }
     let email = Regex::new(r"^[^\s@]+@[^\s@]+\.[^\s@]+$").expect("static email regex");
     if email.is_match(text) {
         return ("email".into(), "Email address".into());
@@ -144,15 +147,62 @@ fn classify_text(text: &str, mime: &str) -> (String, String) {
     ("text".into(), bounded_preview(first, 80))
 }
 
+fn is_emoji_text(text: &str) -> bool {
+    let mut has_emoji = false;
+    let mut has_keycap_base = false;
+    let mut has_keycap = false;
+    let mut count = 0;
+
+    for character in text.chars() {
+        count += 1;
+        if count > 64 || character.is_whitespace() {
+            return false;
+        }
+        let code = character as u32;
+        if is_emoji_base(code) {
+            has_emoji = true;
+        } else if matches!(character, '#' | '*' | '0'..='9') {
+            has_keycap_base = true;
+        } else if code == 0x20e3 {
+            has_keycap = true;
+        } else if !matches!(code, 0x200d | 0xfe0e | 0xfe0f | 0x1f3fb..=0x1f3ff) {
+            return false;
+        }
+    }
+
+    count > 0 && (has_emoji || (has_keycap_base && has_keycap))
+}
+
+fn is_emoji_base(code: u32) -> bool {
+    matches!(
+        code,
+        0x00a9
+            | 0x00ae
+            | 0x203c
+            | 0x2049
+            | 0x2122
+            | 0x2139
+            | 0x2194..=0x21ff
+            | 0x2300..=0x23ff
+            | 0x25aa..=0x25ff
+            | 0x2600..=0x27bf
+            | 0x2b00..=0x2bff
+            | 0x1f000..=0x1faff
+    )
+}
+
 fn bounded_preview(text: &str, max_chars: usize) -> String {
     let normalized = text.replace('\0', "");
-    let mut chars = normalized.chars();
-    let preview: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{preview}…")
-    } else {
-        preview
+    if max_chars == 0 {
+        return String::new();
     }
+    let mut chars = normalized.chars();
+    let mut preview: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        preview.pop();
+        preview.push('…');
+    }
+    preview
 }
 
 fn human_size(bytes: usize) -> String {
@@ -167,7 +217,7 @@ fn human_size(bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::classify_text;
+    use super::{bounded_preview, classify_text};
 
     #[test]
     fn classifies_without_fetching() {
@@ -180,5 +230,18 @@ mod tests {
             classify_text("data:image/png;base64,AAAA", "text/plain").0,
             "data-url"
         );
+        assert_eq!(classify_text("😀", "text/plain").0, "emoji");
+        assert_eq!(classify_text("👨‍👩‍👧‍👦", "text/plain").0, "emoji");
+        assert_eq!(classify_text("🇹🇷", "text/plain").0, "emoji");
+        assert_eq!(classify_text("hello 😀", "text/plain").0, "text");
+        assert_eq!(classify_text("1", "text/plain").0, "text");
+        assert_eq!(classify_text("file:///tmp/a", "text/uri-list").0, "file");
+    }
+
+    #[test]
+    fn bounded_preview_includes_ellipsis_in_limit() {
+        assert_eq!(bounded_preview("abcdef", 5), "abcd…");
+        assert_eq!(bounded_preview("abcdef", 0), "");
+        assert_eq!(bounded_preview("😀😀😀", 2).chars().count(), 2);
     }
 }

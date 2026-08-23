@@ -9,7 +9,10 @@ the presentation layer.
 
 - Prefix every workstation command with `rtk` as required by
   `~/.codex/RTK.md`.
-- Do not introduce network access into the daemon or bundled providers.
+- Do not introduce network access into the daemon. Network-capable providers
+  require an independent, default-off permission and must pin public DNS,
+  reject local/private destinations, bound redirects/time/bytes/decoding, and
+  keep derived data in the private session cache.
 - Clipboard MIME labels and file URIs are untrusted. Keep bounded streaming,
   `O_NOFOLLOW`, local-filesystem checks, and metadata-only oversize entries.
 - Never log clipboard payloads, search text, file paths, window titles,

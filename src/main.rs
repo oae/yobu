@@ -66,6 +66,14 @@ enum Commands {
     Thumbnail {
         id: String,
     },
+    #[command(hide = true)]
+    FilePreview {
+        id: String,
+    },
+    #[command(hide = true)]
+    UrlPreview {
+        id: String,
+    },
     Show {
         #[arg(default_value = "clipboard")]
         provider: String,
@@ -132,6 +140,30 @@ fn run() -> Result<()> {
             value,
         })?),
         Commands::Thumbnail { id } => print_response(ipc::request(&Request::Thumbnail { id })?),
+        Commands::FilePreview { id } => print_response(ipc::request(&Request::FilePreview { id })?),
+        Commands::UrlPreview { id } => {
+            let config = Config::load()?;
+            let permission = config.providers.get("url_preview");
+            if !permission.is_some_and(|provider| provider.enabled && provider.network) {
+                bail!("remote URL previews are disabled");
+            }
+            let response = ipc::request(&Request::UrlSource { id: id.clone() })?;
+            if !response.ok {
+                bail!(
+                    response
+                        .error
+                        .unwrap_or_else(|| "URL is unavailable".into())
+                );
+            }
+            let source = response.data["url"]
+                .as_str()
+                .context("daemon returned an invalid URL")?;
+            println!(
+                "{}",
+                serde_json::to_string(&providers::url_preview::fetch(&id, source)?)?
+            );
+            Ok(())
+        }
         Commands::Show { provider } => ui_command("show", Some(&provider)),
         Commands::Toggle { provider } => ui_command("toggle", Some(&provider)),
         Commands::Hide => ui_command("hide", None),
@@ -167,6 +199,13 @@ fn run() -> Result<()> {
                     "edge": config.edge,
                     "directPaste": config.direct_paste,
                     "ocrEnabled": config.ocr_enabled,
+                    "urlPreview": {
+                        "enabled": config.url_preview.enabled,
+                        "showRawUrl": config.url_preview.show_raw_url,
+                        "showSiteBadge": config.url_preview.show_site_badge,
+                        "networkEnabled": config.providers.get("url_preview")
+                            .is_some_and(|provider| provider.enabled && provider.network),
+                    },
                     "paused": is_paused(),
                 })
             );
@@ -193,6 +232,7 @@ fn daemon() -> Result<()> {
     }
     let runtime = Arc::new(Runtime {
         store: std::sync::Mutex::new(store),
+        thumbnail_lock: std::sync::Mutex::new(()),
         applications: Applications::scan(),
         config,
     });
@@ -215,6 +255,12 @@ fn ingest(mime: &str) -> Result<()> {
     if is_paused() {
         return Ok(());
     }
+    // File-manager selections commonly expose both a URI list and a plain-text
+    // rendering of the same paths. Prefer the structured representation so a
+    // single clipboard event cannot create two visually different records.
+    if mime.starts_with("text/plain") && clipboard_offers("text/uri-list") {
+        return Ok(());
+    }
     let config = Config::load()?;
     if let Some(record) = capture::read_capture(mime, &config)? {
         let response = ipc::request(&Request::Ingest {
@@ -225,6 +271,18 @@ fn ingest(mime: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn clipboard_offers(mime: &str) -> bool {
+    Command::new("wl-paste")
+        .arg("--list-types")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .is_some_and(|types| types.lines().any(|offered| offered.trim() == mime))
 }
 
 fn print_response(response: Response) -> Result<()> {

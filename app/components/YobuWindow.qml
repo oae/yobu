@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Wayland
 
 PanelWindow {
@@ -15,6 +16,8 @@ PanelWindow {
     property var selectedIds: ({})
     property var currentItem: null
     property bool inspectorVisible: false
+    property bool surfacePresented: false
+    property real revealProgress: 0
     readonly property bool overlayActive: overlayVisible && (!targetMonitor || targetMonitor === screen.name)
     readonly property bool clipboardMode: yobuData.provider === "clipboard"
     readonly property var filteredItems: category === "all" ? yobuData.items : (category === "favorite" ? yobuData.items.filter(item => item.favorite) : yobuData.items.filter(item => item.kind === category))
@@ -60,14 +63,43 @@ PanelWindow {
     function activate(item, action) {
         if (!item)
             return;
-        yobuData.activate(item, action || (item.provider === "applications" ? "launch" : "paste"));
-        if (item.provider === "applications" || yobuData.directPaste)
+        const resolvedAction = action || (item.provider === "applications" ? "launch" : "paste");
+        yobuData.activate(item, resolvedAction);
+        if (item.provider === "applications" || resolvedAction === "open" || (resolvedAction === "paste" && yobuData.directPaste))
             closeRequested();
     }
 
+    function clipboardCategories() {
+        return ["all", "text", "image", "code", "url", "color", "emoji", "file"];
+    }
+
+    function cycleCategory(direction) {
+        const categories = clipboardCategories();
+        let index = categories.indexOf(category);
+        if (index < 0)
+            index = 0;
+        category = categories[(index + direction + categories.length) % categories.length];
+        currentItem = null;
+        ensureSelection();
+    }
+
+    function toggleFavorite(item) {
+        if (item?.provider === "clipboard")
+            activate(item, item.favorite ? "unfavorite" : "favorite");
+    }
+
+    function deleteActiveItem() {
+        const item = activeItem;
+        if (item?.provider !== "clipboard")
+            return false;
+        yobuData.activate(item, "delete");
+        return true;
+    }
+
     function ensureSelection() {
-        if (!currentItem && filteredItems.length > 0)
-            currentItem = filteredItems[0];
+        const selectionExists = currentItem && filteredItems.some(item => item.id === currentItem.id && item.provider === currentItem.provider);
+        if (!selectionExists)
+            currentItem = filteredItems.length > 0 ? filteredItems[0] : null;
     }
 
     function quickActivate(index) {
@@ -75,22 +107,82 @@ PanelWindow {
             activate(filteredItems[index]);
     }
 
+    function presentSurface() {
+        closeTimer.stop();
+        openTimer.stop();
+        revealProgress = 0;
+        surfacePresented = true;
+        openTimer.start();
+    }
+
+    function dismissSurface() {
+        openTimer.stop();
+        revealProgress = 0;
+        closeTimer.restart();
+    }
+
     visible: true
     color: "transparent"
     mask: overlayActive ? null : emptyRegion
-    implicitWidth: overlayActive ? (clipboardMode ? screen.width - 48 : Math.min(screen.width - 72, 3000)) : 1
-    implicitHeight: overlayActive ? (clipboardMode ? Math.min(screen.height - 40, 720) : Math.min(screen.height - 56, 1600)) : 1
+    implicitWidth: surfacePresented ? (clipboardMode ? screen.width : Math.min(screen.width - 72, 3000)) : 1
+    implicitHeight: surfacePresented ? (clipboardMode ? Math.min(screen.height - 40, 460) : Math.min(screen.height - 56, 1600)) : 1
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: overlayActive ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.namespace: "yobu"
+    WlrLayershell.keyboardFocus: overlayActive ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
     anchors.bottom: true
     anchors.right: !clipboardMode
-    margins.bottom: clipboardMode ? 16 : 28
+    margins.bottom: clipboardMode ? 0 : 28
     margins.right: clipboardMode ? 0 : 28
 
     Region { id: emptyRegion }
 
+    HyprlandFocusGrab {
+        windows: [root]
+        active: root.overlayActive && root.surfacePresented && root.revealProgress > 0.98
+        onCleared: {
+            if (root.overlayActive)
+                root.closeRequested();
+        }
+    }
+
+    Timer {
+        id: openTimer
+        interval: 16
+        onTriggered: {
+            if (root.overlayActive)
+                root.revealProgress = 1;
+        }
+    }
+
+    Timer {
+        id: closeTimer
+        interval: 400
+        onTriggered: {
+            if (!root.overlayActive)
+                root.surfacePresented = false;
+        }
+    }
+
+    Behavior on revealProgress {
+        NumberAnimation {
+            duration: 375
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: [0.38, 1.21, 0.22, 1.0, 1.0, 1.0]
+        }
+    }
+
     onFilteredItemsChanged: ensureSelection()
+
+    Connections {
+        target: root
+        function onOverlayActiveChanged() {
+            if (root.overlayActive)
+                root.presentSurface();
+            else if (root.surfacePresented)
+                root.dismissSurface();
+        }
+    }
 
     Connections {
         target: root.yobuData
@@ -110,6 +202,9 @@ PanelWindow {
     }
 
     Shortcut { sequence: "Ctrl+F"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: (root.clipboardMode ? pasteSearchInput : searchInput).forceActiveFocus() }
+    Shortcut { sequence: "Tab"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.cycleCategory(1) }
+    Shortcut { sequence: "Shift+Tab"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.cycleCategory(-1) }
+    Shortcut { sequence: "Ctrl+S"; enabled: root.overlayActive && root.clipboardMode && root.activeItem !== null; context: Qt.ApplicationShortcut; onActivated: root.toggleFavorite(root.activeItem) }
     Shortcut { sequence: "Ctrl+1"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(0) }
     Shortcut { sequence: "Ctrl+2"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(1) }
     Shortcut { sequence: "Ctrl+3"; enabled: root.overlayActive && root.clipboardMode; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(2) }
@@ -122,18 +217,25 @@ PanelWindow {
 
     Rectangle {
         id: panel
-        anchors.fill: parent
-        visible: root.overlayActive
-        radius: 32
-        color: Qt.tint(root.theme.background, Qt.alpha(root.theme.primary, 0.035))
-        border.width: 2
-        border.color: Qt.alpha(root.theme.primary, 0.38)
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: parent.height
+        anchors.bottomMargin: (-height - 5) * (1 - root.revealProgress)
+        visible: root.surfacePresented
+        opacity: root.revealProgress
+        topLeftRadius: 30
+        topRightRadius: 30
+        bottomLeftRadius: root.clipboardMode ? 0 : 30
+        bottomRightRadius: root.clipboardMode ? 0 : 30
+        color: Qt.rgba(root.theme.background.r, root.theme.background.g, root.theme.background.b, 0.78)
+        border.width: 0
         clip: true
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: root.clipboardMode ? 26 : 22
-            spacing: root.clipboardMode ? 20 : 16
+            anchors.margins: root.clipboardMode ? 14 : 22
+            spacing: root.clipboardMode ? 8 : 16
 
             RowLayout {
                 Layout.fillWidth: true
@@ -199,12 +301,20 @@ PanelWindow {
                             text: root.yobuData.query
                             onTextChanged: root.yobuData.query = text
                             Keys.onPressed: event => {
-                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                    root.activate(root.activeItem);
+                                if (event.key === Qt.Key_Delete && root.deleteActiveItem()) {
+                                    event.accepted = true;
+                                } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                    root.activate(root.activeItem, (event.modifiers & Qt.ControlModifier) && root.activeItem?.kind === "url" ? "open" : undefined);
                                     event.accepted = true;
                                 } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Right) {
                                     root.ensureSelection();
                                     clipboardList.forceActiveFocus();
+                                    event.accepted = true;
+                                } else if (event.key === Qt.Key_Backspace && text === "" && root.category !== "all") {
+                                    root.category = "all";
+                                    event.accepted = true;
+                                } else if (event.key === Qt.Key_Alt) {
+                                    root.category = root.category === "favorite" ? "all" : "favorite";
                                     event.accepted = true;
                                 }
                             }
@@ -218,7 +328,7 @@ PanelWindow {
                     visible: root.clipboardMode
                     spacing: 6
                     Repeater {
-                        model: [{ id: "all", name: "All" }, { id: "text", name: "Text" }, { id: "image", name: "Images" }, { id: "code", name: "Code" }, { id: "url", name: "Links" }, { id: "file", name: "Files" }]
+                        model: [{ id: "all", name: "All" }, { id: "text", name: "Text" }, { id: "image", name: "Images" }, { id: "code", name: "Code" }, { id: "url", name: "Links" }, { id: "color", name: "Colors" }, { id: "emoji", name: "Emoji" }, { id: "file", name: "Files" }]
                         ProviderChip {
                             required property var modelData
                             theme: root.theme
@@ -234,35 +344,35 @@ PanelWindow {
 
             RowLayout {
                 Layout.fillWidth: true
-                implicitHeight: 74
-                spacing: 14
+                implicitHeight: 46
+                spacing: 10
                 visible: root.clipboardMode
 
                 Rectangle {
-                    width: 58
-                    height: 58
-                    radius: 19
+                    width: 44
+                    height: 44
+                    radius: 15
                     color: root.theme.primary
-                    Text { anchors.centerIn: parent; text: "よ"; color: root.theme.primaryText; font.pixelSize: 26; font.weight: Font.Bold }
+                    Text { anchors.centerIn: parent; text: "よ"; color: root.theme.primaryText; font.pixelSize: 20; font.weight: Font.Bold }
                 }
 
                 Rectangle {
-                    Layout.preferredWidth: pasteSearchInput.activeFocus || pasteSearchInput.text ? 620 : 58
-                    implicitHeight: 58
-                    radius: 19
+                    Layout.preferredWidth: pasteSearchInput.activeFocus || pasteSearchInput.text ? 520 : 44
+                    implicitHeight: 44
+                    radius: 15
                     color: root.theme.surface
                     border.width: pasteSearchInput.activeFocus ? 2 : 1
                     border.color: pasteSearchInput.activeFocus ? root.theme.primary : root.theme.outline
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 17
-                        anchors.rightMargin: 16
-                        spacing: 12
+                        anchors.leftMargin: 13
+                        anchors.rightMargin: 12
+                        spacing: 9
                         Text {
                             text: "⌕"
                             color: root.theme.primary
-                            font.pixelSize: 28
+                            font.pixelSize: 21
                             MouseArea {
                                 anchors.fill: parent
                                 anchors.margins: -12
@@ -277,17 +387,23 @@ PanelWindow {
                             selectionColor: root.theme.primary
                             selectedTextColor: root.theme.primaryText
                             visible: activeFocus || text !== ""
-                            font.pixelSize: 21
+                            font.pixelSize: 16
                             clip: true
                             text: root.yobuData.query
                             onTextChanged: root.yobuData.query = text
                             Keys.onPressed: event => {
                                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                    root.activate(root.activeItem);
+                                    root.activate(root.activeItem, (event.modifiers & Qt.ControlModifier) && root.activeItem?.kind === "url" ? "open" : undefined);
                                     event.accepted = true;
                                 } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Right) {
                                     root.ensureSelection();
                                     clipboardList.forceActiveFocus();
+                                    event.accepted = true;
+                                } else if (event.key === Qt.Key_Backspace && text === "" && root.category !== "all") {
+                                    root.category = "all";
+                                    event.accepted = true;
+                                } else if (event.key === Qt.Key_Alt) {
+                                    root.category = root.category === "favorite" ? "all" : "favorite";
                                     event.accepted = true;
                                 }
                             }
@@ -296,7 +412,7 @@ PanelWindow {
                     }
                 }
 
-                Rectangle { width: 1; height: 42; color: root.theme.outline }
+                Rectangle { width: 1; height: 32; color: root.theme.outline }
 
                 Repeater {
                     model: [
@@ -304,23 +420,26 @@ PanelWindow {
                         { id: "favorite", name: "Favorites", dot: root.theme.tertiary },
                         { id: "url", name: "Useful Links", dot: root.theme.secondary },
                         { id: "image", name: "Images", dot: root.theme.error },
-                        { id: "code", name: "Code Snippets", dot: root.theme.primary }
+                        { id: "code", name: "Code Snippets", dot: root.theme.primary },
+                        { id: "color", name: "Colors", dot: root.theme.tertiary },
+                        { id: "emoji", name: "Emoji", dot: root.theme.secondary },
+                        { id: "file", name: "Files", dot: root.theme.primary }
                     ]
 
                     Rectangle {
                         required property var modelData
-                        implicitWidth: pasteTabLabel.implicitWidth + 48
-                        implicitHeight: 56
-                        radius: 19
+                        implicitWidth: pasteTabLabel.implicitWidth + 34
+                        implicitHeight: 42
+                        radius: 14
                         color: root.category === modelData.id ? root.theme.surfaceHigh : (pasteTabMouse.containsMouse ? root.theme.surface : "transparent")
                         border.width: root.category === modelData.id ? 1 : 0
                         border.color: root.theme.outline
 
                         RowLayout {
                             anchors.centerIn: parent
-                            spacing: 11
-                            Rectangle { width: 13; height: 13; radius: 7; color: modelData.dot }
-                            Text { id: pasteTabLabel; text: modelData.name; color: root.theme.text; font.pixelSize: 19; font.weight: root.category === modelData.id ? Font.DemiBold : Font.Normal }
+                            spacing: 8
+                            Rectangle { width: 9; height: 9; radius: 5; color: modelData.dot }
+                            Text { id: pasteTabLabel; text: modelData.name; color: root.theme.text; font.pixelSize: 14; font.weight: root.category === modelData.id ? Font.DemiBold : Font.Normal }
                         }
 
                         MouseArea {
@@ -337,11 +456,11 @@ PanelWindow {
                 }
 
                 Rectangle {
-                    width: 56
-                    height: 56
-                    radius: 19
+                    width: 42
+                    height: 42
+                    radius: 14
                     color: addMouse.containsMouse ? root.theme.surfaceHigh : "transparent"
-                    Text { anchors.centerIn: parent; text: "+"; color: root.theme.text; font.pixelSize: 28 }
+                    Text { anchors.centerIn: parent; text: "+"; color: root.theme.text; font.pixelSize: 21 }
                     MouseArea { id: addMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor }
                 }
 
@@ -350,11 +469,11 @@ PanelWindow {
                 ProviderChip { theme: root.theme; label: "All providers"; selected: false; onClicked: root.setProvider("all") }
 
                 Rectangle {
-                    width: 56
-                    height: 56
-                    radius: 28
+                    width: 42
+                    height: 42
+                    radius: 21
                     color: pasteCloseMouse.containsMouse ? root.theme.surfaceHigh : "transparent"
-                    Text { anchors.centerIn: parent; text: "×"; color: root.theme.text; font.pixelSize: 30 }
+                    Text { anchors.centerIn: parent; text: "×"; color: root.theme.text; font.pixelSize: 22 }
                     MouseArea { id: pasteCloseMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.closeRequested() }
                 }
             }
@@ -379,34 +498,81 @@ PanelWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     orientation: ListView.Horizontal
-                    spacing: 18
-                    leftMargin: 4
-                    rightMargin: 4
-                    topMargin: 8
-                    bottomMargin: 8
+                    spacing: 5
+                    leftMargin: 2
+                    rightMargin: 2
+                    topMargin: 2
+                    bottomMargin: 2
                     clip: true
                     model: root.filteredItems
                     currentIndex: count > 0 ? 0 : -1
                     boundsBehavior: Flickable.StopAtBounds
                     cacheBuffer: width
+                    maximumFlickVelocity: 3000
+                    property real wheelDestination: contentX
 
-                    delegate: ClipboardCard {
+                    NumberAnimation {
+                        id: wheelScrollAnimation
+                        target: clipboardList
+                        property: "contentX"
+                        duration: 180
+                        easing.type: Easing.OutCubic
+                    }
+
+                    WheelHandler {
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        target: null
+                        onWheel: event => {
+                            const hasPixels = event.pixelDelta.x !== 0 || event.pixelDelta.y !== 0;
+                            const source = hasPixels ? event.pixelDelta : event.angleDelta;
+                            const delta = Math.abs(source.x) > Math.abs(source.y) ? source.x : source.y;
+                            const maximum = Math.max(clipboardList.originX, clipboardList.contentWidth - clipboardList.width + clipboardList.rightMargin);
+                            if (hasPixels) {
+                                wheelScrollAnimation.stop();
+                                clipboardList.contentX = Math.max(clipboardList.originX, Math.min(maximum, clipboardList.contentX - delta));
+                                clipboardList.wheelDestination = clipboardList.contentX;
+                            } else {
+                                if (!wheelScrollAnimation.running)
+                                    clipboardList.wheelDestination = clipboardList.contentX;
+                                const step = (clipboardList.currentItem?.width ?? 320) + clipboardList.spacing;
+                                clipboardList.wheelDestination = Math.max(clipboardList.originX, Math.min(maximum, clipboardList.wheelDestination - Math.sign(delta) * step));
+                                wheelScrollAnimation.stop();
+                                wheelScrollAnimation.to = clipboardList.wheelDestination;
+                                wheelScrollAnimation.start();
+                            }
+                            event.accepted = true;
+                        }
+                    }
+
+                    delegate: Item {
                         required property var modelData
                         required property int index
-                        width: Math.min(520, clipboardList.height * 0.82)
+                        width: Math.min(350, clipboardList.height * 0.92)
                         height: clipboardList.height - clipboardList.topMargin - clipboardList.bottomMargin
-                        theme: root.theme
-                        item: modelData
-                        loadPreview: root.overlayActive && root.clipboardMode
-                        ordinal: index
-                        current: root.activeItem?.id === modelData.id && root.activeItem?.provider === modelData.provider
-                        selected: root.selectedIds[modelData.id] ?? false
-                        onSelectedItem: root.currentItem = modelData
-                        onActivated: action => { root.currentItem = modelData; root.activate(modelData, action); }
-                        onSelectionToggled: root.toggleSelection(modelData.id)
-                        onInspected: {
-                            root.currentItem = modelData;
-                            root.inspectorVisible = true;
+
+                        ClipboardCard {
+                            anchors.fill: parent
+                            anchors.margins: 5
+                            theme: root.theme
+                            item: modelData
+                            loadPreview: root.overlayActive && root.clipboardMode
+                            urlPreviewEnabled: root.yobuData.urlPreviewEnabled
+                            urlPreviewShowRawUrl: root.yobuData.urlPreviewShowRawUrl
+                            urlPreviewShowSiteBadge: root.yobuData.urlPreviewShowSiteBadge
+                            urlPreviewNetworkEnabled: root.yobuData.urlPreviewNetworkEnabled
+                            current: root.activeItem?.id === modelData.id && root.activeItem?.provider === modelData.provider
+                            selected: root.selectedIds[modelData.id] ?? false
+                            onSelectedItem: {
+                                root.currentItem = modelData;
+                                clipboardList.currentIndex = index;
+                                clipboardList.forceActiveFocus();
+                            }
+                            onActivated: action => { root.currentItem = modelData; root.activate(modelData, action); }
+                            onSelectionToggled: root.toggleSelection(modelData.id)
+                            onInspected: {
+                                root.currentItem = modelData;
+                                root.inspectorVisible = true;
+                            }
                         }
                     }
 
@@ -418,7 +584,7 @@ PanelWindow {
                             event.accepted = true;
                         } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Up) {
                             if (currentIndex <= 0)
-                                searchInput.forceActiveFocus();
+                                pasteSearchInput.forceActiveFocus();
                             else {
                                 currentIndex--;
                                 root.currentItem = root.filteredItems[currentIndex];
@@ -426,17 +592,29 @@ PanelWindow {
                             }
                             event.accepted = true;
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                            root.activate(root.activeItem);
+                            root.activate(root.activeItem, (event.modifiers & Qt.ControlModifier) && root.activeItem?.kind === "url" ? "open" : undefined);
                             event.accepted = true;
                         } else if (event.key === Qt.Key_Space) {
                             root.inspectorVisible = !root.inspectorVisible;
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Delete && root.deleteActiveItem()) {
                             event.accepted = true;
                         } else if (event.text && event.text.length > 0 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
                             pasteSearchInput.text += event.text;
                             pasteSearchInput.forceActiveFocus();
                             event.accepted = true;
-                        } else if (event.key === Qt.Key_Delete && root.activeItem?.provider === "clipboard") {
-                            root.yobuData.activate(root.activeItem, "delete");
+                        } else if (event.key === Qt.Key_Backspace) {
+                            if (root.yobuData.query !== "") {
+                                pasteSearchInput.text = root.yobuData.query.slice(0, -1);
+                                pasteSearchInput.forceActiveFocus();
+                            } else if (root.category !== "all") {
+                                root.category = "all";
+                            }
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Alt) {
+                            root.category = root.category === "favorite" ? "all" : "favorite";
+                            root.currentItem = null;
+                            root.ensureSelection();
                             event.accepted = true;
                         }
                     }
@@ -519,7 +697,10 @@ PanelWindow {
                             theme: root.theme
                             item: modelData
                             loadPreview: root.overlayActive && !root.clipboardMode
-                            ordinal: index
+                            urlPreviewEnabled: root.yobuData.urlPreviewEnabled
+                            urlPreviewShowRawUrl: root.yobuData.urlPreviewShowRawUrl
+                            urlPreviewShowSiteBadge: root.yobuData.urlPreviewShowSiteBadge
+                            urlPreviewNetworkEnabled: root.yobuData.urlPreviewNetworkEnabled
                             current: root.activeItem?.id === modelData.id && root.activeItem?.provider === modelData.provider
                             selected: root.selectedIds[modelData.id] ?? false
                             onSelectedItem: root.currentItem = modelData

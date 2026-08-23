@@ -10,6 +10,11 @@ use walkdir::WalkDir;
 
 use crate::model::{Action, ApplicationRecord, Item, QueryResponse};
 
+pub struct DesktopIdentity {
+    pub name: String,
+    pub icon: String,
+}
+
 #[derive(Default)]
 pub struct Applications {
     records: Vec<ApplicationRecord>,
@@ -138,7 +143,48 @@ fn application_dirs() -> Vec<PathBuf> {
     paths
 }
 
-fn parse_desktop(path: &Path) -> Option<ApplicationRecord> {
+pub fn identity_for_window_class(window_class: &str) -> Option<DesktopIdentity> {
+    let window_class = window_class.trim();
+    if window_class.is_empty() {
+        return None;
+    }
+    for directory in application_dirs() {
+        if !directory.exists() {
+            continue;
+        }
+        for entry in WalkDir::new(directory)
+            .max_depth(3)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "desktop"))
+        {
+            let Some(values) = desktop_values(entry.path()) else {
+                continue;
+            };
+            let desktop_id = entry.path().file_stem().map(|stem| stem.to_string_lossy());
+            let class_matches = [values.get("StartupWMClass"), values.get("X-GNOME-WMClass")]
+                .into_iter()
+                .flatten()
+                .any(|class| class.eq_ignore_ascii_case(window_class));
+            let id_matches = desktop_id
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(window_class));
+            if class_matches || id_matches {
+                return Some(DesktopIdentity {
+                    name: values.get("Name")?.trim().to_string(),
+                    icon: values
+                        .get("Icon")
+                        .cloned()
+                        .unwrap_or_else(|| "application-x-executable".into()),
+                });
+            }
+        }
+    }
+    None
+}
+
+fn desktop_values(path: &Path) -> Option<HashMap<String, String>> {
     let source = fs::read_to_string(path).ok()?;
     if source.len() > 1024 * 1024 {
         return None;
@@ -163,6 +209,11 @@ fn parse_desktop(path: &Path) -> Option<ApplicationRecord> {
                 .or_insert_with(|| value.to_string());
         }
     }
+    Some(values)
+}
+
+fn parse_desktop(path: &Path) -> Option<ApplicationRecord> {
+    let values = desktop_values(path)?;
     if values
         .get("Type")
         .is_some_and(|value| value != "Application")

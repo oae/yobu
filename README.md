@@ -12,7 +12,8 @@ available, but has no runtime dependency on Caelestia Shell.
 ## Current v1 surface
 
 - Clipboard and Applications providers, plus a unified search view.
-- Text, HTML, image, URI, color, code, email, phone, and URL classification.
+- Pano-parity image, link, text, code, color, emoji, and file classification,
+  plus rich text, email, phone, data-URL, and safe oversize records.
 - Favorites, colored collections, tags, automatic categories, manual titles,
   multi-select, copy, direct paste, delete, and clear-unpinned actions.
 - Source application ID/name/icon with confidence; document and window titles
@@ -31,15 +32,21 @@ See [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md), and the
 ## Design direction
 
 The live QML combines the checked-in provider mockups with Paste's desktop
-interaction model. Clipboard opens as a low, dense bottom shelf: a horizontal
+interaction model. Clipboard opens as a low, dense, edge-to-edge bottom shelf:
+a horizontal
 visual timeline, rounded cards, contrast-safe content headers, quick-paste
-numbers, source application identity, real image thumbnails with local
+SVG type badges, source application identity, real image thumbnails with local
 dimensions/size metadata, and collection-like tabs. URL cards derive safe
-host/path metadata locally; Yobu never fetches remote titles or previews.
-A single click selects, double-click/Enter pastes, and right-click or Space
-opens metadata and actions on demand. All and Applications retain the taller
+host/path metadata locally and can optionally ask the separately permissioned
+URL-preview provider for bounded remote titles, descriptions, and images.
+A single click or Enter pastes, while right-click or Space opens metadata and
+actions on demand. Clicking outside dismisses the shelf through Hyprland's
+focus-grab protocol without creating a full-screen dimmer. All and Applications retain the taller
 provider canvas with grouped results and an inspector. Every surface uses a
 wallpaper-derived Caelestia palette, with harmonized per-content accents.
+The translucent shelf and cards use a dedicated `yobu` layer namespace so
+Hyprland can apply restrained background blur without affecting other
+Quickshell surfaces.
 
 The daemon publishes a payload-free generation token in its private runtime
 directory after clipboard mutations. While the shelf is open, Quickshell
@@ -90,13 +97,39 @@ the selected item, and emits `Ctrl+V` through the existing user ydotool daemon.
 If focus restoration or ydotool is unavailable, Yobu safely falls back to copy
 only.
 
+Clipboard navigation follows the familiar Pano conventions: arrows move across
+cards, typing searches, Tab/Shift+Tab cycles types, Backspace clears an empty
+type filter, Ctrl+S toggles favorite, Alt switches favorites/all, Delete removes
+the focused item, and Ctrl+1–9 activates a visible card. Ctrl+click or Ctrl+Enter
+on a link copies it and opens it through the default browser. Mouse-wheel input
+is translated into one-card horizontal motion with eased deceleration, while
+touchpad pixel scrolling and pointer dragging stay direct.
+
 ## Configuration
 
 The generated user config is `~/.config/yobu/config.toml`. Defaults retain 1000
 unpinned items for 30 days under a 256 MiB soft budget. Metadata-only oversized
 entries expire after 24 hours. The current provider canvases enter from the
 bottom edge; additional directional layouts can be added without changing the
-daemon or provider contract.
+daemon or provider contract. URL cards use bounded, local-only parsing and can
+be tuned live without restarting Yobu:
+
+```toml
+[url_preview]
+enabled = true
+show_raw_url = true
+show_site_badge = true
+
+[providers.url_preview]
+enabled = true
+network = false
+```
+
+Fresh installs keep provider network access off. Setting the provider's
+`network` permission to `true` allows HTTPS-only Open Graph requests with
+private-address rejection, pinned DNS, strict time/size/image limits, and a
+session-only mode-0600 cache. The clipboard daemon itself never gets network
+access.
 
 ## Development
 
