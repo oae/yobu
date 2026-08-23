@@ -34,7 +34,7 @@ PanelWindow {
         selectedIds = ({});
         searchInput.text = "";
         pasteSearchInput.text = "";
-        Qt.callLater(() => (clipboardMode ? pasteSearchInput : searchInput).forceActiveFocus());
+        Qt.callLater(() => (clipboardMode ? clipboardList : searchInput).forceActiveFocus());
     }
 
     function setProvider(provider) {
@@ -42,7 +42,7 @@ PanelWindow {
         currentItem = null;
         inspectorVisible = false;
         yobuData.provider = provider;
-        Qt.callLater(() => (clipboardMode ? pasteSearchInput : searchInput).forceActiveFocus());
+        Qt.callLater(() => (clipboardMode ? clipboardList : searchInput).forceActiveFocus());
     }
 
     function toggleSelection(id) {
@@ -75,14 +75,14 @@ PanelWindow {
     visible: true
     color: "transparent"
     mask: overlayActive ? null : emptyRegion
-    implicitWidth: overlayActive ? (clipboardMode ? Math.min(screen.width - 56, 4600) : Math.min(screen.width - 72, 3000)) : 1
-    implicitHeight: overlayActive ? (clipboardMode ? Math.min(screen.height - 56, 760) : Math.min(screen.height - 56, 1600)) : 1
+    implicitWidth: overlayActive ? (clipboardMode ? screen.width - 48 : Math.min(screen.width - 72, 3000)) : 1
+    implicitHeight: overlayActive ? (clipboardMode ? Math.min(screen.height - 40, 900) : Math.min(screen.height - 56, 1600)) : 1
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: overlayActive ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
     anchors.bottom: true
     anchors.right: !clipboardMode
-    margins.bottom: 28
+    margins.bottom: clipboardMode ? 16 : 28
     margins.right: clipboardMode ? 0 : 28
 
     Region { id: emptyRegion }
@@ -122,15 +122,15 @@ PanelWindow {
         anchors.fill: parent
         visible: root.overlayActive
         radius: 32
-        color: root.theme.background
+        color: Qt.tint(root.theme.background, Qt.alpha(root.theme.primary, 0.035))
         border.width: 2
         border.color: Qt.alpha(root.theme.primary, 0.38)
         clip: true
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 22
-            spacing: 16
+            anchors.margins: root.clipboardMode ? 26 : 22
+            spacing: root.clipboardMode ? 20 : 16
 
             RowLayout {
                 Layout.fillWidth: true
@@ -231,39 +231,50 @@ PanelWindow {
 
             RowLayout {
                 Layout.fillWidth: true
-                implicitHeight: 54
-                spacing: 10
+                implicitHeight: 74
+                spacing: 14
                 visible: root.clipboardMode
 
                 Rectangle {
-                    width: 38
-                    height: 38
-                    radius: 14
+                    width: 58
+                    height: 58
+                    radius: 19
                     color: root.theme.primary
-                    Text { anchors.centerIn: parent; text: "よ"; color: root.theme.primaryText; font.pixelSize: 18; font.weight: Font.Bold }
+                    Text { anchors.centerIn: parent; text: "よ"; color: root.theme.primaryText; font.pixelSize: 26; font.weight: Font.Bold }
                 }
 
                 Rectangle {
-                    Layout.preferredWidth: 500
-                    implicitHeight: 44
-                    radius: 15
+                    Layout.preferredWidth: pasteSearchInput.activeFocus || pasteSearchInput.text ? 620 : 58
+                    implicitHeight: 58
+                    radius: 19
                     color: root.theme.surface
                     border.width: pasteSearchInput.activeFocus ? 2 : 1
                     border.color: pasteSearchInput.activeFocus ? root.theme.primary : root.theme.outline
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 14
-                        anchors.rightMargin: 12
-                        spacing: 9
-                        Text { text: "⌕"; color: root.theme.primary; font.pixelSize: 20 }
+                        anchors.leftMargin: 17
+                        anchors.rightMargin: 16
+                        spacing: 12
+                        Text {
+                            text: "⌕"
+                            color: root.theme.primary
+                            font.pixelSize: 28
+                            MouseArea {
+                                anchors.fill: parent
+                                anchors.margins: -12
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: pasteSearchInput.forceActiveFocus()
+                            }
+                        }
                         TextInput {
                             id: pasteSearchInput
                             Layout.fillWidth: true
                             color: root.theme.text
                             selectionColor: root.theme.primary
                             selectedTextColor: root.theme.primaryText
-                            font.pixelSize: 14
+                            visible: activeFocus || text !== ""
+                            font.pixelSize: 21
                             clip: true
                             text: root.yobuData.query
                             onTextChanged: root.yobuData.query = text
@@ -282,7 +293,7 @@ PanelWindow {
                     }
                 }
 
-                Rectangle { width: 1; height: 30; color: root.theme.outline }
+                Rectangle { width: 1; height: 42; color: root.theme.outline }
 
                 Repeater {
                     model: [
@@ -295,18 +306,18 @@ PanelWindow {
 
                     Rectangle {
                         required property var modelData
-                        implicitWidth: pasteTabLabel.implicitWidth + 36
-                        implicitHeight: 40
-                        radius: 14
+                        implicitWidth: pasteTabLabel.implicitWidth + 48
+                        implicitHeight: 56
+                        radius: 19
                         color: root.category === modelData.id ? root.theme.surfaceHigh : (pasteTabMouse.containsMouse ? root.theme.surface : "transparent")
                         border.width: root.category === modelData.id ? 1 : 0
                         border.color: root.theme.outline
 
                         RowLayout {
                             anchors.centerIn: parent
-                            spacing: 8
-                            Rectangle { width: 10; height: 10; radius: 5; color: modelData.dot }
-                            Text { id: pasteTabLabel; text: modelData.name; color: root.theme.text; font.pixelSize: 13; font.weight: root.category === modelData.id ? Font.DemiBold : Font.Normal }
+                            spacing: 11
+                            Rectangle { width: 13; height: 13; radius: 7; color: modelData.dot }
+                            Text { id: pasteTabLabel; text: modelData.name; color: root.theme.text; font.pixelSize: 19; font.weight: root.category === modelData.id ? Font.DemiBold : Font.Normal }
                         }
 
                         MouseArea {
@@ -323,11 +334,11 @@ PanelWindow {
                 }
 
                 Rectangle {
-                    width: 40
-                    height: 40
-                    radius: 14
+                    width: 56
+                    height: 56
+                    radius: 19
                     color: addMouse.containsMouse ? root.theme.surfaceHigh : "transparent"
-                    Text { anchors.centerIn: parent; text: "+"; color: root.theme.text; font.pixelSize: 21 }
+                    Text { anchors.centerIn: parent; text: "+"; color: root.theme.text; font.pixelSize: 28 }
                     MouseArea { id: addMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor }
                 }
 
@@ -336,11 +347,11 @@ PanelWindow {
                 ProviderChip { theme: root.theme; label: "All providers"; selected: false; onClicked: root.setProvider("all") }
 
                 Rectangle {
-                    width: 38
-                    height: 38
-                    radius: 19
+                    width: 56
+                    height: 56
+                    radius: 28
                     color: pasteCloseMouse.containsMouse ? root.theme.surfaceHigh : "transparent"
-                    Text { anchors.centerIn: parent; text: "×"; color: root.theme.text; font.pixelSize: 24 }
+                    Text { anchors.centerIn: parent; text: "×"; color: root.theme.text; font.pixelSize: 30 }
                     MouseArea { id: pasteCloseMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.closeRequested() }
                 }
             }
@@ -365,7 +376,7 @@ PanelWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     orientation: ListView.Horizontal
-                    spacing: 12
+                    spacing: 18
                     clip: true
                     model: root.filteredItems
                     currentIndex: count > 0 ? 0 : -1
@@ -375,10 +386,11 @@ PanelWindow {
                     delegate: ClipboardCard {
                         required property var modelData
                         required property int index
-                        width: Math.min(680, clipboardList.height * 1.02)
+                        width: Math.min(760, clipboardList.height * 0.98)
                         height: clipboardList.height
                         theme: root.theme
                         item: modelData
+                        loadPreview: root.overlayActive && root.clipboardMode
                         ordinal: index
                         current: root.activeItem?.id === modelData.id && root.activeItem?.provider === modelData.provider
                         selected: root.selectedIds[modelData.id] ?? false
@@ -411,6 +423,10 @@ PanelWindow {
                             event.accepted = true;
                         } else if (event.key === Qt.Key_Space) {
                             root.inspectorVisible = !root.inspectorVisible;
+                            event.accepted = true;
+                        } else if (event.text && event.text.length > 0 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+                            pasteSearchInput.text += event.text;
+                            pasteSearchInput.forceActiveFocus();
                             event.accepted = true;
                         } else if (event.key === Qt.Key_Delete && root.activeItem?.provider === "clipboard") {
                             root.yobuData.activate(root.activeItem, "delete");
@@ -495,6 +511,7 @@ PanelWindow {
                             height: ListView.view.height
                             theme: root.theme
                             item: modelData
+                            loadPreview: root.overlayActive && !root.clipboardMode
                             ordinal: index
                             current: root.activeItem?.id === modelData.id && root.activeItem?.provider === modelData.provider
                             selected: root.selectedIds[modelData.id] ?? false

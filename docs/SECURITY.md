@@ -27,6 +27,11 @@ plugins are all plausible.
   remains behind opaque handles by default.
 - Logs include operational IDs and sizes only. Payloads, queries, URIs, titles,
   clipboard hashes, and keys are not logged.
+- Image cards request thumbnails lazily. PNG dimensions are validated before
+  Qt sees the file (8192 px per side and 20 megapixels maximum), publication is
+  atomic, and the plaintext compressed image exists only under the user's
+  mode-0700 runtime directory with mode 0600. The cache is cleared whenever
+  the daemon starts and never enters persistent storage or logs.
 
 ## Huge and deceptive items
 

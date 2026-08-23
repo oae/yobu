@@ -160,6 +160,9 @@ pub enum Request {
     Ingest {
         record: WireCapture,
     },
+    Thumbnail {
+        id: String,
+    },
     Status,
     Shutdown,
 }

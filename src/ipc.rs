@@ -33,6 +33,11 @@ pub fn socket_path() -> PathBuf {
 
 pub fn serve(runtime: Arc<Runtime>) -> Result<()> {
     crate::security::secure_dir(&runtime_dir())?;
+    let previews = runtime_dir().join("previews");
+    if previews.exists() {
+        fs::remove_dir_all(&previews).context("unable to clear stale thumbnail cache")?;
+    }
+    crate::security::secure_dir(&previews)?;
     let socket = socket_path();
     if socket.exists() {
         match UnixStream::connect(&socket) {
@@ -48,7 +53,14 @@ pub fn serve(runtime: Arc<Runtime>) -> Result<()> {
                 let runtime = Arc::clone(&runtime);
                 thread::spawn(move || {
                     if let Err(error) = handle_client(stream, &runtime) {
-                        eprintln!("yobu: control request failed: {error:#}");
+                        let broken_pipe = error.chain().any(|cause| {
+                            cause
+                                .downcast_ref::<std::io::Error>()
+                                .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+                        });
+                        if !broken_pipe {
+                            eprintln!("yobu: control request failed: {error:#}");
+                        }
                     }
                 });
             }
@@ -187,6 +199,31 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
                 .insert(record, &runtime.config)?;
             Ok(Response::ok(serde_json::json!({"id": id})))
         }
+        Request::Thumbnail { id } => {
+            let id: i64 = id.parse().context("invalid clipboard item ID")?;
+            let (mime, bytes) = runtime
+                .store
+                .lock()
+                .unwrap()
+                .payload(id)?
+                .context("item has no previewable payload")?;
+            if mime != "image/png" {
+                bail!("thumbnail format is not supported")
+            }
+            validate_png_preview(&bytes)?;
+            let preview_dir = runtime_dir().join("previews");
+            crate::security::secure_dir(&preview_dir)?;
+            let path = preview_dir.join(format!("{id}.png"));
+            let cached = fs::symlink_metadata(&path).ok().is_some_and(|metadata| {
+                metadata.file_type().is_file() && metadata.len() == bytes.len() as u64
+            });
+            if !cached {
+                let temporary = preview_dir.join(format!(".{id}-{}.tmp", rand::random::<u64>()));
+                crate::security::write_private(&temporary, &bytes)?;
+                fs::rename(&temporary, &path).context("unable to publish thumbnail atomically")?;
+            }
+            Ok(Response::ok(serde_json::json!({"path": path})))
+        }
         Request::Status => Ok(Response::ok(runtime.store.lock().unwrap().stats()?)),
         Request::Shutdown => {
             thread::spawn(|| {
@@ -196,6 +233,20 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
             Ok(Response::ok(serde_json::json!({"shutdown": true})))
         }
     }
+}
+
+fn validate_png_preview(bytes: &[u8]) -> Result<()> {
+    const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < 24 || &bytes[..8] != PNG_SIGNATURE || &bytes[12..16] != b"IHDR" {
+        bail!("invalid PNG preview")
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+    let pixels = u64::from(width) * u64::from(height);
+    if width == 0 || height == 0 || width > 8_192 || height > 8_192 || pixels > 20_000_000 {
+        bail!("PNG preview dimensions exceed the safe bound")
+    }
+    Ok(())
 }
 
 fn copy_item(store: &Store, id: i64, paste: bool) -> Result<()> {
@@ -269,4 +320,23 @@ pub fn spawn_capture_watchers(executable: &std::path::Path) -> Vec<std::process:
             .ok()
     })
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_png_preview;
+
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        bytes.extend(width.to_be_bytes());
+        bytes.extend(height.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn bounds_png_preview_dimensions() {
+        assert!(validate_png_preview(&png_header(5_120, 2_160)).is_ok());
+        assert!(validate_png_preview(&png_header(20_000, 20_000)).is_err());
+        assert!(validate_png_preview(b"not a png").is_err());
+    }
 }

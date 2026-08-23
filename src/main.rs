@@ -62,6 +62,10 @@ enum Commands {
         #[arg(long)]
         value: Option<String>,
     },
+    #[command(hide = true)]
+    Thumbnail {
+        id: String,
+    },
     Show {
         #[arg(default_value = "clipboard")]
         provider: String,
@@ -127,6 +131,7 @@ fn run() -> Result<()> {
             action,
             value,
         })?),
+        Commands::Thumbnail { id } => print_response(ipc::request(&Request::Thumbnail { id })?),
         Commands::Show { provider } => ui_command("show", Some(&provider)),
         Commands::Toggle { provider } => ui_command("toggle", Some(&provider)),
         Commands::Hide => ui_command("hide", None),
@@ -178,6 +183,10 @@ fn run() -> Result<()> {
 
 fn daemon() -> Result<()> {
     let config = Config::load()?;
+    let monitor = runtime_dir().join("previous-monitor");
+    if !monitor.exists() {
+        security::write_private(&monitor, b"")?;
+    }
     let store = Store::open()?;
     if let Some(warning) = &store.warning {
         eprintln!("yobu: warning: {warning}");

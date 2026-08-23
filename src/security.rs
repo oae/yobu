@@ -111,7 +111,12 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     let parent = path.parent().context("private path has no parent")?;
     secure_dir(parent)?;
     let mut options = fs::OpenOptions::new();
-    options.create(true).truncate(true).write(true).mode(0o600);
+    options
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     std::io::Write::write_all(&mut options.open(path)?, contents)?;
     Ok(())
 }
@@ -210,4 +215,23 @@ fn is_local_mount(path: &Path) -> bool {
             | "smb3"
             | "sshfs"
     ) && !filesystem.starts_with("fuse.")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, os::unix::fs::symlink};
+
+    use super::write_private;
+
+    #[test]
+    fn private_write_refuses_symlink_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("target");
+        let link = directory.path().join("link");
+        fs::write(&target, b"original").unwrap();
+        symlink(&target, &link).unwrap();
+
+        assert!(write_private(&link, b"replacement").is_err());
+        assert_eq!(fs::read(target).unwrap(), b"original");
+    }
 }

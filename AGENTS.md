@@ -28,6 +28,9 @@ the presentation layer.
 - Keep overlay surfaces bounded to the visible command canvas. Do not restore
   a full-monitor alpha dimmer; the closed layer must remain masked and 1×1 so
   high-resolution video and compositor frame pacing are unaffected.
+- Keep visual previews lazy and session-only. Validate compressed dimensions,
+  publish atomically under the mode-0700 runtime directory, use mode 0600 and
+  `O_NOFOLLOW`, and clear previews on daemon startup.
 - Live desktop integration and the tracked Archer snapshot must remain
   identical after deliberate Hyprland changes.
 
