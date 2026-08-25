@@ -85,8 +85,12 @@ explicit pinning exempt an item from ordinary time/count/budget retention.
   the encrypted store's original multi-megabyte PNG as a card texture.
 - Single-file URI selections can use the same bounded worker for a local image
   thumbnail or a short UTF-8 excerpt. The filename remains visible independently
-  of that session preview. Multi-file selections remain metadata-only and render
-  as a dense filename stack without opening every referenced file.
+  of that session preview. Multi-file selections type-check at most 64 local
+  handles without reading contents, remain metadata-only, and render a dense
+  filename stack with distinct file/folder icons.
+- A single-directory URI is opened with `O_DIRECTORY | O_NOFOLLOW` only to verify
+  its type and local-filesystem boundary. The daemon does not enumerate it; QML
+  renders a metadata-only folder card from the existing URI envelope.
 - Remote URL metadata is an independently permissioned helper, not daemon
   authority. Its short-lived worker receives an opaque item ID, requests the
   bounded URL from the local daemon, performs a pinned public-HTTPS fetch, and

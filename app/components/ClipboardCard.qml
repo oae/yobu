@@ -22,7 +22,7 @@ Rectangle {
     property int brokerEpoch: previewBroker.epoch
 
     readonly property var localFiles: item.kind === "file" ? parseFileEntries() : []
-    readonly property bool previewEligible: loadPreview && !item.placeholder && (item.kind === "image" || (item.kind === "file" && localFiles.length === 1) || (item.kind === "url" && urlPreviewEnabled && urlPreviewNetworkEnabled))
+    readonly property bool previewEligible: loadPreview && !item.placeholder && (item.kind === "image" || (item.kind === "file" && localFiles.length > 0) || (item.kind === "url" && urlPreviewEnabled && urlPreviewNetworkEnabled))
     readonly property var previewData: previewBroker.revision >= 0 && retainedPreviewKey ? previewBroker.result(retainedPreviewKey) : null
     readonly property string previewSource: item.kind === "image" && previewData?.path ? `file://${previewData.path}` : ""
     readonly property string filePreviewKind: item.kind === "file" ? (previewData?.previewKind ?? "") : ""
@@ -119,6 +119,29 @@ Rectangle {
         const names = localFiles.slice(0, 4).map(entry => fileName(entry));
         if (localFiles.length > names.length) names.push(`+${localFiles.length - names.length} more`);
         return names.join("  ·  ");
+    }
+
+    function fileEntryKind(index) {
+        const kinds = previewData?.entryKinds;
+        return Array.isArray(kinds) && index >= 0 && index < kinds.length ? String(kinds[index]) : "unknown";
+    }
+
+    function fileEntryIcon(index) {
+        return fileEntryKind(index) === "directory" ? Quickshell.iconPath("folder", "folder") : Qt.resolvedUrl("../assets/types/file.svg");
+    }
+
+    function collectionSummary() {
+        if (filePreviewKind !== "collection") return "";
+        const parts = [];
+        const directories = Number(previewData?.directoryCount ?? 0);
+        const files = Number(previewData?.fileCount ?? 0);
+        const unknown = Number(previewData?.unknownCount ?? 0);
+        const unchecked = Math.max(0, Number(previewData?.total ?? 0) - Number(previewData?.inspectedCount ?? 0));
+        if (directories > 0) parts.push(`${directories} ${directories === 1 ? "folder" : "folders"}`);
+        if (files > 0) parts.push(`${files} ${files === 1 ? "file" : "files"}`);
+        if (unknown > 0) parts.push(`${unknown} unavailable`);
+        if (unchecked > 0) parts.push(`${unchecked} unchecked`);
+        return parts.join(" · ");
     }
 
     function urlHost() {
@@ -323,43 +346,72 @@ Rectangle {
                 }
             }
             ColumnLayout {
-                anchors.fill: parent; anchors.margins: 15; spacing: 8; visible: root.filePreviewKind !== "image"
-                Item { Layout.fillHeight: root.filePreviewKind !== "text" }
+                anchors.fill: parent; anchors.margins: 18; spacing: 7; visible: root.filePreviewKind === "directory"
+                Item { Layout.fillHeight: true }
+                Rectangle {
+                    Layout.alignment: Qt.AlignHCenter; Layout.preferredWidth: 82; Layout.preferredHeight: 68
+                    radius: 22; color: Qt.alpha(root.accent, 0.22); border.width: 1; border.color: Qt.alpha(root.accent, 0.55)
+                    Image {
+                        anchors.centerIn: parent; width: 44; height: 44
+                        source: Quickshell.iconPath("folder", "folder"); sourceSize.width: 44; sourceSize.height: 44; fillMode: Image.PreserveAspectFit
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true; text: root.fileTitle(); color: root.theme.text; font.pixelSize: 16; font.weight: Font.Bold
+                    horizontalAlignment: Text.AlignHCenter; maximumLineCount: 2; wrapMode: Text.Wrap; elide: Text.ElideMiddle
+                }
+                Text {
+                    Layout.fillWidth: true; text: root.fileDetails(); color: root.theme.muted; font.pixelSize: 10
+                    horizontalAlignment: Text.AlignHCenter; maximumLineCount: 1; elide: Text.ElideMiddle
+                }
+                Text {
+                    Layout.alignment: Qt.AlignHCenter; text: "Folder"; color: root.accent; font.pixelSize: 10; font.weight: Font.DemiBold
+                }
+                Item { Layout.fillHeight: true }
+            }
+            ColumnLayout {
+                anchors.fill: parent; anchors.margins: 15; spacing: 8; visible: root.filePreviewKind !== "image" && root.filePreviewKind !== "directory"
+                Item { Layout.fillHeight: root.localFiles.length === 1 && root.filePreviewKind !== "text" }
+                RowLayout {
+                    Layout.fillWidth: true; visible: root.localFiles.length === 1; spacing: 9
+                    Rectangle {
+                        Layout.preferredWidth: 38; Layout.preferredHeight: 38; radius: 12; color: Qt.rgba(0.02, 0.025, 0.03, 0.68)
+                        Image { anchors.centerIn: parent; width: 21; height: 21; source: Qt.resolvedUrl("../assets/types/file.svg"); sourceSize.width: 21; sourceSize.height: 21 }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 1
+                        Text { Layout.fillWidth: true; text: root.fileTitle(); color: root.theme.text; font.pixelSize: 14; font.weight: Font.Bold; maximumLineCount: 1; elide: Text.ElideMiddle }
+                        Text { Layout.fillWidth: true; text: root.fileDetails(); color: root.theme.muted; font.pixelSize: 10; maximumLineCount: 1; elide: Text.ElideMiddle }
+                    }
+                }
                 Rectangle {
                     Layout.fillWidth: true; Layout.fillHeight: true; visible: root.filePreviewKind === "text"
                     radius: 13; color: Qt.rgba(root.theme.surface.r, root.theme.surface.g, root.theme.surface.b, 0.62); border.width: 1; border.color: Qt.alpha(root.theme.outline, 0.55)
                     Text { anchors.fill: parent; anchors.margins: 11; text: root.previewData?.excerpt || ""; color: root.theme.text; font.pixelSize: 11; font.family: "monospace"; maximumLineCount: 9; wrapMode: Text.WrapAnywhere; elide: Text.ElideRight }
                 }
-                RowLayout {
-                    Layout.fillWidth: true; visible: root.localFiles.length === 1; spacing: 12
-                    Rectangle {
-                        Layout.preferredWidth: 52; Layout.preferredHeight: 52; radius: 17; color: Qt.rgba(0.02, 0.025, 0.03, 0.68)
-                        Image { anchors.centerIn: parent; width: 28; height: 28; source: Qt.resolvedUrl("../assets/types/file.svg"); sourceSize.width: 28; sourceSize.height: 28 }
-                    }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Text { Layout.fillWidth: true; text: root.fileTitle(); color: root.theme.text; font.pixelSize: 18; font.weight: Font.Bold; maximumLineCount: 2; wrapMode: Text.Wrap; elide: Text.ElideRight }
-                        Text { Layout.fillWidth: true; text: root.fileDetails(); color: root.theme.muted; font.pixelSize: 12; maximumLineCount: 4; wrapMode: Text.WrapAnywhere; elide: Text.ElideRight }
-                    }
-                }
                 ColumnLayout {
-                    Layout.fillWidth: true; visible: root.localFiles.length > 1; spacing: 6
+                    Layout.fillWidth: true; Layout.fillHeight: true; visible: root.localFiles.length > 1; spacing: 6
                     Text { Layout.fillWidth: true; text: `${root.localFiles.length} items`; color: root.theme.text; font.pixelSize: 17; font.weight: Font.Bold }
+                    Text { Layout.fillWidth: true; visible: text !== ""; text: root.collectionSummary(); color: Qt.alpha(root.theme.text, 0.72); font.pixelSize: 10; font.weight: Font.DemiBold; elide: Text.ElideRight }
                     Repeater {
-                        model: root.localFiles.slice(0, 5)
+                        model: root.localFiles.slice(0, 4)
                         Rectangle {
                             required property string modelData
-                            Layout.fillWidth: true; Layout.preferredHeight: 34; radius: 11; color: Qt.rgba(root.theme.surface.r, root.theme.surface.g, root.theme.surface.b, 0.55)
+                            required property int index
+                            Layout.fillWidth: true; Layout.preferredHeight: 34; radius: 11
+                            color: root.blendColours(root.theme.surfaceHigh, root.accent, root.current ? 0.10 : 0.05, 0.94)
+                            border.width: 1; border.color: Qt.alpha(root.theme.outline, root.current ? 0.58 : 0.42)
                             RowLayout {
                                 anchors.fill: parent; anchors.leftMargin: 9; anchors.rightMargin: 9; spacing: 8
-                                Image { Layout.preferredWidth: 17; Layout.preferredHeight: 17; source: Qt.resolvedUrl("../assets/types/file.svg"); sourceSize.width: 17; sourceSize.height: 17 }
+                                Image { Layout.preferredWidth: 17; Layout.preferredHeight: 17; source: root.fileEntryIcon(index); sourceSize.width: 17; sourceSize.height: 17; fillMode: Image.PreserveAspectFit }
                                 Text { Layout.fillWidth: true; text: root.fileName(modelData); color: root.theme.text; font.pixelSize: 11; font.weight: Font.DemiBold; elide: Text.ElideMiddle }
                             }
                         }
                     }
-                    Text { Layout.fillWidth: true; visible: root.localFiles.length > 5; text: `+${root.localFiles.length - 5} more`; color: root.theme.muted; font.pixelSize: 11; horizontalAlignment: Text.AlignHCenter }
+                    Text { Layout.fillWidth: true; visible: root.localFiles.length > 4; text: `+${root.localFiles.length - 4} more`; color: Qt.alpha(root.theme.text, 0.68); font.pixelSize: 11; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter }
+                    Item { Layout.fillHeight: true }
                 }
-                Item { Layout.fillHeight: true }
+                Item { Layout.fillHeight: root.localFiles.length === 1 && root.filePreviewKind !== "text" }
             }
         }
     }

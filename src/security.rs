@@ -141,10 +141,15 @@ pub fn looks_sensitive(text: &str) -> bool {
 }
 
 pub fn safe_local_file_uri(uri: &str) -> bool {
-    open_safe_local_file_uri(uri).is_ok()
+    open_safe_local_uri(uri).is_ok()
 }
 
-pub fn open_safe_local_file_uri(uri: &str) -> Result<(fs::File, PathBuf)> {
+pub enum SafeLocalUri {
+    RegularFile { file: fs::File, path: PathBuf },
+    Directory { _handle: fs::File },
+}
+
+pub fn open_safe_local_uri(uri: &str) -> Result<SafeLocalUri> {
     let Ok(parsed) = url::Url::parse(uri) else {
         bail!("invalid local file URI");
     };
@@ -162,18 +167,35 @@ pub fn open_safe_local_file_uri(uri: &str) -> Result<(fs::File, PathBuf)> {
         bail!("file is outside the local preview boundary");
     }
     let metadata = fs::symlink_metadata(&path).context("unable to inspect local file")?;
-    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-        bail!("file preview target must be a regular non-symlink file");
+    if metadata.file_type().is_symlink()
+        || (!metadata.file_type().is_file() && !metadata.file_type().is_dir())
+    {
+        bail!("file preview target must be a regular file or directory");
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+    let mut options = fs::OpenOptions::new();
+    options.read(true).custom_flags(
+        libc::O_NOFOLLOW
+            | libc::O_CLOEXEC
+            | if metadata.file_type().is_dir() {
+                libc::O_DIRECTORY
+            } else {
+                0
+            },
+    );
+    let handle = options
         .open(&path)
-        .context("unable to open local file safely")?;
-    if !file.metadata()?.file_type().is_file() {
-        bail!("opened preview target is not a regular file");
+        .context("unable to open local preview target safely")?;
+    let opened_type = handle.metadata()?.file_type();
+    if metadata.file_type().is_dir() {
+        if !opened_type.is_dir() {
+            bail!("opened preview target changed type");
+        }
+        return Ok(SafeLocalUri::Directory { _handle: handle });
     }
-    Ok((file, path))
+    if !opened_type.is_file() {
+        bail!("opened preview target changed type");
+    }
+    Ok(SafeLocalUri::RegularFile { file: handle, path })
 }
 
 fn is_local_mount(path: &Path) -> bool {
@@ -233,7 +255,7 @@ fn is_local_mount(path: &Path) -> bool {
 mod tests {
     use std::{fs, os::unix::fs::symlink};
 
-    use super::write_private;
+    use super::{SafeLocalUri, open_safe_local_uri, write_private};
 
     #[test]
     fn private_write_refuses_symlink_target() {
@@ -245,5 +267,28 @@ mod tests {
 
         assert!(write_private(&link, b"replacement").is_err());
         assert_eq!(fs::read(target).unwrap(), b"original");
+    }
+
+    #[test]
+    fn local_uri_distinguishes_regular_files_and_directories() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("sample");
+        let link = directory.path().join("link");
+        fs::write(&file, b"preview").unwrap();
+        symlink(directory.path(), &link).unwrap();
+
+        let file_uri = url::Url::from_file_path(&file).unwrap();
+        let directory_uri = url::Url::from_directory_path(directory.path()).unwrap();
+        let link_uri = url::Url::from_file_path(&link).unwrap();
+
+        assert!(matches!(
+            open_safe_local_uri(file_uri.as_str()).unwrap(),
+            SafeLocalUri::RegularFile { .. }
+        ));
+        assert!(matches!(
+            open_safe_local_uri(directory_uri.as_str()).unwrap(),
+            SafeLocalUri::Directory { .. }
+        ));
+        assert!(open_safe_local_uri(link_uri.as_str()).is_err());
     }
 }

@@ -231,10 +231,41 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
                 .filter(|line| !line.is_empty() && !line.starts_with('#'))
                 .collect::<Vec<_>>();
             if uris.len() != 1 {
-                return Ok(Response::ok(serde_json::json!({"previewKind": "none"})));
+                const MAX_COLLECTION_ENTRIES: usize = 64;
+                let entry_kinds = uris
+                    .iter()
+                    .take(MAX_COLLECTION_ENTRIES)
+                    .map(|uri| match crate::security::open_safe_local_uri(uri) {
+                        Ok(crate::security::SafeLocalUri::Directory { .. }) => "directory",
+                        Ok(crate::security::SafeLocalUri::RegularFile { .. }) => "file",
+                        Err(_) => "unknown",
+                    })
+                    .collect::<Vec<_>>();
+                let directory_count = entry_kinds
+                    .iter()
+                    .filter(|kind| **kind == "directory")
+                    .count();
+                let file_count = entry_kinds.iter().filter(|kind| **kind == "file").count();
+                let unknown_count = entry_kinds.len() - directory_count - file_count;
+                return Ok(Response::ok(serde_json::json!({
+                    "previewKind": "collection",
+                    "entryKinds": entry_kinds,
+                    "directoryCount": directory_count,
+                    "fileCount": file_count,
+                    "unknownCount": unknown_count,
+                    "inspectedCount": directory_count + file_count + unknown_count,
+                    "total": uris.len()
+                })));
             }
 
-            let (file, path) = crate::security::open_safe_local_file_uri(uris[0])?;
+            let (file, path) = match crate::security::open_safe_local_uri(uris[0])? {
+                crate::security::SafeLocalUri::Directory { .. } => {
+                    return Ok(Response::ok(serde_json::json!({
+                        "previewKind": "directory"
+                    })));
+                }
+                crate::security::SafeLocalUri::RegularFile { file, path } => (file, path),
+            };
             let metadata = file.metadata()?;
             let size = metadata.len();
             let read_limit = size.min(MAX_FILE_PREVIEW_BYTES);
