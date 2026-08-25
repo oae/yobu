@@ -56,7 +56,7 @@ PanelWindow {
     }
 
     function clipboardCategories() {
-        return ["all", "text", "image", "code", "url", "color", "emoji", "file"];
+        return categories.map(entry => entry.id);
     }
 
     function cycleCategory(direction) {
@@ -188,8 +188,10 @@ PanelWindow {
 
     Shortcut { sequence: "Escape"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: root.closeRequested() }
     Shortcut { sequence: "Ctrl+F"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: panelLoader.item?.focusSearch() }
-    Shortcut { sequence: "Tab"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: root.cycleCategory(1) }
-    Shortcut { sequence: "Shift+Tab"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: root.cycleCategory(-1) }
+    Shortcut { sequence: "Tab"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: panelLoader.item?.toggleKeyboardFocus() }
+    Shortcut { sequence: "Shift+Tab"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: panelLoader.item?.toggleKeyboardFocus() }
+    Shortcut { sequence: "Ctrl+Tab"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: root.cycleCategory(1) }
+    Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: root.cycleCategory(-1) }
     Shortcut { sequence: "Ctrl+S"; enabled: root.overlayActive && root.activeItem !== null; context: Qt.ApplicationShortcut; onActivated: root.toggleFavorite(root.activeItem) }
     Shortcut { sequence: "Ctrl+1"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(0) }
     Shortcut { sequence: "Ctrl+2"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(1) }
@@ -224,6 +226,14 @@ PanelWindow {
             Qt.callLater(() => clipboardList.forceActiveFocus());
         }
         function focusSearch() { pasteSearchInput.forceActiveFocus(); }
+        function toggleKeyboardFocus() {
+            if (pasteSearchInput.activeFocus) {
+                root.ensureSelection();
+                clipboardList.forceActiveFocus();
+            } else {
+                pasteSearchInput.forceActiveFocus();
+            }
+        }
         anchors.fill: parent
         opacity: root.revealProgress
         transform: Translate {
