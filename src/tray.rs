@@ -23,15 +23,15 @@ pub struct TrayItem {
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
 impl TrayItem {
     fn activate(&self, _x: i32, _y: i32) {
-        self.open("clipboard");
+        self.open();
     }
 
     fn secondary_activate(&self, _x: i32, _y: i32) {
-        self.open("all");
+        self.open();
     }
 
     fn context_menu(&self, _x: i32, _y: i32) {
-        self.open("clipboard");
+        self.open();
     }
 
     #[zbus(property)]
@@ -114,9 +114,9 @@ impl TrayItem {
 }
 
 impl TrayItem {
-    fn open(&self, provider: &str) {
+    fn open(&self) {
         let _ = Command::new(&self.executable)
-            .args(["toggle", provider])
+            .arg("toggle")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -4,9 +4,9 @@ Yobu has four trust domains:
 
 1. `yobu daemon` owns the encrypted store, search index, provider registry,
    clipboard monitoring, retention, and the private Unix control socket.
-2. Built-in providers translate provider-specific records into a common item
-   envelope: identity, provider, kind, title, subtitle, icon, preview, metadata,
-   and declared actions.
+2. The clipboard provider translates captures into a common item envelope:
+   identity, provider, kind, title, subtitle, icon, preview, metadata, and
+   declared actions.
 3. Quickshell renders those envelopes and sends opaque action requests. It does
    not open the database or interpret clipboard payloads.
 4. Third-party plugins run outside the daemon through Bubblewrap and speak
@@ -17,8 +17,8 @@ Yobu has four trust domains:
 
 Every provider implements search, get, actions, and optional lifecycle hooks.
 Results are stable opaque IDs with presentation data and action descriptors.
-The initial built-ins are Clipboard and Applications. Unified search merges
-provider-ranked candidates without forcing provider fields into the core.
+Clipboard is the only active provider. The envelope remains provider-neutral,
+but neither alternate-provider routing nor a unified result canvas is exposed.
 
 ## Clipboard pipeline
 
@@ -29,12 +29,20 @@ storage are all native Rust. Data is never accepted merely because its offered
 MIME type says it is safe.
 
 The built-in classifier covers image, link, text, code, color, emoji, and file
-items, along with rich text, email, phone, data-URL, and oversize records. The
-Wayland transport watches plain text, URI lists, and PNG independently. When a
+items, along with rich text, email, phone, data-URL, and oversize records. Exact
+structured matches take precedence. Remaining non-sensitive plain text is
+sampled at a bounded 1 KiB from each edge and passed to one resident Magika
+session. Its model and ONNX Runtime are embedded in the daemon, perform no
+network access, and may promote ambiguous text to code while supplying a
+provider-neutral language identifier. Existing short-code heuristics remain a
+fallback when the model declines or is unavailable. The Wayland transport
+watches plain text, URI lists, and PNG independently. When a
 selection exposes both plain paths and a structured URI list, capture gives the
 URI list priority so the event produces one file record. Digest deduplication
 also refreshes classification metadata when a newer classifier recognizes an
-existing payload more accurately.
+existing payload more accurately. Language and detector confidence live in a
+cascading side table; opening an existing database never scans or reclassifies
+historical payloads.
 
 Capture limits are 2 MiB for text/HTML, 25 MiB for compressed images, 1 MiB
 for URI lists, 32 MiB across a normal event, and an absolute 128 MiB for an
@@ -52,7 +60,9 @@ clipboard contents never cross that notification channel.
 SQLCipher encrypts the entire persistent database. Its 256-bit random key is
 stored through Secret Service, not in config or environment variables. FTS5
 indexes bounded textual previews and user organization fields. Search never
-decodes images or scans full payloads while the overlay opens.
+decodes images or scans full payloads while the overlay opens. Code previews
+are prettified from their already bounded stored preview as items are
+serialized; copy and paste always read the original encrypted payload.
 
 Collections and tags are join tables. Favorites, collection membership, and
 explicit pinning exempt an item from ordinary time/count/budget retention.
@@ -61,7 +71,7 @@ explicit pinning exempt an item from ordinary time/count/budget retention.
 
 - Overlay visible in under 100 ms p95 after the resident QML process starts.
 - Search response under 25 ms p95 for 10,000 indexed records.
-- No payload decode, OCR, desktop-file scan, or database migration on open.
+- No payload decode, OCR, desktop-file scan, or payload-scanning migration on open.
 - Preview/OCR work is asynchronous, bounded, cached, and cancelable.
 - Image previews are decoded behind a serialized worker gate, resized to at
   most 640x480, and cached only for the current daemon session; Qt never loads
@@ -69,10 +79,10 @@ explicit pinning exempt an item from ordinary time/count/budget retention.
 - Single-file URI selections can use the same bounded worker for a local image
   thumbnail or a short UTF-8 excerpt. Multi-file selections remain metadata-only
   and render as a dense filename stack without opening every referenced file.
-- Remote URL metadata is an independently permissioned provider, not daemon
+- Remote URL metadata is an independently permissioned helper, not daemon
   authority. Its short-lived worker receives an opaque item ID, requests the
   bounded URL from the local daemon, performs a pinned public-HTTPS fetch, and
   publishes only bounded metadata plus a derived session thumbnail.
-- QML layer-shell surfaces are bounded to the visible provider canvas; the
+- The QML layer-shell surface is bounded to the visible clipboard shelf; the
   closed window is a masked 1×1 surface and no full-monitor alpha dimmer is
   rendered.

@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Widgets
+import "../services/CodeLanguage.js" as CodeLanguage
 
 Rectangle {
     id: root
@@ -10,7 +11,6 @@ Rectangle {
     required property var theme
     required property var item
     property bool current: false
-    property bool selected: false
     property bool loadPreview: false
     property bool urlPreviewEnabled: true
     property bool urlPreviewShowRawUrl: true
@@ -44,14 +44,13 @@ Rectangle {
     readonly property color bodyText: contrastText(bodyColour)
     readonly property string sourceIcon: item.source ? Quickshell.iconPath(item.source.icon, "application-x-executable") : Quickshell.iconPath(item.icon, "edit-paste")
     readonly property bool actionsVisible: current || cardHover.hovered
-    readonly property string codePreview: item.kind === "code" ? compactCodePreview(item.preview) : ""
-    readonly property string codeLanguage: item.kind === "code" ? detectCodeLanguage(codePreview) : ""
-    readonly property string highlightedCode: item.kind === "code" ? highlightCode(codePreview) : ""
+    readonly property string codePreview: item.kind === "code" ? String(item.preview || "") : ""
+    readonly property string codeLanguageId: item.kind === "code" ? String(item.metadata?.language || CodeLanguage.detect(codePreview)) : ""
+    readonly property string codeLanguage: item.kind === "code" ? CodeLanguage.display(codeLanguageId) : ""
+    readonly property string highlightedCode: item.kind === "code" ? highlightCode(codePreview, codeLanguageId) : ""
 
     signal selectedItem
     signal activated(string action)
-    signal selectionToggled
-    signal inspected
 
     function shiftedColour(offset) {
         const hue = (theme.primary.hslHue + offset) % 1.0;
@@ -65,36 +64,6 @@ Rectangle {
             base.b * (1 - amount) + tint.b * amount,
             alpha
         );
-    }
-
-    function compactCodePreview(value) {
-        const lines = String(value || "").replace(/\r\n?/g, "\n").split("\n");
-        while (lines.length > 0 && lines[0].trim() === "")
-            lines.shift();
-        while (lines.length > 0 && lines[lines.length - 1].trim() === "")
-            lines.pop();
-        return lines.filter(line => line.trim() !== "").join("\n");
-    }
-
-    function detectCodeLanguage(value) {
-        const code = String(value || "");
-        if (/^\s*package\s+\w+/m.test(code) && /\bimport\s*(?:\(|")/.test(code))
-            return "Go";
-        if (/\b(?:fn|impl|trait|enum|struct)\s+\w+/.test(code) || /\buse\s+(?:crate|std)::/.test(code))
-            return "Rust";
-        if (/^\s*(?:def|class|from\s+\S+\s+import)\b/m.test(code))
-            return "Python";
-        if (/^\s*#!/.test(code) || /\b(?:fi|esac|then)\b/.test(code))
-            return "Shell";
-        if (/\b(?:interface|type)\s+\w+\s*[={]/.test(code) || /:\s*(?:string|number|boolean)\b/.test(code))
-            return "TypeScript";
-        if (/\b(?:const|let|var|function)\s+[$A-Za-z_]/.test(code) || /=>/.test(code))
-            return "JavaScript";
-        if (/^\s*(?:SELECT|INSERT|UPDATE|DELETE|CREATE)\b/im.test(code))
-            return "SQL";
-        if (/^\s*[\[{]/.test(code) && /[}\]]\s*$/.test(code))
-            return "JSON";
-        return "Code";
     }
 
     function escapeStyled(value) {
@@ -123,35 +92,75 @@ Rectangle {
         return code >= 48 && code <= 57;
     }
 
-    function highlightCode(value) {
+    function languageKeywords(language) {
+        const common = "as async await break case catch class const continue defer do else enum export extends for from function if import in interface let package return static struct switch throw try type var while yield";
+        const specific = ({
+            rust: "crate dyn fn impl match mod move mut pub ref self Self trait unsafe use where",
+            go: "chan defer fallthrough func go goto map range select",
+            python: "and assert def del elif except finally global is lambda nonlocal not or pass raise with",
+            shell: "case done elif esac export fi function in local readonly then",
+            powershell: "begin class data do dynamicparam elseif end filter foreach function in param process return switch trap until using while workflow",
+            javascript: "delete instanceof new super this typeof void with",
+            typescript: "abstract any boolean declare keyof namespace never number private protected public readonly string unknown",
+            sql: "alter create delete distinct drop from group having insert into join limit order select table union update values where",
+            c: "auto char double extern float inline int long register restrict short signed sizeof typedef union unsigned void volatile",
+            cpp: "alignas constexpr namespace noexcept nullptr operator private protected public template typename virtual",
+            csharp: "base bool byte decimal delegate event explicit foreach get internal lock object out override params partial set string",
+            java: "abstract boolean byte final instanceof native private protected public strictfp synchronized throws transient void volatile",
+            kotlin: "actual companion data expect fun infix internal object open operator sealed suspend val when",
+            swift: "associatedtype convenience deinit extension fileprivate func guard inout protocol subscript var",
+            dart: "abstract covariant deferred extension external factory get library mixin operator part required set typedef",
+            lua: "and do elseif end false function local nil not or repeat then true until",
+            php: "echo elseif endforeach extends implements include namespace require use",
+            solidity: "address contract event external indexed mapping memory modifier payable storage uint",
+            zig: "align allowzero anyframe anytype comptime error defer enum fn noalias nosuspend opaque packed pub resume suspend test unreachable",
+            json: "false null true",
+            jsonl: "false null true"
+        })[language] || "";
+        const result = {};
+        `${common} ${specific}`.split(/\s+/).forEach(word => { if (word) result[word] = 1; });
+        return result;
+    }
+
+    function highlightCode(value, language) {
         const code = String(value || "").slice(0, 1200);
-        const keywords = ({
-            "as": 1, "async": 1, "await": 1, "break": 1, "case": 1, "catch": 1,
-            "class": 1, "const": 1, "continue": 1, "def": 1, "defer": 1, "do": 1,
-            "else": 1, "enum": 1, "export": 1, "extends": 1, "fn": 1, "for": 1,
-            "from": 1, "func": 1, "function": 1, "if": 1, "impl": 1, "import": 1,
-            "in": 1, "interface": 1, "let": 1, "match": 1, "mod": 1, "package": 1,
-            "pub": 1, "return": 1, "select": 1, "static": 1, "struct": 1, "switch": 1,
-            "throw": 1, "trait": 1, "try": 1, "type": 1, "use": 1, "var": 1,
-            "while": 1, "yield": 1
-        });
-        const constants = ({ "false": 1, "nil": 1, "None": 1, "null": 1, "true": 1 });
+        const keywords = languageKeywords(language);
+        const constants = ({ "false": 1, "nil": 1, "None": 1, "null": 1, "true": 1, "undefined": 1 });
+        const hashComments = ["python", "ruby", "shell", "powershell", "yaml", "toml"].includes(language);
+        const dashComments = ["lua", "sql"].includes(language);
+        const markup = ["html", "xml", "svg", "vue"].includes(language);
+        const cComments = !hashComments && !dashComments && !markup;
         let output = "";
         let index = 0;
         while (index < code.length) {
             const character = code[index];
             const next = code[index + 1] || "";
-            if (character === "/" && next === "/") {
+            if (markup && code.slice(index, index + 4) === "<!--") {
+                const end = code.indexOf("-->", index + 4);
+                const stop = end < 0 ? code.length : end + 3;
+                output += highlightedSpan(code.slice(index, stop), root.theme.muted);
+                index = stop;
+            } else if (markup && character === "<") {
+                const end = code.indexOf(">", index + 1);
+                const stop = end < 0 ? code.length : end + 1;
+                output += highlightedSpan(code.slice(index, stop), root.theme.primary);
+                index = stop;
+            } else if (cComments && character === "/" && next === "/") {
                 const end = code.indexOf("\n", index);
                 const stop = end < 0 ? code.length : end;
                 output += highlightedSpan(code.slice(index, stop), root.theme.muted);
                 index = stop;
-            } else if (character === "/" && next === "*") {
+            } else if ((cComments || language === "css" || language === "scss") && character === "/" && next === "*") {
                 const end = code.indexOf("*/", index + 2);
                 const stop = end < 0 ? code.length : end + 2;
                 output += highlightedSpan(code.slice(index, stop), root.theme.muted);
                 index = stop;
-            } else if (character === "#" && next !== "[" && (index === 0 || code[index - 1] === "\n")) {
+            } else if (hashComments && character === "#" && next !== "[") {
+                const end = code.indexOf("\n", index);
+                const stop = end < 0 ? code.length : end;
+                output += highlightedSpan(code.slice(index, stop), root.theme.muted);
+                index = stop;
+            } else if (dashComments && character === "-" && next === "-") {
                 const end = code.indexOf("\n", index);
                 const stop = end < 0 ? code.length : end;
                 output += highlightedSpan(code.slice(index, stop), root.theme.muted);
@@ -167,7 +176,9 @@ Rectangle {
                     if (code[stop++] === quote)
                         break;
                 }
-                output += highlightedSpan(code.slice(index, stop), root.theme.secondary);
+                const after = code.slice(stop).match(/^\s*:/);
+                const colour = ["json", "jsonl"].includes(language) && after ? root.theme.primary : root.theme.secondary;
+                output += highlightedSpan(code.slice(index, stop), colour);
                 index = stop;
             } else if (character >= "0" && character <= "9") {
                 let stop = index + 1;
@@ -180,7 +191,8 @@ Rectangle {
                 while (stop < code.length && identifierPart(code[stop]))
                     stop++;
                 const token = code.slice(index, stop);
-                if (keywords[token])
+                const cssProperty = ["css", "scss"].includes(language) && /^\s*:/.test(code.slice(stop));
+                if (keywords[token] || (language === "sql" && keywords[token.toLowerCase()]) || cssProperty)
                     output += highlightedSpan(token, root.theme.primary);
                 else if (constants[token])
                     output += highlightedSpan(token, root.theme.tertiary);
@@ -218,12 +230,13 @@ Rectangle {
     }
 
     function kindIconSource() {
+        if (item.kind === "code")
+            return Qt.resolvedUrl(`../assets/languages/${CodeLanguage.icon(codeLanguageId)}.svg`);
         const names = ({
             text: "text",
             html: "rich-text",
             image: "image",
             url: "link",
-            code: "code",
             color: "color",
             emoji: "emoji",
             file: "file",
@@ -986,28 +999,6 @@ Rectangle {
                     MouseArea { id: deleteMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.activated("delete") }
                 }
 
-                Rectangle {
-                    width: 30
-                    height: 30
-                    radius: 15
-                    color: root.selected ? root.theme.primary : (selectMouse.containsMouse ? Qt.alpha(root.theme.text, 0.10) : "transparent")
-                    border.width: 0
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: root.selected ? "✓" : "+"
-                        color: root.selected ? root.theme.primaryText : root.theme.muted
-                        font.pixelSize: 15
-                        font.weight: Font.Bold
-                    }
-
-                    MouseArea {
-                        id: selectMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: root.selectionToggled()
-                    }
-                }
             }
         }
     }
@@ -1033,16 +1024,14 @@ Rectangle {
         anchors.fill: parent
         anchors.bottomMargin: 42
         hoverEnabled: true
-        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        acceptedButtons: Qt.LeftButton
         cursorShape: Qt.PointingHandCursor
         onClicked: event => {
-            if (event.button === Qt.RightButton)
-                root.inspected();
-            else if ((event.modifiers & Qt.ControlModifier) && root.item.kind === "url")
+            if ((event.modifiers & Qt.ControlModifier) && root.item.kind === "url")
                 root.activated("open");
             else {
                 root.selectedItem();
-                root.activated(root.item.provider === "applications" ? "launch" : "paste");
+                root.activated("paste");
             }
         }
     }

@@ -5,7 +5,6 @@ import Quickshell.Io
 Scope {
     id: root
 
-    property string provider: "clipboard"
     property string query: ""
     property list<var> items: []
     property bool loading: false
@@ -37,7 +36,7 @@ Scope {
         if (queryProcess.running)
             queryProcess.running = false;
         generation++;
-        queryProcess.command = ["yobu", "query", "--provider", provider, "--query", query, "--limit", "100"];
+        queryProcess.command = ["yobu", "query", "--query", query, "--limit", "100"];
         loading = true;
         queryProcess.running = true;
     }
@@ -45,7 +44,7 @@ Scope {
     function activate(item, action, value) {
         if (!item || actionProcess.running)
             return;
-        actionProcess.command = ["yobu", "action", item.provider, item.id, action];
+        actionProcess.command = ["yobu", "action", item.id, action];
         if (value !== undefined && value !== "")
             actionProcess.command = actionProcess.command.concat(["--value", value]);
         actionProcess.running = true;
@@ -67,7 +66,6 @@ Scope {
         queryNow();
     }
 
-    onProviderChanged: queryNow()
     onQueryChanged: refresh()
 
     Timer {

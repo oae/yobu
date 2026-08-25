@@ -6,8 +6,8 @@ plugins are all plausible.
 
 ## Guarantees
 
-- The long-running daemon, clipboard provider, and application provider never
-  perform network requests. The optional URL-preview provider is disabled from
+- The long-running daemon and clipboard provider never perform network
+  requests. The optional URL-preview helper is disabled from
   network access by default and requires its own explicit config permission.
   When enabled it allows only credential-free HTTPS on port 443, pins validated
   public DNS answers, revalidates redirects, bypasses proxies, and bounds time,
@@ -17,6 +17,11 @@ plugins are all plausible.
 - Capture uses streaming limits and never auto-decodes `data:` URLs. Unknown
   binaries are rejected by default. Raw image formats are not requested when a
   bounded compressed representation exists.
+- Code inference is offline and limited to non-sensitive plain text. Only a
+  2 KiB first/last-edge sample reaches the embedded Magika session; structured
+  types are never overridden, inference failures are nonfatal, and neither
+  payloads nor inference inputs are logged. Historical entries are not scanned
+  when the classifier is added or upgraded.
 - File URIs store the URI, never the file. Inspection uses `lstat` and
   `O_NOFOLLOW`, rejects symlinks, devices, sockets, FIFOs, traversal, and known
   remote filesystems. A single regular local file may be previewed lazily:
@@ -40,14 +45,15 @@ plugins are all plausible.
   under the user's mode-0700 runtime directory with mode 0600. The cache is
   cleared whenever the daemon starts and never enters persistent storage or
   logs; the encrypted original is never materialized as a preview file.
-- Code-card highlighting is local, single-pass, and bounded to the existing
-  1,200-character preview. Clipboard text is escaped before the UI adds its own
-  restricted colour markup; preview-only blank-line compaction never mutates the
-  encrypted payload used by copy or paste actions.
+- Code-card prettification and language-aware highlighting are local and
+  bounded to the existing 1,200-character preview. Clipboard text is escaped
+  before the UI adds restricted colour markup; indentation cleanup and
+  valid-JSON formatting never mutate the encrypted payload used by copy or
+  paste actions.
 - Live UI invalidation contains only a random generation token in that private
   runtime directory. It carries no item ID, MIME label, source, or clipboard
   content. URL-card labels always have a local parsing fallback. Remote metadata
-  is requested only by the separately permissioned URL-preview provider and is
+  is requested only by the separately permissioned URL-preview helper and is
   kept in the private session cache.
 
 ## Huge and deceptive items

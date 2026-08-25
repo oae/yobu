@@ -15,16 +15,16 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use crate::{
+    code_detection::CodeDetector,
     config::{Config, runtime_dir},
     model::{Request, Response},
-    providers::applications::Applications,
     store::Store,
 };
 
 pub struct Runtime {
     pub store: Mutex<Store>,
+    pub code_detector: CodeDetector,
     pub thumbnail_lock: Mutex<()>,
-    pub applications: Applications,
     pub config: Config,
 }
 
@@ -102,50 +102,15 @@ fn handle_client(mut stream: UnixStream, runtime: &Runtime) -> Result<()> {
 
 fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
     match request {
-        Request::Query {
-            provider,
-            query,
-            limit,
-        } => {
-            let result = match provider.as_str() {
-                "clipboard" => runtime
-                    .store
-                    .lock()
-                    .unwrap()
-                    .query_clipboard(&query, limit)?,
-                "applications" => runtime.applications.query(&query, limit),
-                "all" => {
-                    let mut clipboard = runtime
-                        .store
-                        .lock()
-                        .unwrap()
-                        .query_clipboard(&query, limit)?;
-                    let applications = runtime.applications.query(&query, limit);
-                    clipboard.items.extend(applications.items);
-                    clipboard.items.truncate(limit);
-                    clipboard.provider = "all".into();
-                    clipboard
-                }
-                _ => bail!("unknown provider"),
-            };
+        Request::Query { query, limit } => {
+            let result = runtime
+                .store
+                .lock()
+                .unwrap()
+                .query_clipboard(&query, limit)?;
             Ok(Response::ok(result))
         }
-        Request::Action {
-            provider,
-            id,
-            action,
-            value,
-        } => {
-            if provider == "applications" {
-                if action != "launch" {
-                    bail!("unsupported application action")
-                }
-                runtime.applications.launch(&id)?;
-                return Ok(Response::ok(serde_json::json!({"activated": id})));
-            }
-            if provider != "clipboard" {
-                bail!("unknown provider")
-            }
+        Request::Action { id, action, value } => {
             let id: i64 = id.parse().context("invalid clipboard item ID")?;
             let mut store = runtime.store.lock().unwrap();
             match action.as_str() {
@@ -185,7 +150,7 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
             {
                 bail!("capture metadata or payload exceeds its bound");
             }
-            let record = crate::model::CaptureRecord::try_from(record)
+            let mut record = crate::model::CaptureRecord::try_from(record)
                 .context("invalid capture payload encoding")?;
             if record.placeholder {
                 if record.payload.is_some() || record.size <= limit {
@@ -198,11 +163,14 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
             {
                 bail!("capture size does not match its payload");
             }
-            let id = runtime
-                .store
-                .lock()
-                .unwrap()
-                .insert(record, &runtime.config)?;
+            // Inference is local and bounded, but potentially slower than a SQL
+            // write. Keep it outside the store lock so queries stay responsive.
+            let classification = runtime.code_detector.classify(&mut record);
+            let id = runtime.store.lock().unwrap().insert(
+                record,
+                classification.as_ref(),
+                &runtime.config,
+            )?;
             publish_generation()?;
             Ok(Response::ok(serde_json::json!({"id": id})))
         }

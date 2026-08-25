@@ -1,5 +1,8 @@
 mod capture;
+mod code_detection;
+mod code_presentation;
 mod config;
+mod desktop_identity;
 mod ipc;
 mod model;
 mod plugins;
@@ -24,16 +27,11 @@ use crate::{
     config::{Config, config_dir, runtime_dir, state_dir},
     ipc::Runtime,
     model::{Request, Response, WireCapture},
-    providers::applications::Applications,
     store::Store,
 };
 
 #[derive(Parser)]
-#[command(
-    name = "yobu",
-    version,
-    about = "Secure provider-driven desktop command surface"
-)]
+#[command(name = "yobu", version, about = "Secure clipboard shelf for Wayland")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -48,15 +46,12 @@ enum Commands {
         mime: String,
     },
     Query {
-        #[arg(long, default_value = "clipboard")]
-        provider: String,
         #[arg(long, default_value = "")]
         query: String,
         #[arg(long, default_value_t = 80)]
         limit: usize,
     },
     Action {
-        provider: String,
         id: String,
         action: String,
         #[arg(long)]
@@ -74,14 +69,8 @@ enum Commands {
     UrlPreview {
         id: String,
     },
-    Show {
-        #[arg(default_value = "clipboard")]
-        provider: String,
-    },
-    Toggle {
-        #[arg(default_value = "clipboard")]
-        provider: String,
-    },
+    Show,
+    Toggle,
     Hide,
     Pause {
         #[arg(long, default_value_t = 10)]
@@ -119,26 +108,12 @@ fn run() -> Result<()> {
     match cli.command {
         Commands::Daemon => daemon(),
         Commands::Ingest { mime } => ingest(&mime),
-        Commands::Query {
-            provider,
-            query,
-            limit,
-        } => print_response(ipc::request(&Request::Query {
-            provider,
-            query,
-            limit,
-        })?),
-        Commands::Action {
-            provider,
-            id,
-            action,
-            value,
-        } => print_response(ipc::request(&Request::Action {
-            provider,
-            id,
-            action,
-            value,
-        })?),
+        Commands::Query { query, limit } => {
+            print_response(ipc::request(&Request::Query { query, limit })?)
+        }
+        Commands::Action { id, action, value } => {
+            print_response(ipc::request(&Request::Action { id, action, value })?)
+        }
         Commands::Thumbnail { id } => print_response(ipc::request(&Request::Thumbnail { id })?),
         Commands::FilePreview { id } => print_response(ipc::request(&Request::FilePreview { id })?),
         Commands::UrlPreview { id } => {
@@ -164,9 +139,9 @@ fn run() -> Result<()> {
             );
             Ok(())
         }
-        Commands::Show { provider } => ui_command("show", Some(&provider)),
-        Commands::Toggle { provider } => ui_command("toggle", Some(&provider)),
-        Commands::Hide => ui_command("hide", None),
+        Commands::Show => ui_command("show"),
+        Commands::Toggle => ui_command("toggle"),
+        Commands::Hide => ui_command("hide"),
         Commands::Pause { minutes } => pause(minutes),
         Commands::Resume => resume(),
         Commands::Status => print_response(ipc::request(&Request::Status)?),
@@ -212,7 +187,6 @@ fn run() -> Result<()> {
             Ok(())
         }
         Commands::Clear => print_response(ipc::request(&Request::Action {
-            provider: "clipboard".into(),
             id: "0".into(),
             action: "clear".into(),
             value: None,
@@ -232,8 +206,8 @@ fn daemon() -> Result<()> {
     }
     let runtime = Arc::new(Runtime {
         store: std::sync::Mutex::new(store),
+        code_detector: code_detection::CodeDetector::new(),
         thumbnail_lock: std::sync::Mutex::new(()),
-        applications: Applications::scan(),
         config,
     });
     let executable = std::env::current_exe()?;
@@ -294,21 +268,17 @@ fn print_response(response: Response) -> Result<()> {
     }
 }
 
-fn ui_command(method: &str, provider: Option<&str>) -> Result<()> {
+fn ui_command(method: &str) -> Result<()> {
     if matches!(method, "show" | "toggle") {
         remember_focus()?;
     }
     let _ = Command::new("systemctl")
         .args(["--user", "start", "yobu-ui.service"])
         .status();
-    let ipc_method = match (method, provider.unwrap_or("clipboard")) {
-        ("show", "all") => "showAll",
-        ("show", "applications") => "showApplications",
-        ("show", _) => "showClipboard",
-        ("toggle", "all") => "toggleAll",
-        ("toggle", "applications") => "toggleApplications",
-        ("toggle", _) => "toggleClipboard",
-        ("hide", _) => "hide",
+    let ipc_method = match method {
+        "show" => "openShelf",
+        "toggle" => "toggleShelf",
+        "hide" => "hide",
         _ => bail!("unsupported UI command"),
     };
     let mut command = Command::new("qs");

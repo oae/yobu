@@ -54,7 +54,7 @@ pub fn active_source() -> SourceApp {
         .or(window.initial_class)
         .unwrap_or_else(|| "unknown".into());
     let id = sanitize_identifier(&raw_id);
-    let desktop = crate::providers::applications::identity_for_window_class(&id);
+    let desktop = crate::desktop_identity::identity_for_window_class(&id);
     SourceApp {
         name: desktop
             .as_ref()

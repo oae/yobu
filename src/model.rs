@@ -48,6 +48,14 @@ pub struct Item {
     pub tags: Vec<String>,
     pub collections: Vec<String>,
     pub actions: Vec<Action>,
+    #[serde(default)]
+    pub metadata: ItemMetadata,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemMetadata {
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,27 +140,14 @@ impl TryFrom<WireCapture> for CaptureRecord {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ApplicationRecord {
-    pub id: String,
-    pub name: String,
-    pub comment: String,
-    pub icon: String,
-    pub exec: Vec<String>,
-    pub desktop_file: String,
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Request {
     Query {
-        provider: String,
         query: String,
         limit: usize,
     },
     Action {
-        provider: String,
         id: String,
         action: String,
         value: Option<String>,

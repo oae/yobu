@@ -137,14 +137,40 @@ fn classify_text(text: &str, mime: &str) -> (String, String) {
     if phone.is_match(text) {
         return ("phone".into(), "Phone number".into());
     }
-    let code_markers = [
-        "fn ", "const ", "let ", "class ", "def ", "#!/", "{\n", ";\n",
-    ];
-    if text.lines().count() > 1 && code_markers.iter().any(|marker| text.contains(marker)) {
+    if looks_like_code(text) {
         return ("code".into(), "Code snippet".into());
     }
     let first = text.lines().next().unwrap_or("Text");
     ("text".into(), bounded_preview(first, 80))
+}
+
+fn looks_like_code(text: &str) -> bool {
+    if serde_json::from_str::<serde_json::Value>(text)
+        .is_ok_and(|value| value.is_array() || value.is_object())
+    {
+        return true;
+    }
+    let multiline_markers = [
+        "fn ", "const ", "let ", "class ", "def ", "#!/", "{\n", ";\n",
+    ];
+    if text.lines().count() > 1 && multiline_markers.iter().any(|marker| text.contains(marker)) {
+        return true;
+    }
+
+    [
+        r"^\s*(?:pub\s+)?fn\s+[A-Za-z_]\w*\s*\([^)]*\).*[{}]\s*$",
+        r"^\s*(?:func|function)\s+[$A-Za-z_]\w*\s*\([^)]*\).*[{}]\s*$",
+        r"^\s*def\s+[A-Za-z_]\w*\s*\([^)]*\)\s*(?:->[^:]+)?\s*:\s*$",
+        r"^\s*(?:const|let|var)\s+[$A-Za-z_]\w*\s*=.*(?:;|=>|[{}])\s*$",
+        r"(?i)^\s*select\s+.+\s+from\s+.+;?\s*$",
+        r"^\s*#!\s*/(?:usr/)?bin/(?:env\s+)?[A-Za-z0-9_.+-]+\s*$",
+    ]
+    .iter()
+    .any(|pattern| {
+        Regex::new(pattern)
+            .expect("static code regex")
+            .is_match(text)
+    })
 }
 
 fn is_emoji_text(text: &str) -> bool {
@@ -236,6 +262,9 @@ mod tests {
         assert_eq!(classify_text("hello 😀", "text/plain").0, "text");
         assert_eq!(classify_text("1", "text/plain").0, "text");
         assert_eq!(classify_text("file:///tmp/a", "text/uri-list").0, "file");
+        assert_eq!(classify_text("fn main() {}", "text/plain").0, "code");
+        assert_eq!(classify_text("def greet(name):", "text/plain").0, "code");
+        assert_eq!(classify_text("let me know", "text/plain").0, "text");
     }
 
     #[test]

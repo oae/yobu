@@ -1,0 +1,81 @@
+name: Release binaries
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            artifact: yobu-linux-x86_64
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact: yobu-linux-aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.88.0
+      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Test embedded classifier
+        run: cargo test --locked --target ${{ matrix.target }} embedded_model_detects_representative_languages
+      - name: Build release executable
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Verify self-contained classifier
+        run: |
+          if ldd target/${{ matrix.target }}/release/yobu | grep -q onnxruntime; then
+            echo "ONNX Runtime must be statically linked" >&2
+            exit 1
+          fi
+          test ! -e target/${{ matrix.target }}/release/model.onnx
+          target/${{ matrix.target }}/release/yobu --version
+      - name: Assemble archive
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          install -Dm755 target/${{ matrix.target }}/release/yobu "dist/$ARTIFACT/yobu"
+          cp -a app assets config.default.toml systemd "dist/$ARTIFACT/"
+          cp -a LICENSE README.md THIRD_PARTY_NOTICES.md "dist/$ARTIFACT/"
+          mkdir -p "dist/$ARTIFACT/docs"
+          cp -a docs/licenses "dist/$ARTIFACT/docs/"
+          tar -C dist -czf "dist/$ARTIFACT.tar.gz" "$ARTIFACT"
+          sha256sum "dist/$ARTIFACT.tar.gz" > "dist/$ARTIFACT.tar.gz.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist/${{ matrix.artifact }}.tar.gz
+            dist/${{ matrix.artifact }}.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber

@@ -11,8 +11,8 @@ import tempfile
 START = "-- BEGIN yobu (managed)"
 END = "-- END yobu (managed)"
 BLOCK = """-- BEGIN yobu (managed)
--- Open Yobu's Clipboard provider on the focused monitor.
-hl.bind("SUPER + SHIFT + V", hl.dsp.exec_cmd("yobu toggle clipboard"))
+-- Open Yobu's clipboard shelf on the focused monitor.
+hl.bind("SUPER + SHIFT + V", hl.dsp.exec_cmd("yobu toggle"))
 -- Blur only Yobu's translucent layer surface.
 hl.layer_rule({ match = { namespace = "^yobu$" }, blur = true, ignore_alpha = 0.14 })
 -- Caelestia's stock exec module starts cliphist unconditionally. Retire only

@@ -11,10 +11,8 @@ ShellRoot {
 
     property bool overlayVisible: false
     property string targetMonitor: ""
-    property string provider: "clipboard"
 
-    function show(providerName) {
-        provider = providerName || "clipboard";
+    function openShelf() {
         targetMonitor = dataService.focusedMonitor || Hyprland.focusedMonitor?.name || Quickshell.screens[0]?.name || "";
         overlayVisible = true;
     }
@@ -23,11 +21,11 @@ ShellRoot {
         overlayVisible = false;
     }
 
-    function toggle(providerName) {
+    function toggleShelf() {
         if (overlayVisible)
             hide();
         else
-            show(providerName);
+            openShelf();
     }
 
     Theme { id: themeService }
@@ -38,16 +36,12 @@ ShellRoot {
 
     IpcHandler {
         target: "yobu"
-        function showClipboard(): void { root.show("clipboard"); }
-        function showAll(): void { root.show("all"); }
-        function showApplications(): void { root.show("applications"); }
-        function toggleClipboard(): void { root.toggle("clipboard"); }
-        function toggleAll(): void { root.toggle("all"); }
-        function toggleApplications(): void { root.toggle("applications"); }
+        function openShelf(): void { root.openShelf(); }
+        function toggleShelf(): void { root.toggleShelf(); }
         function hide(): void { root.hide(); }
         function refresh(): void { dataService.queryNow(); }
         function state(): string { return root.overlayVisible ? "open" : "closed"; }
-        function debugState(): string { return `${root.targetMonitor}|${dataService.provider}|${Quickshell.screens.map(screen => screen.name).join(",")}`; }
+        function debugState(): string { return `${root.targetMonitor}|clipboard|${Quickshell.screens.map(screen => screen.name).join(",")}`; }
     }
 
     Variants {
@@ -59,10 +53,9 @@ ShellRoot {
             yobuData: dataService
             overlayVisible: root.overlayVisible
             targetMonitor: root.targetMonitor
-            requestedProvider: root.provider
             onOverlayActiveChanged: {
                 if (overlayActive)
-                    open(root.provider);
+                    open();
             }
             onCloseRequested: root.hide()
         }

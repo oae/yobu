@@ -8,8 +8,10 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
+    code_detection::CodeClassification,
+    code_presentation::prettify_code_preview,
     config::{Config, data_dir},
-    model::{Action, CaptureRecord, Item, QueryResponse, SourceApp},
+    model::{Action, CaptureRecord, Item, ItemMetadata, QueryResponse, SourceApp},
     security::{database_key, secure_dir},
 };
 
@@ -129,6 +131,12 @@ impl Store {
                tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
                PRIMARY KEY (clip_id, tag_id)
              );
+             CREATE TABLE IF NOT EXISTS clip_classifications (
+               clip_id INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE,
+               detector TEXT NOT NULL,
+               language TEXT NOT NULL,
+               confidence REAL NOT NULL CHECK(confidence >= 0 AND confidence <= 1)
+             );
              CREATE VIRTUAL TABLE IF NOT EXISTS clips_fts USING fts5(
                title, preview, source_name, content='clips', content_rowid='id',
                tokenize='unicode61 remove_diacritics 2'
@@ -151,7 +159,12 @@ impl Store {
         Ok(())
     }
 
-    pub fn insert(&mut self, record: CaptureRecord, config: &Config) -> Result<Option<i64>> {
+    pub fn insert(
+        &mut self,
+        record: CaptureRecord,
+        classification: Option<&CodeClassification>,
+        config: &Config,
+    ) -> Result<Option<i64>> {
         let now = Utc::now().timestamp();
         let digest = record
             .payload
@@ -187,6 +200,7 @@ impl Store {
                     id
                 ],
             )?;
+            self.set_classification(id, classification)?;
             return Ok(Some(id));
         }
         let expires_at = record
@@ -217,8 +231,36 @@ impl Store {
             ],
         )?;
         let id = self.connection.last_insert_rowid();
+        self.set_classification(id, classification)?;
         self.prune(config)?;
         Ok(Some(id))
+    }
+
+    fn set_classification(
+        &self,
+        clip_id: i64,
+        classification: Option<&CodeClassification>,
+    ) -> Result<()> {
+        if let Some(classification) = classification {
+            self.connection.execute(
+                "INSERT INTO clip_classifications(clip_id,detector,language,confidence)
+                 VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(clip_id) DO UPDATE SET detector=excluded.detector,
+                 language=excluded.language,confidence=excluded.confidence",
+                params![
+                    clip_id,
+                    classification.detector.as_str(),
+                    classification.language.as_str(),
+                    classification.confidence
+                ],
+            )?;
+        } else {
+            self.connection.execute(
+                "DELETE FROM clip_classifications WHERE clip_id=?1",
+                [clip_id],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn query_clipboard(&self, query: &str, limit: usize) -> Result<QueryResponse> {
@@ -228,10 +270,12 @@ impl Store {
         let query = query.trim();
         if query.is_empty() {
             let mut statement = self.connection.prepare(
-                "SELECT id,mime,kind,title,preview,size,created_at,source_id,source_name,
-                 source_icon,source_confidence,favorite,sensitive,placeholder
-                 FROM clips WHERE expires_at IS NULL OR expires_at>?1
-                 ORDER BY favorite DESC, manual_order DESC, created_at DESC LIMIT ?2",
+                "SELECT c.id,c.mime,c.kind,c.title,c.preview,c.size,c.created_at,c.source_id,
+                 c.source_name,c.source_icon,c.source_confidence,c.favorite,c.sensitive,
+                 c.placeholder,cc.language
+                 FROM clips c LEFT JOIN clip_classifications cc ON cc.clip_id=c.id
+                 WHERE c.expires_at IS NULL OR c.expires_at>?1
+                 ORDER BY c.favorite DESC,c.manual_order DESC,c.created_at DESC LIMIT ?2",
             )?;
             let rows = statement.query_map(params![Utc::now().timestamp(), limit], row_to_item)?;
             for row in rows {
@@ -242,8 +286,9 @@ impl Store {
             let mut statement = self.connection.prepare(
                 "SELECT c.id,c.mime,c.kind,c.title,c.preview,c.size,c.created_at,
                  c.source_id,c.source_name,c.source_icon,c.source_confidence,
-                 c.favorite,c.sensitive,c.placeholder
+                 c.favorite,c.sensitive,c.placeholder,cc.language
                  FROM clips_fts f JOIN clips c ON c.id=f.rowid
+                 LEFT JOIN clip_classifications cc ON cc.clip_id=c.id
                  WHERE clips_fts MATCH ?1 AND (c.expires_at IS NULL OR c.expires_at>?2)
                  ORDER BY c.favorite DESC, bm25(clips_fts), c.created_at DESC LIMIT ?3",
             )?;
@@ -434,6 +479,7 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let placeholder: bool = row.get(13)?;
     let favorite: bool = row.get(11)?;
     let kind: String = row.get(2)?;
+    let language: Option<String> = row.get(14)?;
     let mut actions = Vec::new();
     if !placeholder {
         actions.push(Action {
@@ -472,14 +518,21 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         },
     ]);
     let source_id: String = row.get(7)?;
+    let raw_preview: String = row.get(4)?;
+    let preview = if kind == "code" {
+        prettify_code_preview(&raw_preview, language.as_deref())
+    } else {
+        raw_preview
+    };
+    let icon = kind_icon(&kind).into();
     Ok(Item {
         id: row.get::<_, i64>(0)?.to_string(),
         provider: "clipboard".into(),
         kind,
         title: row.get(3)?,
         subtitle: row.get(1)?,
-        preview: row.get(4)?,
-        icon: kind_icon(row.get::<_, String>(2)?.as_str()).into(),
+        preview,
+        icon,
         created_at: row.get(6)?,
         source: Some(SourceApp {
             icon: row.get(9)?,
@@ -494,6 +547,7 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         tags: Vec::new(),
         collections: Vec::new(),
         actions,
+        metadata: ItemMetadata { language },
     })
 }
 
@@ -531,6 +585,7 @@ mod tests {
 
     use super::Store;
     use crate::{
+        code_detection::CodeClassification,
         config::Config,
         model::{CaptureRecord, SourceApp},
     };
@@ -553,6 +608,7 @@ mod tests {
                     sensitive: false,
                     source: SourceApp::default(),
                 },
+                None,
                 &Config::default(),
             )
             .unwrap()
@@ -578,6 +634,7 @@ mod tests {
                     sensitive: false,
                     source: SourceApp::default(),
                 },
+                None,
                 &Config::default(),
             )
             .unwrap();
@@ -605,6 +662,7 @@ mod tests {
                     sensitive: false,
                     source: SourceApp::default(),
                 },
+                None,
                 &config,
             )
             .unwrap()
@@ -622,6 +680,7 @@ mod tests {
                     sensitive: false,
                     source: SourceApp::default(),
                 },
+                None,
                 &config,
             )
             .unwrap()
@@ -631,6 +690,50 @@ mod tests {
         assert_eq!(refreshed_id, old_id);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].kind, "emoji");
+    }
+
+    #[test]
+    fn stores_language_and_only_prettifies_the_wire_preview() {
+        let file = NamedTempFile::new().unwrap();
+        let key = [10_u8; 32];
+        let mut store = Store::open_at(file.path(), &key).unwrap();
+        let payload = b"\n\tfn main() {\n\t\tprintln!(\"hello\");\n\t}\n".to_vec();
+        let id = store
+            .insert(
+                CaptureRecord {
+                    mime: "text/plain".into(),
+                    kind: "code".into(),
+                    title: "Rust code".into(),
+                    preview: String::from_utf8_lossy(&payload).into_owned(),
+                    payload: Some(payload.clone()),
+                    size: payload.len(),
+                    placeholder: false,
+                    sensitive: false,
+                    source: SourceApp::default(),
+                },
+                Some(&CodeClassification {
+                    detector: "magika-standard_v3_3".into(),
+                    language: "rust".into(),
+                    confidence: 0.94,
+                }),
+                &Config::default(),
+            )
+            .unwrap()
+            .unwrap();
+
+        let item = store.query_clipboard("", 20).unwrap().items.remove(0);
+        assert_eq!(item.metadata.language.as_deref(), Some("rust"));
+        assert_eq!(item.preview, "fn main() {\n    println!(\"hello\");\n}");
+        assert_eq!(store.payload(id).unwrap().unwrap().1, payload);
+
+        store.delete(id).unwrap();
+        let classifications: i64 = store
+            .connection
+            .query_row("SELECT count(*) FROM clip_classifications", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(classifications, 0);
     }
 
     #[test]
