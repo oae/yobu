@@ -4,8 +4,9 @@
 user config if absent, enables the graphical-session service, disables the
 Caelestia clipboard component, and inserts a marked Hyprland keybinding.
 
-The release build embeds the Magika model and statically links ONNX Runtime, so
-installed systems do not need Python, a model download, or `libonnxruntime`.
+The release build embeds the Magika, PP-OCRv5 Mobile, and YOLOX-Nano models and
+statically links ONNX Runtime, so installed systems do not need Python, model
+downloads, or `libonnxruntime`.
 Tagged release archives are built natively for x86-64 GNU/Linux and ARM64
 GNU/Linux and include the Quickshell app, language icons, and license notices.
 The pinned prebuilt ONNX Runtime currently makes the x86-64 archive require an

@@ -81,6 +81,8 @@ pub fn read_capture(mime: &str, config: &Config) -> Result<Option<CaptureRecord>
             bail!("clipboard image signature does not match its MIME type");
         }
         "image"
+    } else if config.capture.unknown_binary {
+        "unknown"
     } else {
         bail!("unsupported clipboard MIME type")
     };
@@ -88,7 +90,11 @@ pub fn read_capture(mime: &str, config: &Config) -> Result<Option<CaptureRecord>
     Ok(Some(CaptureRecord {
         mime: mime.into(),
         kind: kind.into(),
-        title: "Image".into(),
+        title: if kind == "image" {
+            "Image".into()
+        } else {
+            "Binary clipboard item".into()
+        },
         preview: format!("{} · {}", mime, human_size(bytes.len())),
         payload: Some(bytes),
         size,

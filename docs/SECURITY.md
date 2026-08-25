@@ -28,6 +28,17 @@ plugins are all plausible.
   supported images are bounded to 16 MiB, 8192 px per side, and 20 megapixels;
   UTF-8 text is bounded to 256 KiB and suppressed when it resembles a secret.
   Derived image previews live only in the private session cache.
+- OCR and object detection run offline in one low-priority worker using embedded
+  models. Inputs are limited to supported compressed images, 16 MiB for local
+  files, 25 MiB for direct captures, 8192 px per side, and 20 megapixels. Local
+  files are opened with `O_NOFOLLOW`, checked for a local filesystem, and
+  revalidated after reading. Analysis never enumerates a copied directory.
+- Derived OCR and object terms are stored only in SQLCipher-backed tables (or
+  the memory-only degraded store) and cascade with their source item. The UI
+  receives only bounded summaries until the user opens analysis details. A
+  secret-like OCR result is not indexed: the derived result is deleted and the
+  source item is marked sensitive. Inference errors use static codes so paths
+  and payload fragments cannot enter logs or database error fields.
 - Source metadata is restricted to application ID, friendly name, icon, and a
   confidence value. Window/document titles are forbidden.
 - Password managers and configured sensitive applications are excluded before

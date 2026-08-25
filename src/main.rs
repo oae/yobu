@@ -10,13 +10,14 @@ mod providers;
 mod security;
 mod store;
 mod tray;
+mod vision;
 
 use std::{
     fs,
     io::Write,
     path::Path,
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 
 use anyhow::{Context, Result, bail};
@@ -88,7 +89,19 @@ enum Commands {
     },
     Config,
     UiConfig,
+    Settings,
+    Vision {
+        #[command(subcommand)]
+        command: VisionCommands,
+    },
     Clear,
+}
+
+#[derive(Subcommand)]
+enum VisionCommands {
+    Status,
+    Reindex,
+    Cancel,
 }
 
 fn main() {
@@ -147,6 +160,9 @@ fn run() -> Result<()> {
         Commands::Status => print_response(ipc::request(&Request::Status)?),
         Commands::Doctor => doctor(),
         Commands::Plugins => {
+            if !Config::load()?.plugins.enabled {
+                bail!("plugins are disabled");
+            }
             let manifests = plugins::discover()
                 .into_iter()
                 .map(|(_, manifest)| manifest)
@@ -155,6 +171,9 @@ fn run() -> Result<()> {
             Ok(())
         }
         Commands::PluginCall { id, method, params } => {
+            if !Config::load()?.plugins.enabled {
+                bail!("plugins are disabled");
+            }
             let params = serde_json::from_str(&params).context("invalid plugin params JSON")?;
             println!(
                 "{}",
@@ -173,7 +192,8 @@ fn run() -> Result<()> {
                 serde_json::json!({
                     "edge": config.edge,
                     "directPaste": config.direct_paste,
-                    "ocrEnabled": config.ocr_enabled,
+                    "themeSource": config.theme_source,
+                    "vision": config.vision,
                     "urlPreview": {
                         "enabled": config.url_preview.enabled,
                         "showRawUrl": config.url_preview.show_raw_url,
@@ -185,6 +205,18 @@ fn run() -> Result<()> {
                 })
             );
             Ok(())
+        }
+        Commands::Settings => ui_command("settings"),
+        Commands::Vision { command } => {
+            let action = match command {
+                VisionCommands::Status => "status",
+                VisionCommands::Reindex => "reindex",
+                VisionCommands::Cancel => "cancel",
+            };
+            print_response(ipc::request(&Request::VisionCommand {
+                action: action.into(),
+                id: None,
+            })?)
         }
         Commands::Clear => print_response(ipc::request(&Request::Action {
             id: "0".into(),
@@ -204,12 +236,15 @@ fn daemon() -> Result<()> {
     if let Some(warning) = &store.warning {
         eprintln!("yobu: warning: {warning}");
     }
+    let vision = Arc::new(vision::VisionScheduler::new());
     let runtime = Arc::new(Runtime {
         store: std::sync::Mutex::new(store),
         code_detector: code_detection::CodeDetector::new(),
         thumbnail_lock: std::sync::Mutex::new(()),
-        config,
+        config: RwLock::new(config),
+        vision: Arc::clone(&vision),
     });
+    vision.start(Arc::clone(&runtime));
     let executable = std::env::current_exe()?;
     let _tray = tray::register(Arc::clone(&runtime), executable.clone())
         .map_err(|error| {
@@ -269,7 +304,7 @@ fn print_response(response: Response) -> Result<()> {
 }
 
 fn ui_command(method: &str) -> Result<()> {
-    if matches!(method, "show" | "toggle") {
+    if matches!(method, "show" | "toggle" | "settings") {
         remember_focus()?;
     }
     let _ = Command::new("systemctl")
@@ -279,6 +314,7 @@ fn ui_command(method: &str) -> Result<()> {
         "show" => "openShelf",
         "toggle" => "toggleShelf",
         "hide" => "hide",
+        "settings" => "openSettings",
         _ => bail!("unsupported UI command"),
     };
     let mut command = Command::new("qs");

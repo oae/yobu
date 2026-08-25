@@ -7,7 +7,7 @@ use std::{
     },
     path::PathBuf,
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
     thread,
     time::{Duration, UNIX_EPOCH},
 };
@@ -25,7 +25,8 @@ pub struct Runtime {
     pub store: Mutex<Store>,
     pub code_detector: CodeDetector,
     pub thumbnail_lock: Mutex<()>,
-    pub config: Config,
+    pub config: RwLock<Config>,
+    pub vision: Arc<crate::vision::VisionScheduler>,
 }
 
 pub fn socket_path() -> PathBuf {
@@ -116,7 +117,7 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
             let mut store = runtime.store.lock().unwrap();
             match action.as_str() {
                 "copy" => copy_item(&store, id, false)?,
-                "paste" => copy_item(&store, id, runtime.config.direct_paste)?,
+                "paste" => copy_item(&store, id, runtime.config.read().unwrap().direct_paste)?,
                 "open" => copy_and_open_url(&store, id)?,
                 "favorite" => store.set_favorite(id, true)?,
                 "unfavorite" => store.set_favorite(id, false)?,
@@ -133,8 +134,8 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
             ))
         }
         Request::Ingest { record } => {
-            let limit = runtime
-                .config
+            let config = runtime.config.read().unwrap().clone();
+            let limit = config
                 .mime_limit(&record.mime)
                 .context("capture MIME type is disabled")?;
             if record.mime.len() > 128
@@ -167,11 +168,16 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
             // Inference is local and bounded, but potentially slower than a SQL
             // write. Keep it outside the store lock so queries stay responsive.
             let classification = runtime.code_detector.classify(&mut record);
-            let id = runtime.store.lock().unwrap().insert(
-                record,
-                classification.as_ref(),
-                &runtime.config,
-            )?;
+            let mut store = runtime.store.lock().unwrap();
+            let id = store.insert(record, classification.as_ref(), &config)?;
+            if config.vision.enabled
+                && (config.vision.ocr_enabled || config.vision.object_detection_enabled)
+                && let Some(id) = id
+            {
+                store.enqueue_vision(id, "capture", config.vision.analyze_local_image_files)?;
+                runtime.vision.notify();
+            }
+            drop(store);
             publish_generation()?;
             Ok(Response::ok(serde_json::json!({"id": id})))
         }
@@ -370,7 +376,90 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
             }
             Ok(Response::ok(serde_json::json!({"url": source})))
         }
-        Request::Status => Ok(Response::ok(runtime.store.lock().unwrap().stats()?)),
+        Request::SettingsGet => {
+            let snapshot = Config::snapshot()?;
+            let vision_status = runtime.store.lock().unwrap().vision_status()?;
+            Ok(Response::ok(serde_json::json!({
+                "config": snapshot.config,
+                "defaults": Config::default(),
+                "revision": snapshot.revision,
+                "visionStatus": vision_status,
+            })))
+        }
+        Request::SettingsUpdate {
+            config,
+            base_revision,
+        } => {
+            let revision = config.save(&base_revision)?;
+            {
+                let mut store = runtime.store.lock().unwrap();
+                store.apply_retention(&config)?;
+                if !config.vision.enabled
+                    || (!config.vision.ocr_enabled && !config.vision.object_detection_enabled)
+                {
+                    store.cancel_queued_vision()?;
+                }
+            }
+            *runtime.config.write().unwrap() = config;
+            runtime.vision.notify();
+            publish_generation()?;
+            Ok(Response::ok(serde_json::json!({"revision": revision})))
+        }
+        Request::VisionDetails { id } => {
+            let id: i64 = id.parse().context("invalid clipboard item ID")?;
+            let details = runtime
+                .store
+                .lock()
+                .unwrap()
+                .vision_details(id)?
+                .context("image analysis is unavailable")?;
+            Ok(Response::ok(details))
+        }
+        Request::VisionCommand { action, id } => {
+            let vision_config = runtime.config.read().unwrap().vision.clone();
+            let mut store = runtime.store.lock().unwrap();
+            let data = match action.as_str() {
+                "status" => store.vision_status()?,
+                "reindex" => {
+                    let count =
+                        store.enqueue_vision_history(vision_config.analyze_local_image_files)?;
+                    serde_json::json!({"queued": count})
+                }
+                "cancel" => {
+                    let count = store.cancel_bulk_vision()?;
+                    serde_json::json!({"cancelled": count})
+                }
+                "reanalyze" => {
+                    let id: i64 = id.context("missing clipboard item ID")?.parse()?;
+                    let queued = store.enqueue_vision(
+                        id,
+                        "manual",
+                        vision_config.analyze_local_image_files,
+                    )?;
+                    serde_json::json!({"queued": queued})
+                }
+                "clear" => {
+                    let id = id.map(|id| id.parse()).transpose()?;
+                    let removed = store.clear_vision(id)?;
+                    serde_json::json!({"removed": removed})
+                }
+                _ => bail!("unsupported vision command"),
+            };
+            drop(store);
+            runtime.vision.notify();
+            publish_generation()?;
+            Ok(Response::ok(data))
+        }
+        Request::VisionActivity { active } => {
+            runtime.vision.set_interaction_active(active);
+            Ok(Response::ok(serde_json::json!({"active": active})))
+        }
+        Request::Status => {
+            let store = runtime.store.lock().unwrap();
+            let mut status = store.stats()?;
+            status["vision"] = store.vision_status()?;
+            Ok(Response::ok(status))
+        }
         Request::Shutdown => {
             thread::spawn(|| {
                 thread::sleep(Duration::from_millis(30));
@@ -381,7 +470,7 @@ fn dispatch(request: Request, runtime: &Runtime) -> Result<Response> {
     }
 }
 
-fn publish_generation() -> Result<()> {
+pub(crate) fn publish_generation() -> Result<()> {
     let token = format!(
         "{}-{}\n",
         chrono::Utc::now().timestamp_micros(),

@@ -1,6 +1,6 @@
 use std::{collections::HashMap, env, fs, path::PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -11,8 +11,9 @@ pub struct Config {
     pub max_unpinned_items: usize,
     pub soft_budget_mib: usize,
     pub oversize_expiry_hours: u32,
-    pub ocr_enabled: bool,
     pub theme_source: String,
+    #[serde(default)]
+    pub vision: VisionConfig,
     #[serde(default)]
     pub url_preview: UrlPreviewConfig,
     #[serde(default = "default_providers")]
@@ -26,6 +27,27 @@ pub struct UrlPreviewConfig {
     pub enabled: bool,
     pub show_raw_url: bool,
     pub show_site_badge: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisionConfig {
+    pub enabled: bool,
+    pub ocr_enabled: bool,
+    pub object_detection_enabled: bool,
+    pub analyze_local_image_files: bool,
+    pub pause_while_yobu_visible: bool,
+}
+
+impl Default for VisionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            ocr_enabled: true,
+            object_detection_enabled: true,
+            analyze_local_image_files: true,
+            pause_while_yobu_visible: true,
+        }
+    }
 }
 
 impl Default for UrlPreviewConfig {
@@ -81,8 +103,8 @@ impl Default for Config {
             max_unpinned_items: 1000,
             soft_budget_mib: 256,
             oversize_expiry_hours: 24,
-            ocr_enabled: false,
             theme_source: "auto".into(),
+            vision: VisionConfig::default(),
             url_preview: UrlPreviewConfig::default(),
             providers: default_providers(),
             capture: CaptureConfig {
@@ -111,7 +133,94 @@ impl Config {
         }
         let source = fs::read_to_string(&path)
             .with_context(|| format!("unable to read {}", path.display()))?;
-        toml::from_str(&source).with_context(|| format!("invalid {}", path.display()))
+        let config: Self =
+            toml::from_str(&source).with_context(|| format!("invalid {}", path.display()))?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn snapshot() -> Result<ConfigSnapshot> {
+        let path = config_dir().join("config.toml");
+        let source = if path.exists() {
+            fs::read_to_string(&path)
+                .with_context(|| format!("unable to read {}", path.display()))?
+        } else {
+            String::new()
+        };
+        Ok(ConfigSnapshot {
+            config: Self::load()?,
+            revision: blake3::hash(source.as_bytes()).to_hex().to_string(),
+        })
+    }
+
+    pub fn save(&self, base_revision: &str) -> Result<String> {
+        self.validate()?;
+        let directory = config_dir();
+        crate::security::secure_dir(&directory)?;
+        let path = directory.join("config.toml");
+        let existing = if path.exists() {
+            fs::read_to_string(&path)?
+        } else {
+            String::new()
+        };
+        let revision = blake3::hash(existing.as_bytes()).to_hex().to_string();
+        if revision != base_revision {
+            bail!("configuration changed outside the settings window");
+        }
+
+        let mut document = existing
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap_or_default();
+        let serialized = toml_edit::ser::to_document(self)?;
+        merge_document(&mut document, &serialized);
+        document.remove("ocr_enabled");
+        let encoded = document.to_string();
+        let temporary = directory.join(format!(".config-{}.tmp", rand::random::<u64>()));
+        crate::security::write_private(&temporary, encoded.as_bytes())?;
+        fs::rename(&temporary, &path)?;
+        Ok(blake3::hash(encoded.as_bytes()).to_hex().to_string())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if !matches!(self.edge.as_str(), "left" | "right" | "top" | "bottom") {
+            bail!("edge must be left, right, top, or bottom");
+        }
+        if !matches!(self.theme_source.as_str(), "auto" | "caelestia" | "builtin") {
+            bail!("theme source must be auto, caelestia, or builtin");
+        }
+        if !(1..=3650).contains(&self.retention_days)
+            || !(1..=100_000).contains(&self.max_unpinned_items)
+            || !(16..=8192).contains(&self.soft_budget_mib)
+            || !(1..=168).contains(&self.oversize_expiry_hours)
+        {
+            bail!("history settings are outside their safe bounds");
+        }
+        let capture = &self.capture;
+        if capture.event_hard_limit_mib == 0
+            || capture.event_hard_limit_mib > 32
+            || capture.capture_once_hard_limit_mib < capture.event_hard_limit_mib
+            || capture.capture_once_hard_limit_mib > 128
+            || [
+                capture.text_limit_mib,
+                capture.html_limit_mib,
+                capture.image_limit_mib,
+                capture.uri_list_limit_mib,
+            ]
+            .into_iter()
+            .any(|limit| limit == 0 || limit > capture.event_hard_limit_mib)
+            || capture.excluded_apps.len() > 256
+            || capture
+                .excluded_apps
+                .iter()
+                .any(|app| app.is_empty() || app.len() > 128 || app.contains(['\n', '\r', '\0']))
+        {
+            bail!("capture settings are outside their safe bounds");
+        }
+        // Plugin networking remains unavailable until per-plugin grants exist.
+        if self.plugins.network {
+            bail!("plugin network access is not available");
+        }
+        Ok(())
     }
 
     pub fn mime_limit(&self, mime: &str) -> Option<usize> {
@@ -131,6 +240,29 @@ impl Config {
         };
         Some(declared.min(self.capture.event_hard_limit_mib) * mib)
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigSnapshot {
+    pub config: Config,
+    pub revision: String,
+}
+
+fn merge_document(target: &mut toml_edit::DocumentMut, source: &toml_edit::DocumentMut) {
+    fn merge_table(target: &mut toml_edit::Table, source: &toml_edit::Table) {
+        for (key, value) in source {
+            if let (Some(target_table), Some(source_table)) = (
+                target.get_mut(key).and_then(toml_edit::Item::as_table_mut),
+                value.as_table(),
+            ) {
+                merge_table(target_table, source_table);
+            } else {
+                target.insert(key, value.clone());
+            }
+        }
+    }
+    merge_table(target.as_table_mut(), source.as_table());
 }
 
 pub fn home_dir() -> PathBuf {
@@ -186,5 +318,17 @@ mod tests {
         assert!(parsed.url_preview.show_raw_url);
         assert!(parsed.url_preview.show_site_badge);
         assert!(!parsed.providers["url_preview"].network);
+        assert!(parsed.vision.enabled);
+        assert!(parsed.vision.ocr_enabled);
+    }
+
+    #[test]
+    fn rejects_unsafe_capture_and_plugin_network_settings() {
+        let mut config = Config::default();
+        config.capture.image_limit_mib = 33;
+        assert!(config.validate().is_err());
+        config.capture.image_limit_mib = 25;
+        config.plugins.network = true;
+        assert!(config.validate().is_err());
     }
 }

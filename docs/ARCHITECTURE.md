@@ -68,12 +68,35 @@ serialized; copy and paste always read the original encrypted payload.
 Collections and tags are join tables. Favorites, collection membership, and
 explicit pinning exempt an item from ordinary time/count/budget retention.
 
+## Local image understanding
+
+The daemon embeds PP-OCRv5 Mobile detection/recognition and YOLOX-Nano ONNX
+models. A single low-priority worker loads them lazily, processes bounded image
+jobs serially, and pauses while the shelf or settings window is active. Direct
+clipboard images and, when explicitly enabled, a single verified local image
+file are eligible. The worker never enumerates directories or follows links.
+
+Derived OCR text and normalized object labels are stored beside the encrypted
+item in cascading tables and indexed by FTS5. Searches are unified by default;
+`ocr:` and `object:` restrict matching to one derived field. Card summaries
+contain only an OCR-presence flag and the three highest-confidence labels. Full
+OCR text is fetched only when the bounded analysis panel opens. Suspected secret
+text deletes derived results and marks the source item sensitive.
+
+Analysis is revision guarded: recopying an item while a job runs makes the old
+result ineligible for publication. Startup returns interrupted jobs to the
+queue. Enabling analysis affects new captures only; historical indexing is an
+explicit, cancelable settings action. Model files are compile-time resources,
+not release-archive sidecars, and the daemon has no download path.
+
 ## Performance budget
 
 - Overlay visible in under 100 ms p95 after the resident QML process starts.
 - Search response under 25 ms p95 for 10,000 indexed records.
 - No payload decode, OCR, desktop-file scan, or payload-scanning migration on open.
-- Preview/OCR work is asynchronous, bounded, cached, and cancelable.
+- Preview/vision work is asynchronous and bounded. Bulk queued work is
+  cancelable; the current inference finishes and is discarded if settings make
+  it ineligible.
 - QML keeps only the visible card delegates plus one neighboring card on each
   side, reuses delegates by stable item ID, and instantiates only each card's
   relevant body type.

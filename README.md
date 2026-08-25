@@ -19,8 +19,8 @@ available, but has no runtime dependency on Caelestia Shell.
 - Source application ID/name/icon with confidence; document and window titles
   are never captured.
 - Bounded capture, safe oversized placeholders, local-only URI inspection,
-  sensitive-source filtering, and a reserved sandbox boundary for opt-in local
-  OCR (disabled until its review UI lands).
+  sensitive-source filtering, and embedded offline OCR/object indexing with a
+  reviewable encrypted derived-data boundary.
 - SQLCipher storage with a random key held by Secret Service. If a secure key
   cannot be obtained, Yobu intentionally becomes memory-only for that session.
 - Dormant provider plugins remain sandboxed JSON-RPC subprocesses and cannot
@@ -72,8 +72,6 @@ Arch Linux dependencies:
 base-devel cargo quickshell wl-clipboard ydotool libsecret bubblewrap
 ```
 
-Optional: `tesseract` for OCR.
-
 ```bash
 ./install.sh
 ```
@@ -83,7 +81,8 @@ Yobu under `graphical-session.target`, disables Caelestia's clipboard
 keybindings and legacy watchers, and installs `Super+Shift+V`. It does not run
 Caelestia's package installer and preserves cliphist's database.
 
-Magika's model and ONNX Runtime are compiled into the `yobu` executable. They
+Magika, PP-OCRv5 Mobile, YOLOX-Nano, and ONNX Runtime are compiled into the
+`yobu` executable. They
 require no Python environment, model directory, runtime library, or network
 access. Tagged releases provide GNU/Linux archives for x86-64 and ARM64; the
 Quickshell app and bundled SVG icons remain normal files beside the binary.
@@ -96,6 +95,8 @@ yobu query --query 'invoice'
 yobu pause --minutes 10
 yobu status
 yobu doctor
+yobu settings
+yobu vision status
 ```
 
 Direct paste restores focus to the previously active Hyprland window, copies
@@ -128,7 +129,19 @@ show_site_badge = true
 [providers.url_preview]
 enabled = true
 network = false
+
+[vision]
+enabled = true
+ocr_enabled = true
+object_detection_enabled = true
+analyze_local_image_files = true
+pause_while_yobu_visible = true
 ```
+
+The gear button opens a graphical editor for every current setting. Normal
+search includes OCR text and COCO object labels; `ocr:query` and
+`object:query` narrow the derived index. Existing images are never scanned
+automatically—reindexing is an explicit Settings action.
 
 Fresh installs keep helper network access off. Setting the URL-preview
 `network` permission to `true` allows HTTPS-only Open Graph requests with

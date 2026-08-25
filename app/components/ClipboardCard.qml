@@ -47,9 +47,12 @@ Rectangle {
     readonly property color bodyText: contrastText(bodyColour)
     readonly property string sourceIcon: item.source ? Quickshell.iconPath(item.source.icon, "application-x-executable") : Quickshell.iconPath(item.icon, "edit-paste")
     readonly property bool actionsVisible: cardHover.hovered
+    readonly property var vision: item.metadata?.vision ?? null
+    readonly property var visionLabels: vision?.labels ?? []
 
     signal selectedItem
     signal activated(string action)
+    signal visionDetailsRequested
 
     function shiftedColour(offset) {
         const hue = (theme.primary.hslHue + offset) % 1.0;
@@ -275,6 +278,27 @@ Rectangle {
                     color: "#fffaf8"; font.pixelSize: 12; font.weight: Font.DemiBold
                 }
             }
+            Flow {
+                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                anchors.leftMargin: 12; anchors.rightMargin: 12; anchors.bottomMargin: 50
+                spacing: 5
+                visible: root.vision !== null
+                Repeater {
+                    model: root.visionLabels.slice(0, 3)
+                    Rectangle {
+                        required property var modelData
+                        implicitWidth: labelText.implicitWidth + 16; implicitHeight: 24; radius: 9
+                        color: Qt.rgba(0.03, 0.035, 0.045, 0.82); border.width: 1; border.color: Qt.alpha(root.accent, 0.70)
+                        Text { id: labelText; anchors.centerIn: parent; text: `${modelData.label}${modelData.count > 1 ? ` ×${modelData.count}` : ""}`; color: "#fffaf8"; font.pixelSize: 10; font.weight: Font.DemiBold }
+                    }
+                }
+                Rectangle {
+                    visible: root.vision?.hasText ?? false
+                    implicitWidth: ocrBadge.implicitWidth + 16; implicitHeight: 24; radius: 9
+                    color: Qt.rgba(0.03, 0.035, 0.045, 0.82); border.width: 1; border.color: Qt.alpha(root.theme.primary, 0.75)
+                    Text { id: ocrBadge; anchors.centerIn: parent; text: "OCR"; color: "#fffaf8"; font.pixelSize: 10; font.weight: Font.Bold }
+                }
+            }
         }
     }
 
@@ -334,6 +358,26 @@ Rectangle {
                 gradient: Gradient {
                     GradientStop { position: 0.50; color: "transparent" }
                     GradientStop { position: 1.0; color: Qt.rgba(0.02, 0.025, 0.03, 0.88) }
+                }
+            }
+            Flow {
+                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                anchors.leftMargin: 12; anchors.rightMargin: 12; anchors.bottomMargin: 76
+                spacing: 5
+                visible: root.filePreviewKind === "image" && root.vision !== null
+                Repeater {
+                    model: root.visionLabels.slice(0, 3)
+                    Rectangle {
+                        required property var modelData
+                        implicitWidth: fileLabelText.implicitWidth + 16; implicitHeight: 24; radius: 9
+                        color: Qt.rgba(0.03, 0.035, 0.045, 0.82)
+                        Text { id: fileLabelText; anchors.centerIn: parent; text: modelData.label; color: "#fffaf8"; font.pixelSize: 10; font.weight: Font.DemiBold }
+                    }
+                }
+                Rectangle {
+                    visible: root.vision?.hasText ?? false
+                    implicitWidth: 43; implicitHeight: 24; radius: 9; color: Qt.rgba(0.03, 0.035, 0.045, 0.82)
+                    Text { anchors.centerIn: parent; text: "OCR"; color: "#fffaf8"; font.pixelSize: 10; font.weight: Font.Bold }
                 }
             }
             Rectangle {
@@ -446,6 +490,13 @@ Rectangle {
                 width: 30; height: 30; radius: 15; color: copyMouse.containsMouse ? Qt.alpha(root.theme.text, 0.10) : "transparent"
                 Image { anchors.centerIn: parent; width: 15; height: 15; source: Quickshell.iconPath("edit-copy", "edit-copy"); sourceSize.width: 15; sourceSize.height: 15 }
                 MouseArea { id: copyMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.activated("copy") }
+            }
+            Rectangle {
+                width: 30; height: 30; radius: 15
+                visible: root.item.kind === "image" || (root.item.kind === "file" && root.localFiles.length === 1)
+                color: visionMouse.containsMouse ? Qt.alpha(root.theme.text, 0.10) : "transparent"
+                Text { anchors.centerIn: parent; text: "◎"; color: root.theme.text; font.pixelSize: 16; font.weight: Font.Bold }
+                MouseArea { id: visionMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.visionDetailsRequested() }
             }
             Rectangle {
                 width: 30; height: 30; radius: 15; visible: root.item.kind === "url"; color: openMouse.containsMouse ? Qt.alpha(root.theme.text, 0.10) : "transparent"

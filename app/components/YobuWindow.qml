@@ -11,6 +11,7 @@ PanelWindow {
     required property var theme
     required property var yobuData
     property bool overlayVisible: false
+    property bool keepOpen: false
     property string targetMonitor: ""
     property string category: "all"
     property string selectedId: ""
@@ -19,11 +20,23 @@ PanelWindow {
     readonly property bool panelLoaded: panelLoader.status === Loader.Ready
     readonly property string panelGeometry: panelLoader.item ? `${panelLoader.item.width}x${panelLoader.item.height}@${panelLoader.item.x},${panelLoader.item.y}` : "none"
     readonly property bool overlayActive: overlayVisible && (!targetMonitor || targetMonitor === screen.name)
+    readonly property bool verticalEdge: yobuData.edge === "left" || yobuData.edge === "right"
+    readonly property var categories: [
+        { id: "all", name: "Clipboard History", shortName: "All", dot: theme.primary },
+        { id: "favorite", name: "Favorites", shortName: "Favorites", dot: theme.tertiary },
+        { id: "url", name: "Useful Links", shortName: "Links", dot: theme.secondary },
+        { id: "image", name: "Images", shortName: "Images", dot: theme.error },
+        { id: "code", name: "Code Snippets", shortName: "Code", dot: theme.primary },
+        { id: "color", name: "Colors", shortName: "Colors", dot: theme.tertiary },
+        { id: "emoji", name: "Emoji", shortName: "Emoji", dot: theme.secondary },
+        { id: "file", name: "Files", shortName: "Files", dot: theme.primary }
+    ]
     readonly property var filteredItems: category === "all" ? yobuData.items : (category === "favorite" ? yobuData.items.filter(item => item.favorite) : yobuData.items.filter(item => item.kind === category))
     readonly property int activeIndex: selectedId === "" ? (filteredItems.length > 0 ? 0 : -1) : filteredItems.findIndex(item => item.id === selectedId)
     readonly property var activeItem: activeIndex >= 0 ? filteredItems[activeIndex] : null
 
     signal closeRequested
+    signal settingsRequested
 
     function open() {
         yobuData.query = "";
@@ -99,19 +112,22 @@ PanelWindow {
     visible: true
     color: "transparent"
     mask: overlayActive ? null : emptyRegion
-    implicitWidth: surfacePresented ? screen.width : 1
-    implicitHeight: surfacePresented ? Math.min(screen.height - 40, 460) : 1
+    implicitWidth: surfacePresented ? (verticalEdge ? Math.min(screen.width - 40, 460) : screen.width) : 1
+    implicitHeight: surfacePresented ? (verticalEdge ? screen.height : Math.min(screen.height - 40, 460)) : 1
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "yobu"
-    WlrLayershell.keyboardFocus: overlayActive ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-    anchors.bottom: true
+    WlrLayershell.keyboardFocus: overlayActive && !keepOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+    anchors.left: yobuData.edge === "left"
+    anchors.right: yobuData.edge === "right"
+    anchors.top: yobuData.edge === "top"
+    anchors.bottom: yobuData.edge === "bottom"
 
     Region { id: emptyRegion }
 
     HyprlandFocusGrab {
         windows: [root]
-        active: root.overlayActive && root.surfacePresented && root.revealProgress > 0.98
+        active: root.overlayActive && !root.keepOpen && root.surfacePresented && root.revealProgress > 0.98
         onCleared: {
             if (root.overlayActive)
                 root.closeRequested();
@@ -208,18 +224,20 @@ PanelWindow {
             Qt.callLater(() => clipboardList.forceActiveFocus());
         }
         function focusSearch() { pasteSearchInput.forceActiveFocus(); }
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        height: parent.height
+        anchors.fill: parent
         opacity: root.revealProgress
-        transform: Translate { y: (panel.height + 5) * (1 - root.revealProgress) }
+        transform: Translate {
+            x: root.yobuData.edge === "left" ? -(panel.width + 5) * (1 - root.revealProgress)
+               : root.yobuData.edge === "right" ? (panel.width + 5) * (1 - root.revealProgress) : 0
+            y: root.yobuData.edge === "top" ? -(panel.height + 5) * (1 - root.revealProgress)
+               : root.yobuData.edge === "bottom" ? (panel.height + 5) * (1 - root.revealProgress) : 0
+        }
         layer.enabled: root.revealProgress > 0 && root.revealProgress < 1
         layer.smooth: true
-        topLeftRadius: 30
-        topRightRadius: 30
-        bottomLeftRadius: 0
-        bottomRightRadius: 0
+        topLeftRadius: root.yobuData.edge === "right" || root.yobuData.edge === "bottom" ? 30 : 0
+        topRightRadius: root.yobuData.edge === "left" || root.yobuData.edge === "bottom" ? 30 : 0
+        bottomLeftRadius: root.yobuData.edge === "right" || root.yobuData.edge === "top" ? 30 : 0
+        bottomRightRadius: root.yobuData.edge === "left" || root.yobuData.edge === "top" ? 30 : 0
         color: Qt.rgba(root.theme.background.r, root.theme.background.g, root.theme.background.b, 0.78)
         border.width: 0
         clip: true
@@ -243,7 +261,10 @@ PanelWindow {
                 }
 
                 Rectangle {
-                    Layout.preferredWidth: pasteSearchInput.activeFocus || pasteSearchInput.text ? 520 : 44
+                    id: searchBox
+                    readonly property bool expanded: root.verticalEdge || pasteSearchInput.activeFocus || pasteSearchInput.text !== ""
+                    Layout.fillWidth: root.verticalEdge
+                    Layout.preferredWidth: root.verticalEdge ? 1 : (expanded ? 520 : 44)
                     implicitHeight: 44
                     radius: 15
                     color: root.theme.surface
@@ -253,12 +274,16 @@ PanelWindow {
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 13
-                        anchors.rightMargin: 12
+                        anchors.rightMargin: 13
                         spacing: 9
                         Text {
+                            Layout.preferredWidth: 18
+                            Layout.alignment: Qt.AlignVCenter
                             text: "⌕"
                             color: root.theme.primary
                             font.pixelSize: 21
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
                             MouseArea {
                                 anchors.fill: parent
                                 anchors.margins: -12
@@ -272,7 +297,7 @@ PanelWindow {
                             color: root.theme.text
                             selectionColor: root.theme.primary
                             selectedTextColor: root.theme.primaryText
-                            visible: activeFocus || text !== ""
+                            visible: searchBox.expanded
                             font.pixelSize: 16
                             clip: true
                             text: root.yobuData.query
@@ -298,21 +323,13 @@ PanelWindow {
                     }
                 }
 
-                Rectangle { width: 1; height: 32; color: root.theme.outline }
+                Rectangle { width: 1; height: 32; visible: !root.verticalEdge; color: root.theme.outline }
 
                 Repeater {
-                    model: [
-                        { id: "all", name: "Clipboard History", dot: root.theme.primary },
-                        { id: "favorite", name: "Favorites", dot: root.theme.tertiary },
-                        { id: "url", name: "Useful Links", dot: root.theme.secondary },
-                        { id: "image", name: "Images", dot: root.theme.error },
-                        { id: "code", name: "Code Snippets", dot: root.theme.primary },
-                        { id: "color", name: "Colors", dot: root.theme.tertiary },
-                        { id: "emoji", name: "Emoji", dot: root.theme.secondary },
-                        { id: "file", name: "Files", dot: root.theme.primary }
-                    ]
+                    model: root.categories
                     Rectangle {
                         required property var modelData
+                        visible: !root.verticalEdge
                         implicitWidth: pasteTabLabel.implicitWidth + 34
                         implicitHeight: 42
                         radius: 14
@@ -344,9 +361,55 @@ PanelWindow {
                     width: 42
                     height: 42
                     radius: 21
+                    color: settingsMouse.containsMouse ? root.theme.surfaceHigh : "transparent"
+                    Image { anchors.centerIn: parent; width: 18; height: 18; source: Quickshell.iconPath("settings-configure", "preferences-system"); sourceSize.width: 18; sourceSize.height: 18 }
+                    MouseArea { id: settingsMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.settingsRequested() }
+                }
+
+                Rectangle {
+                    width: 42
+                    height: 42
+                    radius: 21
                     color: closeMouse.containsMouse ? root.theme.surfaceHigh : "transparent"
                     Text { anchors.centerIn: parent; text: "×"; color: root.theme.text; font.pixelSize: 22 }
                     MouseArea { id: closeMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.closeRequested() }
+                }
+            }
+
+            GridLayout {
+                Layout.fillWidth: true
+                visible: root.verticalEdge
+                columns: 4
+                rowSpacing: 5
+                columnSpacing: 5
+
+                Repeater {
+                    model: root.categories
+                    Rectangle {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: 38
+                        radius: 13
+                        color: root.category === modelData.id ? root.theme.surfaceHigh : (verticalTabMouse.containsMouse ? root.theme.surface : "transparent")
+                        border.width: root.category === modelData.id ? 1 : 0
+                        border.color: root.theme.outline
+                        RowLayout {
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Rectangle { width: 7; height: 7; radius: 4; color: modelData.dot }
+                            Text { text: modelData.shortName; color: root.theme.text; font.pixelSize: 10; font.weight: root.category === modelData.id ? Font.DemiBold : Font.Normal }
+                        }
+                        MouseArea {
+                            id: verticalTabMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                root.category = modelData.id;
+                                root.selectedId = "";
+                            }
+                        }
+                    }
                 }
             }
 
@@ -363,7 +426,7 @@ PanelWindow {
                 id: clipboardList
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                orientation: ListView.Horizontal
+                orientation: root.verticalEdge ? ListView.Vertical : ListView.Horizontal
                 spacing: 8
                 leftMargin: 2
                 rightMargin: 2
@@ -373,16 +436,61 @@ PanelWindow {
                 model: clipboardModel
                 currentIndex: root.activeIndex
                 boundsBehavior: Flickable.StopAtBounds
+                boundsMovement: Flickable.StopAtBounds
                 reuseItems: true
                 property real delegateWidth: Math.min(350, height * 0.92)
-                cacheBuffer: delegateWidth + spacing
+                property real delegateHeight: Math.min(430, width * 1.12)
+                cacheBuffer: (root.verticalEdge ? delegateHeight : delegateWidth) + spacing
                 maximumFlickVelocity: 3000
                 property real wheelDestination: contentX
+                property real verticalWheelDestination: contentY
+
+                function leadingBound() {
+                    return root.verticalEdge ? originY - topMargin : originX - leftMargin;
+                }
+                function trailingBound() {
+                    const leading = leadingBound();
+                    const origin = root.verticalEdge ? originY : originX;
+                    const extent = root.verticalEdge ? contentHeight : contentWidth;
+                    const viewport = root.verticalEdge ? height : width;
+                    const margin = root.verticalEdge ? bottomMargin : rightMargin;
+                    return Math.max(leading, origin + Math.max(0, extent) - viewport + margin);
+                }
+                function synchronizeWheelTarget() {
+                    const leading = leadingBound();
+                    const trailing = trailingBound();
+                    if (root.verticalEdge) {
+                        contentY = Math.max(leading, Math.min(trailing, contentY));
+                        verticalWheelDestination = contentY;
+                    } else {
+                        contentX = Math.max(leading, Math.min(trailing, contentX));
+                        wheelDestination = contentX;
+                    }
+                }
+
+                onMovementStarted: {
+                    wheelScrollAnimation.stop();
+                    verticalWheelScrollAnimation.stop();
+                    synchronizeWheelTarget();
+                }
+                onMovementEnded: synchronizeWheelTarget()
+                onContentWidthChanged: Qt.callLater(synchronizeWheelTarget)
+                onContentHeightChanged: Qt.callLater(synchronizeWheelTarget)
+                onOriginXChanged: Qt.callLater(synchronizeWheelTarget)
+                onOriginYChanged: Qt.callLater(synchronizeWheelTarget)
 
                 NumberAnimation {
                     id: wheelScrollAnimation
                     target: clipboardList
                     property: "contentX"
+                    duration: 180
+                    easing.type: Easing.OutCubic
+                }
+
+                NumberAnimation {
+                    id: verticalWheelScrollAnimation
+                    target: clipboardList
+                    property: "contentY"
                     duration: 180
                     easing.type: Easing.OutCubic
                 }
@@ -394,19 +502,49 @@ PanelWindow {
                         const hasPixels = event.pixelDelta.x !== 0 || event.pixelDelta.y !== 0;
                         const source = hasPixels ? event.pixelDelta : event.angleDelta;
                         const delta = Math.abs(source.x) > Math.abs(source.y) ? source.x : source.y;
-                        const maximum = Math.max(clipboardList.originX, clipboardList.contentWidth - clipboardList.width + clipboardList.rightMargin);
+                        const origin = clipboardList.leadingBound();
+                        const current = root.verticalEdge ? clipboardList.contentY : clipboardList.contentX;
+                        const maximum = clipboardList.trailingBound();
                         if (hasPixels) {
                             wheelScrollAnimation.stop();
-                            clipboardList.contentX = Math.max(clipboardList.originX, Math.min(maximum, clipboardList.contentX - delta));
-                            clipboardList.wheelDestination = clipboardList.contentX;
+                            verticalWheelScrollAnimation.stop();
+                            const destination = Math.max(origin, Math.min(maximum, current - delta));
+                            if (root.verticalEdge) {
+                                clipboardList.contentY = destination;
+                                clipboardList.verticalWheelDestination = destination;
+                            } else {
+                                clipboardList.contentX = destination;
+                                clipboardList.wheelDestination = destination;
+                            }
                         } else {
-                            if (!wheelScrollAnimation.running)
-                                clipboardList.wheelDestination = clipboardList.contentX;
-                            const step = (clipboardList.currentItem?.width ?? 320) + clipboardList.spacing;
-                            clipboardList.wheelDestination = Math.max(clipboardList.originX, Math.min(maximum, clipboardList.wheelDestination - Math.sign(delta) * step));
-                            wheelScrollAnimation.stop();
-                            wheelScrollAnimation.to = clipboardList.wheelDestination;
-                            wheelScrollAnimation.start();
+                            const step = (root.verticalEdge ? (clipboardList.currentItem?.height ?? 390) : (clipboardList.currentItem?.width ?? 320)) + clipboardList.spacing;
+                            if (root.verticalEdge) {
+                                if (!verticalWheelScrollAnimation.running)
+                                    clipboardList.verticalWheelDestination = clipboardList.contentY;
+                                const destination = Math.max(origin, Math.min(maximum, clipboardList.verticalWheelDestination - Math.sign(delta) * step));
+                                if (Math.abs(destination - clipboardList.contentY) < 0.5) {
+                                    clipboardList.verticalWheelDestination = clipboardList.contentY;
+                                    event.accepted = true;
+                                    return;
+                                }
+                                clipboardList.verticalWheelDestination = destination;
+                                verticalWheelScrollAnimation.stop();
+                                verticalWheelScrollAnimation.to = clipboardList.verticalWheelDestination;
+                                verticalWheelScrollAnimation.start();
+                            } else {
+                                if (!wheelScrollAnimation.running)
+                                    clipboardList.wheelDestination = clipboardList.contentX;
+                                const destination = Math.max(origin, Math.min(maximum, clipboardList.wheelDestination - Math.sign(delta) * step));
+                                if (Math.abs(destination - clipboardList.contentX) < 0.5) {
+                                    clipboardList.wheelDestination = clipboardList.contentX;
+                                    event.accepted = true;
+                                    return;
+                                }
+                                clipboardList.wheelDestination = destination;
+                                wheelScrollAnimation.stop();
+                                wheelScrollAnimation.to = clipboardList.wheelDestination;
+                                wheelScrollAnimation.start();
+                            }
                         }
                         event.accepted = true;
                     }
@@ -416,9 +554,11 @@ PanelWindow {
                     id: delegateRoot
                     required property var modelData
                     required property int index
-                    readonly property bool previewActive: root.surfacePresented && x + width >= clipboardList.contentX - width && x <= clipboardList.contentX + clipboardList.width + width
-                    width: clipboardList.delegateWidth
-                    height: clipboardList.height - clipboardList.topMargin - clipboardList.bottomMargin
+                    readonly property bool previewActive: root.surfacePresented && (root.verticalEdge
+                        ? y + height >= clipboardList.contentY - height && y <= clipboardList.contentY + clipboardList.height + height
+                        : x + width >= clipboardList.contentX - width && x <= clipboardList.contentX + clipboardList.width + width)
+                    width: root.verticalEdge ? clipboardList.width - clipboardList.leftMargin - clipboardList.rightMargin : clipboardList.delegateWidth
+                    height: root.verticalEdge ? clipboardList.delegateHeight : clipboardList.height - clipboardList.topMargin - clipboardList.bottomMargin
                     ClipboardCard {
                         anchors.fill: parent
                         anchors.margins: 4
@@ -436,6 +576,10 @@ PanelWindow {
                             clipboardList.forceActiveFocus();
                         }
                         onActivated: action => { root.selectedId = modelData.id; root.activate(modelData, action); }
+                        onVisionDetailsRequested: {
+                            root.selectedId = modelData.id;
+                            root.yobuData.requestVisionDetails(modelData);
+                        }
                     }
                 }
 
@@ -488,6 +632,69 @@ PanelWindow {
                 }
             }
         }
-      }
+
+        Rectangle {
+            anchors.fill: parent
+            z: 20
+            visible: root.yobuData.visionDetails !== null
+            color: Qt.rgba(root.theme.background.r, root.theme.background.g, root.theme.background.b, 0.96)
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 24
+                spacing: 12
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text { Layout.fillWidth: true; text: "Image analysis"; color: root.theme.text; font.pixelSize: 22; font.weight: Font.Bold }
+                    Text { text: root.yobuData.visionDetails?.state ?? ""; color: root.theme.primary; font.pixelSize: 12; font.weight: Font.DemiBold }
+                    Rectangle {
+                        width: 40; height: 40; radius: 20; color: detailsClose.containsMouse ? root.theme.surfaceHigh : "transparent"
+                        Text { anchors.centerIn: parent; text: "×"; color: root.theme.text; font.pixelSize: 22 }
+                        MouseArea { id: detailsClose; anchors.fill: parent; hoverEnabled: true; onClicked: root.yobuData.visionDetails = null }
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: `OCR: ${root.yobuData.visionDetails?.ocrModel || "disabled"} · Objects: ${root.yobuData.visionDetails?.objectModel || "disabled"}`
+                    color: root.theme.muted; font.pixelSize: 10; elide: Text.ElideRight
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 7
+                    Repeater {
+                        model: root.yobuData.visionDetails?.labels ?? []
+                        Rectangle {
+                            required property var modelData
+                            implicitWidth: detailLabel.implicitWidth + 20; implicitHeight: 30; radius: 11
+                            color: root.theme.surfaceHigh; border.width: 1; border.color: root.theme.outline
+                            Text { id: detailLabel; anchors.centerIn: parent; text: `${modelData.label}${modelData.count > 1 ? ` ×${modelData.count}` : ""} · ${Math.round(modelData.confidence * 100)}%`; color: root.theme.text; font.pixelSize: 11 }
+                        }
+                    }
+                }
+                Rectangle {
+                    Layout.fillWidth: true; Layout.fillHeight: true; radius: 14
+                    color: root.theme.surface; border.width: 1; border.color: root.theme.outline
+                    Flickable {
+                        anchors.fill: parent; anchors.margins: 12; contentHeight: ocrDetails.implicitHeight; clip: true
+                        Text { id: ocrDetails; width: parent.width; text: root.yobuData.visionDetails?.ocrText || "No searchable text detected."; textFormat: Text.PlainText; color: root.theme.text; font.pixelSize: 13; font.family: "monospace"; wrapMode: Text.Wrap }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text { Layout.fillWidth: true; text: root.yobuData.visionDetails?.errorCode ? `Status: ${root.yobuData.visionDetails.errorCode}` : "Derived metadata is encrypted with clipboard history."; color: root.theme.muted; font.pixelSize: 10 }
+                    Rectangle {
+                        implicitWidth: reanalyzeText.implicitWidth + 24; implicitHeight: 36; radius: 12; color: reanalyzeMouse.containsMouse ? root.theme.surfaceHigh : root.theme.surface
+                        Text { id: reanalyzeText; anchors.centerIn: parent; text: "Reanalyze"; color: root.theme.text; font.pixelSize: 12; font.weight: Font.DemiBold }
+                        MouseArea { id: reanalyzeMouse; anchors.fill: parent; hoverEnabled: true; onClicked: root.yobuData.visionItemCommand("reanalyze") }
+                    }
+                    Rectangle {
+                        implicitWidth: deleteAnalysisText.implicitWidth + 24; implicitHeight: 36; radius: 12; color: deleteAnalysisMouse.containsMouse ? Qt.alpha(root.theme.error, 0.22) : root.theme.surface
+                        Text { id: deleteAnalysisText; anchors.centerIn: parent; text: "Delete analysis"; color: root.theme.error; font.pixelSize: 12; font.weight: Font.DemiBold }
+                        MouseArea { id: deleteAnalysisMouse; anchors.fill: parent; hoverEnabled: true; onClicked: root.yobuData.visionItemCommand("clear") }
+                    }
+                }
+            }
+        }
     }
+}
 }

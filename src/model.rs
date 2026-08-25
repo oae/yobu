@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::config::Config;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceApp {
@@ -56,6 +58,36 @@ pub struct Item {
 #[serde(rename_all = "camelCase")]
 pub struct ItemMetadata {
     pub language: Option<String>,
+    pub vision: Option<VisionSummary>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisionSummary {
+    pub state: String,
+    pub has_text: bool,
+    pub labels: Vec<VisionLabel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisionLabel {
+    pub label: String,
+    pub confidence: f32,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisionDetails {
+    pub id: String,
+    pub state: String,
+    pub ocr_text: String,
+    pub labels: Vec<VisionLabel>,
+    pub ocr_model: String,
+    pub object_model: String,
+    pub analyzed_at: Option<i64>,
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +195,21 @@ pub enum Request {
     },
     UrlSource {
         id: String,
+    },
+    SettingsGet,
+    SettingsUpdate {
+        config: Config,
+        base_revision: String,
+    },
+    VisionDetails {
+        id: String,
+    },
+    VisionCommand {
+        action: String,
+        id: Option<String>,
+    },
+    VisionActivity {
+        active: bool,
     },
     Status,
     Shutdown,

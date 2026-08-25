@@ -10,6 +10,13 @@ components:
 - **ONNX Runtime 1.24.2**, statically linked through `ort 2.0.0-rc.12` —
   Copyright Microsoft Corporation, licensed under MIT. See
   `docs/licenses/ONNX-RUNTIME-MIT.txt` (or the installed copy).
+- **PP-OCRv5 Mobile detection and Latin recognition models** — Copyright
+  PaddlePaddle Authors, licensed under Apache-2.0. The checksum-pinned ONNX
+  artifacts are embedded in the executable. See
+  `docs/licenses/PADDLEOCR-APACHE-2.0.txt`.
+- **YOLOX-Nano COCO object detection model** — Copyright Megvii, Inc. and
+  YOLOX contributors, licensed under Apache-2.0. See
+  `docs/licenses/YOLOX-APACHE-2.0.txt`.
 - **Simple Icons 15.12.0 language marks**, pinned to commit
   `b7fbdca71a1f9ac8b93f3128817ee82c5fef5d62` — licensed under CC0-1.0. See
   `docs/licenses/SIMPLE-ICONS-CC0-1.0.txt` (or the installed copy). Product
