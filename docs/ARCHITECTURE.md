@@ -52,8 +52,9 @@ source, timestamp, and lower size bound. It expires after 24 hours.
 
 Successful ingestion and clipboard mutations replace a payload-free generation
 token under the private runtime directory. The resident QML process watches the
-token only as invalidation state and issues a debounced query while visible;
-clipboard contents never cross that notification channel.
+token only as invalidation state and issues coalesced, latest-result-wins queries
+over the private Unix socket while visible; clipboard contents never cross the
+notification channel and search does not spawn a process per keystroke.
 
 ## Storage and search
 
@@ -73,16 +74,23 @@ explicit pinning exempt an item from ordinary time/count/budget retention.
 - Search response under 25 ms p95 for 10,000 indexed records.
 - No payload decode, OCR, desktop-file scan, or payload-scanning migration on open.
 - Preview/OCR work is asynchronous, bounded, cached, and cancelable.
+- QML keeps only the visible card delegates plus one neighboring card on each
+  side, reuses delegates by stable item ID, and instantiates only each card's
+  relevant body type.
+- A two-slot preview broker deduplicates local thumbnail requests. Generated
+  image textures are decoded at their painted size and dropped when the shelf
+  closes; the daemon's private runtime cache remains the source of reuse.
 - Image previews are decoded behind a serialized worker gate, resized to at
   most 640x480, and cached only for the current daemon session; Qt never loads
   the encrypted store's original multi-megabyte PNG as a card texture.
 - Single-file URI selections can use the same bounded worker for a local image
-  thumbnail or a short UTF-8 excerpt. Multi-file selections remain metadata-only
-  and render as a dense filename stack without opening every referenced file.
+  thumbnail or a short UTF-8 excerpt. The filename remains visible independently
+  of that session preview. Multi-file selections remain metadata-only and render
+  as a dense filename stack without opening every referenced file.
 - Remote URL metadata is an independently permissioned helper, not daemon
   authority. Its short-lived worker receives an opaque item ID, requests the
   bounded URL from the local daemon, performs a pinned public-HTTPS fetch, and
   publishes only bounded metadata plus a derived session thumbnail.
 - The QML layer-shell surface is bounded to the visible clipboard shelf; the
-  closed window is a masked 1×1 surface and no full-monitor alpha dimmer is
-  rendered.
+  closed window is a masked 1×1 surface, its heavy content is unloaded after
+  the dismiss animation, and no full-monitor alpha dimmer is rendered.

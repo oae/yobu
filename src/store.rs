@@ -1,11 +1,11 @@
-use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
+use std::{collections::HashMap, fs, os::unix::fs::PermissionsExt, time::Instant};
 
 #[cfg(test)]
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::{
     code_detection::CodeClassification,
@@ -300,10 +300,7 @@ impl Store {
                 items.push(row?);
             }
         }
-        for item in &mut items {
-            item.tags = self.tags_for(item.id.parse()?)?;
-            item.collections = self.collections_for(item.id.parse()?)?;
-        }
+        self.hydrate_relations(&mut items)?;
         Ok(QueryResponse {
             items,
             provider: "clipboard".into(),
@@ -442,26 +439,56 @@ impl Store {
         Ok(())
     }
 
-    fn tags_for(&self, clip_id: i64) -> Result<Vec<String>> {
-        let mut statement = self.connection.prepare(
-            "SELECT t.name FROM tags t JOIN clip_tags ct ON ct.tag_id=t.id
-             WHERE ct.clip_id=?1 ORDER BY t.name",
-        )?;
-        statement
-            .query_map([clip_id], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(Into::into)
-    }
+    fn hydrate_relations(&self, items: &mut [Item]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let ids = items
+            .iter()
+            .map(|item| item.id.parse::<i64>())
+            .collect::<Result<Vec<_>, _>>()?;
+        let indexes = ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, index))
+            .collect::<HashMap<_, _>>();
+        let placeholders = (1..=ids.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(",");
 
-    fn collections_for(&self, clip_id: i64) -> Result<Vec<String>> {
-        let mut statement = self.connection.prepare(
-            "SELECT c.name FROM collections c JOIN clip_collections cc ON cc.collection_id=c.id
-             WHERE cc.clip_id=?1 ORDER BY cc.position,c.name",
-        )?;
-        statement
-            .query_map([clip_id], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(Into::into)
+        let mut tag_statement = self.connection.prepare(&format!(
+            "SELECT ct.clip_id,t.name FROM clip_tags ct
+             JOIN tags t ON t.id=ct.tag_id
+             WHERE ct.clip_id IN ({placeholders}) ORDER BY ct.clip_id,t.name"
+        ))?;
+        let tag_rows = tag_statement.query_map(params_from_iter(ids.iter()), |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in tag_rows {
+            let (clip_id, name) = row?;
+            if let Some(index) = indexes.get(&clip_id) {
+                items[*index].tags.push(name);
+            }
+        }
+
+        let mut collection_statement = self.connection.prepare(&format!(
+            "SELECT cc.clip_id,c.name FROM clip_collections cc
+             JOIN collections c ON c.id=cc.collection_id
+             WHERE cc.clip_id IN ({placeholders})
+             ORDER BY cc.clip_id,cc.position,c.name"
+        ))?;
+        let collection_rows = collection_statement
+            .query_map(params_from_iter(ids.iter()), |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+        for row in collection_rows {
+            let (clip_id, name) = row?;
+            if let Some(index) = indexes.get(&clip_id) {
+                items[*index].collections.push(name);
+            }
+        }
+        Ok(())
     }
 
     pub fn file_size(&self) -> u64 {
@@ -619,6 +646,34 @@ mod tests {
         );
         store.set_favorite(id, true).unwrap();
         assert!(store.query_clipboard("", 20).unwrap().items[0].favorite);
+        store
+            .connection
+            .execute("INSERT INTO tags(name) VALUES('snippet')", [])
+            .unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO clip_tags(clip_id,tag_id) VALUES(?1,(SELECT id FROM tags WHERE name='snippet'))",
+                [id],
+            )
+            .unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO collections(name,color) VALUES('work','#123456')",
+                [],
+            )
+            .unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO clip_collections(clip_id,collection_id) VALUES(?1,(SELECT id FROM collections WHERE name='work'))",
+                [id],
+            )
+            .unwrap();
+        let related = store.query_clipboard("searchable", 20).unwrap().items;
+        assert_eq!(related[0].tags, ["snippet"]);
+        assert_eq!(related[0].collections, ["work"]);
 
         let url = b"https://example.com".to_vec();
         store

@@ -41,10 +41,11 @@ URL-preview helper for bounded remote titles, descriptions, and images. Code
 cards show a bundled language icon and label, safely normalize visual
 indentation, pretty-print complete JSON, and apply a bounded language-aware
 syntax highlighter; none of these operations changes the clipboard payload.
-A single click or Enter pastes, while right-click or Space opens metadata and
-actions directly on each card. Clicking outside dismisses the shelf through
-Hyprland's focus-grab protocol without creating a full-screen dimmer. The shelf
-uses a wallpaper-derived Caelestia palette with harmonized per-content accents.
+A single click or Enter pastes, while copy, favorite, delete, and URL-open
+actions appear as a hover overlay without moving the card's size metadata.
+Clicking outside dismisses the shelf through Hyprland's focus-grab protocol
+without creating a full-screen dimmer. The shelf uses a wallpaper-derived
+Caelestia palette with harmonized per-content accents.
 The translucent shelf and cards use a dedicated `yobu` layer namespace so
 Hyprland can apply restrained background blur without affecting other
 Quickshell surfaces.
@@ -56,7 +57,9 @@ also performs a fresh query, so background copies never leave stale results.
 
 Yobu never creates a full-monitor dimming layer. Its Wayland surface is only as
 large as the visible canvas and collapses to a non-interactive 1×1 surface when
-closed. This keeps video and compositor frame pacing stable on high-resolution
+closed. Card bodies, generated textures, and preview state are unloaded after
+the close animation while the small Quickshell engine stays warm for the next
+hotkey. This keeps video and compositor frame pacing stable on high-resolution
 monitors.
 
 ![Yobu clipboard shelf](assets/mockups/clipboard-provider-surface.png)

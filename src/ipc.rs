@@ -35,6 +35,7 @@ pub fn socket_path() -> PathBuf {
 pub fn serve(runtime: Arc<Runtime>) -> Result<()> {
     crate::security::secure_dir(&runtime_dir())?;
     publish_generation()?;
+    publish_preview_session()?;
     for cache_name in ["previews", "url-previews", "file-previews"] {
         let previews = runtime_dir().join(cache_name);
         if previews.exists() {
@@ -356,6 +357,11 @@ fn publish_generation() -> Result<()> {
         rand::random::<u64>()
     );
     crate::security::write_private(&runtime_dir().join("generation"), token.as_bytes())
+}
+
+fn publish_preview_session() -> Result<()> {
+    let token = format!("{:032x}\n", rand::random::<u128>());
+    crate::security::write_private(&runtime_dir().join("preview-session"), token.as_bytes())
 }
 
 fn validate_png_preview(bytes: &[u8]) -> Result<(u32, u32)> {

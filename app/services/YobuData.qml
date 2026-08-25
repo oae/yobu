@@ -19,6 +19,11 @@ Scope {
     property string focusedMonitor: ""
     property int generation: 0
     property bool active: false
+    property bool previewActive: false
+    property bool queryPending: false
+    property int queryGeneration: 0
+    property int queryRetryCount: 0
+    readonly property alias previewBroker: previews
 
     signal actionFinished(bool ok)
 
@@ -33,40 +38,54 @@ Scope {
     }
 
     function queryNow() {
-        if (queryProcess.running)
-            queryProcess.running = false;
+        retryTimer.stop();
+        queryRetryCount = 0;
         generation++;
-        queryProcess.command = ["yobu", "query", "--query", query, "--limit", "100"];
+        queryPending = true;
         loading = true;
-        queryProcess.running = true;
+        dispatchQuery();
     }
 
-    function activate(item, action, value) {
-        if (!item || actionProcess.running)
+    function dispatchQuery() {
+        if (!active || !queryPending || queryRequest.busy)
             return;
-        actionProcess.command = ["yobu", "action", item.id, action];
-        if (value !== undefined && value !== "")
-            actionProcess.command = actionProcess.command.concat(["--value", value]);
-        actionProcess.running = true;
-    }
-
-    function apply(payload) {
-        try {
-            const data = JSON.parse(payload);
-            items = data.items ?? [];
-            memoryOnly = data.memoryOnly ?? false;
-            warning = data.warning ?? "";
-        } catch (error) {
-            console.warn("Yobu: invalid query response");
+        queryPending = false;
+        queryGeneration = generation;
+        if (!queryRequest.send({ method: "query", params: { query, limit: 100 } })) {
+            loading = false;
+            warning = "Unable to connect to the Yobu daemon";
         }
     }
 
-    Component.onCompleted: {
-        reloadConfig();
-        queryNow();
+    function activate(item, action, value) {
+        if (!item || actionRequest.busy)
+            return;
+        actionRequest.send({
+            method: "action",
+            params: {
+                id: String(item.id),
+                action,
+                value: value !== undefined && value !== "" ? value : null
+            }
+        });
     }
 
+    Component.onCompleted: reloadConfig()
+
     onQueryChanged: refresh()
+    onActiveChanged: {
+        if (active) {
+            inactiveCleanup.stop();
+            previewActive = true;
+            queryNow();
+        } else {
+            debounce.stop();
+            retryTimer.stop();
+            generation++;
+            queryPending = false;
+            inactiveCleanup.restart();
+        }
+    }
 
     Timer {
         id: debounce
@@ -74,23 +93,61 @@ Scope {
         onTriggered: root.queryNow()
     }
 
-    Process {
-        id: queryProcess
-        stdout: StdioCollector {
-            onStreamFinished: {
-                root.loading = false;
-                root.apply(text);
+    DaemonRequest {
+        id: queryRequest
+        onCompleted: (ok, data, message) => {
+            if (root.queryGeneration === root.generation) {
+                if (ok) {
+                    root.loading = false;
+                    root.queryRetryCount = 0;
+                    root.items = data?.items ?? [];
+                    root.memoryOnly = data?.memoryOnly ?? false;
+                    root.warning = data?.warning ?? "";
+                } else if (root.active && root.queryRetryCount < 3) {
+                    root.queryRetryCount++;
+                    root.queryPending = true;
+                    retryTimer.interval = 60 * Math.pow(2, root.queryRetryCount - 1);
+                    retryTimer.restart();
+                } else {
+                    root.loading = false;
+                    root.warning = message;
+                }
             }
+            root.dispatchQuery();
         }
-        onExited: root.loading = false
     }
 
-    Process {
-        id: actionProcess
-        stdout: StdioCollector {}
-        onExited: exitCode => {
-            root.actionFinished(exitCode === 0);
-            root.queryNow();
+    Timer {
+        id: retryTimer
+        interval: 60
+        onTriggered: root.dispatchQuery()
+    }
+
+    PreviewBroker {
+        id: previews
+        active: root.previewActive
+        urlPreviewEnabled: root.urlPreviewEnabled
+        urlNetworkEnabled: root.urlPreviewNetworkEnabled
+    }
+
+    DaemonRequest {
+        id: actionRequest
+        onCompleted: (ok, data, message) => {
+            root.actionFinished(ok);
+            if (!ok)
+                root.warning = message;
+            if (root.active)
+                root.queryNow();
+        }
+    }
+
+    Timer {
+        id: inactiveCleanup
+        interval: 450
+        onTriggered: {
+            root.previewActive = false;
+            root.items = [];
+            root.loading = false;
         }
     }
 
@@ -137,6 +194,15 @@ Scope {
             reload();
             if (root.active)
                 root.refresh();
+        }
+    }
+
+    FileView {
+        path: `${Quickshell.env("XDG_RUNTIME_DIR")}/yobu/preview-session`
+        watchChanges: true
+        onFileChanged: {
+            reload();
+            previews.reset();
         }
     }
 }

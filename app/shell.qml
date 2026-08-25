@@ -41,10 +41,14 @@ ShellRoot {
         function hide(): void { root.hide(); }
         function refresh(): void { dataService.queryNow(); }
         function state(): string { return root.overlayVisible ? "open" : "closed"; }
-        function debugState(): string { return `${root.targetMonitor}|clipboard|${Quickshell.screens.map(screen => screen.name).join(",")}`; }
+        function debugState(): string {
+            const window = windows.instances.find(instance => instance.overlayActive) || windows.instances[0];
+            return `${root.targetMonitor}|clipboard|${Quickshell.screens.map(screen => screen.name).join(",")}|${window?.surfacePresented ?? false}|${window?.revealProgress ?? 0}|${window?.panelLoaded ?? false}|${window?.panelGeometry ?? "none"}|${dataService.items.length}`;
+        }
     }
 
     Variants {
+        id: windows
         model: Quickshell.screens
         YobuWindow {
             required property var modelData

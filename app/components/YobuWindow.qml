@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
+import "../services/CodePresentation.js" as CodePresentation
 
 PanelWindow {
     id: root
@@ -12,22 +13,24 @@ PanelWindow {
     property bool overlayVisible: false
     property string targetMonitor: ""
     property string category: "all"
-    property var currentItem: null
+    property string selectedId: ""
     property bool surfacePresented: false
     property real revealProgress: 0
+    readonly property bool panelLoaded: panelLoader.status === Loader.Ready
+    readonly property string panelGeometry: panelLoader.item ? `${panelLoader.item.width}x${panelLoader.item.height}@${panelLoader.item.x},${panelLoader.item.y}` : "none"
     readonly property bool overlayActive: overlayVisible && (!targetMonitor || targetMonitor === screen.name)
     readonly property var filteredItems: category === "all" ? yobuData.items : (category === "favorite" ? yobuData.items.filter(item => item.favorite) : yobuData.items.filter(item => item.kind === category))
-    readonly property var activeItem: currentItem || (filteredItems.length > 0 ? filteredItems[0] : null)
+    readonly property int activeIndex: selectedId === "" ? (filteredItems.length > 0 ? 0 : -1) : filteredItems.findIndex(item => item.id === selectedId)
+    readonly property var activeItem: activeIndex >= 0 ? filteredItems[activeIndex] : null
 
     signal closeRequested
 
     function open() {
         yobuData.query = "";
         category = "all";
-        currentItem = null;
-        pasteSearchInput.text = "";
-        yobuData.queryNow();
-        Qt.callLater(() => clipboardList.forceActiveFocus());
+        selectedId = "";
+        if (panelLoader.item)
+            panelLoader.item.prepare();
     }
 
     function activate(item, action) {
@@ -49,7 +52,7 @@ PanelWindow {
         if (index < 0)
             index = 0;
         category = categories[(index + direction + categories.length) % categories.length];
-        currentItem = null;
+        selectedId = "";
         ensureSelection();
     }
 
@@ -66,9 +69,9 @@ PanelWindow {
     }
 
     function ensureSelection() {
-        const selectionExists = currentItem && filteredItems.some(item => item.id === currentItem.id);
+        const selectionExists = selectedId !== "" && filteredItems.some(item => item.id === selectedId);
         if (!selectionExists)
-            currentItem = filteredItems.length > 0 ? filteredItems[0] : null;
+            selectedId = filteredItems.length > 0 ? filteredItems[0].id : "";
     }
 
     function quickActivate(index) {
@@ -81,7 +84,10 @@ PanelWindow {
         openTimer.stop();
         revealProgress = 0;
         surfacePresented = true;
-        openTimer.start();
+        if (panelLoader.item) {
+            panelLoader.item.prepare();
+            openTimer.start();
+        }
     }
 
     function dismissSurface() {
@@ -125,8 +131,10 @@ PanelWindow {
         id: closeTimer
         interval: 400
         onTriggered: {
-            if (!root.overlayActive)
+            if (!root.overlayActive) {
                 root.surfacePresented = false;
+                CodePresentation.clear();
+            }
         }
     }
 
@@ -139,6 +147,13 @@ PanelWindow {
     }
 
     onFilteredItemsChanged: ensureSelection()
+
+    ScriptModel {
+        id: clipboardModel
+        values: root.filteredItems
+        objectProp: "id"
+        comparisonMode: ObjectComparison.Structure
+    }
 
     Connections {
         target: root
@@ -156,7 +171,7 @@ PanelWindow {
     }
 
     Shortcut { sequence: "Escape"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: root.closeRequested() }
-    Shortcut { sequence: "Ctrl+F"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: pasteSearchInput.forceActiveFocus() }
+    Shortcut { sequence: "Ctrl+F"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: panelLoader.item?.focusSearch() }
     Shortcut { sequence: "Tab"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: root.cycleCategory(1) }
     Shortcut { sequence: "Shift+Tab"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: root.cycleCategory(-1) }
     Shortcut { sequence: "Ctrl+S"; enabled: root.overlayActive && root.activeItem !== null; context: Qt.ApplicationShortcut; onActivated: root.toggleFavorite(root.activeItem) }
@@ -170,15 +185,37 @@ PanelWindow {
     Shortcut { sequence: "Ctrl+8"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(7) }
     Shortcut { sequence: "Ctrl+9"; enabled: root.overlayActive; context: Qt.ApplicationShortcut; onActivated: root.quickActivate(8) }
 
-    Rectangle {
+    Loader {
+        id: panelLoader
+        anchors.fill: parent
+        active: root.surfacePresented
+        asynchronous: true
+        sourceComponent: panelComponent
+        onLoaded: {
+            if (root.overlayActive) {
+                item.prepare();
+                openTimer.start();
+            }
+        }
+    }
+
+    Component {
+      id: panelComponent
+      Rectangle {
         id: panel
+        function prepare() {
+            pasteSearchInput.text = "";
+            Qt.callLater(() => clipboardList.forceActiveFocus());
+        }
+        function focusSearch() { pasteSearchInput.forceActiveFocus(); }
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: parent.height
-        anchors.bottomMargin: (-height - 5) * (1 - root.revealProgress)
-        visible: root.surfacePresented
         opacity: root.revealProgress
+        transform: Translate { y: (panel.height + 5) * (1 - root.revealProgress) }
+        layer.enabled: root.revealProgress > 0 && root.revealProgress < 1
+        layer.smooth: true
         topLeftRadius: 30
         topRightRadius: 30
         bottomLeftRadius: 0
@@ -295,7 +332,7 @@ PanelWindow {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 root.category = modelData.id;
-                                root.currentItem = null;
+                                root.selectedId = "";
                             }
                         }
                     }
@@ -333,10 +370,12 @@ PanelWindow {
                 topMargin: 2
                 bottomMargin: 2
                 clip: true
-                model: root.filteredItems
-                currentIndex: count > 0 ? 0 : -1
+                model: clipboardModel
+                currentIndex: root.activeIndex
                 boundsBehavior: Flickable.StopAtBounds
-                cacheBuffer: width
+                reuseItems: true
+                property real delegateWidth: Math.min(350, height * 0.92)
+                cacheBuffer: delegateWidth + spacing
                 maximumFlickVelocity: 3000
                 property real wheelDestination: contentX
 
@@ -374,43 +413,45 @@ PanelWindow {
                 }
 
                 delegate: Item {
+                    id: delegateRoot
                     required property var modelData
                     required property int index
-                    width: Math.min(350, clipboardList.height * 0.92)
+                    readonly property bool previewActive: root.surfacePresented && x + width >= clipboardList.contentX - width && x <= clipboardList.contentX + clipboardList.width + width
+                    width: clipboardList.delegateWidth
                     height: clipboardList.height - clipboardList.topMargin - clipboardList.bottomMargin
                     ClipboardCard {
                         anchors.fill: parent
                         anchors.margins: 4
                         theme: root.theme
                         item: modelData
-                        loadPreview: root.overlayActive
+                        previewBroker: root.yobuData.previewBroker
+                        loadPreview: delegateRoot.previewActive
                         urlPreviewEnabled: root.yobuData.urlPreviewEnabled
                         urlPreviewShowRawUrl: root.yobuData.urlPreviewShowRawUrl
                         urlPreviewShowSiteBadge: root.yobuData.urlPreviewShowSiteBadge
                         urlPreviewNetworkEnabled: root.yobuData.urlPreviewNetworkEnabled
-                        current: root.activeItem?.id === modelData.id
+                        current: root.selectedId === modelData.id
                         onSelectedItem: {
-                            root.currentItem = modelData;
-                            clipboardList.currentIndex = index;
+                            root.selectedId = modelData.id;
                             clipboardList.forceActiveFocus();
                         }
-                        onActivated: action => { root.currentItem = modelData; root.activate(modelData, action); }
+                        onActivated: action => { root.selectedId = modelData.id; root.activate(modelData, action); }
                     }
                 }
 
                 Keys.onPressed: event => {
                     if (event.key === Qt.Key_Right || event.key === Qt.Key_Down) {
-                        currentIndex = Math.min(count - 1, currentIndex + 1);
-                        root.currentItem = root.filteredItems[currentIndex];
-                        positionViewAtIndex(currentIndex, ListView.Contain);
+                        const nextIndex = Math.min(count - 1, currentIndex + 1);
+                        root.selectedId = root.filteredItems[nextIndex].id;
+                        positionViewAtIndex(nextIndex, ListView.Contain);
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Up) {
                         if (currentIndex <= 0)
                             pasteSearchInput.forceActiveFocus();
                         else {
-                            currentIndex--;
-                            root.currentItem = root.filteredItems[currentIndex];
-                            positionViewAtIndex(currentIndex, ListView.Contain);
+                            const nextIndex = currentIndex - 1;
+                            root.selectedId = root.filteredItems[nextIndex].id;
+                            positionViewAtIndex(nextIndex, ListView.Contain);
                         }
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -432,7 +473,7 @@ PanelWindow {
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Alt) {
                         root.category = root.category === "favorite" ? "all" : "favorite";
-                        root.currentItem = null;
+                        root.selectedId = "";
                         root.ensureSelection();
                         event.accepted = true;
                     }
@@ -447,5 +488,6 @@ PanelWindow {
                 }
             }
         }
+      }
     }
 }
