@@ -219,8 +219,10 @@ PanelWindow {
 
     Component {
       id: panelComponent
-      Rectangle {
+      Item {
         id: panel
+        readonly property real shoulder: 30
+        readonly property color surfaceColor: Qt.rgba(root.theme.background.r, root.theme.background.g, root.theme.background.b, 0.78)
         function prepare() {
             pasteSearchInput.text = "";
             Qt.callLater(() => clipboardList.forceActiveFocus());
@@ -244,18 +246,72 @@ PanelWindow {
         }
         layer.enabled: root.revealProgress > 0 && root.revealProgress < 1
         layer.smooth: true
-        topLeftRadius: root.yobuData.edge === "right" || root.yobuData.edge === "bottom" ? 30 : 0
-        topRightRadius: root.yobuData.edge === "left" || root.yobuData.edge === "bottom" ? 30 : 0
-        bottomLeftRadius: root.yobuData.edge === "right" || root.yobuData.edge === "top" ? 30 : 0
-        bottomRightRadius: root.yobuData.edge === "left" || root.yobuData.edge === "top" ? 30 : 0
-        color: Qt.rgba(root.theme.background.r, root.theme.background.g, root.theme.background.b, 0.78)
-        border.width: 0
-        clip: true
 
-        ColumnLayout {
+        Canvas {
+            id: edgeShoulders
             anchors.fill: parent
-            anchors.margins: 14
-            spacing: 8
+
+            function drawWedge(context, points, control, end) {
+                context.beginPath();
+                context.moveTo(points[0], points[1]);
+                context.lineTo(points[2], points[3]);
+                context.lineTo(points[4], points[5]);
+                context.quadraticCurveTo(control[0], control[1], end[0], end[1]);
+                context.closePath();
+                context.fill();
+            }
+
+            onPaint: {
+                const context = getContext("2d");
+                const width = edgeShoulders.width;
+                const height = edgeShoulders.height;
+                const radius = panel.shoulder;
+                context.clearRect(0, 0, width, height);
+                context.fillStyle = panel.surfaceColor;
+                if (root.yobuData.edge === "bottom") {
+                    drawWedge(context, [0, height, radius, height, radius, height - radius], [radius, height], [0, height]);
+                    drawWedge(context, [width, height, width - radius, height, width - radius, height - radius], [width - radius, height], [width, height]);
+                } else if (root.yobuData.edge === "top") {
+                    drawWedge(context, [0, 0, radius, 0, radius, radius], [radius, 0], [0, 0]);
+                    drawWedge(context, [width, 0, width - radius, 0, width - radius, radius], [width - radius, 0], [width, 0]);
+                } else if (root.yobuData.edge === "left") {
+                    drawWedge(context, [0, 0, 0, radius, radius, radius], [0, radius], [0, 0]);
+                    drawWedge(context, [0, height, 0, height - radius, radius, height - radius], [0, height - radius], [0, height]);
+                } else {
+                    drawWedge(context, [width, 0, width, radius, width - radius, radius], [width, radius], [width, 0]);
+                    drawWedge(context, [width, height, width, height - radius, width - radius, height - radius], [width, height - radius], [width, height]);
+                }
+            }
+
+            onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
+            Connections {
+                target: root.yobuData
+                function onEdgeChanged() { edgeShoulders.requestPaint(); }
+            }
+            Connections {
+                target: panel
+                function onSurfaceColorChanged() { edgeShoulders.requestPaint(); }
+            }
+        }
+
+        Rectangle {
+            id: panelBody
+            x: root.verticalEdge ? 0 : panel.shoulder
+            y: root.verticalEdge ? panel.shoulder : 0
+            width: root.verticalEdge ? panel.width : panel.width - panel.shoulder * 2
+            height: root.verticalEdge ? panel.height - panel.shoulder * 2 : panel.height
+            topLeftRadius: root.yobuData.edge === "right" || root.yobuData.edge === "bottom" ? panel.shoulder : 0
+            topRightRadius: root.yobuData.edge === "left" || root.yobuData.edge === "bottom" ? panel.shoulder : 0
+            bottomLeftRadius: root.yobuData.edge === "right" || root.yobuData.edge === "top" ? panel.shoulder : 0
+            bottomRightRadius: root.yobuData.edge === "left" || root.yobuData.edge === "top" ? panel.shoulder : 0
+            color: panel.surfaceColor
+            clip: true
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 14
+                spacing: 8
 
             RowLayout {
                 Layout.fillWidth: true
@@ -683,11 +739,11 @@ PanelWindow {
             }
         }
 
-        Rectangle {
-            anchors.fill: parent
-            z: 20
-            visible: root.yobuData.visionDetails !== null
-            color: Qt.rgba(root.theme.background.r, root.theme.background.g, root.theme.background.b, 0.96)
+            Rectangle {
+                anchors.fill: parent
+                z: 20
+                visible: root.yobuData.visionDetails !== null
+                color: Qt.rgba(root.theme.background.r, root.theme.background.g, root.theme.background.b, 0.96)
 
             ColumnLayout {
                 anchors.fill: parent
@@ -743,6 +799,7 @@ PanelWindow {
                         MouseArea { id: deleteAnalysisMouse; anchors.fill: parent; hoverEnabled: true; onClicked: root.yobuData.visionItemCommand("clear") }
                     }
                 }
+            }
             }
         }
     }

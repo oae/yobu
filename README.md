@@ -105,18 +105,32 @@ If focus restoration or ydotool is unavailable, Yobu safely falls back to copy
 only.
 
 Clipboard navigation follows the familiar Pano conventions: arrows move across
-cards, typing searches, Tab/Shift+Tab cycles types, Backspace clears an empty
-type filter, Ctrl+S toggles favorite, Alt switches favorites/all, Delete removes
-the focused item, and Ctrl+1–9 activates a visible card. Ctrl+click or Ctrl+Enter
-on a link copies it and opens it through the default browser. Mouse-wheel input
-is translated into one-card horizontal motion with eased deceleration, while
-touchpad pixel scrolling and pointer dragging stay direct.
+cards, typing searches, Tab switches between cards and search, Ctrl+Tab cycles
+types, Backspace clears an empty type filter, Ctrl+S toggles favorite, Alt
+switches favorites/all, Delete removes the focused item, and Ctrl+1–9 activates
+a visible card. Ctrl+click or Ctrl+Enter on a link copies it and opens it through
+the default browser. Mouse-wheel input is translated into one-card horizontal
+motion with eased deceleration, while touchpad pixel scrolling and pointer
+dragging stay direct.
 
 ## Configuration
 
 The generated user config is `~/.config/yobu/config.toml`. Defaults retain 1000
 unpinned items for 30 days under a 256 MiB soft budget. Metadata-only oversized
-entries expire after 24 hours. The clipboard shelf enters from the bottom edge.
+entries expire after 24 hours. The shelf uses an automatic orientation-aware
+size:
+
+```toml
+edge = "right"
+follow_focused_monitor = true
+monitor = ""
+```
+
+Horizontal shelves span the monitor and are at most 460px tall; vertical
+shelves span the monitor and are at most 460px wide. With
+`follow_focused_monitor = false`, `monitor` selects a connected output by name;
+a missing output safely falls back to the first available monitor.
+
 URL cards use bounded, local-only parsing and can
 be tuned live without restarting Yobu:
 

@@ -19,8 +19,9 @@ FloatingWindow {
     property bool dirty: false
     property int currentPage: 0
     property string confirmAction: ""
+    readonly property var monitorChoices: Quickshell.screens.map(screen => screen.name)
     property var pages: [
-        { label: "General", description: "Shelf and appearance", icon: "preferences-system", terms: "edge paste theme appearance" },
+        { label: "General", description: "Shelf and appearance", icon: "preferences-system", terms: "edge monitor display follow paste theme appearance" },
         { label: "History", description: "Retention and storage", icon: "document-open-recent", terms: "history retention storage budget expiry" },
         { label: "Capture", description: "Limits and exclusions", icon: "edit-paste", terms: "capture mime limit excluded applications binary" },
         { label: "Previews", description: "Links and network", icon: "internet-web-browser", terms: "url preview network metadata links" },
@@ -303,12 +304,14 @@ FloatingWindow {
         required property string label
         required property var choices
         required property string selected
+        property bool available: true
         signal picked(string value)
 
         Layout.fillWidth: true
         implicitHeight: 62
         radius: 17
         color: "transparent"
+        opacity: available ? 1 : 0.45
         Text { anchors.left: parent.left; anchors.leftMargin: 16; anchors.verticalCenter: parent.verticalCenter; text: choiceRow.label; color: root.theme.text; font.pixelSize: 13; font.weight: Font.Medium }
         Row {
             anchors.right: parent.right
@@ -325,7 +328,7 @@ FloatingWindow {
                     radius: 17
                     color: choice.modelData === choiceRow.selected ? root.theme.primary : choiceMouse.containsMouse ? root.theme.surfaceHigh : root.theme.surface
                     Text { id: choiceText; anchors.centerIn: parent; text: choice.modelData; color: choice.modelData === choiceRow.selected ? root.theme.primaryText : root.theme.text; font.pixelSize: 11; font.weight: Font.DemiBold; textFormat: Text.PlainText }
-                    MouseArea { id: choiceMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: choiceRow.picked(choice.modelData) }
+                    MouseArea { id: choiceMouse; anchors.fill: parent; enabled: choiceRow.available; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: choiceRow.picked(choice.modelData) }
                     Behavior on color { ColorAnimation { duration: 120 } }
                 }
             }
@@ -490,6 +493,8 @@ FloatingWindow {
                             PageHeading { heading: "General"; description: "Choose how the shelf opens and follows your desktop style." }
                             SettingGroup {
                                 ChoiceSetting { label: "Shelf edge"; choices: ["left", "right", "top", "bottom"]; selected: root.draft?.edge ?? "right"; onPicked: value => root.setValue("", "edge", value) }
+                                SettingToggle { label: "Follow focused monitor"; detail: "Open on the monitor that was focused when Yobu was invoked."; checked: root.draft?.follow_focused_monitor ?? true; onToggled: value => root.setValue("", "follow_focused_monitor", value) }
+                                ChoiceSetting { label: "Monitor"; choices: root.monitorChoices; available: !(root.draft?.follow_focused_monitor ?? true); selected: root.draft?.monitor || root.monitorChoices[0] || ""; onPicked: value => root.setValue("", "monitor", value) }
                                 SettingToggle { label: "Direct paste"; detail: "Paste immediately after selecting an item."; checked: root.draft?.direct_paste ?? true; onToggled: value => root.setValue("", "direct_paste", value) }
                                 ChoiceSetting { label: "Theme source"; choices: ["auto", "caelestia", "builtin"]; selected: root.draft?.theme_source ?? "auto"; onPicked: value => root.setValue("", "theme_source", value) }
                             }

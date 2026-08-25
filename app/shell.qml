@@ -13,8 +13,25 @@ ShellRoot {
     property bool settingsVisible: false
     property string targetMonitor: ""
 
+    function availableMonitor(name) {
+        return Quickshell.screens.some(screen => screen.name === name);
+    }
+
+    function resolvedTargetMonitor() {
+        const fallback = Quickshell.screens[0]?.name || "";
+        if (!dataService.followFocusedMonitor)
+            return availableMonitor(dataService.monitor) ? dataService.monitor : fallback;
+        const focused = dataService.focusedMonitor || Hyprland.focusedMonitor?.name || "";
+        return availableMonitor(focused) ? focused : fallback;
+    }
+
+    function updateTargetMonitor() {
+        if (overlayVisible)
+            targetMonitor = resolvedTargetMonitor();
+    }
+
     function openShelf() {
-        targetMonitor = dataService.focusedMonitor || Hyprland.focusedMonitor?.name || Quickshell.screens[0]?.name || "";
+        targetMonitor = resolvedTargetMonitor();
         overlayVisible = true;
     }
 
@@ -38,6 +55,13 @@ ShellRoot {
     YobuData {
         id: dataService
         active: root.overlayVisible
+    }
+
+    Connections {
+        target: dataService
+        function onFollowFocusedMonitorChanged() { root.updateTargetMonitor(); }
+        function onMonitorChanged() { root.updateTargetMonitor(); }
+        function onFocusedMonitorChanged() { root.updateTargetMonitor(); }
     }
 
     IpcHandler {

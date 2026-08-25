@@ -191,6 +191,8 @@ fn run() -> Result<()> {
                 "{}",
                 serde_json::json!({
                     "edge": config.edge,
+                    "followFocusedMonitor": config.follow_focused_monitor,
+                    "monitor": config.monitor,
                     "directPaste": config.direct_paste,
                     "themeSource": config.theme_source,
                     "vision": config.vision,

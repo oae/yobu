@@ -11,6 +11,8 @@ Scope {
     property bool memoryOnly: false
     property string warning: ""
     property string edge: "right"
+    property bool followFocusedMonitor: true
+    property string monitor: ""
     property bool directPaste: true
     property string themeSource: "auto"
     property var visionConfig: ({ enabled: true, ocr_enabled: true, object_detection_enabled: true, analyze_local_image_files: true, pause_while_yobu_visible: true })
@@ -46,6 +48,8 @@ Scope {
             return;
         const candidateEdge = config.edge ?? "right";
         edge = ["left", "right", "top", "bottom"].includes(candidateEdge) ? candidateEdge : "right";
+        followFocusedMonitor = config.followFocusedMonitor ?? config.follow_focused_monitor ?? true;
+        monitor = String(config.monitor ?? "");
         directPaste = config.directPaste ?? config.direct_paste ?? true;
         themeSource = config.themeSource ?? config.theme_source ?? "auto";
         visionConfig = config.vision ?? visionConfig;

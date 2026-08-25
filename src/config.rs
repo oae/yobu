@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub edge: String,
+    #[serde(default = "default_follow_focused_monitor")]
+    pub follow_focused_monitor: bool,
+    #[serde(default)]
+    pub monitor: String,
     pub direct_paste: bool,
     pub retention_days: u32,
     pub max_unpinned_items: usize,
@@ -76,6 +80,10 @@ fn default_providers() -> HashMap<String, ProviderPermission> {
     )])
 }
 
+const fn default_follow_focused_monitor() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureConfig {
     pub text_limit_mib: usize,
@@ -98,6 +106,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             edge: "right".into(),
+            follow_focused_monitor: default_follow_focused_monitor(),
+            monitor: String::new(),
             direct_paste: true,
             retention_days: 30,
             max_unpinned_items: 1000,
@@ -174,6 +184,12 @@ impl Config {
         let serialized = toml_edit::ser::to_document(self)?;
         merge_document(&mut document, &serialized);
         document.remove("ocr_enabled");
+        document.remove("shelf_width");
+        document.remove("shelf_height");
+        document.remove("shelf_width_percent");
+        document.remove("shelf_height_percent");
+        document.remove("shelf_length_percent");
+        document.remove("shelf_depth_percent");
         let encoded = document.to_string();
         let temporary = directory.join(format!(".config-{}.tmp", rand::random::<u64>()));
         crate::security::write_private(&temporary, encoded.as_bytes())?;
@@ -184,6 +200,9 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         if !matches!(self.edge.as_str(), "left" | "right" | "top" | "bottom") {
             bail!("edge must be left, right, top, or bottom");
+        }
+        if self.monitor.len() > 128 || self.monitor.chars().any(char::is_control) {
+            bail!("monitor name is invalid");
         }
         if !matches!(self.theme_source.as_str(), "auto" | "caelestia" | "builtin") {
             bail!("theme source must be auto, caelestia, or builtin");
@@ -312,6 +331,14 @@ mod tests {
             .as_table_mut()
             .expect("config table")
             .remove("providers");
+        value
+            .as_table_mut()
+            .expect("config table")
+            .remove("follow_focused_monitor");
+        value
+            .as_table_mut()
+            .expect("config table")
+            .remove("monitor");
 
         let parsed: Config = value.try_into().expect("parse legacy config");
         assert!(parsed.url_preview.enabled);
@@ -320,6 +347,8 @@ mod tests {
         assert!(!parsed.providers["url_preview"].network);
         assert!(parsed.vision.enabled);
         assert!(parsed.vision.ocr_enabled);
+        assert!(parsed.follow_focused_monitor);
+        assert!(parsed.monitor.is_empty());
     }
 
     #[test]
@@ -329,6 +358,15 @@ mod tests {
         assert!(config.validate().is_err());
         config.capture.image_limit_mib = 25;
         config.plugins.network = true;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_monitor_names() {
+        let config = Config {
+            monitor: "DP-1\nspoof".into(),
+            ..Config::default()
+        };
         assert!(config.validate().is_err());
     }
 }
