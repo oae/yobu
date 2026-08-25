@@ -434,7 +434,7 @@ PanelWindow {
                 bottomMargin: 2
                 clip: true
                 model: clipboardModel
-                currentIndex: root.activeIndex
+                currentIndex: -1
                 boundsBehavior: Flickable.StopAtBounds
                 boundsMovement: Flickable.StopAtBounds
                 reuseItems: true
@@ -465,6 +465,42 @@ PanelWindow {
                     } else {
                         contentX = Math.max(leading, Math.min(trailing, contentX));
                         wheelDestination = contentX;
+                    }
+                }
+                function animateIndexIntoView(index) {
+                    if (index < 0 || index >= count) return;
+
+                    const vertical = root.verticalEdge;
+                    const item = itemAtIndex(index);
+                    const extent = item ? (vertical ? item.height : item.width) : (vertical ? delegateHeight : delegateWidth);
+                    const origin = vertical ? originY : originX;
+                    const start = item ? (vertical ? item.y : item.x) : origin + index * (extent + spacing);
+                    const position = vertical ? contentY : contentX;
+                    const viewport = vertical ? height : width;
+                    const leadingMargin = vertical ? topMargin : leftMargin;
+                    const trailingMargin = vertical ? bottomMargin : rightMargin;
+                    let destination = position;
+
+                    if (start < position + leadingMargin)
+                        destination = start - leadingMargin;
+                    else if (start + extent > position + viewport - trailingMargin)
+                        destination = start + extent - viewport + trailingMargin;
+
+                    destination = Math.max(leadingBound(), Math.min(trailingBound(), destination));
+                    wheelScrollAnimation.stop();
+                    verticalWheelScrollAnimation.stop();
+                    if (Math.abs(destination - position) < 0.5) {
+                        synchronizeWheelTarget();
+                        return;
+                    }
+                    if (vertical) {
+                        verticalWheelDestination = destination;
+                        verticalWheelScrollAnimation.to = destination;
+                        verticalWheelScrollAnimation.start();
+                    } else {
+                        wheelDestination = destination;
+                        wheelScrollAnimation.to = destination;
+                        wheelScrollAnimation.start();
                     }
                 }
 
@@ -517,7 +553,7 @@ PanelWindow {
                                 clipboardList.wheelDestination = destination;
                             }
                         } else {
-                            const step = (root.verticalEdge ? (clipboardList.currentItem?.height ?? 390) : (clipboardList.currentItem?.width ?? 320)) + clipboardList.spacing;
+                            const step = (root.verticalEdge ? clipboardList.delegateHeight : clipboardList.delegateWidth) + clipboardList.spacing;
                             if (root.verticalEdge) {
                                 if (!verticalWheelScrollAnimation.running)
                                     clipboardList.verticalWheelDestination = clipboardList.contentY;
@@ -585,17 +621,21 @@ PanelWindow {
 
                 Keys.onPressed: event => {
                     if (event.key === Qt.Key_Right || event.key === Qt.Key_Down) {
-                        const nextIndex = Math.min(count - 1, currentIndex + 1);
+                        if (count === 0) {
+                            event.accepted = true;
+                            return;
+                        }
+                        const nextIndex = Math.min(count - 1, root.activeIndex + 1);
                         root.selectedId = root.filteredItems[nextIndex].id;
-                        positionViewAtIndex(nextIndex, ListView.Contain);
+                        animateIndexIntoView(nextIndex);
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Up) {
-                        if (currentIndex <= 0)
+                        if (root.activeIndex <= 0)
                             pasteSearchInput.forceActiveFocus();
                         else {
-                            const nextIndex = currentIndex - 1;
+                            const nextIndex = root.activeIndex - 1;
                             root.selectedId = root.filteredItems[nextIndex].id;
-                            positionViewAtIndex(nextIndex, ListView.Contain);
+                            animateIndexIntoView(nextIndex);
                         }
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {

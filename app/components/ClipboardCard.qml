@@ -196,6 +196,7 @@ Rectangle {
             Layout.fillWidth: true
             implicitHeight: 46
             color: root.blendColours(root.headerColour, root.theme.primary, root.interactionTint, 0.92)
+            Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
             topLeftRadius: root.radius
             topRightRadius: root.radius
             bottomLeftRadius: 0
@@ -224,6 +225,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             color: root.bodyColour
+            Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
             clip: true
             Loader {
                 anchors.fill: parent
@@ -243,6 +245,7 @@ Rectangle {
             Layout.fillWidth: true
             implicitHeight: 44
             color: root.blendColours(root.theme.surfaceHigh, root.theme.primary, root.interactionTint, 0.76)
+            Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
             bottomLeftRadius: root.radius
             bottomRightRadius: root.radius
             RowLayout {
