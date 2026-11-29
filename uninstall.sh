@@ -5,9 +5,9 @@ PROJECT_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 CONFIG_HOME=${XDG_CONFIG_HOME:-"$HOME/.config"}
 DATA_HOME=${XDG_DATA_HOME:-"$HOME/.local/share"}
 LIVE_HYPR="$CONFIG_HOME/caelestia/hypr-user.lua"
-TRACKED_HYPR="$HOME/code/proxmox/archer/configs/home/alperen/.config/caelestia/hypr-user.lua"
+TRACKED_HYPR="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/hypr-user.lua"
 LIVE_VARS="$CONFIG_HOME/caelestia/hypr-vars.lua"
-TRACKED_VARS="$HOME/code/proxmox/archer/configs/home/alperen/.config/caelestia/hypr-vars.lua"
+TRACKED_VARS="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/hypr-vars.lua"
 
 systemctl --user disable --now yobu-ui.service yobu.service 2>/dev/null || true
 hypr_paths=$LIVE_HYPR

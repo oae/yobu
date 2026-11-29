@@ -11,9 +11,9 @@ UNIT_DIR="$CONFIG_HOME/systemd/user"
 DESKTOP_LINK="$DATA_HOME/applications/yobu.desktop"
 ICON_LINK="$DATA_HOME/icons/hicolor/scalable/apps/yobu.svg"
 LIVE_HYPR="$CONFIG_HOME/caelestia/hypr-user.lua"
-TRACKED_HYPR="$HOME/code/proxmox/archer/configs/home/alperen/.config/caelestia/hypr-user.lua"
+TRACKED_HYPR="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/hypr-user.lua"
 LIVE_VARS="$CONFIG_HOME/caelestia/hypr-vars.lua"
-TRACKED_VARS="$HOME/code/proxmox/archer/configs/home/alperen/.config/caelestia/hypr-vars.lua"
+TRACKED_VARS="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/hypr-vars.lua"
 
 for command in cargo curl quickshell qs systemctl wl-paste wl-copy hyprctl ydotool bwrap python3; do
     command -v "$command" >/dev/null 2>&1 || {
