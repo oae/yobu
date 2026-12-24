@@ -1,0 +1,144 @@
+/// Lines of JSON to and from the daemon and the helpers, none of which the window ever waits for.
+namespace yobu.shelf
+
+pub shareable extern service Posix {
+    priv fn pair(domain: i32, kind: i32, proto: i32, @ptr mut ends: [i32]) -> i32 = "socketpair"
+    priv fn acts(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_init"
+    priv fn acts_dup(@ptr mut a: [u64], fd: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2"
+    priv fn acts_null(@ptr mut a: [u64], fd: i32, path: std.ffi.CStr, flags: i32, mode: u32) -> i32 = "posix_spawn_file_actions_addopen"
+    priv fn acts_drop(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_destroy"
+    priv fn spawn(@ptr mut pid: [i32], path: std.ffi.CStr, @ptr a: [u64], attr: u64, argv: std.ffi.MutPtr<u64>, env: std.ffi.MutPtr<u64>) -> i32 = "posix_spawnp"
+    priv fn wait(pid: i32, status: u64, flags: i32) -> i32 = "waitpid"
+    priv fn block(n: u64) -> Option<std.ffi.MutPtr<u8>> = "malloc"
+    priv fn unblock(p: std.ffi.MutPtr<u8>) = "free"
+    priv fn kill(pid: i32, sig: i32) -> i32 = "kill"
+    priv fn watcher(flags: i32) -> i32 = "inotify_init1"
+    priv fn watch(fd: i32, path: std.ffi.CStr, mask: u32) -> i32 = "inotify_add_watch"
+    pub fn trim(pad: u64) -> i32 = "malloc_trim"
+}
+
+/// `fd` is -1 when there is nobody on the other side.
+pub struct Pipe { pub fd: i32 = -1, priv pid: i32 = 0, priv inbox: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+const LINE_CAP: u64 = 16777216
+
+pub fn Pipe.open(p: Pipe) -> bool { p.fd >= 0 }
+
+/// The daemon's control socket.
+pub fn Pipe.dial(path: str) -> Pipe needs { std.os.Libc } {
+    let fd = std.os.unix_connect(path) catch { _ => return Pipe {} }
+    Pipe { fd: std.os.into_raw(move fd) }
+}
+
+/// Two arrays of C strings in one block: `words` first, then `more`, each ended by a zero.
+fn strings(move words: Vec<str>, move more: Vec<str>) -> Option<(std.ffi.MutPtr<u8>, u64)> needs { Posix, std.Unsafe } {
+    let heads = (words.len() + more.len() + 2) * 8
+    let size = heads
+    for w in words { size += w.len() + 1 }
+    for w in more { size += w.len() + 1 }
+    let p = Posix.block(size)?
+    let env = p.raw() + (words.len() + 1) * 8
+    let at = p.raw() + heads
+    let slot = p.raw()
+    for part in [move words, move more] {
+        for w in part {
+            std.ffi.MutPtr.from_raw<u64>(slot).write(at)
+            for b in std.bytes.of_str(w) { std.ffi.MutPtr.from_raw<u8>(at).write(b); at += 1 }
+            std.ffi.MutPtr.from_raw<u8>(at).write(0)
+            at += 1
+            slot += 8
+        }
+        std.ffi.MutPtr.from_raw<u64>(slot).write(0)
+        slot += 8
+    }
+    .Some((p, env))
+}
+
+/// Starts a program. With `talk` its input and output are this pipe; otherwise it is left to itself.
+pub fn Pipe.start(words: Vec<str>, talk: bool) -> Pipe needs { Posix, std.Unsafe, std.os.Libc, std.sys.ProcSys } {
+    let ends: [i32; 2] = [-1, -1]
+    if talk && Posix.pair(1, 1 | 0o2000000, 0, mut ends) != 0 { return Pipe {} }
+    let a: [u64; 16] = [0; 16]
+    let _ = Posix.acts(mut a)
+    for fd in [0i32, 1] {
+        if talk { let _ = Posix.acts_dup(mut a, ends[1], fd) } else { let _ = Posix.acts_null(mut a, fd, c"/dev/null", 2, 0) }
+    }
+    let pid: [i32; 1] = [0]
+    let went: i32 = -1
+    if strings(words.clone(), std.sys.inherited_env()) is .Some((p, env)) {
+        provide { std.mem.Arena } {
+            if (try std.ffi.CStr.from_str(words[0])) is .Ok(path) {
+                went = Posix.spawn(mut pid, path, a, 0, std.ffi.MutPtr.from_raw<u64>(p.raw()), std.ffi.MutPtr.from_raw<u64>(env))
+            }
+        }
+        Posix.unblock(p)
+    }
+    let _ = Posix.acts_drop(mut a)
+    if talk { yobu.wire.shut(ends[1]) }
+    if went != 0 {
+        if talk { yobu.wire.shut(ends[0]) }
+        return Pipe {}
+    }
+    Pipe { fd: ends[0], pid: pid[0] }
+}
+
+/// Hangs up. A helper sees the end of its input and leaves; one that is `late` is ended.
+pub fn Pipe.close(mut p: Pipe, late: bool) needs { Posix, std.os.Libc } {
+    if p.fd >= 0 { yobu.wire.shut(p.fd) }
+    if late && p.pid > 0 { let _ = Posix.kill(p.pid, 15) }
+    p.fd = -1
+    p.inbox = std.bytes.Bytes.new()
+}
+
+/// Collects helpers that have ended.
+pub fn reap() needs { Posix } { while Posix.wait(-1, 0, 1) > 0 {} }
+
+/// False when the other side is gone.
+pub fn Pipe.say(p: Pipe, line: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    if p.fd < 0 { return false }
+    let b = std.bytes.of_str("$line\n")
+    let at: u64 = 0
+    while at < b.len() {
+        let n = std.os.Libc.write(p.fd, b.view_range(at, b.len())) catch { _ => return false }
+        if n <= 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}
+
+/// Reads what is waiting. False when the other side is gone.
+pub fn Pipe.fill(mut p: Pipe) -> bool needs { std.os.Libc } {
+    let part: [u8; 65536] = [0; 65536]
+    let n = std.os.Libc.read(p.fd, mut part) catch { std.os.Errno { code } => return code == std.os.EINTR || code == std.os.EAGAIN }
+    if n <= 0 || p.inbox.len() > LINE_CAP { return false }
+    p.inbox.push_bytes(part[0..n.to_u64()])
+    true
+}
+
+pub fn Pipe.line(mut p: Pipe) -> Option<str> {
+    let end = p.inbox.view_of().find_byte(0, p.inbox.len(), 10)
+    if end >= p.inbox.len() { return .None }
+    let line = std.text.from_utf8_lossy(p.inbox.view_range(0, end))
+    p.inbox.consume(end + 1)
+    .Some(line)
+}
+
+/// Tells when something in one of `dirs` was written or put in place.
+pub fn Pipe.watch(dirs: Vec<str>) -> Pipe needs { Posix } {
+    let fd = Posix.watcher(0o2004000)
+    if fd < 0 { return Pipe {} }
+    for d in dirs {
+        provide { std.mem.Arena } {
+            if (try std.ffi.CStr.from_str(d)) is .Ok(path) { let _ = Posix.watch(fd, path, 0x8 | 0x80) }
+        }
+    }
+    Pipe { fd }
+}
+/// Empties a watch.
+pub fn Pipe.drain(p: Pipe) needs { std.os.Libc } {
+    let part: [u8; 4096] = [0; 4096]
+    loop {
+        let n = std.os.Libc.read(p.fd, mut part) catch { _ => return }
+        if n <= 0 { return }
+    }
+}

@@ -1,0 +1,360 @@
+/// The shelf: what it knows, how it opens and closes, and one step of its motion.
+namespace yobu.shelf
+
+/// Everything the shelf asks of the machine.
+pub bundle Sys = {
+    yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys
+}
+
+pub const SECOND: u64 = 1000000000
+/// A closed shelf stays this long, so that opening it again needs no start.
+const LINGER: u64 = 60 * SECOND
+/// How long the panel waits for the first answer before it comes in without cards.
+const PATIENCE: u64 = 80000000
+/// Fades of about 140 ms.
+const FADE: f64 = 34.0
+
+/// The parts of the window besides the cards.
+@derive(Copy)
+pub struct Parts {
+    pub sel: Node = Node {}
+    pub hot: Node = Node {}
+    pub bar: Node = Node {}
+    pub search: Node = Node {}
+    pub glow: Node = Node {}
+    pub tabs: Node = Node {}
+    pub buttons: Node = Node {}
+    pub caret: Node = Node {}
+    pub banner: Node = Node {}
+    pub empty: Node = Node {}
+    pub note: Node = Node {}
+    pub report: Node = Node {}
+}
+
+/// Parts to draw again with the next frame.
+@derive(Copy)
+pub struct Stale { pub search: bool = true, pub tabs: bool = true, pub buttons: bool = true, pub bar: bool = true, pub report: bool = true }
+
+pub struct App {
+    pub s: Stage
+    pub look: Look
+    pub cfg: yobu.base.Config
+    /// Settings being tried out in the settings window.
+    pub draft: Option<yobu.base.Config> = .None
+    pub talk: Talk = Talk {}
+
+    pub root: u32 = 0
+    pub spot: Spot = Spot.new(.Right, 468.0, 1080.0, false)
+    /// The monitor the daemon named, and the one the shelf is on.
+    pub asked_for: str = ""
+    pub screen: str = ""
+    pub hz: f64 = 60.0
+    pub scale: f64 = 1.0
+    /// Open, or opening. While the panel still slides out it is no longer open.
+    pub open: bool = false
+    /// The window has a size and its parts.
+    pub ready: bool = false
+    /// The first answer has come, so the cards come in with the panel.
+    pub filled: bool = false
+    pub hold_until: u64 = 0
+    pub leave_at: Option<u64> = .None
+    pub dirty: bool = false
+    pub beat: Beat = Beat.new()
+    pub reveal: Spring = Spring { pull: 25.3, damp: 0.806, near: 0.001 }
+    priv slid: f64 = -1.0
+    pub parts: Parts = Parts {}
+    pub stale: Stale = Stale {}
+
+    pub items: Vec<yobu.base.Item> = []
+    /// The items under the chosen tab, by their place in `items`.
+    pub shown: Vec<u64> = []
+    pub tab: u64 = 0
+    pub query: Field = Field {}
+    pub typing: bool = false
+    pub blink_at: Option<u64> = .None
+    pub caret_on: bool = true
+    pub caret_at: Rect = rect(0.0, 0.0, 2.0, 20.0)
+    pub warning: str = ""
+    pub note: str = ""
+    pub note_until: Option<u64> = .None
+    pub note_show: Spring = Spring { pull: FADE, near: 0.004 }
+    pub empty: str = ""
+    pub empty_show: Spring = Spring { pull: FADE, near: 0.004 }
+
+    pub slots: Vec<Slot> = []
+    pub scroll: Spring = Spring {}
+    /// What a touchpad moved the row by since the last frame, and how fast that is.
+    pub pulled: f64 = 0.0
+    pub drift: f64 = 0.0
+    priv rolled: f64 = 0.0
+    /// The chosen card, by its place in `shown`.
+    pub sel: u64 = 0
+    pub sel_at: Spring = Spring { pull: 32.0 }
+    pub sel_show: Spring = Spring { pull: FADE, near: 0.004 }
+    pub hot: Option<u64> = .None
+    pub hot_show: Spring = Spring { pull: FADE, near: 0.004 }
+    priv hot_at: u64 = 0
+    pub hand: Hand = Hand {}
+
+    pub tab_at: Vec<Rect> = []
+    pub glow_x: Spring = Spring { pull: 32.0 }
+    pub glow_y: Spring = Spring { pull: 32.0 }
+    pub glow_w: Spring = Spring { pull: 32.0 }
+    pub wide: Spring = Spring { at: 44.0, to: 44.0, pull: 30.0 }
+
+    pub report: Report = Report {}
+    pub prefs: Prefs = Prefs {}
+}
+
+/// The settings that count now: the ones being tried out, or the saved ones.
+pub fn App.conf(a: App) -> yobu.base.Config { if a.draft is .Some(d) { d.clone() } else { a.cfg.clone() } }
+
+/// Takes over a change of settings or colours, on the open shelf too.
+pub fn App.dress(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let c = a.conf()
+    a.look.links = LinkLook { enabled: c.url_preview.enabled, raw: c.url_preview.show_raw_url, badge: c.url_preview.show_site_badge }
+    a.look.theme = Theme.load(c.theme_source)
+    if a.root == 0 { return }
+    let there = a.target()
+    if a.spot.edge != edge_of(c.edge) || there is .Some(i) && a.s.screens[i].name != a.screen {
+        if a.open { a.tear_down(); a.build()? }
+        return
+    }
+    a.redraw()?
+}
+
+fn App.target(a: App) -> Option<u64> {
+    let c = a.conf()
+    let name = if c.follow_focused_monitor { a.asked_for.clone() } else { c.monitor.clone() }
+    for i in 0..a.s.screens.len() { if a.s.screens[i].name == name { return .Some(i) } }
+    if a.s.screens.len() == 0 { .None } else { .Some(0) }
+}
+
+/// Opens the shelf on `monitor`, or turns it around while it slides out.
+pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os.Errno } {
+    if monitor != "" { a.asked_for = monitor.clone() }
+    a.leave_at = .None
+    let there = a.target()
+    let same = if there is .Some(i) { a.s.screens[i].name == a.screen } else { false }
+    if a.root != 0 && !same { a.tear_down() }
+    if a.open && a.root != 0 { return }
+    a.open = true
+    a.typing = false
+    a.query.set("")
+    a.tab = 0
+    a.sel = 0
+    a.scroll.jump(0.0)
+    a.stale = Stale {}
+    a.wide.jump(44.0)
+    a.hold_until = now + PATIENCE
+    a.look.now = std.sys.Clock.wall().ns / 1000000000
+    if a.root == 0 { a.filled = false; a.build()? } else {
+        a.s.take_clicks(a.root)
+        a.s.listen(a.root, a.prefs.root == 0)
+        a.dirty = true
+    }
+    a.reveal.to = 1.0
+    a.talk.beat_at = .Some(now)
+    a.ask()
+}
+
+/// A window on the right screen and edge; its parts come once it has a size.
+fn App.build(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let .Some(i) = a.target() else { a.open = false; return }
+    let edge = edge_of(a.conf().edge)
+    let x = a.s.screens[i]
+    let across = edge is .Top | .Bottom
+    let deep = std.num.clamp((if across { x.h } else { x.w }) - 40.0, 200.0, DEEP)
+    a.screen = x.name.clone()
+    a.hz = x.hz
+    a.ready = false
+    a.spot = Spot.new(edge, 468.0, 468.0, false)
+    a.root = a.s.dock(x.id, edge, deep + SPARE)
+    if a.prefs.root != 0 { a.s.listen(a.root, false) }
+    a.reveal.jump(0.0)
+    a.reveal.to = 1.0
+    a.slid = -1.0
+    a.s.c.flush()?
+}
+
+/// The window's size came: makes the parts and draws them.
+pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errno } {
+    if a.ready && w == a.spot.w && h == a.spot.h { return }
+    a.drop_parts()
+    a.spot = Spot.new(a.spot.edge, w, h, a.warning != "")
+    let n = std.num.min((a.spot.reach() / a.spot.pitch()).ceil().to_u64() + 8, 40)
+    for _ in 0..n {
+        let card = a.s.node(a.root)
+        let over = a.s.node(a.root)
+        a.slots.push(Slot { card, over })
+    }
+    let root = a.root
+    a.parts = Parts {
+        sel: a.s.node(root), hot: a.s.node(root), bar: a.s.node(root), search: a.s.node(root), glow: a.s.node(root), tabs: a.s.node(root)
+        buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), empty: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
+    }
+    a.ready = true
+    a.redraw()?
+}
+
+/// Draws everything again: the scale, the colours or the layout changed.
+pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
+    if !a.ready { return }
+    let .Some(w) = a.s.sheet(a.root) else { return }
+    a.scale = w.scale
+    if a.look.icons.scale != w.scale { a.look.icons = Icons.open(w.scale) }
+    a.spot = Spot.new(a.spot.edge, w.w, w.h, a.warning != "")
+    let (sw, sh) = a.spot.sheet()
+    let k = a.s.sketch(sw, sh, a.scale)?
+    k.pen.panel(a.spot, a.look.theme.background)
+    a.s.finish_root(k, a.root)
+    a.slid = -1.0
+    for i in 0..a.slots.len() { a.slots[i].fresh = false; a.slots[i].covered = false }
+    a.draw_tints()?
+    a.draw_banner()?
+    a.stale = Stale {}
+    a.empty = ""
+    if a.note != "" { a.draw_note()? }
+    a.scroll.to = std.num.clamp(a.scroll.to, 0.0, a.spot.most(a.shown.len()))
+    a.sel_at.jump(a.sel.to_f64() * a.spot.pitch())
+    a.dirty = true
+}
+
+/// Slides the shelf out. Clicks and keys go to what is behind it from this moment.
+pub fn App.hide(mut a: App) needs { Sys } fails { std.os.Errno } {
+    if !a.open { return }
+    a.open = false
+    a.talk.beat_at = .None
+    a.tell_active(false)
+    if a.root == 0 { return }
+    a.s.typing(false, a.caret_at)
+    a.s.release_grab()
+    if !a.ready || a.slid < 0.0 { a.tear_down(); a.forget(); return }
+    a.s.let_through(a.root)
+    a.s.listen(a.root, false)
+    a.reveal.to = 0.0
+    a.dirty = true
+}
+
+fn App.drop_parts(mut a: App) {
+    for x in a.slots { a.s.drop_node(x.card); a.s.drop_node(x.over) }
+    let p = a.parts
+    a.parts = Parts {}
+    for n in [p.sel, p.hot, p.bar, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.empty, p.note, p.report] { a.s.drop_node(n) }
+    a.slots = []
+}
+fn App.tear_down(mut a: App) needs { Sys } {
+    if a.root == 0 { return }
+    a.drop_parts()
+    a.s.close(a.root)
+    a.root = 0
+    a.ready = false
+    a.screen = ""
+    a.hand = Hand {}
+    a.hot = .None
+    a.reveal.jump(0.0)
+    a.beat.rest()
+}
+/// Lets go of everything that came from the clipboard.
+fn App.forget(mut a: App) needs { Sys } {
+    a.items = []
+    a.shown = []
+    a.query = Field {}
+    a.warning = ""
+    a.note = ""
+    a.report = Report {}
+    a.look.icons = Icons.open(a.look.icons.scale)
+    a.talk.drop_previews()
+    a.leave_at = .Some(std.sys.Clock.now() + LINGER)
+    a.s.trim()
+    let _ = Posix.trim(0)
+}
+
+fn App.still(a: App) -> bool {
+    for s in [a.reveal, a.scroll, a.sel_at, a.sel_show, a.hot_show, a.note_show, a.empty_show, a.wide, a.glow_x, a.glow_y, a.glow_w, a.report.show] { if !s.still() { return false } }
+    for s in a.slots { if !s.still() { return false } }
+    a.pulled == 0.0
+}
+
+/// Prepares one frame, when the compositor is ready for one and something moves.
+pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
+    if a.root == 0 || !a.ready { return }
+    let .Some(w) = a.s.sheet(a.root) else { return }
+    if w.waiting || !a.filled && now < a.hold_until { return }
+    if !a.dirty && a.still() {
+        a.beat.rest()
+        if !a.open { a.tear_down(); a.forget() }
+        return
+    }
+    let first = a.slid < 0.0 && a.reveal.at == 0.0
+    a.dirty = false
+    // The panel starts to move when its cards are there, however long they took.
+    if first { a.recall(); a.paint(now + SECOND)?; a.beat.rest() }
+    let dt = a.beat.tick(if first { std.sys.Clock.now() } else { now }, a.hz)
+    a.reveal.step(dt)
+    a.roll(dt)
+    a.sel_at.step(dt)
+    a.sel_show.step(dt)
+    a.hot_show.step(dt)
+    a.note_show.step(dt)
+    a.empty_show.step(dt)
+    a.wide.step(dt)
+    a.glow_x.step(dt)
+    a.glow_y.step(dt)
+    a.glow_w.step(dt)
+    a.report.show.step(dt)
+    for i in 0..a.slots.len() { a.slots[i].step(dt) }
+    if a.open && a.prefs.root == 0 && !first && !a.s.holding() { a.s.hold(a.root) }
+    if !a.scroll.still() || a.scroll.at != a.rolled { a.rolled = a.scroll.at; a.look_under() }
+    a.recall()
+    a.lay()?
+    a.s.present(a.root)
+    a.s.c.flush()?
+    // The rest of the frame's time goes to cards that are not drawn yet.
+    a.paint(now + (0.45 * SECOND.to_f64() / a.hz).to_u64())?
+}
+
+const ALL: Rect = Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 }
+
+/// Puts every part where it belongs now.
+fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let p = a.spot
+    let open = a.reveal.at
+    let fade = std.num.clamp(open, 0.0, 1.0)
+    let (dx, dy) = p.away(open)
+    if open != a.slid {
+        let (x, y) = p.slide_at(open)
+        a.s.slide(a.root, x, y, fade)
+        a.slid = open
+    }
+    let row = if p.side { rect(ALL.x, p.list.y + dy, ALL.w, p.list.h) } else { rect(p.list.x + dx, ALL.y, p.list.w, ALL.h) }
+    for i in 0..a.slots.len() { a.lay_card(i, dx, dy, fade, row)? }
+
+    let pressed = if a.slot_at(a.sel) is .Some(i) { a.slots[i].press.at } else { 1.0 }
+    let (sx, sy) = p.card(a.sel_at.at - a.scroll.at)
+    let none = a.shown.len() == 0
+    let mark = a.parts.sel
+    if !a.s.place(mut mark, sx + dx, sy + dy, pressed, if none { 0.0 } else { 0.11 * a.sel_show.at * fade }, row) { a.draw_tint(mut mark)?; let _ = a.s.place(mut mark, sx + dx, sy + dy, pressed, 0.11 * a.sel_show.at * fade, row) }
+    a.parts.sel = mark
+
+    if a.hot is .Some(i) { a.hot_at = i }
+    let (hx, hy) = p.card(a.along(a.hot_at) - a.scroll.at)
+    let glow = if none || a.hot_at == a.sel { 0.0 } else { 0.055 * a.hot_show.at * fade }
+    let press = if a.slot_at(a.hot_at) is .Some(i) { a.slots[i].press.at } else { 1.0 }
+    let hot = a.parts.hot
+    if !a.s.place(mut hot, hx + dx, hy + dy, press, glow, row) { a.draw_tint(mut hot)?; let _ = a.s.place(mut hot, hx + dx, hy + dy, press, glow, row) }
+    a.parts.hot = hot
+
+    if a.stale.bar && a.hot is .Some(_) { a.draw_bar()? }
+    let bar = a.parts.bar
+    let bar_fade = if none { 0.0 } else { a.hot_show.at * fade }
+    let bx = hx + dx + p.card_w - 8.0 - bar.w
+    let by = hy + dy + p.card_h - FOOT + 7.0
+    if !a.s.place(mut bar, bx, by, 1.0, bar_fade, row) { a.draw_bar()?; bar = a.parts.bar; let _ = a.s.place(mut bar, bx, by, 1.0, bar_fade, row) }
+    a.parts.bar = bar
+
+    a.lay_head(dx, dy, fade)?
+    a.lay_rest(dx, dy, fade)?
+}
+/// A part that is always shown whole.
+pub fn App.put(mut a: App, mut n: Node, x: f64, y: f64, alpha: f64) { let _ = a.s.place(mut n, x, y, 1.0, alpha, ALL) }

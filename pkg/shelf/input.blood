@@ -1,0 +1,302 @@
+/// Keys, pointer, wheel and touchpad.
+namespace yobu.shelf
+
+/// What is under the pointer.
+@derive(Copy, Eq)
+pub enum Spotted { Nothing, Card(u64), Deed(u64), Tab(u64), Search, Settings, Close, Page(u64) }
+
+@derive(Copy)
+pub struct Hand {
+    pub at: Spotted = .Nothing
+    /// Where the button went down, and whether the row is being dragged since.
+    pub down: Spotted = .Nothing
+    pub x: f64 = -1.0
+    pub y: f64 = -1.0
+    pub from_x: f64 = 0.0
+    pub from_y: f64 = 0.0
+    pub dragging: bool = false
+    pub ctrl: bool = false
+}
+
+const LEFT_BUTTON: u32 = 272
+
+/// Handles one thing that happened to the shelf's window.
+pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
+    match e {
+        .Ready { root, w, h } => if root == a.root { a.furnish(w, h)? }
+        .Frame { root: _ } => {}
+        .Closed { root } => if root == a.root {
+            // Its monitor went away.
+            a.tear_down()
+            if a.open { a.build()? }
+        }
+        .Outside => if a.prefs.root == 0 { a.hide()? }
+        .Screens => {
+            if a.root == 0 { return }
+            let .Some(w) = a.s.sheet(a.root) else { return }
+            if a.ready && w.scale != a.scale { a.redraw()? }
+        }
+        .Focus { root: _, on: _ } => {}
+        .Press { key } => a.press(key)?
+        .Commit { text } => if a.typing { a.query.half = ""; a.query.insert(text); a.asked_other() }
+        .Preedit { text } => if a.typing { a.query.half = text.clone(); a.stale.search = true; a.dirty = true }
+        .Move { root, x, y } => if root == a.root { a.moved(x, y) }
+        .Leave { root } => if root == a.root { a.moved(-1.0, -1.0) }
+        .Down { root, button, x, y } => if root == a.root && button == LEFT_BUTTON { a.moved(x, y); a.down() }
+        .Up { root, button, x, y } => if root == a.root && button == LEFT_BUTTON { a.moved(x, y); a.up()? }
+        .Wheel { root, x, y, steps } => if root == a.root { a.wheel(x, y, steps) }
+        .Rest { root } => if root == a.root { a.let_roll() }
+    }
+}
+
+fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
+    if !a.open || !a.ready || x < 0.0 { return .Nothing }
+    if a.report.open { return .Page(a.report_at(x, y)) }
+    if a.field_at().has(x, y) { return .Search }
+    let (bx, by) = a.buttons_at()
+    if rect(bx, by, 44.0, 44.0).has(x, y) { return .Settings }
+    if rect(bx + 50.0, by, 48.0, 44.0).has(x, y) { return .Close }
+    let (tx, ty) = a.tabs_at()
+    for i in 0..a.tab_at.len() { let r = a.tab_at[i]; if rect(tx + r.x, ty + r.y, r.w, r.h).has(x, y) { return .Tab(i) } }
+    if !a.spot.list.has(x, y) { return .Nothing }
+    if a.deed_at(x, y) is .Some(i) { return .Deed(i) }
+    let (cx, cy) = a.spot.card(-a.scroll.at)
+    let along = if a.spot.side { y - cy } else { x - cx }
+    if along < 0.0 { return .Nothing }
+    let index = (along / a.spot.pitch()).to_u64()
+    let inside = if a.spot.side { x >= cx && x < cx + a.spot.card_w } else { y >= cy && y < cy + a.spot.card_h }
+    if inside && index < a.shown.len() && along - index.to_f64() * a.spot.pitch() < a.spot.pitch() - GAP { .Card(index) } else { .Nothing }
+}
+
+/// The pointer is at `x`, `y`, or gone.
+fn App.moved(mut a: App, x: f64, y: f64) {
+    let dx = x - a.hand.x
+    let dy = y - a.hand.y
+    a.hand.x = x
+    a.hand.y = y
+    if a.hand.down == .Search && x >= 0.0 { a.stale.search = true; a.dirty = true; return }
+    if a.hand.down is .Card(i) {
+        if x < 0.0 { return }
+        let gone = if a.spot.side { y - a.hand.from_y } else { x - a.hand.from_x }
+        if !a.hand.dragging && gone.abs() > 8.0 {
+            a.hand.dragging = true
+            if a.slot_at(i) is .Some(s) { a.slots[s].press.to = 1.0 }
+        }
+        if a.hand.dragging { a.pulled -= if a.spot.side { dy } else { dx }; a.dirty = true; return }
+    }
+    a.look_under()
+}
+
+/// Finds what is under the pointer again: it moved, or the cards did.
+pub fn App.look_under(mut a: App) {
+    if a.hand.dragging { return }
+    let at = a.spotted(a.hand.x, a.hand.y)
+    let was = a.hand.at
+    let hot: Option<u64> = match at { .Card(i) => .Some(i), .Deed(_) => a.hot, _ => .None }
+    if hot != a.hot {
+        a.hot = hot
+        if hot is .Some(_) { a.hot_show.at = std.num.min(a.hot_show.at, 0.2); a.hot_show.to = 1.0; a.stale.bar = true } else { a.hot_show.to = 0.0 }
+        a.dirty = true
+    }
+    if at == was { return }
+    a.hand.at = at
+    if at is .Deed(_) || was is .Deed(_) { a.stale.bar = true }
+    if at is .Tab(_) || was is .Tab(_) { a.stale.tabs = true }
+    if at == .Settings || at == .Close || was == .Settings || was == .Close { a.stale.buttons = true }
+    if at is .Page(_) || was is .Page(_) { a.stale.report = true }
+    a.dirty = true
+    a.s.point_with(match at { .Nothing => 1, .Search => 9, .Page(n) => if n == 0 { 1 } else { 4 }, _ => 4 })
+}
+/// The row holds other items than before: what was under the pointer may be another card.
+pub fn App.hot_again(mut a: App) {
+    a.stale.bar = true
+    if a.hot is .Some(i) { if i >= a.shown.len() { a.hot = .None; a.hot_show.to = 0.0 } }
+    a.look_under()
+}
+
+fn App.down(mut a: App) needs { Sys } {
+    a.hand.down = a.hand.at
+    a.hand.from_x = a.hand.x
+    a.hand.from_y = a.hand.y
+    a.hand.dragging = false
+    if a.scroll.pull < 20.0 && !a.scroll.still() { a.scroll.jump(a.scroll.at) }
+    match a.hand.at {
+        .Card(i) => if a.slot_at(i) is .Some(s) { a.slots[s].press.to = 0.97; a.dirty = true }
+        .Search => {
+            let was = a.typing
+            a.type_on(true)
+            if was { a.query.go(a.query_hit(a.hand.x), false) }
+        }
+        _ => {}
+    }
+}
+
+fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let began = a.hand.down
+    a.hand.down = .Nothing
+    if began is .Card(i) { if a.slot_at(i) is .Some(s) { a.slots[s].press.to = 1.0; a.dirty = true } }
+    if a.hand.dragging { a.hand.dragging = false; a.let_roll(); a.look_under(); return }
+    if began != a.hand.at { return }
+    match began {
+        .Card(i) => {
+            a.pick(i, false)
+            let link = a.s.pressed_ctrl() && a.kind_at(i) == "url"
+            a.deed(i, if link { "open" } else { "paste" })?
+        }
+        .Deed(n) => {
+            let .Some(i) = a.hot else { return }
+            let .Some(at) = a.item_at(i) else { return }
+            let name = deeds(a.items[at]).get_cloned(n) ?? ""
+            a.pick(i, false)
+            a.deed(i, name)?
+        }
+        .Tab(i) => a.choose_tab(i)
+        .Settings => a.open_prefs()?
+        .Close => if a.prefs.root == 0 { a.hide()? }
+        .Page(n) => a.press_page(n)
+        _ => {}
+    }
+}
+fn App.kind_at(a: App, index: u64) -> str { if a.item_at(index) is .Some(at) { a.items[at].kind.clone() } else { "" } }
+
+fn App.wheel(mut a: App, x: f64, y: f64, steps: f64) {
+    let by = if x.abs() > y.abs() { x } else { y }
+    if a.report.open { a.roll_page(if steps != 0.0 { steps * 60.0 } else { by }); return }
+    if steps == 0.0 { a.pulled += by; a.dirty = true; return }
+    // One card a notch, from where the row is going already.
+    a.roll_to(a.scroll.to + steps * a.spot.pitch())
+}
+
+/// Moves between the search field and the cards.
+pub fn App.type_on(mut a: App, on: bool) needs { std.sys.Clock } {
+    if a.typing != on {
+        a.typing = on
+        if !on { a.query.half = ""; a.s.typing(false, a.caret_at) }
+        a.query.from = a.query.at
+    }
+    a.caret_on = true
+    a.blink_at = if on { .Some(std.sys.Clock.now() + 530000000) } else { .None }
+    a.wide.to = if on || a.query.text != "" { a.field_wide() } else { 44.0 }
+    a.stale.search = true
+    a.dirty = true
+}
+/// The search text is another: ask for its items.
+fn App.asked_other(mut a: App) needs { Sys } {
+    a.talk.other = true
+    a.type_on(a.typing)
+    a.ask()
+}
+
+pub fn App.choose_tab(mut a: App, tab: u64) needs { Sys } {
+    if a.tab == tab { return }
+    a.tab = tab
+    a.stale.tabs = true
+    a.glow_to(false)
+    a.fill(a.items.clone(), .Other)
+}
+
+/// Does `name` with the item at `index` of the row.
+pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.Errno } {
+    let .Some(at) = a.item_at(index) else { return }
+    let p = yobu.base.Params { id: .Some(a.items[at].id.clone()), action: name.clone() }
+    if a.items[at].placeholder && (name == "paste" || name == "copy") { a.tell("This one was too large to keep, so it cannot be pasted")?; return }
+    match name {
+        "paste" => {
+            let stays = !a.conf().direct_paste
+            if !a.send("action", p, .Act) { a.tell("Unable to connect to the Yobu daemon")?; return }
+            if stays || a.prefs.root != 0 { a.tell("Copied")? } else { a.hide()? }
+        }
+        "copy" => if a.send("action", p, .Act) { a.tell("Copied")? }
+        "open" => {
+            if !a.send("action", p, .Open) { return }
+            if a.prefs.root == 0 { a.hide()? }
+        }
+        "scan" => {
+            if a.items[at].metadata.vision is .Some(_) { let _ = a.send("vision_details", p, .Details); return }
+            p.action = "reanalyze"
+            let _ = a.send("vision_command", p, .Scan)
+        }
+        "star" | "starred" => {
+            let on = !a.items[at].favorite
+            p.action = if on { "favorite" } else { "unfavorite" }
+            if !a.send("action", p, .Act) { return }
+            a.items[at].favorite = on
+            a.stale.bar = true
+            if a.slot_at(index) is .Some(s) { a.slots[s].fresh = false }
+            a.dirty = true
+        }
+        "delete" => {
+            if !a.send("action", p, .Act) { return }
+            // Gone at once: the ones after it close the gap while the daemon does the work.
+            let left = a.items.clone()
+            let _ = left.remove(at) ?? a.items[at].clone()
+            a.fill(left, .Refresh)
+        }
+        _ => {}
+    }
+}
+
+fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
+    if !a.open { return }
+    a.caret_on = true
+    if a.report.open {
+        match k.sym {
+            ESCAPE | RETURN | ENTER => a.close_report()
+            DOWN | RIGHT => a.roll_page(60.0)
+            UP | LEFT => a.roll_page(-60.0)
+            PAGE_DOWN => a.roll_page(260.0)
+            PAGE_UP => a.roll_page(-260.0)
+            _ => {}
+        }
+        return
+    }
+    let n = a.shown.len()
+    if k.sym == ESCAPE { a.hide()?; return }
+    if k.sym == TAB || k.sym == BACK_TAB {
+        if k.ctrl { a.choose_tab(if k.shift || k.sym == BACK_TAB { (a.tab + 7) % 8 } else { (a.tab + 1) % 8 }) } else { a.type_on(!a.typing) }
+        return
+    }
+    if k.sym == ALT_L || k.sym == ALT_R { a.choose_tab(if a.tab == 1 { 0 } else { 1 }); return }
+    if k.ctrl && !k.alt && !k.logo {
+        if k.sym == 0x66 { a.type_on(true); return }
+        if k.sym == 0x73 { a.deed(a.sel, "star")?; return }
+        if k.sym >= 0x31 && k.sym <= 0x39 { a.deed((k.sym - 0x31).to_u64(), "paste")?; return }
+    }
+    if k.sym == RETURN || k.sym == ENTER {
+        a.deed(a.sel, if k.ctrl && a.kind_at(a.sel) == "url" { "open" } else { "paste" })?
+        return
+    }
+    if a.typing { a.type_key(k)?; return }
+    match k.sym {
+        RIGHT | DOWN => { if a.sel + 1 < n { a.pick(a.sel + 1, true) }; return }
+        LEFT | UP => { if a.sel > 0 { a.pick(a.sel - 1, true) } else { a.type_on(true) }; return }
+        DELETE => { a.deed(a.sel, "delete")?; return }
+        BACKSPACE => {
+            if a.query.text == "" { a.choose_tab(0); return }
+            a.query.go(a.query.text.len(), false)
+            let _ = a.query.press(k)
+            a.asked_other()
+            return
+        }
+        _ => {}
+    }
+    if k.text == "" || k.ctrl || k.alt || k.logo { return }
+    a.query.go(a.query.text.len(), false)
+    a.query.insert(k.text)
+    a.typing = true
+    a.asked_other()
+}
+
+fn App.type_key(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
+    let end = a.query.at == a.query.text.len() && a.query.from == a.query.at
+    if k.sym == DOWN || k.sym == RIGHT && end && !k.shift { a.type_on(false); return }
+    if k.sym == BACKSPACE && a.query.text == "" { a.choose_tab(0); return }
+    match a.query.press(k) {
+        .Changed => a.asked_other()
+        .Moved => a.type_on(true)
+        .Copy => a.s.give(a.query.picked())
+        .Cut => { a.s.give(a.query.picked()); a.query.insert(""); a.asked_other() }
+        .Paste => a.s.fetch()?
+        .No => {}
+    }
+}

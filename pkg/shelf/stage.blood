@@ -30,12 +30,13 @@ pub enum Input {
 @derive(Copy)
 enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, Buffer, Scale, Grab, WmBase, XdgSurface, Toplevel, Feedback }
 
-pub struct Screen { pub id: u32, priv global: u32, pub name: str = "", pub hz: f64 = 60.0 }
+pub struct Screen { pub id: u32, priv global: u32, pub name: str = "", pub hz: f64 = 60.0, pub w: f64 = 1920.0, pub h: f64 = 1080.0 }
 
 /// Memory shared with the compositor, holding one drawing. `kept` belongs to a node, `lent` is being read.
 @derive(Copy)
 struct Slab { mem: yobu.wire.Shared, pool: u32, buffer: u32 = 0, kept: bool = false, lent: bool = false }
 
+@derive(Copy, Eq)
 pub enum Edge { Left, Right, Top, Bottom }
 
 /// One window: the surface itself, and the callback that paces it.
@@ -64,10 +65,10 @@ struct Cut { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, all_w: i32 = 0, all
 /// A part of a window. Say where it should be with `place`.
 @derive(Copy)
 pub struct Node {
-    pub surface: u32
-    priv sub: u32
-    priv view: u32
-    priv fade: u32
+    pub surface: u32 = 0
+    priv sub: u32 = 0
+    priv view: u32 = 0
+    priv fade: u32 = 0
     pub w: f64 = 0.0
     pub h: f64 = 0.0
     priv pixels_w: i32 = 0
@@ -136,6 +137,7 @@ pub struct Stage {
     /// When frames really reached the screen; only filled while measuring.
     pub shown: Vec<u64> = []
     pub measuring: bool = false
+    pub mine: str = ""
 }
 
 pub fn Stage.open(path: str) -> Stage needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, std.sys.Env, std.sys.Clock } fails { std.os.Errno } {
@@ -167,6 +169,12 @@ pub fn Stage.pump(mut s: Stage, mut out: Vec<Input>) needs { yobu.wire.Sock, std
     if !s.c.read()? { fail std.os.Errno { code: std.os.EPIPE } }
     while s.c.next() is .Some(e) { s.handle(e, mut out)? }
 }
+
+/// Handles what an earlier read already brought.
+pub fn Stage.leftover(mut s: Stage, mut out: Vec<Input>) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Xkb, std.sys.Clock } fails { std.os.Errno } {
+    while s.c.next() is .Some(e) { s.handle(e, mut out)? }
+}
+pub fn Stage.pressed_ctrl(s: Stage) -> bool needs { Xkb } { s.board.ctrl() }
 
 fn Stage.sheet_at(s: Stage, root: u32) -> Option<u64> {
     for i in 0..s.sheets.len() { if s.sheets[i].root == root { return .Some(i) } }
@@ -246,7 +254,11 @@ fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu
         .Output => {
             for i in 0..s.screens.len() {
                 if s.screens[i].id != e.obj { continue }
-                if e.op == 1 && s.c.arg(e, 0) & 1 == 1 { s.screens[i].hz = std.num.max(s.c.arg_i32(e, 3).to_f64() / 1000.0, 24.0) }
+                if e.op == 1 && s.c.arg(e, 0) & 1 == 1 {
+                    s.screens[i].w = s.c.arg_i32(e, 1).to_f64()
+                    s.screens[i].h = s.c.arg_i32(e, 2).to_f64()
+                    s.screens[i].hz = std.num.max(s.c.arg_i32(e, 3).to_f64() / 1000.0, 24.0)
+                }
                 if e.op == 4 { s.screens[i].name = s.c.arg_text(e, 0) }
                 if e.op == 2 { out.push(.Screens) }
             }
@@ -598,6 +610,19 @@ pub fn Stage.release_grab(mut s: Stage) {
 }
 pub fn Stage.holding(s: Stage) -> bool { s.grab != 0 }
 
+/// Whether a docked window may have the keyboard.
+pub fn Stage.listen(mut s: Stage, root: u32, on: bool) {
+    let .Some(i) = s.sheet_at(root) else { return }
+    s.c.begin(s.sheets[i].role, 4)
+    s.c.u32(if on { 2 } else { 0 })
+    s.c.end()
+}
+/// The whole window takes clicks again.
+pub fn Stage.take_clicks(mut s: Stage, surface: u32) {
+    s.c.begin(surface, 5)
+    s.c.u32(0)
+    s.c.end()
+}
 /// The window takes no clicks from now on.
 pub fn Stage.let_through(mut s: Stage, surface: u32) {
     let empty = s.c.child(s.compositor, 1)
@@ -748,7 +773,7 @@ pub fn Stage.raise(mut s: Stage, n: Node, other: Node) {
 /// Costs nothing when nothing changed. False: the drawing's memory was given back and it is needed again
 /// to change the size shown; draw the node again (`finish`) and place it once more.
 pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: f64, within: Rect) -> bool {
-    if n.pixels_w == 0 { return true }
+    if n.surface == 0 || n.pixels_w == 0 { return true }
     let w = (n.w * size).round()
     let h = (n.h * size).round()
     let left = (x + (n.w - w) / 2.0).round()

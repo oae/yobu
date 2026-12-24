@@ -1,0 +1,178 @@
+/// The text someone is typing: caret, selection, undo-free editing, and the input method's half-typed letters.
+namespace yobu.shelf
+
+pub struct Field {
+    pub text: str = ""
+    /// The caret, and the other end of the selection.
+    pub at: u64 = 0
+    pub from: u64 = 0
+    /// Letters an input method has not finished yet, shown at the caret.
+    pub half: str = ""
+    pub many_lines: bool = false
+    /// How far the text is pushed left so that the caret shows.
+    pub push: f64 = 0.0
+}
+
+/// What a key did to a field.
+@derive(Copy, Eq)
+pub enum Typed { No, Moved, Changed, Copy, Cut, Paste }
+
+const LONGEST: u64 = 65536
+
+pub fn Field.of(text: str) -> Field { Field { text: text.clone(), at: text.len(), from: text.len() } }
+pub fn Field.set(mut f: Field, text: str) {
+    f.text = text.clone()
+    f.at = f.text.len()
+    f.from = f.at
+    f.half = ""
+}
+pub fn Field.low(f: Field) -> u64 { std.num.min(f.at, f.from) }
+pub fn Field.high(f: Field) -> u64 { std.num.max(f.at, f.from) }
+pub fn Field.picked(f: Field) -> str { f.text[f.low()..f.high()].clone() }
+
+fn before(s: str, at: u64) -> u64 {
+    if at == 0 { return 0 }
+    let i = at - 1
+    while i > 0 && !s.is_char_boundary(i) { i -= 1 }
+    i
+}
+fn after(s: str, at: u64) -> u64 {
+    if at >= s.len() { return s.len() }
+    let i = at + 1
+    while i < s.len() && !s.is_char_boundary(i) { i += 1 }
+    i
+}
+fn gap(b: u8) -> bool { b <= 32 }
+fn word_left(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && gap(s.byte(i - 1)) { i -= 1 }
+    while i > 0 && !gap(s.byte(i - 1)) { i -= 1 }
+    i
+}
+fn word_right(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && !gap(s.byte(i)) { i += 1 }
+    while i < s.len() && gap(s.byte(i)) { i += 1 }
+    i
+}
+fn line_start(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && s.byte(i - 1) != 10 { i -= 1 }
+    i
+}
+fn line_end(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && s.byte(i) != 10 { i += 1 }
+    i
+}
+
+/// Puts `s` in place of the selection. A field of one line keeps to one line.
+pub fn Field.insert(mut f: Field, s: str) {
+    let clean = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(s) {
+        if b == 10 && f.many_lines { clean.push_byte(10) } else if b == 10 || b == 9 { clean.push_byte(32) } else if b >= 32 && b != 127 { clean.push_byte(b) }
+    }
+    let new = std.text.from_utf8_lossy(clean.view_of())
+    if f.text.len() + new.len() > LONGEST { return }
+    let head = f.text[0..f.low()].clone()
+    let tail = f.text[f.high()..f.text.len()].clone()
+    f.at = head.len() + new.len()
+    f.from = f.at
+    f.text = "$head$new$tail"
+}
+fn Field.erase(mut f: Field, from: u64, to: u64) -> Typed {
+    if f.at == f.from { f.from = from; f.at = to }
+    if f.at == f.from { return .Moved }
+    f.insert("")
+    .Changed
+}
+pub fn Field.go(mut f: Field, to: u64, keep: bool) {
+    f.at = std.num.min(to, f.text.len())
+    if !keep { f.from = f.at }
+}
+/// Selects the word around the caret.
+pub fn Field.word(mut f: Field) {
+    let a = f.at
+    let b = f.at
+    while a > 0 && !gap(f.text.byte(a - 1)) { a -= 1 }
+    while b < f.text.len() && !gap(f.text.byte(b)) { b += 1 }
+    f.from = a
+    f.at = b
+}
+
+pub fn Field.press(mut f: Field, k: Key) -> Typed {
+    let s = f.text.clone()
+    let end = s.len()
+    if k.alt || k.logo { return .No }
+    if k.sym == BACKSPACE { return f.erase(if k.ctrl { word_left(s, f.at) } else { before(s, f.at) }, f.at) }
+    if k.sym == DELETE { return f.erase(f.at, if k.ctrl { word_right(s, f.at) } else { after(s, f.at) }) }
+    if k.sym == LEFT {
+        let to = if f.at != f.from && !k.shift && !k.ctrl { f.low() } else if k.ctrl { word_left(s, f.at) } else { before(s, f.at) }
+        f.go(to, k.shift)
+        return .Moved
+    }
+    if k.sym == RIGHT {
+        let to = if f.at != f.from && !k.shift && !k.ctrl { f.high() } else if k.ctrl { word_right(s, f.at) } else { after(s, f.at) }
+        f.go(to, k.shift)
+        return .Moved
+    }
+    if k.sym == HOME { f.go(if k.ctrl { 0 } else { line_start(s, f.at) }, k.shift); return .Moved }
+    if k.sym == END { f.go(if k.ctrl { end } else { line_end(s, f.at) }, k.shift); return .Moved }
+    if f.many_lines && k.sym == UP {
+        let start = line_start(s, f.at)
+        if start == 0 { f.go(0, k.shift); return .Moved }
+        let up = line_start(s, start - 1)
+        let to = std.num.min(up + (f.at - start), start - 1)
+        while !s.is_char_boundary(to) { to -= 1 }
+        f.go(to, k.shift)
+        return .Moved
+    }
+    if f.many_lines && k.sym == DOWN {
+        let next = line_end(s, f.at)
+        if next >= end { f.go(end, k.shift); return .Moved }
+        let to = std.num.min(next + 1 + (f.at - line_start(s, f.at)), line_end(s, next + 1))
+        while !s.is_char_boundary(to) { to -= 1 }
+        f.go(to, k.shift)
+        return .Moved
+    }
+    if f.many_lines && (k.sym == RETURN || k.sym == ENTER) { f.insert("\n"); return .Changed }
+    if k.ctrl {
+        match k.sym {
+            97 => { f.from = 0; f.at = end; return .Moved }
+            99 => return if f.at == f.from { .Moved } else { .Copy }
+            120 => return if f.at == f.from { .Moved } else { .Cut }
+            118 => return .Paste
+            _ => return .No
+        }
+    }
+    if k.text == "" { return .No }
+    f.insert(k.text)
+    .Changed
+}
+
+/// Draws the text in `r`, with selection, half-typed letters and caret. Answers where the caret is.
+pub fn Pen.field(p: Pen, t: Theme, mut f: Field, r: Rect, style: Type, focused: bool) -> Rect needs { Cairo, std.Unsafe } {
+    let caret = f.at + f.half.len()
+    let shown = if f.half == "" { f.text.clone() } else { "${f.text[0..f.at]}${f.half}${f.text[f.at..f.text.len()]}" }
+    let tints: Vec<Tint> = []
+    if f.half != "" { tints.push(Tint { from: f.at.to_u32(), to: caret.to_u32(), color: t.primary }) }
+    else if focused && f.at != f.from { tints.push(Tint { from: f.low().to_u32(), to: f.high().to_u32(), color: t.on_primary }) }
+    let l = p.lay(shown, Type { px: style.px, weight: style.weight, mono: style.mono, color: style.color }, tints.view_of())
+    let x = l.caret(caret)
+    if x - f.push > r.w - 2.0 { f.push = x - r.w + 2.0 }
+    if x - f.push < 0.0 { f.push = x }
+    if l.w < r.w { f.push = 0.0 }
+    let y = r.y + (r.h - l.h) / 2.0
+    p.save()
+    p.clip(rect(r.x - 1.0, r.y, r.w + 2.0, r.h), round(0.0))
+    if focused && f.at != f.from && f.half == "" {
+        let a = l.caret(f.low())
+        let b = l.caret(f.high())
+        p.fill(rect(r.x - f.push + std.num.min(a, b), y, (b - a).abs(), l.h), round(3.0), t.primary)
+    }
+    p.show(l, r.x - f.push, y)
+    p.restore()
+    let h = l.h
+    l.drop()
+    rect(r.x - f.push + x, y, 2.0, h)
+}

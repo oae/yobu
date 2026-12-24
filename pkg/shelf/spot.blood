@@ -1,0 +1,105 @@
+/// Where everything is in the shelf's window, for each edge and size.
+namespace yobu.shelf
+
+/// The panel's extent away from the screen edge.
+pub const DEEP: f64 = 460.0
+/// Room above the panel for the spring to pass its mark, and drawing below it so that no gap opens.
+pub const SPARE: f64 = 8.0
+const SHOULDER: f64 = 30.0
+pub const GAP: f64 = 16.0
+
+@derive(Copy)
+pub struct Spot {
+    pub edge: Edge
+    /// The panel stands on the left or right edge and its cards go down.
+    pub side: bool
+    pub w: f64
+    pub h: f64
+    pub body: Rect
+    pub head: Rect
+    pub tabs: Rect
+    pub banner: Rect
+    pub list: Rect
+    pub card_w: f64
+    pub card_h: f64
+    /// How far the panel moves to be out of sight.
+    pub travel: f64
+}
+
+pub fn edge_of(name: str) -> Edge { match name { "left" => .Left, "top" => .Top, "bottom" => .Bottom, _ => .Right } }
+
+pub fn Spot.new(edge: Edge, w: f64, h: f64, banner: bool) -> Spot {
+    let side = edge is .Left | .Right
+    let deep = (if side { w } else { h }) - SPARE
+    let body = match edge {
+        .Bottom => rect(SHOULDER, SPARE, w - SHOULDER * 2.0, deep)
+        .Top => rect(SHOULDER, 0.0, w - SHOULDER * 2.0, deep)
+        .Right => rect(SPARE, SHOULDER, deep, h - SHOULDER * 2.0)
+        .Left => rect(0.0, SHOULDER, deep, h - SHOULDER * 2.0)
+    }
+    let c = body.inset(14.0)
+    let y = c.y + 52.0
+    let tabs = rect(c.x, y, c.w, 81.0)
+    if side { y += 89.0 }
+    let bar = rect(c.x, y, c.w, 42.0)
+    if banner { y += 50.0 }
+    let list = rect(c.x, y, c.w, std.num.max(c.y + c.h - y, 60.0))
+    let card_h = (if side { std.num.min(list.w * 1.12, 430.0) - 8.0 } else { list.h - 12.0 }).round()
+    let card_w = (if side { list.w - 12.0 } else { std.num.min(card_h * 0.92, 350.0) }).round()
+    Spot { edge, side, w, h, body, head: rect(c.x, c.y, c.w, 44.0), tabs, banner: bar, list, card_w, card_h, travel: deep + SPARE }
+}
+
+/// From one card to the next.
+pub fn Spot.pitch(s: Spot) -> f64 { (if s.side { s.card_h } else { s.card_w }) + GAP }
+/// How much of the list shows.
+pub fn Spot.reach(s: Spot) -> f64 { if s.side { s.list.h } else { s.list.w } }
+/// How far `n` cards can be scrolled.
+pub fn Spot.most(s: Spot, n: u64) -> f64 { std.num.max(n.to_f64() * s.pitch() - GAP + 12.0 - s.reach(), 0.0) }
+/// Where a card `along` the row stands.
+pub fn Spot.card(s: Spot, along: f64) -> (f64, f64) {
+    if s.side { (s.list.x + 6.0, s.list.y + 6.0 + along) } else { (s.list.x + 6.0 + along, s.list.y + 6.0) }
+}
+/// What a part moves by when the panel is `open` of the way in.
+pub fn Spot.away(s: Spot, open: f64) -> (f64, f64) {
+    let d = (1.0 - open) * s.travel
+    match s.edge { .Bottom => (0.0, d), .Top => (0.0, -d), .Right => (d, 0.0), .Left => (-d, 0.0) }
+}
+/// The drawing of the panel is this large; `slide_at` picks the part of it to show.
+pub fn Spot.sheet(s: Spot) -> (f64, f64) {
+    let more = s.travel + SPARE
+    if s.side { (s.w + more, s.h) } else { (s.w, s.h + more) }
+}
+pub fn Spot.slide_at(s: Spot, open: f64) -> (f64, f64) {
+    let d = (1.0 - open) * s.travel
+    match s.edge { .Bottom => (0.0, s.travel - d), .Top => (0.0, SPARE + d), .Right => (s.travel - d, 0.0), .Left => (SPARE + d, 0.0) }
+}
+
+/// The panel and the two hollow corners that join it to the screen edge.
+pub fn Pen.panel(p: Pen, s: Spot, ground: u32) needs { Cairo } {
+    let c = alpha(ground, 0.78)
+    let r = SHOULDER
+    if s.side {
+        let right = s.edge == .Right
+        let at = if right { s.travel + s.w } else { SPARE }
+        let long = s.body.w + SPARE
+        let away = if right { -r } else { r }
+        if right { p.fill(rect(at - s.body.w, r, long, s.body.h), Corners { tl: r, tr: 0.0, br: 0.0, bl: r }, c) }
+        else { p.fill(rect(0.0, r, long, s.body.h), Corners { tl: 0.0, tr: r, br: r, bl: 0.0 }, c) }
+        p.shoulder((at, r), (0.0, -r), (away, 0.0), c)
+        p.shoulder((at, s.h - r), (0.0, r), (away, 0.0), c)
+        let past = if right { at } else { 0.0 }
+        p.fill(rect(past, 0.0, SPARE, r), round(0.0), c)
+        p.fill(rect(past, s.h - r, SPARE, r), round(0.0), c)
+    } else {
+        let low = s.edge == .Bottom
+        let at = if low { s.travel + s.h } else { SPARE }
+        let long = s.body.h + SPARE
+        let away = if low { -r } else { r }
+        if low { p.fill(rect(r, at - s.body.h, s.body.w, long), top(r), c) } else { p.fill(rect(r, 0.0, s.body.w, long), bottom(r), c) }
+        p.shoulder((r, at), (-r, 0.0), (0.0, away), c)
+        p.shoulder((s.w - r, at), (r, 0.0), (0.0, away), c)
+        let past = if low { at } else { 0.0 }
+        p.fill(rect(0.0, past, r, SPARE), round(0.0), c)
+        p.fill(rect(s.w - r, past, r, SPARE), round(0.0), c)
+    }
+}

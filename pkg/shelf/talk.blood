@@ -1,0 +1,258 @@
+/// The shelf's conversations: with the daemon for the history, with the helpers for previews.
+namespace yobu.shelf
+
+/// What a request to the daemon was for; its answers come in the same order.
+@derive(Copy, Eq)
+pub enum Want { Nothing, Query, Act, Open, Details, Scan, Settings, Save, Tally, Count }
+
+@derive(Copy, Eq)
+enum Stand { Asked, Ready, Failed }
+/// What is known of one item's preview. The picture stays in its file until a card is drawn.
+struct Seen { created: i64, stand: Stand = .Asked, preview: yobu.base.Preview = yobu.base.Preview {}, link: Option<yobu.base.UrlPreview> = .None }
+
+pub struct Talk {
+    pub daemon: Pipe = Pipe {}
+    pub wants: Vec<Want> = []
+    pub dial_at: Option<u64> = .None
+    /// A query is on its way; `stale` when its answer will be of no use any more.
+    pub asking: bool = false
+    pub stale: bool = false
+    /// The next answer belongs to other words than the cards shown now.
+    pub other: bool = false
+    pub tries: u64 = 0
+    pub ask_at: Option<u64> = .None
+    pub beat_at: Option<u64> = .None
+    priv seen: Map<str, Seen> = Map.new()
+    pub lens: Pipe = Pipe {}
+    pub lens_owes: u64 = 0
+    pub lens_end: Option<u64> = .None
+    pub link: Pipe = Pipe {}
+    pub link_id: str = ""
+    pub link_end: Option<u64> = .None
+    pub links: Vec<str> = []
+}
+
+/// Connects when needed. The daemon answers with an event when it started us to show something.
+pub fn App.dial(mut a: App) -> bool needs { Sys } {
+    if a.talk.daemon.open() { return true }
+    a.talk.wants.clear()
+    a.talk.asking = false
+    a.talk.daemon = Pipe.dial(yobu.base.socket_path())
+    if !a.talk.daemon.open() { return false }
+    a.talk.wants.push(.Nothing)
+    a.talk.daemon.say(r#"{"method":"attach","params":{"role":"shelf"}}"#)
+}
+pub fn App.send(mut a: App, method: str, move p: yobu.base.Params, want: Want) -> bool needs { Sys } {
+    if !a.dial() { return false }
+    a.talk.wants.push(want)
+    a.talk.daemon.say(std.json.encode(yobu.base.Request { method: method.clone(), params: .Some(p) }))
+}
+
+/// Asks for the items that match the search text, now or when the answer on its way is in.
+pub fn App.ask(mut a: App) needs { Sys } {
+    a.talk.ask_at = .None
+    if a.talk.asking && a.talk.daemon.open() { a.talk.stale = true; return }
+    a.talk.stale = false
+    if a.send("query", yobu.base.Params { query: a.query.text.clone(), limit: .Some(100) }, .Query) { a.talk.asking = true } else { a.ask_later() }
+}
+fn App.ask_later(mut a: App) needs { Sys } {
+    a.talk.asking = false
+    a.talk.tries += 1
+    if a.talk.tries <= 3 { a.talk.ask_at = .Some(std.sys.Clock.now() + (30000000 << a.talk.tries)); return }
+    a.talk.tries = 0
+    a.talk.ask_at = .Some(std.sys.Clock.now() + SECOND)
+    a.filled = true
+    a.warn("Unable to connect to the Yobu daemon")
+}
+fn App.warn(mut a: App, words: str) needs { Sys } {
+    if a.warning == words { return }
+    a.warning = words.clone()
+    a.redraw() ?? ()
+}
+
+pub fn App.tell_active(mut a: App, on: bool) needs { Sys } {
+    if a.talk.daemon.open() { let _ = a.send("vision_activity", yobu.base.Params { active: .Some(on) }, .Nothing) }
+}
+
+/// Reads what the daemon said. False when it is gone.
+pub fn App.hear(mut a: App) -> bool needs { Sys } fails { std.os.Errno } {
+    let alive = a.talk.daemon.fill()
+    while a.talk.daemon.line() is .Some(line) {
+        if line.starts_with(r#"{"event""#) {
+            let e = std.json.decode<yobu.base.Event>(line) catch { _ => continue }
+            a.obey(e)?
+            continue
+        }
+        let want = if a.talk.wants.len() > 0 { a.talk.wants.remove(0) ?? Want.Nothing } else { Want.Nothing }
+        let r = std.json.decode<yobu.base.Reply>(line) catch { _ => yobu.base.Reply { ok: false, error: .Some("Invalid response from the Yobu daemon") } }
+        a.answer(want, r)?
+    }
+    if !alive {
+        a.talk.daemon.close(false)
+        a.talk.wants.clear()
+        a.talk.asking = false
+        // A daemon that starts again clears its previews.
+        a.talk.drop_previews()
+        if a.open { a.ask_later() }
+    }
+    alive
+}
+
+fn App.obey(mut a: App, e: yobu.base.Event) needs { Sys } fails { std.os.Errno } {
+    let now = std.sys.Clock.now()
+    match e.event {
+        "show" => a.show(e.monitor, now)?
+        "toggle" => if a.open { a.hide()? } else { a.show(e.monitor, now)? }
+        "hide" => a.hide()?
+        "settings" => { a.show(e.monitor, now)?; a.open_prefs()? }
+        "changed" => if a.open { a.ask() }
+        _ => {}
+    }
+}
+
+fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } {
+    let why = r.error ?? "Request failed"
+    match want {
+        .Query => {
+            a.talk.asking = false
+            if a.talk.stale { a.ask(); return }
+            if !a.open { return }
+            if !r.ok { a.ask_later(); return }
+            let q = std.json.decode<yobu.base.QueryResponse>(r.data) catch { _ => { a.ask_later(); return } }
+            a.talk.tries = 0
+            let first = !a.filled
+            let how: Change = if a.talk.other || first { .Other } else { .Refresh }
+            a.talk.other = false
+            a.filled = true
+            a.look.now = wall()
+            a.fill(q.items, how)
+            a.warn(q.warning ?? "")
+        }
+        .Act => if !r.ok { a.complain(why)? }
+        .Open => {
+            if !r.ok { a.complain(why)?; return }
+            let c = std.json.Cursor.new(std.bytes.of_str(r.data).view_of())
+            let url = c.str_or("url", "") ?? ""
+            // The daemon has parsed it again; still, nothing but a web address leaves here.
+            if url.starts_with("https://") || url.starts_with("http://") { let _ = Pipe.start(["xdg-open", url], false) }
+        }
+        .Details => {
+            if !r.ok { a.complain(why)?; return }
+            let d = std.json.decode<yobu.base.VisionDetails>(r.data) catch { _ => return }
+            a.open_report(d)
+        }
+        .Scan => { if r.ok { a.tell("Queued for image analysis")? } else { a.complain(why)? } }
+        .Settings | .Save | .Tally | .Count => a.answer_prefs(want, r)?
+        .Nothing => {}
+    }
+}
+pub fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+/// Something asked for did not happen. A shelf that is closing comes back to say so.
+fn App.complain(mut a: App, why: str) needs { Sys } fails { std.os.Errno } {
+    if !a.open { a.show("", std.sys.Clock.now())? }
+    a.tell(why)?
+    a.ask()
+}
+
+/// Whether links may be looked at on the network.
+fn App.links_allowed(a: App) -> bool { let c = a.cfg; c.url_preview.enabled && c.providers.url_preview.enabled && c.providers.url_preview.network }
+
+/// Has a preview made for the item at `at`, unless one is there or on its way.
+pub fn App.want_preview(mut a: App, at: u64) needs { Sys } {
+    let kind = a.items[at].kind.clone()
+    if a.items[at].placeholder || kind != "image" && kind != "file" && !(kind == "url" && a.links_allowed()) { return }
+    let id = a.items[at].id.clone()
+    let created = a.items[at].created_at
+    if a.talk.seen.get_view(id) is .Some(s) { if s.created == created { return } }
+    if a.talk.seen.len() > 128 { a.talk.seen.clear() }
+    a.talk.seen.insert(id.clone(), Seen { created })
+    if kind == "url" { a.talk.links.push(id); a.next_link(); return }
+    if !a.talk.lens.open() { a.talk.lens = Pipe.start([yobu.base.sibling("yobu-lens"), "preview"], true); a.talk.lens_owes = 0 }
+    let w = (a.spot.card_w * a.scale).round().to_u32()
+    let h = ((a.spot.card_h - HEAD - FOOT) * a.scale).round().to_u32()
+    if !a.talk.lens.say(std.json.encode(yobu.base.PreviewAsk { id: id.clone(), kind, w, h })) { a.settle_preview(id, .Failed, yobu.base.Preview {}, .None); return }
+    a.talk.lens_owes += 1
+    a.talk.lens_end = .None
+}
+fn App.settle_preview(mut a: App, id: str, stand: Stand, move preview: yobu.base.Preview, move link: Option<yobu.base.UrlPreview>) {
+    let created = if a.talk.seen.get_view(id) is .Some(s) { s.created } else { return }
+    a.talk.seen.insert(id.clone(), Seen { created, stand, preview, link })
+    a.dirty = true
+}
+
+/// One link at a time, each in a program of its own.
+fn App.next_link(mut a: App) needs { Sys } {
+    while !a.talk.link.open() && a.talk.links.len() > 0 {
+        let id = a.talk.links.remove(0) ?? ""
+        let url = ""
+        for x in a.items { if x.id == id { url = x.preview.trim().clone(); break } }
+        if url == "" || url.contains("\n") { a.settle_preview(id, .Failed, yobu.base.Preview {}, .None); continue }
+        a.talk.link = Pipe.start([yobu.base.sibling("yobu-link")], true)
+        a.talk.link_id = id
+        a.talk.link_end = .Some(std.sys.Clock.now() + 20 * SECOND)
+        if !a.talk.link.say(url) { a.end_link(.None) }
+    }
+}
+fn App.end_link(mut a: App, move got: Option<yobu.base.UrlPreview>) needs { Sys } {
+    a.talk.link.close(true)
+    a.talk.link_end = .None
+    let id = std.mem.take(mut a.talk.link_id)
+    let stand: Stand = if got is .Some(_) { .Ready } else { .Failed }
+    a.settle_preview(id, stand, yobu.base.Preview {}, got)
+}
+pub fn App.hear_link(mut a: App) needs { Sys } {
+    let alive = a.talk.link.fill()
+    if a.talk.link.line() is .Some(line) { a.end_link((try std.json.decode<yobu.base.UrlPreview>(line)).ok()) } else if alive { return } else { a.end_link(.None) }
+    a.next_link()
+}
+pub fn App.late_link(mut a: App) needs { Sys } { a.end_link(.None); a.next_link() }
+
+pub fn App.hear_lens(mut a: App) needs { Sys } {
+    let alive = a.talk.lens.fill()
+    while a.talk.lens.line() is .Some(line) {
+        a.talk.lens_owes -= std.num.min(a.talk.lens_owes, 1)
+        let p = std.json.decode<yobu.base.Preview>(line) catch { _ => continue }
+        let id = p.id.clone()
+        let stand: Stand = if p.error is .Some(_) { .Failed } else { .Ready }
+        a.settle_preview(id, stand, p, .None)
+    }
+    if !alive {
+        a.talk.lens.close(false)
+        a.talk.lens_owes = 0
+    }
+    if a.talk.lens_owes == 0 { a.talk.lens_end = .Some(std.sys.Clock.now() + 2 * SECOND) }
+}
+
+pub fn Talk.drop_previews(mut t: Talk) needs { Posix, std.os.Libc } {
+    t.seen.clear()
+    t.links.clear()
+    t.lens.close(false)
+    t.lens_owes = 0
+    t.lens_end = .None
+    t.link.close(true)
+    t.link_id = ""
+    t.link_end = .None
+}
+
+/// The preview of an item is known, or known not to come.
+fn App.preview_ready(a: App, index: u64) -> bool {
+    let .Some(at) = a.item_at(index) else { return false }
+    if a.talk.seen.get_view(a.items[at].id) is .Some(s) { s.stand != .Asked && s.created == a.items[at].created_at } else { false }
+}
+/// What a preview adds to its card, with the picture read from its file.
+fn App.preview_of(a: App, at: u64) -> Option<Extra> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(s) = a.talk.seen.get_view(a.items[at].id) else { return .None }
+    if s.stand == .Asked || s.created != a.items[at].created_at { return .None }
+    let picture: Option<Bitmap> = .None
+    if s.link is .Some(l) { picture = picture_in(l.image_path, l.w, l.h) } else { picture = picture_in(s.preview.path, s.preview.w ?? 0, s.preview.h ?? 0) }
+    .Some(Extra { preview: s.preview.clone(), link: s.link.clone(), picture })
+}
+/// Rows from one of our own private files.
+fn picture_in(path: str, w: u32, h: u32) -> Option<Bitmap> needs { std.sys.Fs, std.sys.Env } {
+    if path == "" || w == 0 || h == 0 || w > 8192 || h > 8192 || !path.starts_with("${yobu.base.runtime_dir()}/") || path.contains("/../") { return .None }
+    let size = w.to_u64() * h.to_u64() * 4
+    let px = std.sys.Fs.read_regular_bounded_nofollow(path, size) catch { _ => return .None }
+    if px.len() != size { return .None }
+    .Some(Bitmap { w: w.to_i32(), h: h.to_i32(), px: px.into_vec() })
+}
