@@ -1,16 +1,19 @@
-/// Hyprland's control socket, one request per connection and 250 ms at most, and the desktop entry
+/// Hyprland's control socket, one request per connection and a second at most, and the desktop entry
 /// that gives the focused window's class a name and an icon.
 namespace yobu.daemon
 
+/// `{}` when there is no Hyprland to ask, nothing when it is there and does not answer.
 fn hypr(cmd: str) -> std.bytes.Bytes needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
     let got = std.bytes.Bytes.new()
+    got.push_str("{}")
     let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return got }
     let .Some(sign) = std.sys.Env.var_non_empty("HYPRLAND_INSTANCE_SIGNATURE") else { return got }
     let sock = std.os.unix_connect("$dir/hypr/$sign/.socket.sock") catch { std.os.Errno { .. } => return got }
     let fd = std.os.into_raw(move sock)
     defer yobu.wire.shut(fd)
-    let _ = yobu.base.Posix.timeout(fd, 1, 20, [0, 250000], 16)
-    let _ = yobu.base.Posix.timeout(fd, 1, 21, [0, 250000], 16)
+    got.clear()
+    let _ = yobu.base.Posix.timeout(fd, 1, 20, [1, 0], 16)
+    let _ = yobu.base.Posix.timeout(fd, 1, 21, [1, 0], 16)
     let sent = std.os.FdAtSys.write(fd, cmd) ?? 0
     if sent.to_u64() != cmd.len() { return got }
     while got.len() < 1048576 {
@@ -36,8 +39,9 @@ fn parse_window(raw: [u8]) -> Option<Win> fails { std.json.Bad } {
     .Some(Win { class, address })
 }
 
-pub fn active_window() -> Option<Win> needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
-    parse_window(hypr("j/activewindow").view_of()) ?? .None
+/// Fails when Hyprland does not say: then the window may be one of an excluded application.
+pub fn active_window() -> Option<Win> needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } fails { yobu.base.Fault } {
+    parse_window(hypr("j/activewindow").view_of()) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "Hyprland did not say which window has the focus" } }
 }
 
 fn parse_monitor(raw: [u8]) -> str fails { std.json.Bad } {

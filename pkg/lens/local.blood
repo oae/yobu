@@ -18,7 +18,8 @@ pub fn uris(list: [u8]) -> Vec<str> fails { Failed } {
     out
 }
 
-/// The path of a hostless `file:` link, without `..`.
+/// The path of a hostless `file:` link. `..` is refused; empty parts and `.` go, because the mounts are compared by
+/// text and a slash at the end would follow a link.
 fn path_of(uri: str) -> Vec<u8> fails { Failed } {
     let no = Failed { code: "unsupported_source" }
     let low = std.text.ascii_lower_str(uri)
@@ -27,8 +28,17 @@ fn path_of(uri: str) -> Vec<u8> fails { Failed } {
     while end < uri.len && uri.byte(end) != '?' && uri.byte(end) != '#' { end += 1 }
     let path = std.enc.percent_decode_bytes(uri[from..end]) catch { _ => fail no }
     if path.view_of().starts_with("//") || path.contains(0) { fail no }
-    if std.bytes.find(path, 0, path.len(), "/../") < path.len() || path.view_of().ends_with("/..") { fail no }
-    path
+    let clean = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < path.len() {
+        let end = std.num.min(std.bytes.find(path, at + 1, path.len(), "/"), path.len())
+        let part = path[at..end]
+        if part == b"/.." { fail no }
+        if part != b"/" && part != b"/." { clean.push_bytes(part) }
+        at = end
+    }
+    if clean.len() == 0 { clean.push_str("/") }
+    clean.into_vec()
 }
 
 fn unescape(field: str) -> str {

@@ -21,6 +21,8 @@ finds its siblings next to its own `/proc/self/exe` first, then in `../lib/yobu`
 
 One JSON object per line each way: `{"method":"x","params":{..}}` then `{"ok":true,"data":..,"error":null}`.
 A connection may send several requests; replies come in order. Request lines are capped at 1 MiB.
+There is room for 64 connections: when they are all taken a new one replaces the oldest that waits for nothing.
+One that does not take its answer within a minute is let go.
 CLI output stays what it is today (checklist items 3 to 15): the reply's `data` as one compact line.
 
 Same as today, same shapes: `query`, `action`, `file_preview` data shapes, `url_source`, `settings_get`,
@@ -48,6 +50,9 @@ New:
 
 The daemon starts `yobu-lens work` when jobs are waiting and image analysis is not paused, and restarts it at
 most once per 2 s. A job whose worker dies is failed with `inference_failed`, never retried by itself.
+
+A copy is left out when Hyprland runs but does not say within a second which window has the focus: it may be one of an
+excluded application. Without Hyprland the source is `unknown` and the copy is kept.
 
 ## Previews: `yobu-lens preview`, started by the shelf
 

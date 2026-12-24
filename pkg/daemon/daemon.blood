@@ -90,14 +90,19 @@ fn App.forget(mut a: App, fd: i32) needs { std.sys.Poll, std.os.Libc } {
 
 fn App.fd_deadline(mut a: App, fd: i32, at: u64) { a.timers.set(FD_SLOTS + fd.to_u64(), .Some(at)) }
 
-/// Takes the control socket, unless another daemon answers on it.
+/// Takes the control socket, unless another daemon has the lock or answers on it. The lock goes with the process.
 fn take_door() -> i32 needs { Sys } fails { yobu.base.Fault } {
     yobu.base.secure_dir(yobu.base.runtime_dir())?
+    let running = yobu.base.Fault { why: "Yobu daemon is already running" }
+    let dir = std.os.open(yobu.base.runtime_dir(), std.os.O_RDONLY | std.os.O_CLOEXEC, 0) catch { _ => fail yobu.base.Fault { why: "unable to open the runtime folder" } }
+    let locked = try std.os.flock(dir, .ExclusiveNonBlocking)
+    let _ = std.os.into_raw(move dir)
+    if locked is .Err(_) { fail running }
     let path = yobu.base.socket_path()
     let live = try std.os.unix_connect(path)
     if move live is .Ok(fd) {
         yobu.wire.shut(std.os.into_raw(move fd))
-        fail yobu.base.Fault { why: "Yobu daemon is already running" }
+        fail running
     }
     std.sys.Fs.remove(path) ?? ()
     let l = std.os.unix_listen_with_mode(path, 64, 0o600) catch { _ => fail yobu.base.Fault { why: "unable to open the control socket" } }
@@ -206,6 +211,7 @@ fn App.on_wayland(mut a: App) needs { Sys } {
         a.watch(fd, PIPE, true)
         a.fd_deadline(fd, std.sys.Clock.now() + WHOLE)
     }
+    while a.clip.crowd() is .Some(old) { a.forget(old); a.clip.end_push(old) }
     match move t {
         .Quiet => return
         .Blind => say("warning: the compositor offers no clipboard control; nothing is captured")
@@ -233,8 +239,8 @@ fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
     let ways = wanted(o.mimes.view_of())
     if ways.is_empty() || paused() { return }
     a.refresh()
-    let win = active_window() ?? Win.default()
-    let from = a.apps.source(win.class)
+    let win = active_window() catch { yobu.base.Fault { why } => { say("$why; a copy was left out"); return } }
+    let from = a.apps.source((win ?? Win.default()).class)
     for app in a.config.capture.excluded_apps { if std.text.eq_ignore_ascii_case(app, from.id) { return } }
     let now = std.sys.Clock.now()
     for w in ways {
@@ -316,20 +322,19 @@ fn App.join_bus(mut a: App) needs { Sys } {
         a.bus = Bus.open(bus_path())?
         a.bus.match_signal("type='signal',sender='$DBUS',member='NameOwnerChanged',arg0='$SS'")?
         tray_open(mut a.bus)?
-        a.seek_key(true)?
+        if a.store.memory_only() { a.seek_key(a.key_tries == 0)? }
     }
     if a.bus.sock >= 0 { a.watch(a.bus.sock, BUS, false) }
     if up is .Err(f) { a.leave_bus(f.why) }
 }
 
-/// Without a bus there is no tray and no key; copying and the control socket still work.
+/// Without a bus there is no tray and no key; copying and the control socket still work. It is tried again.
 fn App.leave_bus(mut a: App, why: str) needs { Sys } {
-    if a.bus.sock >= 0 { a.forget(a.bus.sock) }
+    if a.bus.sock >= 0 { a.forget(a.bus.sock); say("tray unavailable: $why") }
     a.bus = Bus {}
     a.key = Keyring {}
     for s in std.mem.take(mut a.starts) { a.answer_later(s.1, "", NO_SHELF) }
-    say("tray unavailable: $why")
-    if a.store.memory_only() { a.degraded(why) }
+    if a.store.memory_only() { a.degraded(why) } else { a.look_again() }
 }
 
 fn App.on_bus(mut a: App) needs { Sys } {
@@ -347,8 +352,10 @@ fn App.read_bus(mut a: App) -> bool needs { Sys } fails { yobu.base.Fault } {
 
 fn App.on_message(mut a: App, m: Msg) needs { Sys } fails { yobu.base.Fault } {
     if m.kind == CALL {
-        let count = if m.member.starts_with("Get") { a.store.counts()?.items } else { 0 }
-        if tray_call(mut a.bus, m, count)? { let _ = a.shelf("toggle", 0) catch { yobu.base.Fault { why } => { say(why); false } } }
+        let count = if m.member.starts_with("Get") { (a.store.counts() ?? yobu.store.Counts { items: 0, bytes: 0 }).items } else { 0 }
+        // Anyone on the bus can call: what makes no sense is refused, and costs nobody the bus.
+        let clicked = tray_call(mut a.bus, m, count) catch { yobu.base.Fault { .. } => { a.bus.refuse(m) ?? (); false } }
+        if clicked { let _ = a.shelf("toggle", 0) catch { yobu.base.Fault { why } => { say(why); false } } }
         return
     }
     if new_owner(m) is .Some(p) {
@@ -364,7 +371,7 @@ fn App.on_message(mut a: App, m: Msg) needs { Sys } fails { yobu.base.Fault } {
         if m.kind == ERROR { a.pending = .None; a.answer_later(who.1, "", NO_SHELF) } else { a.answer_later(who.1, "null", "") }
         return
     }
-    let got = a.key.feed(mut a.bus, m)?
+    let got = a.key.feed(mut a.bus, m) catch { yobu.base.Fault { why } => a.key.stop(why) }
     match move got {
         .Waiting => return
         .Asking => a.degraded("waiting for the keyring to be unlocked")
@@ -383,7 +390,8 @@ fn App.seek_key(mut a: App, ask: bool) needs { Sys } fails { yobu.base.Fault } {
 
 fn App.key_late(mut a: App) needs { Sys } {
     a.open_door()
-    if a.bus.sock < 0 || !a.store.memory_only() { return }
+    if a.bus.sock < 0 { a.join_bus(); return }
+    if !a.store.memory_only() { return }
     a.timers.set(AT_KEY, .Some(std.sys.Clock.now() + WHOLE))
     if a.key.asking() { return }
     if (try a.seek_key(false)) is .Err(f) { a.leave_bus(f.why) }
@@ -398,10 +406,14 @@ fn App.degraded(mut a: App, why: str) needs { Sys } {
         say("warning: ${a.why}")
         a.changed = true
     }
+    a.look_again()
+    a.open_door()
+}
+
+fn App.look_again(mut a: App) needs { std.sys.Clock } {
     let wait = std.num.min(SECOND << std.num.min(a.key_tries, 6).to_u64(), WHOLE)
     a.key_tries += 1
-    a.timers.set(AT_KEY, if a.bus.sock < 0 { .None } else { .Some(std.sys.Clock.now() + wait) })
-    a.open_door()
+    a.timers.set(AT_KEY, .Some(std.sys.Clock.now() + wait))
 }
 
 /// Lets clients in, once it is known which history they will see.

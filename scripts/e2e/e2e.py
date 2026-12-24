@@ -110,7 +110,7 @@ def written(text):
 def start_daemon():
     def like_the_unit():
         libc.prctl(41, 1, 0, 0, 0)  # MemoryTHP=disable
-    env = dict(os.environ, MALLOC_TRIM_THRESHOLD_="131072", BLOOD_THREADS="2")
+    env = dict(os.environ, MALLOC_TRIM_THRESHOLD_="131072", BLOOD_THREADS="2", HYPRLAND_INSTANCE_SIGNATURE="made-up")
     p = subprocess.Popen([YOBU, "daemon"], stderr=open("/tmp/daemon.log", "a"), env=env, preexec_fn=like_the_unit)
     until("the daemon answers", lambda: cli("status")[0] == 0)
     return p
@@ -186,6 +186,40 @@ def vision_idle(shelf):
     return v if v["queued"] + v["running"] == 0 else None
 
 
+def hostile(daemon, shelf):
+    """What another program of the session can do. Each of these once ended, blinded or blocked the daemon."""
+    copy("http://\u00e9")
+    odd = shelf.newest(lambda i: i["kind"] == "url", "a copied link to nowhere is one")
+    shelf.refused("url_source", id=odd["id"])
+    ask = ["dbus-send", "--session", "--print-reply", f"--dest=org.kde.StatusNotifierItem-{daemon.pid}-1", "/StatusNotifierItem", "org.freedesktop.DBus.Properties.Get"]
+    ok("a senseless call to the tray is refused", subprocess.run(ask, capture_output=True).returncode != 0)
+    ok("and the next one answered", b"yobu" in subprocess.run(ask + ["string:org.kde.StatusNotifierItem", "string:Id"], capture_output=True).stdout.lower())
+    idle = [Shelf(False) for _ in range(80)]
+    ok("forgotten connections keep nobody out", cli("status")[0] == 0 and shelf.items(limit=1)[0]["id"] == odd["id"], len(idle))
+
+    # An excluded application in front, first as Hyprland says, then while Hyprland says nothing.
+    os.makedirs(RUN + "/hypr/made-up")
+    hypr = socket.socket(socket.AF_UNIX)
+    hypr.bind(RUN + "/hypr/made-up/.socket.sock")
+    hypr.listen()
+    copying = threading.Thread(target=copy, args=("vault one",))
+    copying.start()
+    asked = hypr.accept()[0]
+    asked.recv(100)
+    asked.sendall(b'{"address":"0x1","class":"1password"}')
+    asked.close()
+    copying.join()
+    copy("vault two")
+    unanswered = hypr.accept()[0]
+    unanswered.recv(100)
+    hypr.close()
+    copy("after the safe")
+    last = shelf.newest(lambda i: i["title"] == "after the safe", "copies are captured again")
+    ok("nothing is kept that may come from an excluded application", not shelf.items("vault"))
+    for i in (odd, last):
+        shelf.act(i["id"], "delete")
+
+
 def test():
     # The keyring comes up after the daemon: until then nothing touches the disk, and nothing is lost.
     daemon = start_daemon()
@@ -236,6 +270,8 @@ def test():
     ok("analysis waits while the shelf is open", shelf.ask("vision_command", action="status")["queued"] == 1)
     shelf.ask("vision_activity", active=False)
     until("and goes on after", lambda: vision_idle(shelf), 6)
+
+    hostile(daemon, shelf)
 
     # The shelf's window comes and goes on request.
     for name in ["show", "toggle", "settings", "hide"]:
@@ -354,7 +390,8 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
         old_history()
     log = open("/tmp/daemon.log").read()
     log = log.replace("yobu: warning: Secret Service unavailable; clipboard history is memory-only (no Secret Service is running)\n", "", 1)
-    ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files"]))
+    log = log.replace("yobu: Hyprland did not say which window has the focus; a copy was left out\n", "", 1)
+    ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault"]))
     ok("and nothing else went wrong", log == "", log)
     print(f"{checks} checks passed in {time.monotonic() - began:.1f} s")
 

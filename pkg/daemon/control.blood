@@ -21,6 +21,8 @@ pub struct Peer {
 
 const MAX_LINE: u64 = 1048576
 const MAX_PEERS: u64 = 64
+/// Answers that wait for their readers, in bytes, before no more payloads are handed out.
+const UNREAD: u64 = 134217728
 
 enum Answer { Data(str), Raw(str, Vec<u8>), Later }
 
@@ -31,11 +33,23 @@ fn App.accept(mut a: App) needs { Sys } {
     let .Ok(c) = move got else { return }
     let mine = try { std.os.unix_peer(c)?.uid() == (std.os.current_euid() ?? 0) } catch { std.os.Errno { .. } => false }
     let fd = std.os.into_raw(move c)
-    if !mine || a.peers.len() >= MAX_PEERS { yobu.wire.shut(fd); return }
+    if !mine || (a.peers.len() >= MAX_PEERS && !a.drop_idle()) { yobu.wire.shut(fd); return }
     yobu.wire.nonblock(fd) ?? ()
     a.peers.push(Peer { fd, number: a.number })
     a.number += 1
     a.watch(fd, PEER, false)
+}
+
+/// Lets the oldest client go that waits for nothing, so forgotten connections never keep the shelf out.
+fn App.drop_idle(mut a: App) -> bool needs { Sys } {
+    let oldest = a.peers.len()
+    for i in 0..a.peers.len() {
+        if a.peers[i].shelf || a.peers[i].busy || a.peers[i].work is .Some(_) || a.peers[i].out.len() > 0 { continue }
+        if oldest == a.peers.len() || a.peers[i].number < a.peers[oldest].number { oldest = i }
+    }
+    if oldest == a.peers.len() { return false }
+    a.part(oldest)
+    true
 }
 
 fn App.on_peer(mut a: App, fd: i32) needs { Sys } {
@@ -132,8 +146,10 @@ fn App.flush_peers(mut a: App) needs { Sys } {
     }
 }
 
-fn App.retune(mut a: App, i: u64, want: u8) needs { std.sys.Poll } {
+fn App.retune(mut a: App, i: u64, want: u8) needs { std.sys.Poll, std.sys.Clock } {
     let fd = a.peers[i].fd
+    // One that does not take its answer within a minute is let go. A job has its own deadline.
+    if a.peers[i].work is .None { a.timers.set(FD_SLOTS + fd.to_u64(), if want == 2 { .Some(std.sys.Clock.now() + WHOLE) } else { .None }) }
     if a.peers[i].mode != 0 { std.sys.Poll.deregister(mut a.poll, fd) ?? () }
     a.peers[i].mode = want
     if want != 0 { a.watch(fd, PEER, want == 2) }
@@ -181,6 +197,9 @@ fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { y
         "query" => a.query(p, now)?
         "action" => return a.action(i, p)?
         "payload" => {
+            let unread: u64 = 0
+            for q in a.peers { for piece in q.out { unread += piece.len() } }
+            if unread > UNREAD { fail yobu.base.Fault { why: "too many answers wait to be read" } }
             let .Some(st) = a.store.payload(clip_id(p)?)? else { fail yobu.base.Fault { why: "item has no previewable payload" } }
             let head = std.json.encode(yobu.base.Payload { mime: st.mime, size: st.bytes.len(), created: st.created })
             return .Raw(head, st.bytes)
@@ -192,7 +211,7 @@ fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { y
         }
         "url_source" => {
             let url = a.link(clip_id(p)?)?
-            if !url[0..std.text.floor_char_boundary(url, 8)].lower().starts_with("https://") { fail yobu.base.Fault { why: "only HTTPS URL previews are supported" } }
+            if !std.text.eq_ignore_ascii_case(url[0..url.floor_char_boundary(8)], "https://") { fail yobu.base.Fault { why: "only HTTPS URL previews are supported" } }
             "{\"url\":${std.json.encode(url)}}"
         }
         "settings_get" => {
@@ -270,7 +289,7 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
             a.take_out(id)?
             a.refresh()
             // The shelf pastes where the user was when it opened; anyone else, where they are now.
-            let to = if a.peers[i].shelf { a.focus.clone() } else { (active_window() ?? Win.default()).address }
+            let to = if a.peers[i].shelf { a.focus.clone() } else { ((active_window() ?? .None) ?? Win.default()).address }
             if a.config.direct_paste && to != "" && focus_window(to) {
                 a.pastes.push((a.peers[i].number, id, to))
                 a.timers.set(AT_PASTE, .Some(std.sys.Clock.now() + 35 * MS))
@@ -313,7 +332,7 @@ fn drop_previews(clip: str, page: str) needs { Sys } {
 fn App.shelf(mut a: App, method: str, number: u64) -> bool needs { Sys } fails { yobu.base.Fault } {
     let e = yobu.base.Event { event: method.clone() }
     if method == "hide" { let _ = a.tell(e); return true }
-    a.focus = (active_window() ?? Win.default()).address
+    a.focus = ((active_window() ?? .None) ?? Win.default()).address
     e.monitor = focused_monitor()
     if a.tell(e) { return true }
     a.pending = .Some(e)
