@@ -277,7 +277,11 @@ def test():
     for item in (image, file):
         got = card(item)
         facts = os.stat(got["path"])
-        ok(f"a preview of the {item['kind']}", facts.st_size == 340 * 278 * 4 and facts.st_mode & 0o777 == 0o600 and got["previewKind"] == "image", got)
+        # As large as the card shows it: filling 340 x 278 unless that cuts off too much.
+        whole = min(340 / got["width"], 278 / got["height"])
+        k = min(max(340 / got["width"], 278 / got["height"]), whole * 4 / 3, 2)
+        fits = abs(got["w"] - got["width"] * k) <= 1 and abs(got["h"] - got["height"] * k) <= 1
+        ok(f"a preview of the {item['kind']}", fits and facts.st_size == got["w"] * got["h"] * 4 and facts.st_mode & 0o777 == 0o600 and got["previewKind"] == "image", got)
     shelf.act(image["id"], "delete")
     left = os.listdir(RUN + "/yobu/previews")
     ok("a deleted picture takes its preview along", len(left) == 1 and left[0].startswith(file["id"] + "-"), left)

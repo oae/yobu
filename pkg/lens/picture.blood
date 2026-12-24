@@ -29,44 +29,36 @@ pub fn decode(bytes: [u8]) -> image.Image fails { Failed } {
     image.decode(bytes, CAPS) catch { e => fail code_of(e) }
 }
 
-/// The picture scaled to cover `w` x `h` and cut to its middle, as premultiplied BGRA rows.
-pub fn cover(bytes: [u8], h: image.Header, to_w: u32, to_h: u32) -> Vec<u8> fails { Failed } {
-    let (cw, ch) = middle(h.w, h.h, to_w, to_h)
+/// A picture as premultiplied BGRA rows.
+struct Shown { w: u32, h: u32, px: Vec<u8> }
+
+/// The whole picture at the size a card of `box_w` x `box_h` shows it.
+fn fitted(bytes: [u8], h: image.Header, box_w: u32, box_h: u32) -> Shown fails { Failed } {
+    let (w, tall) = size_for(h.w, h.h, box_w, box_h)
     // A JPEG can be decoded small; stop at the size that still has a pixel for every one asked for.
     let eighths: u32 = 8
-    if h.format is .Jpeg { while eighths > 1 && cw * (eighths / 2) / 8 >= to_w && ch * (eighths / 2) / 8 >= to_h { eighths = eighths / 2 } }
+    if h.format is .Jpeg { while eighths > 1 && h.w * (eighths / 2) / 8 >= w && h.h * (eighths / 2) / 8 >= tall { eighths = eighths / 2 } }
     let pic = if eighths < 8 {
         image.jpeg_decode_with(bytes, CAPS, image.JpegOptions { scale: eighths }) catch { e => fail code_of(e) }
     } else {
         image.decode(bytes, CAPS) catch { e => fail code_of(e) }
     }
-    let (cw, ch) = middle(pic.w, pic.h, to_w, to_h)
-    let out = if cw == to_w && ch == to_h { crop(move pic, cw, ch) } else {
-        let cut = crop(move pic, cw, ch)
-        let filter: image.Filter = if cw >= to_w && ch >= to_h { .Box } else { .Bilinear }
-        image.resample(cut, to_w, to_h, filter) catch { e => fail code_of(e) }
+    if pic.w != w || pic.h != tall {
+        let filter: image.Filter = if pic.w >= w && pic.h >= tall { .Box } else { .Bilinear }
+        pic = image.resample(pic, w, tall, filter) catch { e => fail code_of(e) }
     }
-    let px = move out.pixels
-    premultiply(mut px)
-    px
-}
-
-/// The largest part of `w` x `h` with the shape of the target.
-fn middle(w: u32, h: u32, to_w: u32, to_h: u32) -> (u32, u32) {
-    let (a, b) = (w.to_u64() * to_h.to_u64(), h.to_u64() * to_w.to_u64())
-    if a > b { (std.num.max(b / to_h.to_u64(), 1).to_u32(), h) } else { (w, std.num.max(a / to_w.to_u64(), 1).to_u32()) }
-}
-
-/// The middle `w` x `h`, moved to the front of the same buffer.
-fn crop(move pic: image.Image, w: u32, h: u32) -> image.Image {
-    if w == pic.w && h == pic.h { return pic }
-    let row = pic.w.to_u64() * 4
-    let from = ((pic.h - h) / 2).to_u64() * row + ((pic.w - w) / 2).to_u64() * 4
-    let keep = w.to_u64() * 4
     let px = move pic.pixels
-    for y in 0..h.to_u64() { px.copy_within(y * keep, from + y * row, keep) }
-    px.truncate(keep * h.to_u64())
-    image.Image { w, h, pixels: px }
+    premultiply(mut px)
+    Shown { w, h: tall, px }
+}
+
+/// The size that fills the box, unless more than a quarter of the picture would be cut off: then it is
+/// smaller and the box shows beside it. Small pictures grow to twice their size at most.
+fn size_for(w: u32, h: u32, box_w: u32, box_h: u32) -> (u32, u32) {
+    let across = box_w.to_f64() / w.to_f64()
+    let down = box_h.to_f64() / h.to_f64()
+    let k = std.num.min(std.num.min(std.num.max(across, down), std.num.min(across, down) * 4.0 / 3.0), 2.0)
+    (std.num.max((w.to_f64() * k).round(), 1.0).to_u32(), std.num.max((h.to_f64() * k).round(), 1.0).to_u32())
 }
 
 fn premultiply(mut px: Vec<u8>) {

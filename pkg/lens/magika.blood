@@ -36,7 +36,7 @@ const CODE: [(u64, str); 83] = [
 fn threshold(label: u64) -> f32 {
     match label {
         75 | 124 => 0.95
-        66 | 114 | 147 | 165 | 183 | 211 => 0.9
+        66 | 114 | 147 | 164 | 165 | 183 | 211 => 0.9
         _ => 0.5
     }
 }
@@ -147,6 +147,19 @@ fn infer(w: [f32], input: [u16]) -> (u64, f32) {
 
 fn blank(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
 
+/// How sure the model has to be of a text this short. It was made for files: "TOTAL 42.50" is a batch
+/// file to it and "Meeting at 10:30" is assembly, so without a sign that only code has, it must be certain.
+fn enough(text: [u8]) -> f32 {
+    if text.len() >= 128 { return 0.0 }
+    let gap = false
+    for b in text {
+        if b == '{' || b == '}' || b == ';' || b == '<' || b == '>' || b == '=' || b == '#' { return 0.6 }
+        gap = gap || blank(b)
+    }
+    // One word is a name, a number or a path.
+    if gap { 0.9 } else { 2.0 }
+}
+
 /// The language of `text` and how sure the model is, or `.None` when it is not code.
 /// `text` is the clip, or its first and last KiB when it is longer than two.
 pub fn language(weights: [f32], text: [u8]) -> Option<(str, f32)> {
@@ -160,8 +173,9 @@ pub fn language(weights: [f32], text: [u8]) -> Option<(str, f32)> {
     for i in 0..std.num.min(1024, text.len() - from) { input[i] = text[from + i].to_u16() }
     for i in 0..std.num.min(1024, to) { input[2047 - i] = text[to - 1 - i].to_u16() }
     let (best, p) = infer(weights, input)
+    let least = std.f32.max(threshold(best), enough(text[from..to]))
     for known in CODE {
-        if known.0 == best && p >= threshold(best) { return .Some((known.1.clone(), std.num.clamp(p, 0.0, 1.0))) }
+        if known.0 == best && p >= least { return .Some((known.1.clone(), std.num.clamp(p, 0.0, 1.0))) }
     }
     .None
 }

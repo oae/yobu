@@ -54,24 +54,26 @@ test "pictures: sizes and formats are refused from the header" {
     assert why(try decode(png)) == "" && why(try decode(png[0..png.len() - 30])) == "decode_failed"
 }
 
-test "cards: the middle is kept, as premultiplied BGRA of exactly the size asked for" {
-    // Red, green, green, blue: a square cut of 4 x 2 keeps the two greens.
+test "cards: a picture fills its box while three quarters of it stay in sight" {
+    assert size_for(1600, 900, 320, 180) == (320, 180) && size_for(1600, 900, 320, 200) == (356, 200)
+    // Wide and tall ones stop earlier, small ones are not blown up, and nothing vanishes.
+    assert size_for(4000, 1000, 300, 200) == (400, 100) && size_for(1000, 4000, 300, 200) == (67, 267)
+    assert size_for(32, 32, 300, 200) == (64, 64) && size_for(8192, 1, 300, 200) == (400, 1)
+}
+
+test "cards: the picture is premultiplied BGRA of the size it will be shown at" {
     let row: [u8; 16] = [255, 0, 0, 255, 0, 200, 0, 128, 0, 200, 0, 128, 0, 0, 255, 255]
     let px: Vec<u8> = []
     px.push_bytes(row)
     px.push_bytes(row)
     let png = image.png_encode(image.Image { w: 4, h: 2, pixels: px })?
     let head = inspect(png)?
-    let same = cover(png, head, 2, 2)?
-    assert same.len() == 16 && same[0] == 0 && same[1] == 100 && same[2] == 0 && same[3] == 128 && same[13] == 100
-    let big = cover(png, head, 6, 6)?
-    assert big.len() == 144 && big[17 * 4 + 1] == 100 && big[17 * 4 + 3] == 128
-    let one = cover(png, head, 1, 1)?
-    assert one.len() == 4 && one[3] == 128 && one[1] == 100
-    // Extreme shapes still give every pixel.
-    let line = image.png_encode(solid(900, 1, [10, 20, 30, 255]))?
-    let tall = cover(line, inspect(line)?, 3, 700)?
-    assert tall.len() == 8400 && tall[0] == 30 && tall[8399] == 255
+    let same = fitted(png, head, 4, 2)?
+    assert same.w == 4 && same.h == 2 && same.px.len() == 32 && same.px[2] == 255 && same.px[5] == 100 && same.px[7] == 128 && same.px[12] == 255
+    let big = fitted(png, head, 40, 20)?
+    assert big.w == 8 && big.h == 4 && big.px.len() == 128
+    let one = fitted(png, head, 1, 1)?
+    assert one.w == 1 && one.h == 1 && one.px.len() == 4
 }
 
 test "cards: a JPEG decoded small looks like one decoded whole" {
@@ -79,8 +81,8 @@ test "cards: a JPEG decoded small looks like one decoded whole" {
     for i in 0..pic.pixels.len() / 4 { pic.pixels[i * 4] = (i % 640 / 3).to_u8(); pic.pixels[i * 4 + 1] = (i / 640 / 2).to_u8() }
     let jpg = image.jpeg_encode(pic, 95)?
     let png = image.png_encode(pic)?
-    let a = cover(jpg, inspect(jpg)?, 64, 48)?
-    let b = cover(png, inspect(png)?, 64, 48)?
+    let a = fitted(jpg, inspect(jpg)?, 64, 48)?.px
+    let b = fitted(png, inspect(png)?, 64, 48)?.px
     assert a.len() == b.len()
     for i in 0..a.len() { assert std.num.max(a[i], b[i]) - std.num.min(a[i], b[i]) <= 6 }
 }
@@ -147,6 +149,15 @@ test "code: Magika's own languages, and no language for prose or a few letters" 
     }
     for text in ["A quiet afternoon is a good time to organize notes, review tomorrow's schedule, and make tea.", "fn a()", "", " \n\t      \n  "] {
         assert language(weights, text) is .None
+    }
+    // Receipts, times and paths are short, and look like code to the model.
+    for text in ["TOTAL\n42.50", "SUBTOTAL 40.00\nTAX 2.50\nTOTAL 42.50\nTHANK YOU", "Meeting at 10:30", "MENU\nSoup 5\nSalad 7\nTea 2", "C:\\Users\\me\\file.txt"] {
+        assert language(weights, text) is .None
+    }
+    let short: [(str, str); 5] = [("python", "def add(a, b):\n    return a + b"), ("sql", "SELECT * FROM users"), ("json", "{\"a\": 1}"), ("c", "#include <stdio.h>"), ("javascript", "if (a) { b(); }")]
+    for k in short {
+        let .Some((name, _)) = language(weights, k.1) else { fail Failed { code: "not seen as code" } }
+        assert name == k.0
     }
 }
 
@@ -224,7 +235,7 @@ test "cards for files: folder, text, collection, picture, and the same picture a
         assert all.directory_count == .Some(1) && all.file_count == .Some(1) && all.unknown_count == .Some(62)
         let one = file_card(ask, clip, "file://$at/p.png", out)?
         let raw = std.sys.Fs.read(one.path)?
-        assert one.width == .Some(40) && one.height == .Some(20) && raw.len() == 48 && raw[2] == 255 && raw[0] == 0
+        assert one.width == .Some(40) && one.height == .Some(20) && one.w == .Some(5) && one.h == .Some(3) && raw.len() == 60 && raw[2] == 255 && raw[0] == 0
         assert std.sys.Fs.stat(one.path)?.mode % 512 == 0o600
         // The same clip and size is not drawn again; a link put in its place is not followed.
         let first = std.sys.Fs.stat(one.path)?.inode

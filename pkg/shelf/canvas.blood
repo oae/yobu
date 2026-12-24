@@ -262,15 +262,31 @@ pub fn Pen.stamp(p: Pen, b: Bitmap, r: Rect) needs { Cairo } {
     Cairo.surface_destroy(s)
 }
 
-/// Fills `r` with a picture, cutting off what reaches past it.
-pub fn Pen.picture(p: Pen, b: Bitmap, r: Rect, corner: f64) needs { Cairo } {
+/// How a picture sits in its place: pixel for pixel, as `yobu-lens` made it; filling it without losing more
+/// than a quarter; or whole.
+@derive(Copy, Eq)
+pub enum Sit { Exact, Fill, Whole }
+
+/// A picture in the middle of `r`, cutting off what reaches past it.
+pub fn Pen.picture(p: Pen, b: Bitmap, r: Rect, corner: f64, sit: Sit) needs { Cairo } {
     if b.w <= 0 || b.h <= 0 { return }
-    let k = std.num.max(r.w / b.w.to_f64(), r.h / b.h.to_f64())
+    let one = 1.0 / p.scale
+    let across = r.w / b.w.to_f64()
+    let down = r.h / b.h.to_f64()
+    let whole = std.num.min(across, down)
+    let k = match sit {
+        .Exact => one
+        .Fill => std.num.min(std.num.min(std.num.max(across, down), whole * 4.0 / 3.0), one * 2.0)
+        .Whole => std.num.min(whole, one)
+    }
     let w = b.w.to_f64() * k
     let h = b.h.to_f64() * k
+    // On whole pixels, or every one of them would be blurred over two.
+    let x = ((r.x + (r.w - w) / 2.0) * p.scale).round() / p.scale
+    let y = ((r.y + (r.h - h) / 2.0) * p.scale).round() / p.scale
     p.save()
     p.clip(r, round(corner))
-    p.stamp(b, rect(r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, w, h))
+    p.stamp(b, rect(x, y, w, h))
     p.restore()
 }
 
