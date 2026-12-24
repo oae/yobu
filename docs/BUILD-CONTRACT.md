@@ -30,6 +30,7 @@ same second the newest comes first. `ingest`, `thumbnail` and the hidden CLI com
 
 New:
 
+- `vision_command {"action":"copy","id":"12"}`: puts the text read in a picture on the clipboard, as a new item.
 - `attach {"role":"shelf"}`: this connection now also gets event lines, any time, between replies:
   `{"event":"show","monitor":"DP-1"}`, `{"event":"toggle","monitor":"DP-1"}`, `{"event":"hide"}`,
   `{"event":"settings","monitor":"DP-1"}`, `{"event":"changed"}` (history or image results changed: re-query).
@@ -52,7 +53,9 @@ most once per 2 s. A job whose worker dies is failed with `inference_failed`, ne
 
 One JSON line in, one out: `{"id":"12","kind":"image"|"file","w":680,"h":556}` gives
 `{"id":"12","previewKind":"image","path":"/run/user/1000/yobu/previews/12-1789000000-680x556.bgra","w":..,"h":..,"width":..,"height":..,"size":..}`:
-premultiplied BGRA rows with no header, scaled to COVER w x h (centre crop), `width`/`height` the original size.
+premultiplied BGRA rows with no header, `width`/`height` the original size. The answer's `w` x `h` is the size to
+show the picture at, never cropped: it fills the box asked for, or is whole inside it when filling would cut off
+more than a fifth; at most twice the original. The file name keeps the size asked for.
 Other `previewKind`s are today's (`collection`, `directory`, `text`, `none`), or `{"id":..,"error":"code"}`.
 It gets bytes from the daemon with `payload`. Cache key: clip id + created time, so a reused id never shows an old picture.
 The newest 48 pictures are kept; the daemon deletes those of a deleted clip.
@@ -110,3 +113,10 @@ Store.counts(s) -> Counts { items: u64, bytes: u64 }
 
 The daemon runs in a sandbox, so it never starts a browser. `action open` copies the item and answers
 `{"activated":12,"action":"open","url":"https://.."}`; the client (shelf or CLI) runs `xdg-open` with that URL as one argument.
+
+## Settings window
+
+Part of `yobu-shelf`. A change applies at once: the shelf wears it right away and `settings_update` follows 0.4 s
+later, with `base_revision`. A change that keeps less history deletes items at the daemon, so it is asked about
+first, like network permission, deleting the analysis and restoring the defaults. When another program changed the
+file, its settings are loaded and the window says so.
