@@ -7,6 +7,7 @@ pub const MARK: str = "application/x-yobu-clip"
 const SECRET_HINT: str = "x-kde-passwordManagerHint"
 const EXT: str = "ext_data_control_manager_v1"
 const WLR: str = "zwlr_data_control_manager_v1"
+const KEYS: str = "hyprland_global_shortcuts_manager_v1"
 
 pub struct Offer { pub id: u32, pub mimes: Vec<str> }
 struct Owned { id: u32, bytes: Vec<u8>, live: bool }
@@ -26,6 +27,10 @@ pub struct Clip {
     priv wlr: u32 = 0
     priv manager: u32 = 0
     priv device: u32 = 0
+    /// Hyprland's shortcut `yobu:toggle`, 0 on compositors without such a thing.
+    priv toggle: u32 = 0
+    /// Its key was pressed since the loop last looked.
+    pub pressed: bool = false
     priv offers: Vec<Offer> = []
     priv owned: Vec<Owned> = []
     pub pulls: Vec<Pull> = []
@@ -76,6 +81,8 @@ pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os
                 2 => return .Gone
                 _ => if id != 0 { c.drop_offer(id) }
             }
+        } else if e.obj == c.toggle && c.toggle != 0 {
+            if e.op == 0 { c.pressed = true }
         } else if e.obj >= 0xff000000 {
             if e.op == 0 {
                 let mime = c.conn.arg_text(e, 0)
@@ -99,6 +106,14 @@ fn Clip.global(mut c: Clip, e: yobu.wire.Ev) {
     if iface == EXT { c.ext = name }
     if iface == WLR { c.wlr = name }
     if iface == "wl_seat" && c.seat == 0 { c.seat = c.conn.bind(c.registry, name, "wl_seat", 1) }
+    if iface == KEYS && c.toggle == 0 {
+        let manager = c.conn.bind(c.registry, name, KEYS, 1)
+        c.toggle = c.conn.id()
+        c.conn.begin(manager, 0)
+        c.conn.u32(c.toggle)
+        for t in ["toggle", "yobu", "Open or close the clipboard shelf", ""] { c.conn.text(t) }
+        c.conn.end()
+    }
 }
 
 /// Every global has been announced: takes the best clipboard protocol there is.

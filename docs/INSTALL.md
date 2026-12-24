@@ -14,7 +14,9 @@ It installs:
 It also edits, between marked lines or by one entry:
 
 - `~/.config/caelestia/hypr-user.lua`: the `-- BEGIN yobu (managed)` / `-- END yobu (managed)` block with the
-  `Super+Shift+V` shortcut and the layer rule (blur, and no compositor animation, because the shelf moves itself)
+  `Super+Shift+V` shortcut and the layer rule (blur, and no compositor animation, because the shelf moves itself).
+  The shortcut is Hyprland's global shortcut `yobu:toggle`, which the daemon registers; `yobu toggle` does the same
+  from a script or in another compositor
 - `~/.config/caelestia/hypr-vars.lua`, if it exists: Caelestia's own clipboard shortcuts are switched off
 - `~/.local/state/caelestia/dots-state.json`, if it exists: Caelestia's `clipboard` component is switched off
 
