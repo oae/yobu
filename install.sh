@@ -15,7 +15,7 @@ TRACKED_HYPR="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/h
 LIVE_VARS="$CONFIG_HOME/caelestia/hypr-vars.lua"
 TRACKED_VARS="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/hypr-vars.lua"
 
-for command in clang cmake ninja g++ curl systemctl hyprctl bwrap python3; do
+for command in git clang cmake ninja g++ curl systemctl hyprctl bwrap python3; do
     command -v "$command" >/dev/null 2>&1 || {
         printf 'Missing required command: %s\n' "$command" >&2
         exit 1
