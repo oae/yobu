@@ -20,7 +20,7 @@ esac
 
 scripts/build-ncnn.sh
 blood pkg fetch
-blood build yobu.daemon.main -o build/yobu
+blood build yobu.daemon.main --opt s --lto full -o build/yobu
 blood build yobu.shelf.main -o build/yobu-shelf
 blood build yobu.lens.main -o build/yobu-lens
-blood build yobu.link.main --opt s -o build/yobu-link
+blood build yobu.link.main --opt s --lto full -o build/yobu-link
