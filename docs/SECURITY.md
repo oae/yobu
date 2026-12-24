@@ -7,18 +7,22 @@ plugins are all plausible.
 ## Guarantees
 
 - The long-running daemon and clipboard provider never perform network
-  requests. The optional URL-preview helper is disabled from
-  network access by default and requires its own explicit config permission.
+  requests: their systemd unit allows Unix sockets and netlink only. The
+  optional URL-preview helper, `yobu-link`, is disabled from
+  network access by default and requires its own explicit config permission,
+  which it checks itself.
   When enabled it allows only credential-free HTTPS on port 443, pins validated
   public DNS answers, revalidates redirects, bypasses proxies, and bounds time,
-  response bytes, formats, dimensions, and redirect count.
+  response bytes, formats, dimensions, and redirect count. One private,
+  link-local, documentation, NAT64, 6to4 or otherwise special address among a
+  host's answers refuses the host.
 - SQLCipher is mandatory for persistent mode. Secret Service failure triggers
   memory-only mode and a visible warning.
 - Capture uses streaming limits and never auto-decodes `data:` URLs. Unknown
   binaries are rejected by default. Raw image formats are not requested when a
   bounded compressed representation exists.
 - Code inference is offline and limited to non-sensitive plain text. Only a
-  2 KiB first/last-edge sample reaches the embedded Magika session; structured
+  2 KiB first/last-edge sample reaches the embedded Magika model; structured
   types are never overridden, inference failures are nonfatal, and neither
   payloads nor inference inputs are logged. Historical entries are not scanned
   when the classifier is added or upgraded.
@@ -50,22 +54,25 @@ plugins are all plausible.
   remains behind opaque handles by default.
 - Logs include operational IDs and sizes only. Payloads, queries, URIs, titles,
   clipboard hashes, and keys are not logged.
-- Image cards request thumbnails lazily. PNG dimensions are validated before
-  decoding (8192 px per side and 20 megapixels maximum), decoding is serialized,
-  and Qt receives only a derived image capped at 640x480. Publication is atomic
+- Image cards request thumbnails lazily. Image dimensions are validated before
+  decoding (8192 px per side and 20 megapixels maximum), decoding happens in
+  `yobu-lens`, never in the daemon or the shelf, and the shelf receives only a
+  derived image at the size it paints. Publication is atomic
   under the user's mode-0700 runtime directory with mode 0600. The cache is
   cleared whenever the daemon starts and never enters persistent storage or
   logs; the encrypted original is never materialized as a preview file.
 - Code-card prettification and language-aware highlighting are local and
-  bounded to the existing 1,200-character preview. Clipboard text is escaped
-  before the UI adds restricted colour markup; indentation cleanup and
+  bounded to the existing 1,200-character preview; indentation cleanup and
   valid-JSON formatting never mutate the encrypted payload used by copy or
   paste actions.
-- Live UI invalidation contains only a random generation token in that private
-  runtime directory. It carries no item ID, MIME label, source, or clipboard
-  content. URL-card labels always have a local parsing fallback. Remote metadata
-  is requested only by the separately permissioned URL-preview helper and is
-  kept in the private session cache.
+- The control socket is mode 0600 in that private runtime directory and checks
+  its peer's user ID. The event that tells the shelf to query again carries no
+  item ID, MIME label, source, or clipboard content. URL-card labels always
+  have a local parsing fallback. Remote metadata is requested only by the
+  separately permissioned URL-preview helper and is kept in the private session
+  cache.
+- No program leaves a core dump or lets another process of the user attach to
+  it.
 
 ## Huge and deceptive items
 

@@ -1,0 +1,103 @@
+/// The only network code in Yobu. A URL, and every redirect after it, must be plain HTTPS on port 443
+/// whose host has nothing but public addresses; `curl` is then pinned to one we checked.
+namespace yobu.link
+
+pub struct Page { pub kind: str, pub url: std.url.Url, pub body: Vec<u8> }
+
+/// One finished `curl`: `meta` is the status, content type and redirect target, a line each.
+pub struct Hop { pub done: bool, pub meta: str, pub body: Vec<u8> }
+
+pub service Curl default Curl.Live {
+    fn run(args: [str], limit: u64) -> Hop fails { yobu.base.Fault }
+}
+
+pub layer Curl.Live: Curl needs { std.sys.Process } {
+    fn run(args: [str], limit: u64) -> Hop fails { yobu.base.Fault } {
+        let c = std.sys.command("curl")
+        for a in args { std.sys.arg(mut c, a) }
+        // Nothing of ours decides how curl connects: no proxy, TLS or key-log variable gets through.
+        c.env = .Some(["PATH=/usr/local/bin:/usr/bin:/bin"])
+        c.timeout_ns = 8000000000
+        let r = std.sys.run_bytes(c, limit) catch { _ => fail yobu.base.Fault { why: "fetch_failed" } }
+        if r.truncated { fail yobu.base.Fault { why: "too_large" } }
+        Hop { done: !r.timed_out && r.status is .Code(0), meta: std.text.from_utf8_lossy(r.stderr), body: move r.stdout }
+    }
+}
+
+pub fn allowed(url: str) -> std.url.Url fails { yobu.base.Fault } {
+    let u = std.url.parse(url) catch { _ => fail yobu.base.Fault { why: "bad_url" } }
+    // An address in brackets or a trailing dot would not match the pin, so curl would look it up itself.
+    if u.scheme != "https" || (u.port ?? 443) != 443 || u.userinfo != "" || u.host == "" || u.host.starts_with("[") || u.host.ends_with(".") {
+        fail yobu.base.Fault { why: "bad_url" }
+    }
+    u
+}
+
+pub fn is_public(ip: std.sys.IpAddr) -> bool {
+    match ip {
+        .V4(v4) => public_v4(v4.bits())
+        .V6(v6) => public_v6(v6.octets())
+    }
+}
+
+/// `(network, prefix length)` of everything special in IANA's IPv4 registry.
+const SPECIAL_V4: [(u32, u32); 16] = [
+    (0x00000000, 8), (0x0a000000, 8), (0x64400000, 10), (0x7f000000, 8), (0xa9fe0000, 16), (0xac100000, 12), (0xc0000000, 24), (0xc0000200, 24)
+    (0xc0586300, 24), (0xc0a80000, 16), (0xc6120000, 15), (0xc6336400, 24), (0xcb007100, 24), (0xe0000000, 4), (0xf0000000, 4), (0xffffffff, 32)
+]
+
+fn public_v4(ip: u32) -> bool {
+    for r in SPECIAL_V4 {
+        if (ip >> (32 - r.1)) == (r.0 >> (32 - r.1)) { return false }
+    }
+    true
+}
+
+/// Only 2000::/3 is global unicast. That leaves out loopback, link-local, ULA, multicast and NAT64;
+/// 2001::/23 (Teredo and other protocols), documentation and 6to4 are taken out of it here.
+fn public_v6(b: [u8; 16]) -> bool {
+    let mapped = b[10] == 0xff && b[11] == 0xff
+    for i in 0..10 { if b[i] != 0 { mapped = false } }
+    if mapped { return public_v4(std.bytes.load_u32_be(b, 12)) }
+    let ab = b[0].to_u32() * 256 + b[1].to_u32()
+    let cd = b[2].to_u32() * 256 + b[3].to_u32()
+    ab >= 0x2000 && ab < 0x4000 && ab != 0x2002 && !(ab == 0x2001 && (cd < 0x200 || cd == 0xdb8)) && !(ab == 0x3fff && cd < 0x1000)
+}
+
+/// One address for `host`, IPv4 first. A single address that is not public refuses them all.
+fn pin(host: str) -> str needs { std.sys.Dns } fails { yobu.base.Fault } {
+    let found = std.sys.Dns.resolve(host) catch { _ => fail yobu.base.Fault { why: "unresolved" } }
+    let best = ""
+    for a in found {
+        let ip = std.sys.IpAddr.parse(a) catch { _ => fail yobu.base.Fault { why: "not_public" } }
+        if !is_public(ip) { fail yobu.base.Fault { why: "not_public" } }
+        if best == "" || (best.contains(":") && !a.contains(":")) { best = a.clone() }
+    }
+    if best == "" { fail yobu.base.Fault { why: "unresolved" } }
+    if best.contains(":") { "[$best]" } else { best }
+}
+
+/// GETs `url`, following at most `redirects` hops. Each hop is checked, resolved and pinned again.
+pub fn fetch(url: str, limit: u64, accept: str, redirects: u64) -> Page needs { std.sys.Dns, Curl } fails { yobu.base.Fault } {
+    let at = allowed(url)?
+    for _ in 0..=redirects {
+        let args: [str; 29] = [
+            "--disable", "--globoff", "--silent", "--fail-with-body", "--noproxy", "*", "--proto", "=https", "--proto-redir", "=https"
+            "--connect-timeout", "2", "--max-time", "6", "--max-redirs", "0", "--max-filesize", "$limit"
+            "--header", "Accept: $accept", "--header", "Accept-Language: en", "--user-agent", "Yobu URL Preview/0.1", "--resolve", "${at.host}:443:${pin(at.host)?}"
+            "--write-out", "%{stderr}%{http_code}\n%{content_type}\n%{redirect_url}\n", at.text.clone()
+        ]
+        let hop = Curl.run(args, limit)?
+        let meta = hop.meta.lines()
+        let status = std.num.parse_u64(meta.get_cloned(0) ?? "") ?? 0
+        let next = meta.get_cloned(2) ?? ""
+        if status >= 300 && status < 400 && next != "" {
+            at = allowed(next)?
+            continue
+        }
+        if !hop.done || status < 200 || status > 299 { fail yobu.base.Fault { why: "fetch_failed" } }
+        let kind = (meta.get_cloned(1) ?? "").split(";")
+        return Page { kind: std.text.ascii_lower_str((kind.get_cloned(0) ?? "").trim()), url: move at, body: move hop.body }
+    }
+    fail yobu.base.Fault { why: "too_many_redirects" }
+}

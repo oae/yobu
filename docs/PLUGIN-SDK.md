@@ -28,7 +28,7 @@ itself. A plugin must answer JSON-RPC 2.0 requests on stdin/stdout:
 
 Responses contain declarative item envelopes. Supported preview primitives are
 plain text, icon, thumbnail handle, color swatch, key/value metadata, and action
-buttons. HTML, JavaScript, file URLs, QML, shaders, and arbitrary commands are
+buttons. HTML, JavaScript, file URLs, UI code, shaders, and arbitrary commands are
 not accepted as previews.
 
 Clipboard payload bytes require a separate future `clipboard.read` capability;
