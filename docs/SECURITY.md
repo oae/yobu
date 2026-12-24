@@ -48,6 +48,13 @@ plugins are all plausible.
 - Password managers and configured sensitive applications are excluded before
   payload persistence. Secret-looking entries are marked sensitive and never
   exposed to plugins without an explicit capability.
+- The shelf covers a sensitive card, pictures included: a lock and always eight dots, so not even the length is told.
+  Only file cards keep their name. No preview is requested for a covered card, and the address of a sensitive link is
+  never sent to `yobu-link`. The user can show one card at a time (eye button or Ctrl+H); closing the shelf covers it
+  again, and showing never marks the item as harmless. Covering guards against onlookers and screen sharing, not
+  against programs of the same user: the text is in the shelf's memory.
+- A sensitive item goes back to the clipboard with the `x-kde-passwordManagerHint` type, so that other clipboard
+  managers can leave it out.
 - Plugins start with no network, no home directory, a private `/tmp`, and hard
   CPU/address-space/file/process limits. The v1 runtime rejects all requested
   filesystem grants until a user-approved grant store exists. Item content
