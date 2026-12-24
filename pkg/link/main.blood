@@ -1,0 +1,112 @@
+/// `yobu-link <url>`: prints one line, a `yobu.base.UrlPreview` or `{"error":"code"}`, and exits.
+namespace yobu.link
+
+const PAGE_LIMIT: u64 = 2097152
+const PICTURE_LIMIT: u64 = 4194304
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Dns, std.sys.Stdio, Curl } {
+    provide { yobu.base.Posix } {
+        yobu.base.lock_down()
+        let got = try preview(std.os.args().get_cloned(0) ?? "")
+        let (line, code) = match got {
+            .Ok(p) => (std.json.encode(p), 0u8)
+            .Err(e) => ("{\"error\":\"${e.why}\"}", 1u8)
+        }
+        std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { .. } => return 1 }
+        code
+    }
+}
+
+/// Previews live next to the picture they name, as `<BLAKE3 of the URL>.json` and `.bgra`, until the daemon
+/// starts again or the clip is deleted.
+fn preview(url: str) -> yobu.base.UrlPreview needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Dns, Curl, yobu.base.Posix } fails { yobu.base.Fault } {
+    let c = yobu.base.Config.load() catch { _ => fail yobu.base.Fault { why: "bad_config" } }
+    if !c.url_preview.enabled || !c.providers.url_preview.enabled || !c.providers.url_preview.network { fail yobu.base.Fault { why: "disabled" } }
+    let page = allowed(url)?
+    let dir = "${yobu.base.runtime_dir()}/url-previews"
+    yobu.base.secure_dir(yobu.base.runtime_dir()) catch { _ => fail yobu.base.Fault { why: "cache_failed" } }
+    yobu.base.secure_dir(dir) catch { _ => fail yobu.base.Fault { why: "cache_failed" } }
+    let base = "$dir/${yobu.base.revision_of(url)}"
+    if cached("$base.json") is .Some(p) { return p }
+    let p = look(page, "$base.bgra")?
+    yobu.base.write_private("$base.json", std.json.encode(p)) catch { _ => fail yobu.base.Fault { why: "cache_failed" } }
+    p
+}
+
+fn cached(path: str) -> Option<yobu.base.UrlPreview> needs { std.sys.Fs } {
+    let raw = (try std.sys.Fs.read_regular_bounded_nofollow(path, 16384)).ok()?
+    (try std.json.decode_bytes<yobu.base.UrlPreview>(raw.view_of())).ok()
+}
+
+/// YouTube's own pages say nothing without scripts, so it is asked through its oEmbed address.
+@derive(std.Json)
+struct OEmbed { title: str, author_name: str, thumbnail_url: str }
+
+pub fn look(page: std.url.Url, picture_path: str) -> yobu.base.UrlPreview needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } fails { yobu.base.Fault } {
+    let host = site(page.host)
+    if host == "youtube.com" || host == "youtu.be" {
+        let ask = "https://www.youtube.com/oembed?format=json&url="
+        std.url.encode_component(mut ask, page.text)
+        let got = fetch(ask, 131072, "application/json", 1)?
+        let o = std.json.decode_bytes<OEmbed>(got.body) catch { _ => fail yobu.base.Fault { why: "not_a_page" } }
+        return finish(o.title, "Video by ${o.author_name}", "youtube.com", got.url, o.thumbnail_url, picture_path)
+    }
+    let got = fetch(page.text, PAGE_LIMIT, "text/html,application/xhtml+xml", 2)?
+    if got.kind != "text/html" && got.kind != "application/xhtml+xml" { fail yobu.base.Fault { why: "not_a_page" } }
+    let h = Head.of(got.body)
+    finish(h.title, h.description, site(got.url.host), got.url, h.image, picture_path)
+}
+
+fn site(host: str) -> str { if host.starts_with("www.") { host[4..host.len()].clone() } else { host.clone() } }
+
+/// A picture that cannot be had leaves the text of the preview as it is.
+fn finish(title: str, description: str, host: str, base: std.url.Url, picture: str, path: str) -> yobu.base.UrlPreview needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } {
+    let p = yobu.base.UrlPreview { title: tidy(title, 180), description: tidy(description, 360), host: host.clone(), image_path: "" }
+    if picture.trim() == "" { return p }
+    if (try save_picture(base, picture, path)) is .Ok(size) {
+        p.image_path = path.clone()
+        p.w = size.0
+        p.h = size.1
+    }
+    p
+}
+
+fn save_picture(base: std.url.Url, src: str, path: str) -> (u32, u32) needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } fails { yobu.base.Fault } {
+    let u = base.resolve(src) catch { _ => fail yobu.base.Fault { why: "bad_url" } }
+    let got = fetch(u.text, PICTURE_LIMIT, "image/webp,image/png,image/jpeg", 1)?
+    if !got.kind.starts_with("image/") { fail yobu.base.Fault { why: "bad_picture" } }
+    let small = shrink(got.body) catch { _ => fail yobu.base.Fault { why: "bad_picture" } }
+    yobu.base.write_private(path, small.pixels)?
+    (small.w, small.h)
+}
+
+/// PNG, JPEG or WebP, judged by its bytes and its size before decoding, as premultiplied BGRA inside 640 x 360.
+pub fn shrink(bytes: [u8]) -> image.Image fails { image.Error } {
+    let caps = image.Caps { max_pixels: 20000000 }
+    let head = image.inspect(bytes, caps)?
+    if !(head.format is .Png | .Jpeg | .Webp) || head.w > 8192 || head.h > 8192 { fail image.Error.Unsupported }
+    let (w, h) = fit(head.w, head.h)
+    let full = if head.format is .Jpeg {
+        let scale: u32 = 8
+        while scale > 1 && head.w * scale / 16 >= w && head.h * scale / 16 >= h { scale /= 2 }
+        image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale })?
+    } else { image.decode(bytes, caps)? }
+    let small = image.resample(full, w, h, .Bilinear)?
+    for i in 0..small.pixels.len() / 4 {
+        let at = i * 4
+        let a = small.pixels[at + 3].to_u32()
+        let r = small.pixels[at].to_u32()
+        let g = small.pixels[at + 1].to_u32()
+        let b = small.pixels[at + 2].to_u32()
+        small.pixels[at] = ((b * a + 127) / 255).to_u8()
+        small.pixels[at + 1] = ((g * a + 127) / 255).to_u8()
+        small.pixels[at + 2] = ((r * a + 127) / 255).to_u8()
+    }
+    small
+}
+
+/// The largest size inside 640 x 360 with the same shape, never larger than the picture itself.
+fn fit(w: u32, h: u32) -> (u32, u32) {
+    if w <= 640 && h <= 360 { return (w, h) }
+    if w * 360 >= h * 640 { (640, std.num.max(1, h * 640 / w)) } else { (std.num.max(1, w * 360 / h), 360) }
+}

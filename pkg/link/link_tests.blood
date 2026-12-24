@@ -1,0 +1,208 @@
+namespace yobu.link
+
+/// What `curl` would answer: `url`, the address it must be pinned to, the three meta lines, the body.
+struct Answer { url: str, pin: str, meta: str, body: Vec<u8> = [], done: bool = true }
+
+layer Canned(answers: [Answer]): Curl {
+    fn run(args: [str], limit: u64) -> Hop fails { yobu.base.Fault } {
+        let line = std.text.join([a.clone() for a in args], " ")
+        if args[0] != "--disable" || !line.contains("--noproxy * --proto =https ") || !line.contains("--max-redirs 0 --max-filesize $limit ") { fail yobu.base.Fault { why: "wrong arguments" } }
+        for a in answers {
+            if args[args.len() - 1] != a.url { continue }
+            let host = std.url.parse(a.url) catch { _ => fail yobu.base.Fault { why: "bad test" } }
+            if !line.contains(" --resolve ${host.host}:443:${a.pin} ") { fail yobu.base.Fault { why: "wrong address" } }
+            return Hop { done: a.done, meta: a.meta.clone(), body: a.body.clone() }
+        }
+        fail yobu.base.Fault { why: "unexpected request" }
+    }
+}
+
+fn html_page(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+test "addresses: every special range refuses, its neighbours do not" {
+    for a in ["0.0.0.0", "0.255.255.255", "10.0.0.1", "10.255.255.255", "100.64.0.0", "100.127.255.255", "127.0.0.1", "127.255.255.255", "169.254.169.254"
+        "172.16.0.0", "172.31.255.255", "192.0.0.8", "192.0.2.1", "192.88.99.1", "192.168.0.1", "192.168.255.255", "198.18.0.0", "198.19.255.255", "198.51.100.7"
+        "203.0.113.1", "224.0.0.1", "239.255.255.255", "240.0.0.1", "255.255.255.255"
+        "::", "::1", "::2", "::127.0.0.1", "::8.8.8.8", "::ffff:10.0.0.1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "::ffff:0:8.8.8.8", "64:ff9b::808:808", "64:ff9b:1::1", "100::1"
+        "2001::1", "2001:10::1", "2001:20::1", "2001:1ff::1", "2001:db8::1", "2002:808:808::1", "3fff::1", "3fff:fff::1", "4000::1", "5f00::1"
+        "fc00::1", "fdff::1", "fe80::1", "fec0::1", "ff02::1"] {
+        let ip = std.sys.IpAddr.parse(a)?
+        assert !is_public(ip)
+    }
+    for a in ["1.0.0.0", "9.255.255.255", "11.0.0.0", "100.63.255.255", "100.128.0.0", "126.255.255.255", "128.0.0.1", "169.253.1.1", "169.255.0.1", "172.15.255.255", "172.32.0.0"
+        "192.0.1.1", "192.0.3.1", "192.167.1.1", "192.169.1.1", "198.17.1.1", "198.20.0.1", "198.51.101.1", "203.0.112.1", "223.255.255.255", "::ffff:1.1.1.1"
+        "2001:200::1", "2001:4860:4860::8888", "2606:4700:4700::1111", "2a00:1450::1", "3ffe::1"] {
+        let ip = std.sys.IpAddr.parse(a)?
+        assert is_public(ip)
+    }
+}
+
+test "URLs: only plain https on 443 with a named host" {
+    for u in ["", "example.com", "http://example.com/", "ftp://example.com/", "file:///etc/passwd", "https://", "https://user@example.com/", "https://a:b@example.com/"
+        "https://example.com:8443/", "https://example.com:0/", "https://[::1]/", "https://[2606:4700:4700::1111]/", "https://example.com./", "https://exa mple.com/", "-o/tmp/x"] {
+        assert (try allowed(u)) is .Err(_)
+    }
+    assert allowed("https://Example.com:443/a?b#c")?.text == "https://example.com/a?b#c"
+    // Every spelling of an address ends up as the address, and then has to pass the filter.
+    for u in ["https://127.1/", "https://2130706433/", "https://0x7f.0.0.1/", "https://0177.0.0.1/", "https://127。0。0。1/"] { assert allowed(u)?.host == "127.0.0.1" }
+}
+
+test "resolving: one address that is not public refuses the host, and IPv4 is preferred" {
+    provide { std.sys.Dns.Memory } {
+        std.sys.DnsTable.set("mixed.test", ["1.1.1.1", "2606:4700:4700::1111", "192.168.1.9"])
+        std.sys.DnsTable.set("both.test", ["2606:4700:4700::1111", "1.1.1.1"])
+        std.sys.DnsTable.set("six.test", ["2606:4700:4700::1111"])
+        assert (try pin("mixed.test")) == .Err(yobu.base.Fault { why: "not_public" })
+        assert (try pin("none.test")) == .Err(yobu.base.Fault { why: "unresolved" })
+        assert pin("both.test")? == "1.1.1.1" && pin("six.test")? == "[2606:4700:4700::1111]"
+    }
+}
+
+test "redirects: every hop is checked and pinned again, and they are counted" {
+    let answers: Vec<Answer> = [
+        Answer { url: "https://a.test/", pin: "1.1.1.1", meta: "301\ntext/html\nhttps://b.test/next\n" }
+        Answer { url: "https://b.test/next", pin: "[2606:4700:4700::1111]", meta: "200\nText/HTML; charset=utf-8\n\n", body: html_page("ok") }
+        Answer { url: "https://inside.test/", pin: "1.1.1.1", meta: "302\n\nhttps://router.test/admin\n" }
+        Answer { url: "https://plain.test/", pin: "1.1.1.1", meta: "302\n\nhttp://a.test/\n" }
+        Answer { url: "https://port.test/", pin: "1.1.1.1", meta: "307\n\nhttps://a.test:22/\n" }
+        Answer { url: "https://loop.test/", pin: "1.1.1.1", meta: "302\n\nhttps://loop.test/\n" }
+        Answer { url: "https://gone.test/", pin: "1.1.1.1", meta: "404\ntext/html\n\n", body: html_page("no"), done: false }
+        Answer { url: "https://cut.test/", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("half"), done: false }
+        Answer { url: "https://odd.test/", pin: "1.1.1.1", meta: "", body: html_page("x") }
+    ]
+    provide { std.sys.Dns.Memory, Canned(answers) } {
+        for h in ["a.test", "inside.test", "plain.test", "port.test", "loop.test", "gone.test", "cut.test", "odd.test"] { std.sys.DnsTable.set(h, ["1.1.1.1"]) }
+        std.sys.DnsTable.set("b.test", ["2606:4700:4700::1111"])
+        std.sys.DnsTable.set("router.test", ["192.168.1.1"])
+        let p = fetch("https://a.test/", 100, "text/html", 1)?
+        assert p.url.text == "https://b.test/next" && p.kind == "text/html" && p.body == html_page("ok")
+        assert (try fetch("https://a.test/", 100, "text/html", 0)).err() == .Some(yobu.base.Fault { why: "too_many_redirects" })
+        assert (try fetch("https://loop.test/", 100, "text/html", 2)).err() == .Some(yobu.base.Fault { why: "too_many_redirects" })
+        assert (try fetch("https://inside.test/", 100, "text/html", 2)).err() == .Some(yobu.base.Fault { why: "not_public" })
+        assert (try fetch("https://plain.test/", 100, "text/html", 2)).err() == .Some(yobu.base.Fault { why: "bad_url" })
+        assert (try fetch("https://port.test/", 100, "text/html", 2)).err() == .Some(yobu.base.Fault { why: "bad_url" })
+        for u in ["https://gone.test/", "https://cut.test/", "https://odd.test/"] {
+            assert (try fetch(u, 100, "text/html", 2)).err() == .Some(yobu.base.Fault { why: "fetch_failed" })
+        }
+    }
+}
+
+test "page: attributes in any order and any quoting, the first value wins" {
+    let h = Head.of(html_page("<!DOCTYPE html><html><head><title>Plain</title><META content=\"Don't &quot;stop&quot; > &#8217;til\" property=\"og:title\"><meta name=twitter:title content=Second>
+        <meta name='twitter:description' property=\"og:other\" content='She said \"hi\"'/><meta property=\"og:image\" content=\"\"><meta property='og:image' content=' /a.png?x=1&amp;y=2 '></head>"))
+    assert h == Head { title: "Don't \"stop\" > ’til", description: "She said \"hi\"", image: " /a.png?x=1&y=2 " }
+    assert Head.of(html_page("<titlebar>no</titlebar><title data-x='>'>Caf&eacute; &amp;amp; bar</title><title>late</title>")).title == "Café &amp; bar"
+}
+
+test "page: comments, scripts and broken markup" {
+    let h = Head.of(html_page("<!-- <meta property=og:title content=old> --><script>'<title>js</title>'</script><style><title>css</title></style><title>Real</title>"))
+    assert h.title == "Real"
+    for t in ["<", "<meta", "<meta ", "<meta property", "<meta property=", "<meta property=\"og:title", "<meta property=\"og:title\" content='x", "<!--", "<title", "<title>x", "<title>x</", "<script>", "<meta ==>", "</title>", "&", "<meta property=og:title content="] {
+        assert Head.of(html_page(t)) == Head {}
+    }
+    let bad = html_page("<title>a")
+    for b in [0xffu8, 0xc3u8] { bad.push(b) }
+    for b in std.bytes.of_str("</title>") { bad.push(b) }
+    assert Head.of(bad).title.starts_with("a\u{fffd}")
+    let long = std.bytes.Bytes.new()
+    long.push_str("<title>")
+    for _ in 0..100000 { long.push_str("é&x;") }
+    long.push_str("</title>")
+    assert Head.of(long.view_of()).title.len() < 9000
+}
+
+test "references: names, numbers and what is neither" {
+    assert unescape("&lt;b&gt; &hellip;&#39;&#x1F600;&#146;&amp;lt; &nbsp;|") == "<b> …'😀’&lt; \u{a0}|"
+    for same in ["&", "&;", "&nope;", "&#;", "&#x;", "&#0;", "&#x110000;", "&#99999999999999999999999;", "&a b;", "AT&T", "&amp", "&CounterClockwiseContourIntegralX;"] { assert unescape(same) == same }
+    assert unescape("&CounterClockwiseContourIntegral;&zwnj;&AElig;") == "∳\u{200c}Æ" && unescape("&#xD800;") == "\u{fffd}"
+}
+
+test "tidy: white space folds and characters are counted, not bytes" {
+    assert tidy(" \n a \t\u{a0} b  ", 180) == "a b" && tidy("", 5) == ""
+    assert tidy("éééééé", 3) == "ééé" && tidy("ab cd", 3) == "ab " && tidy("ab cd", 4) == "ab c"
+}
+
+test "pictures: sizes are bounded before decoding, small ones are not enlarged" {
+    let px = image.Image { w: 2, h: 1, pixels: [200, 100, 50, 255, 200, 100, 50, 128] }
+    let s = shrink(image.png_encode(px)?)?
+    assert s.w == 2 && s.h == 1 && s.pixels == [50u8, 100, 200, 255, 25, 50, 100, 128]
+    let wide = image.Image { w: 2000, h: 500, pixels: Vec.filled(4000000, 255u8) }
+    let j = shrink(image.jpeg_encode(wide, 80)?)?
+    assert j.w == 640 && j.h == 160 && j.pixels.len() == 640 * 160 * 4
+    let tall = image.Image { w: 3, h: 8000, pixels: Vec.filled(96000, 255u8) }
+    let t = shrink(image.webp_encode(tall)?)?
+    assert t.w == 1 && t.h == 360
+    for bad in [image.Image { w: 8193, h: 1, pixels: Vec.filled(32772, 255u8) }, image.Image { w: 5000, h: 4001, pixels: Vec.filled(80020000, 255u8) }] {
+        assert (try shrink(image.png_encode(bad)?)) is .Err(_)
+    }
+    assert (try shrink(image.gif_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] })?)) is .Err(_)
+    for junk in ["", "GIF89a", "\u{89}PNG", "<svg xmlns='http://www.w3.org/2000/svg'/>"] { assert (try shrink(std.bytes.of_str(junk))) is .Err(_) }
+}
+
+fn env(dir: str) -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_CONFIG_HOME", "$dir/config"), ("XDG_RUNTIME_DIR", "$dir/run")])?
+}
+
+const ON: str = "[providers.url_preview]\nnetwork = true\n"
+
+test "nothing is resolved or fetched unless all three switches are on" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Dns.Memory, yobu.base.Posix } {
+        let t = std.r#test.TempDir.with_prefix("yobu-link")?
+        let dir = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all("$dir/config/yobu")?
+        let none: Vec<Answer> = []
+        provide { std.sys.Env.Fixed(env(dir)?), Canned(none) } {
+            for text in ["", "[providers.url_preview]\nnetwork = false\n", "[providers.url_preview]\nenabled = false\nnetwork = true\n", "[url_preview]\nenabled = false\n$ON"] {
+                std.sys.write_text("$dir/config/yobu/config.toml", text)?
+                assert (try preview("https://a.test/")).err() == .Some(yobu.base.Fault { why: "disabled" })
+            }
+            std.sys.write_text("$dir/config/yobu/config.toml", "network = ")?
+            assert (try preview("https://a.test/")).err() == .Some(yobu.base.Fault { why: "bad_config" })
+            std.sys.write_text("$dir/config/yobu/config.toml", ON)?
+            assert (try preview("https://a.test/")).err() == .Some(yobu.base.Fault { why: "unresolved" })
+        }
+    }
+}
+
+test "a preview is private, is read back without the network, and a planted link is not followed" {
+    let png = image.png_encode(image.Image { w: 1, h: 1, pixels: [10, 20, 30, 255] })?
+    let answers: Vec<Answer> = [
+        Answer { url: "https://www.a.test/x", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>T</title><meta property=og:image content='/i.png'>") }
+        Answer { url: "https://www.a.test/i.png", pin: "1.1.1.1", meta: "200\nimage/png\n\n", body: png.clone() }
+        Answer { url: "https://b.test/", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>B</title><meta property=og:image content='https://inside.test/i.png'>") }
+        Answer { url: "https://pdf.test/", pin: "1.1.1.1", meta: "200\napplication/pdf\n\n", body: png }
+        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fyoutu.be%2Fabc%3Ft%3D1%26x%3D2", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
+            body: html_page(r#"{"title":"Clip","author_name":"Someone","thumbnail_url":"https://www.a.test/i.png","height":113}"#) }
+    ]
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Dns.Memory, yobu.base.Posix } {
+        let _ = yobu.base.Posix.umask(0o077)
+        let t = std.r#test.TempDir.with_prefix("yobu-link")?
+        let dir = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all("$dir/config/yobu")?
+        std.sys.write_text("$dir/config/yobu/config.toml", ON)?
+        for h in ["www.a.test", "b.test", "pdf.test", "www.youtube.com"] { std.sys.DnsTable.set(h, ["1.1.1.1"]) }
+        std.sys.DnsTable.set("inside.test", ["10.0.0.1"])
+        let base = "$dir/run/yobu/url-previews/${yobu.base.revision_of("https://www.a.test/x")}"
+        provide { std.sys.Env.Fixed(env(dir)?), Canned(answers) } {
+            let p = preview("https://www.a.test/x")?
+            assert p == yobu.base.UrlPreview { title: "T", description: "", host: "a.test", image_path: "$base.bgra", w: 1, h: 1 }
+            assert std.sys.Fs.read("$base.bgra")? == [30u8, 20, 10, 255]
+            for f in ["$base.bgra", "$base.json"] { assert std.sys.Fs.stat(f)?.mode & 0o777 == 0o600 }
+            assert std.sys.Fs.stat("$dir/run/yobu/url-previews")?.mode & 0o777 == 0o700
+            // A picture on a private address leaves the text; anything but a page is refused.
+            assert preview("https://b.test/")? == yobu.base.UrlPreview { title: "B", description: "", host: "b.test", image_path: "" }
+            assert (try preview("https://pdf.test/")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
+            let y = preview("https://youtu.be/abc?t=1&x=2")?
+            assert y.title == "Clip" && y.description == "Video by Someone" && y.host == "youtube.com" && y.w == 1
+        }
+        let none: Vec<Answer> = []
+        provide { std.sys.Env.Fixed(env(dir)?), Canned(none) } {
+            assert preview("https://www.a.test/x")?.title == "T"
+            std.sys.Fs.rename("$base.json", "$dir/moved")?
+            std.sys.Fs.symlink("$dir/moved", "$base.json")?
+            assert (try preview("https://www.a.test/x")).err() == .Some(yobu.base.Fault { why: "unexpected request" })
+        }
+    }
+}

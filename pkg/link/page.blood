@@ -1,0 +1,128 @@
+/// Reads the title, description and picture address out of an HTML page we do not trust.
+namespace yobu.link
+
+/// No title, description or address is read past this.
+const VALUE_CAP: u64 = 8192
+
+@derive(Eq, Show)
+pub struct Head { pub title: str = "", pub description: str = "", pub image: str = "" }
+
+/// One pass over the page: the first Open Graph or Twitter value of each kind wins, `<title>` comes last.
+pub fn Head.of(page: [u8]) -> Head {
+    let h = Head {}
+    let title = ""
+    let n = page.len()
+    let at: u64 = 0
+    while at < n {
+        at = std.bytes.find_byte(page, at, n, '<')
+        if at >= n { break }
+        if starts(page, at, "<!--") {
+            at = std.bytes.find(page, at + 4, n, "-->")
+        } else if is_tag(page, at, "<meta") {
+            let m = Meta {}
+            at = m.read(page, at + 5)
+            if m.is(["og:title", "twitter:title"]) { keep(mut h.title, m.content) }
+            else if m.is(["og:description", "twitter:description"]) { keep(mut h.description, m.content) }
+            else if m.is(["og:image", "twitter:image", "twitter:image:src"]) { keep(mut h.image, m.content) }
+        } else if is_tag(page, at, "<title") {
+            let from = Meta.read(mut Meta {}, page, at + 6)
+            at = closing(page, from, "</title")
+            if title == "" && at < n { title = unescape(std.text.from_utf8_lossy(page[from..std.num.min(at, from + VALUE_CAP)])) }
+        } else if is_tag(page, at, "<script") {
+            at = closing(page, at + 7, "</script")
+        } else if is_tag(page, at, "<style") {
+            at = closing(page, at + 6, "</style")
+        } else {
+            at += 1
+        }
+    }
+    if h.title == "" { h.title = title }
+    h
+}
+
+fn keep(mut slot: str, value: str) { if slot == "" { slot = unescape(value) } }
+
+fn starts(page: [u8], at: u64, word: str) -> bool {
+    page.len() - at >= word.len() && std.bytes.eq_ignore_ascii_case(page, at, at + word.len(), word)
+}
+
+/// `word` at `at`, and the tag's name ends there.
+fn is_tag(page: [u8], at: u64, word: str) -> bool {
+    let end = at + word.len()
+    starts(page, at, word) && end < page.len() && (std.bytes.is_space(page[end]) || page[end] == '>' || page[end] == '/')
+}
+
+fn closing(page: [u8], from: u64, word: str) -> u64 {
+    let at = from
+    loop {
+        at = std.bytes.find(page, at, page.len(), "</")
+        if at >= page.len() || is_tag(page, at, word) { return at }
+        at += 2
+    }
+}
+
+struct Meta { property: str = "", name: str = "", content: str = "" }
+
+fn Meta.is(m: Meta, keys: [str]) -> bool {
+    m.content != "" && (yobu.base.one_of(keys, m.property) || yobu.base.one_of(keys, m.name))
+}
+
+/// Reads attributes from `from` and returns the offset after the tag's `>`. A quoted value ends only at
+/// the quote that opened it.
+fn Meta.read(mut m: Meta, page: [u8], from: u64) -> u64 {
+    let n = page.len()
+    let at = from
+    loop {
+        while at < n && (std.bytes.is_space(page[at]) || page[at] == '/') { at += 1 }
+        if at >= n { return n }
+        if page[at] == '>' { return at + 1 }
+        let name_at = at
+        at += 1
+        while at < n && !std.bytes.is_space(page[at]) && page[at] != '=' && page[at] != '>' && page[at] != '/' { at += 1 }
+        let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(page[name_at..at]))
+        while at < n && std.bytes.is_space(page[at]) { at += 1 }
+        if at >= n || page[at] != '=' { continue }
+        at += 1
+        while at < n && std.bytes.is_space(page[at]) { at += 1 }
+        if at >= n { return n }
+        let value_at = at
+        let quote = page[at]
+        if quote == '"' || quote == '\'' {
+            value_at = at + 1
+            at = std.bytes.find_byte(page, value_at, n, quote)
+            if at >= n { return n }
+        } else {
+            while at < n && !std.bytes.is_space(page[at]) && page[at] != '>' { at += 1 }
+        }
+        if name == "property" || name == "name" || name == "content" {
+            let value = std.text.from_utf8_lossy(page[value_at..std.num.min(at, value_at + VALUE_CAP)])
+            if name == "content" { m.content = value }
+            else if name == "name" { m.name = std.text.ascii_lower_str(value.trim()) }
+            else { m.property = std.text.ascii_lower_str(value.trim()) }
+        }
+        if at < n && page[at] == quote && value_at > 0 && page[value_at - 1] == quote { at += 1 }
+    }
+}
+
+/// Runs of white space become one space, and at most `limit` characters stay.
+pub fn tidy(text: str, limit: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let left = limit
+    let gap = false
+    for c in text.chars() {
+        if left == 0 { break }
+        if std.text.is_whitespace(c) {
+            gap = out.len() > 0
+            continue
+        }
+        if gap {
+            out.push_byte(' ')
+            gap = false
+            left -= 1
+            if left == 0 { break }
+        }
+        let _ = out.push_scalar(c)
+        left -= 1
+    }
+    out.to_str() ?? ""
+}
