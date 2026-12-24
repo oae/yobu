@@ -1,0 +1,177 @@
+/// `~/.config/yobu/config.toml`: same keys, defaults and bounds as before.
+namespace yobu.base
+
+@derive(std.Json, Copy, Eq, Show, std.Default)
+pub struct UrlPreviewConfig { pub enabled: bool = true, pub show_raw_url: bool = true, pub show_site_badge: bool = true }
+
+@derive(std.Json, Copy, Eq, Show, std.Default)
+pub struct VisionConfig {
+    pub enabled: bool = true
+    pub ocr_enabled: bool = true
+    pub object_detection_enabled: bool = true
+    pub analyze_local_image_files: bool = true
+    pub pause_while_yobu_visible: bool = true
+}
+
+@derive(std.Json, Copy, Eq, Show, std.Default)
+pub struct Permission { pub enabled: bool = true, pub network: bool = false }
+
+@derive(std.Json, Copy, Eq, Show, std.Default)
+pub struct Providers { pub url_preview: Permission = Permission { enabled: true, network: false } }
+
+@derive(std.Json, Eq, Show, std.Default)
+pub struct CaptureConfig {
+    pub text_limit_mib: u64 = 2
+    pub html_limit_mib: u64 = 2
+    pub image_limit_mib: u64 = 25
+    pub uri_list_limit_mib: u64 = 1
+    pub event_hard_limit_mib: u64 = 32
+    pub capture_once_hard_limit_mib: u64 = 128
+    pub unknown_binary: bool = false
+    pub excluded_apps: Vec<str> = ["1password", "org.keepassxc.KeePassXC"]
+}
+
+@derive(std.Json, Copy, Eq, Show, std.Default)
+pub struct PluginConfig { pub enabled: bool = true, pub network: bool = false }
+
+@derive(std.Json, Eq, Show, std.Default)
+pub struct Config {
+    pub edge: str = "right"
+    pub follow_focused_monitor: bool = true
+    pub monitor: str = ""
+    pub direct_paste: bool = true
+    pub retention_days: u64 = 30
+    pub max_unpinned_items: u64 = 1000
+    pub soft_budget_mib: u64 = 256
+    pub oversize_expiry_hours: u64 = 24
+    pub theme_source: str = "auto"
+    pub vision: VisionConfig = VisionConfig {}
+    pub url_preview: UrlPreviewConfig = UrlPreviewConfig {}
+    pub providers: Providers = Providers {}
+    pub capture: CaptureConfig = CaptureConfig {}
+    pub plugins: PluginConfig = PluginConfig {}
+}
+
+pub fn one_of(xs: [str], s: str) -> bool {
+    for x in xs { if x == s { return true } }
+    false
+}
+
+fn within(n: u64, lo: u64, hi: u64) -> bool { n >= lo && n <= hi }
+
+fn has_control(s: str) -> bool {
+    for b in std.bytes.of_str(s) { if b < 32 || b == 127 { return true } }
+    false
+}
+
+pub fn Config.validate(c: Config) fails { Fault } {
+    if !one_of(["left", "right", "top", "bottom"], c.edge) { fail Fault { why: "edge must be left, right, top, or bottom" } }
+    if c.monitor.len() > 128 || has_control(c.monitor) { fail Fault { why: "monitor name is invalid" } }
+    if !one_of(["auto", "caelestia", "builtin"], c.theme_source) { fail Fault { why: "theme source must be auto, caelestia, or builtin" } }
+    if !within(c.retention_days, 1, 3650) || !within(c.max_unpinned_items, 1, 100000) || !within(c.soft_budget_mib, 16, 8192) || !within(c.oversize_expiry_hours, 1, 168) {
+        fail Fault { why: "history settings are outside their safe bounds" }
+    }
+    let k = c.capture
+    let hard = k.event_hard_limit_mib
+    let bad = !within(hard, 1, 32) || !within(k.capture_once_hard_limit_mib, hard, 128) || k.excluded_apps.len() > 256
+    for limit in [k.text_limit_mib, k.html_limit_mib, k.image_limit_mib, k.uri_list_limit_mib] {
+        if !within(limit, 1, hard) { bad = true }
+    }
+    for app in k.excluded_apps {
+        if !within(app.len(), 1, 128) || has_control(app) { bad = true }
+    }
+    if bad { fail Fault { why: "capture settings are outside their safe bounds" } }
+    if c.plugins.network { fail Fault { why: "plugin network access is not available" } }
+}
+
+/// The byte limit for a MIME type, or `.None` when it is not captured at all.
+pub fn Config.mime_limit(c: Config, mime: str) -> Option<u64> {
+    let k = c.capture
+    let mib = if mime == "text/uri-list" { k.uri_list_limit_mib }
+        else if mime.contains("html") { k.html_limit_mib }
+        else if mime.starts_with("text/") || mime == "UTF8_STRING" { k.text_limit_mib }
+        else if one_of(["image/png", "image/jpeg", "image/webp"], mime) { k.image_limit_mib }
+        else if k.unknown_binary { k.event_hard_limit_mib }
+        else { return .None }
+    .Some(std.num.min(mib, k.event_hard_limit_mib) * 1048576)
+}
+
+pub fn revision_of(text: str) -> str { hex(std.hash.blake3(std.bytes.of_str(text).view_of())) }
+
+pub fn hex(b: [u8]) -> str {
+    let s = std.bytes.Bytes.with_capacity(b.len() * 2)
+    for x in b { s.push_hex(x.to_u64(), 2, .Lower) }
+    s.to_str() ?? ""
+}
+
+/// Parses the file's text. Every table may be missing; a table that is there may miss keys too.
+pub fn Config.parse(text: str) -> Config fails { Fault } {
+    let json = std.bytes.Bytes.new()
+    toml.json_into(std.bytes.of_str(text).view_of(), mut json) catch { _ => fail Fault { why: "config.toml is not valid TOML" } }
+    let c = std.json.decode_bytes<Config>(json.view_of()) catch { _ => fail Fault { why: "config.toml has a value of the wrong type" } }
+    c.validate()?
+    c
+}
+
+pub fn Config.load() -> Config needs { std.sys.Fs, std.sys.Env } fails { Fault } { Config.parse(config_text()?)? }
+
+/// The file's text, empty when there is no file.
+pub fn config_text() -> str needs { std.sys.Fs, std.sys.Env } fails { Fault } {
+    let path = config_path()
+    if !(std.sys.Fs.exists(path) ?? false) { return "" }
+    let raw = std.sys.Fs.read_regular_bounded(path, 1048576) catch { _ => fail Fault { why: "unable to read config.toml" } }
+    raw.to_str() catch { _ => fail Fault { why: "config.toml is not valid UTF-8" } }
+}
+
+const LEGACY: [str; 7] = ["ocr_enabled", "shelf_width", "shelf_height", "shelf_width_percent", "shelf_height_percent", "shelf_length_percent", "shelf_depth_percent"]
+
+/// `text` with every setting of `c` written in place: comments and unknown keys stay.
+pub fn Config.write_into(c: Config, text: str) -> str fails { Fault } {
+    let out = text.clone()
+    let pairs: Vec<(str, str)> = [
+        ("edge", quoted(c.edge)), ("follow_focused_monitor", "${c.follow_focused_monitor}"), ("monitor", quoted(c.monitor))
+        ("direct_paste", "${c.direct_paste}"), ("retention_days", "${c.retention_days}"), ("max_unpinned_items", "${c.max_unpinned_items}")
+        ("soft_budget_mib", "${c.soft_budget_mib}"), ("oversize_expiry_hours", "${c.oversize_expiry_hours}"), ("theme_source", quoted(c.theme_source))
+        ("vision.enabled", "${c.vision.enabled}"), ("vision.ocr_enabled", "${c.vision.ocr_enabled}")
+        ("vision.object_detection_enabled", "${c.vision.object_detection_enabled}")
+        ("vision.analyze_local_image_files", "${c.vision.analyze_local_image_files}")
+        ("vision.pause_while_yobu_visible", "${c.vision.pause_while_yobu_visible}")
+        ("url_preview.enabled", "${c.url_preview.enabled}"), ("url_preview.show_raw_url", "${c.url_preview.show_raw_url}")
+        ("url_preview.show_site_badge", "${c.url_preview.show_site_badge}")
+        ("providers.url_preview.enabled", "${c.providers.url_preview.enabled}"), ("providers.url_preview.network", "${c.providers.url_preview.network}")
+        ("capture.text_limit_mib", "${c.capture.text_limit_mib}"), ("capture.html_limit_mib", "${c.capture.html_limit_mib}")
+        ("capture.image_limit_mib", "${c.capture.image_limit_mib}"), ("capture.uri_list_limit_mib", "${c.capture.uri_list_limit_mib}")
+        ("capture.event_hard_limit_mib", "${c.capture.event_hard_limit_mib}")
+        ("capture.capture_once_hard_limit_mib", "${c.capture.capture_once_hard_limit_mib}"), ("capture.unknown_binary", "${c.capture.unknown_binary}")
+        ("capture.excluded_apps", list_of(c.capture.excluded_apps)), ("plugins.enabled", "${c.plugins.enabled}"), ("plugins.network", "${c.plugins.network}")
+    ]
+    for p in pairs { out = toml.set_value(out, p.0, p.1) catch { _ => fail Fault { why: "config.toml could not be updated" } } }
+    for key in LEGACY {
+        let trimmed: Result<str, toml.EditError> = try toml.delete_path_with(out, key, true, .V1_1)
+        if move trimmed is .Ok(t) { out = t }
+    }
+    out
+}
+
+fn quoted(s: str) -> str { toml.format_toml_string(s) }
+
+fn list_of(xs: Vec<str>) -> str {
+    let s = std.bytes.of_str("[")
+    for i in 0..xs.len() {
+        if i > 0 { s.push_str(", ") }
+        s.push_str(quoted(xs[i]))
+    }
+    s.push_str("]")
+    s.to_str() ?? "[]"
+}
+
+/// Writes `c` unless the file changed since `base_revision`. Returns the new revision.
+pub fn Config.save(c: Config, base_revision: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random, Posix } fails { Fault } {
+    c.validate()?
+    let old = config_text()?
+    if revision_of(old) != base_revision && !(old == "" && base_revision == "") { fail Fault { why: "configuration changed outside the settings window" } }
+    let text = c.write_into(old)?
+    secure_dir(config_dir())?
+    write_private(config_path(), std.bytes.of_str(text).view_of())?
+    revision_of(text)
+}

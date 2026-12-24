@@ -1,0 +1,169 @@
+/// The Wayland wire protocol, spoken directly: no libwayland. A program writes requests with
+/// `begin`/`u32`/`text`/`end`, flushes once per turn of its loop, and walks events with `next`.
+namespace yobu.wire
+
+pub struct Conn {
+    pub sock: i32
+    priv block: Block
+    priv inbox: std.bytes.Bytes
+    priv at: u64 = 0
+    /// Descriptors that came with events, in order: an event that carries one takes the first.
+    pub fds: Vec<i32> = []
+    priv out: std.bytes.Bytes
+    priv out_fds: Vec<i32> = []
+    priv open_at: u64 = 0
+    priv next: u32 = 2
+    priv free: Vec<u32> = []
+}
+
+pub const DISPLAY: u32 = 1
+
+/// One event: the object it is for, its opcode, and where its arguments sit in the inbox.
+@derive(Copy)
+pub struct Ev { pub obj: u32, pub op: u32, priv from: u64, priv to: u64 }
+
+/// `$WAYLAND_DISPLAY` as a path.
+pub fn display_path() -> Option<str> needs { std.sys.Env } {
+    let name = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? "wayland-0"
+    if name.starts_with("/") { return .Some(name) }
+    let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return .None }
+    .Some("$dir/$name")
+}
+
+pub fn Conn.open(path: str) -> Conn needs { Sock, std.os.Libc } fails { std.os.Errno } {
+    let .Some(block) = Block.open() else { fail std.os.Errno { code: std.os.ENOMEM } }
+    let sock = std.os.into_raw(std.os.unix_connect(path)?)
+    Conn { sock, block, inbox: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() }
+}
+
+/// A fresh object id. Ids the server is done with come round again, as the protocol requires.
+pub fn Conn.id(mut c: Conn) -> u32 {
+    let reused = c.free.pop() ?? 0
+    if reused != 0 { return reused }
+    let id = c.next
+    c.next += 1
+    id
+}
+
+/// Hand over from `wl_display.delete_id`.
+pub fn Conn.freed(mut c: Conn, id: u32) { if id < 0xff000000 { c.free.push(id) } }
+
+pub fn Conn.begin(mut c: Conn, obj: u32, op: u32) {
+    c.open_at = c.out.len()
+    c.out.push_u32_le(obj)
+    c.out.push_u32_le(op)
+}
+pub fn Conn.u32(mut c: Conn, v: u32) { c.out.push_u32_le(v) }
+pub fn Conn.i32(mut c: Conn, v: i32) { c.out.push_u32_le(v.to_u32()) }
+/// 24.8 fixed point.
+pub fn Conn.fixed(mut c: Conn, v: f64) { c.out.push_u32_le((v * 256.0).round().to_i32().to_u32()) }
+pub fn Conn.text(mut c: Conn, s: str) {
+    c.out.push_u32_le((s.len() + 1).to_u32())
+    c.out.push_str(s)
+    c.out.push_byte(0)
+    while c.out.len() % 4 != 0 { c.out.push_byte(0) }
+}
+/// The descriptor is sent at the next flush; the caller still owns it afterwards.
+pub fn Conn.fd(mut c: Conn, fd: i32) { c.out_fds.push(fd) }
+pub fn Conn.end(mut c: Conn) {
+    let at = c.open_at
+    let op = std.bytes.load_u32_le(c.out.view_of(), at + 4)
+    let size = (c.out.len() - at).to_u32()
+    c.out.put_u32_le(at + 4, size << 16 | op)
+}
+
+/// A request without arguments.
+pub fn Conn.plain(mut c: Conn, obj: u32, op: u32) { c.begin(obj, op); c.end() }
+
+/// Sends everything written so far. Descriptors ride with the first block of bytes.
+pub fn Conn.flush(mut c: Conn) needs { Sock, std.Unsafe } fails { std.os.Errno } {
+    let sent: u64 = 0
+    let total = c.out.len()
+    while sent < total {
+        let fds = std.mem.take(mut c.out_fds)
+        let n = send(c.block, c.sock, c.out.view_range(sent, total), fds.view_of())?
+        sent += n
+    }
+    c.out.clear()
+}
+
+/// Reads what is waiting. False when the compositor hung up.
+pub fn Conn.read(mut c: Conn) -> bool needs { Sock, std.Unsafe } fails { std.os.Errno } {
+    if c.at > 0 {
+        c.inbox.consume(c.at)
+        c.at = 0
+    }
+    recv(c.block, c.sock, mut c.inbox, mut c.fds)? > 0
+}
+
+/// The next complete event already read, if any.
+pub fn Conn.next(mut c: Conn) -> Option<Ev> {
+    let b = c.inbox.view_of()
+    if c.at + 8 > b.len() { return .None }
+    let obj = std.bytes.load_u32_le(b, c.at)
+    let word = std.bytes.load_u32_le(b, c.at + 4)
+    let size = std.num.max((word >> 16).to_u64(), 8)
+    if c.at + size > b.len() { return .None }
+    let from = c.at + 8
+    c.at += size
+    .Some(Ev { obj, op: word & 0xffff, from, to: from + size - 8 })
+}
+
+/// An event's argument words. A short message reads as zeros instead of trapping.
+pub fn Conn.arg(c: Conn, e: Ev, word: u64) -> u32 {
+    let at = e.from + word * 4
+    if at + 4 > e.to { 0 } else { std.bytes.load_u32_le(c.inbox.view_of(), at) }
+}
+pub fn Conn.arg_i32(c: Conn, e: Ev, word: u64) -> i32 { c.arg(e, word).to_i32() }
+pub fn Conn.arg_fixed(c: Conn, e: Ev, word: u64) -> f64 { c.arg(e, word).to_i32().to_f64() / 256.0 }
+/// The string whose length sits at `word`; invalid UTF-8 is replaced.
+pub fn Conn.arg_text(c: Conn, e: Ev, word: u64) -> str {
+    let n = c.arg(e, word).to_u64()
+    let at = e.from + word * 4 + 4
+    if n < 1 || at + n > e.to { return "" }
+    std.text.from_utf8_lossy(c.inbox.view_range(at, at + n - 1))
+}
+/// The word after the string at `word`.
+pub fn Conn.after_text(c: Conn, e: Ev, word: u64) -> u64 { word + 1 + (c.arg(e, word).to_u64() + 3) / 4 }
+
+/// Takes the descriptor that came with the event being handled.
+pub fn Conn.take_fd(mut c: Conn) -> Option<i32> {
+    if c.fds.len() == 0 { return .None }
+    .Some(c.fds.remove(0) ?? -1)
+}
+
+/// `wl_display.get_registry`; answers the registry's id.
+pub fn Conn.registry(mut c: Conn) -> u32 {
+    let id = c.id()
+    c.begin(DISPLAY, 1)
+    c.u32(id)
+    c.end()
+    id
+}
+/// `wl_display.sync`; answers the callback's id, whose one event says everything before it was handled.
+pub fn Conn.sync(mut c: Conn) -> u32 {
+    let id = c.id()
+    c.begin(DISPLAY, 0)
+    c.u32(id)
+    c.end()
+    id
+}
+/// `wl_registry.bind`; answers the new object's id.
+pub fn Conn.bind(mut c: Conn, registry: u32, name: u32, iface: str, version: u32) -> u32 {
+    let id = c.id()
+    c.begin(registry, 0)
+    c.u32(name)
+    c.text(iface)
+    c.u32(version)
+    c.u32(id)
+    c.end()
+    id
+}
+/// A request whose only argument is a new object; answers its id.
+pub fn Conn.child(mut c: Conn, obj: u32, op: u32) -> u32 {
+    let id = c.id()
+    c.begin(obj, op)
+    c.u32(id)
+    c.end()
+    id
+}

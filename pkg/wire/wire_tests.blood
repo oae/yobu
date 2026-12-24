@@ -1,0 +1,60 @@
+namespace yobu.wire
+
+fn pair() -> (Conn, Conn) needs { Sock, std.os.Libc } fails { std.os.Errno } {
+    let .Some(x) = Block.open() else { fail std.os.Errno { code: 12 } }
+    let .Some(y) = Block.open() else { fail std.os.Errno { code: 12 } }
+    let (a, b) = std.os.unix_pair()?
+    (Conn { sock: std.os.into_raw(move a), block: x, inbox: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() },
+     Conn { sock: std.os.into_raw(move b), block: y, inbox: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() })
+}
+
+test "requests arrive as written, with their descriptor" {
+    provide { Sock, std.Unsafe, std.os.Libc } {
+        let (a, b) = pair()?
+        let id = a.bind(2, 7, "wl_seat", 5)
+        a.begin(9, 3)
+        a.fixed(-1.5)
+        a.i32(-4)
+        a.fd(1)
+        a.end()
+        a.flush()?
+        assert b.read()?
+        let .Some(e) = b.next() else { fail std.os.Errno { code: 1 } }
+        assert e.obj == 2 && e.op == 0 && b.arg(e, 0) == 7 && b.arg_text(e, 1) == "wl_seat"
+        let w = b.after_text(e, 1)
+        assert b.arg(e, w) == 5 && b.arg(e, w + 1) == id
+        let .Some(f) = b.next() else { fail std.os.Errno { code: 1 } }
+        assert f.op == 3 && b.arg_fixed(f, 0) == -1.5 && b.arg_i32(f, 1) == -4 && b.arg(f, 9) == 0
+        assert b.next() is .None
+        assert b.take_fd() is .Some(_)
+    }
+}
+
+test "a message bigger than one block arrives whole, and freed ids come back" {
+    provide { Sock, std.Unsafe, std.os.Libc } {
+        let (a, b) = pair()?
+        for i in 0..10000u32 { a.begin(5, 1); a.u32(i); a.end() }
+        a.flush()?
+        let seen: u32 = 0
+        while seen < 10000 {
+            assert b.read()?
+            while b.next() is .Some(e) { assert b.arg(e, 0) == seen; seen += 1 }
+        }
+        let x = a.id()
+        a.freed(x)
+        assert a.id() == x
+    }
+}
+
+test "a lying length neither traps nor reads outside the message" {
+    provide { Sock, std.Unsafe, std.os.Libc } {
+        let (a, b) = pair()?
+        a.begin(5, 0)
+        a.u32(4000000000)
+        a.end()
+        a.flush()?
+        assert b.read()?
+        let .Some(e) = b.next() else { fail std.os.Errno { code: 1 } }
+        assert b.arg_text(e, 0) == "" && b.arg(e, 0) == 4000000000
+    }
+}

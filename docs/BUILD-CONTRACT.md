@@ -1,0 +1,71 @@
+# Build contract (Blood rewrite)
+
+The rule for every part: only what Yobu uses, nothing more. No community Blood packages. Blood's own
+`std` and `pkg/*` are fine. C libraries: SQLCipher (`store`), ncnn (`lens`), and the desktop's own
+cairo/pango/xkbcommon (`shelf`). Nothing else.
+
+## Programs
+
+| Binary | Package | Lives | Never does |
+|---|---|---|---|
+| `yobu` | `yobu.daemon` | always; also the CLI | decode images, run models, draw, touch the network |
+| `yobu-shelf` | `yobu.shelf` | from open until 60 s after close | decode images, read the database |
+| `yobu-lens` | `yobu.lens` | while there is a job | touch the network |
+| `yobu-link` | `yobu.link` | one URL | anything but HTTPS metadata |
+
+Libraries: `yobu.base` (types, config, protocol, safe files), `yobu.wire` (Wayland wire client),
+`yobu.store` (SQLCipher). Installed to `~/.local/bin/yobu` and `~/.local/lib/yobu/yobu-*`; a program
+finds its siblings next to its own `/proc/self/exe` first, then in `../lib/yobu`.
+
+## Control socket: `$XDG_RUNTIME_DIR/yobu/control.sock` (0600, directory 0700, peer uid checked)
+
+One JSON object per line each way: `{"method":"x","params":{..}}` then `{"ok":true,"data":..,"error":null}`.
+A connection may send several requests; replies come in order. Request lines are capped at 1 MiB.
+CLI output stays what it is today (checklist items 3 to 15): the reply's `data` as one compact line.
+
+Same as today, same shapes: `query`, `action`, `file_preview` data shapes, `url_source`, `settings_get`,
+`settings_update`, `vision_details`, `vision_command`, `vision_activity`, `status`.
+`ingest`, `thumbnail` and the hidden CLI commands for them are gone: capture is in the daemon.
+
+New:
+
+- `attach {"role":"shelf"}`: this connection now also gets event lines, any time, between replies:
+  `{"event":"show","monitor":"DP-1"}`, `{"event":"toggle","monitor":"DP-1"}`, `{"event":"hide"}`,
+  `{"event":"settings","monitor":"DP-1"}`, `{"event":"changed"}` (history or image results changed: re-query).
+  An event line always has `event`; a reply always has `ok`.
+- `show`, `toggle`, `hide`, `settings`: sent by the CLI and tray. The daemon records the focused window and
+  monitor from Hyprland's socket, then sends the event to the attached shelf. With none attached it asks
+  systemd over D-Bus to start `yobu-ui.service` and delivers the event on `attach`.
+- `payload {"id":"12"}`: the reply line's `data` is `{"mime":..,"size":N,"created":..}`, then exactly N raw bytes.
+- `job_next {}`: for `yobu-lens`. `data` is null (nothing to do: exit) or
+  `{"job":"code","id":"12","size":N}` or `{"job":"vision","id":"12","revision":R,"mime":..,"size":N,"ocr":bool,"objects":bool}`,
+  then N raw bytes (code jobs: at most 2048 bytes, first 1024 + last 1024).
+- `job_done {"job":"code","id":"12","detector":..,"language":..|null,"confidence":0.98}` or
+  `{"job":"vision","id":"12","revision":R,"ocr_text":..,"labels":[{"label":..,"confidence":..,"count":n}],"ocr_model":..,"object_model":..,"error":..|null}`.
+
+The daemon starts `yobu-lens work` when jobs are waiting and image analysis is not paused, and restarts it at
+most once per 2 s. A job whose worker dies is failed with `inference_failed`, never retried by itself.
+
+## Previews: `yobu-lens preview`, started by the shelf
+
+One JSON line in, one out: `{"id":"12","kind":"image"|"file","w":680,"h":556}` gives
+`{"id":"12","previewKind":"image","path":"/run/user/1000/yobu/previews/12-1789000000-680x556.bgra","w":..,"h":..,"width":..,"height":..,"size":..}`:
+premultiplied BGRA rows with no header, scaled to COVER w x h (centre crop), `width`/`height` the original size.
+Other `previewKind`s are today's (`collection`, `directory`, `text`, `none`), or `{"id":..,"error":"code"}`.
+It gets bytes from the daemon with `payload`. Cache key: clip id + created time, so a reused id never shows an old picture.
+
+## Rules for the code
+
+- Toolchain is pinned to 0.0.22. Every gate uses `BLOOD_QUERY_V2_COLD=1` (stale-object bug #2519) and
+  `BLOOD_TOOLCHAIN_AUTO=0`: `blood check`, `blood lint`, `blood test`, `blood build`, all four.
+- `main` has no `fails`: handle every failure. An uncaught failure prints its contents to the journal.
+  Never put clipboard text, search text, paths, titles or keys in a failure value or a log line.
+- A trap ends the process. Bound every size and index that comes from outside; use `.get`, `std.num.clamp`,
+  `wrapping_*`. `std.SecureMap` for keys from outside.
+- C keeps no Blood pointer past the call. If it must, `defer keep(v)` with `priv fn keep<T>(_v: T) {}`.
+- Compiler bugs to write around: `v[i] + f()?` skips the bounds check (#3996); `f(v, g(mut v))` sees the change (#917);
+  `x += f(mut x)` loses a write (#1215); `let p = v[i]` then writing changes a copy (#649); a block after
+  `if x is .A {}` can be skipped (#4410); `f(mut if c {a} else {b})` changes a copy (#1982); `Vec.append_copy` (#4177):
+  don't use it on views of the same vector.
+- Tests use made-up data, `std.r#test.TempDir` and private sockets. Never the live clipboard, database, keyring,
+  `$XDG_RUNTIME_DIR/yobu`, or the live Wayland session.

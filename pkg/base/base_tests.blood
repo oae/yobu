@@ -1,0 +1,50 @@
+namespace yobu.base
+
+test "config: an empty file and a legacy file give today's defaults" {
+    assert Config.parse("")? == Config {}
+    let c = Config.parse("edge = \"bottom\"\ndirect_paste = false\n[capture]\ntext_limit_mib = 3\n")?
+    assert c.edge == "bottom" && !c.direct_paste && c.capture.text_limit_mib == 3 && c.capture.image_limit_mib == 25
+    assert !c.providers.url_preview.network && c.vision.enabled && c.monitor == ""
+}
+
+test "config: unsafe values are refused" {
+    for text in ["edge = \"middle\"", "monitor = \"DP-1\\nspoof\"", "retention_days = 0", "[capture]\nimage_limit_mib = 33", "[plugins]\nnetwork = true", "edge = 3", "edge ="] {
+        let r = try Config.parse(text)
+        assert r is .Err(_)
+    }
+}
+
+test "config: saving keeps comments and unknown keys, and drops legacy ones" {
+    let old = "# mine\nedge = \"left\" # here\nshelf_width = 9\nfuture = 7\n\n[vision]\nenabled = true\nextra = 1\n"
+    let c = Config.parse(old)?
+    c.edge = "bottom"
+    c.vision.enabled = false
+    c.capture.excluded_apps = ["a\"b", "c"]
+    let text = c.write_into(old)?
+    assert text.contains("# mine") && text.contains("future = 7") && text.contains("extra = 1") && !text.contains("shelf_width")
+    assert Config.parse(text)? == c
+}
+
+test "config: the MIME limits" {
+    let c = Config {}
+    assert c.mime_limit("text/plain;charset=utf-8") == .Some(2097152)
+    assert c.mime_limit("text/uri-list") == .Some(1048576)
+    assert c.mime_limit("image/png") == .Some(26214400)
+    assert c.mime_limit("application/pdf") == .None
+}
+
+test "protocol: names on the wire are the ones clients already use" {
+    let q = std.json.encode(Request { method: "query", params: .Some(Params { query: "a\"b", limit: .Some(5) }) })
+    assert q == r#"{"method":"query","params":{"query":"a\"b","limit":5}}"#
+    let r = std.json.decode<Reply>(r#"{"ok":true,"data":{"a":[1,2]},"error":null}"#)?
+    assert r.data == r#"{"a":[1,2]}"#
+    let v = std.json.encode(VisionStatus { eligible: 1, queued: 0, running: 0, complete: 1, failed: 0 })
+    assert v.contains("\"ocrModel\":\"PP-OCRv5-mobile-det+latin-rec\"")
+}
+
+test "secrets are recognised only in the first 16 KiB" {
+    assert looks_sensitive("x ghp_abc") && !looks_sensitive("hello")
+    let far = std.bytes.Bytes.zeroed(16384)
+    far.push_str("AKIA")
+    assert !looks_sensitive(far.view_of())
+}

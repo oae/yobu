@@ -1,0 +1,130 @@
+/// Messages with file descriptors over a Unix socket. The C structs (msghdr, iovec, cmsghdr) are laid
+/// out by hand in one malloc'd block, because Blood cannot give C the address of its own buffers.
+namespace yobu.wire
+
+pub shareable extern service Sock {
+    priv fn malloc(n: u64) -> Option<std.ffi.MutPtr<u8>> = "malloc"
+    priv fn put(dst: std.ffi.MutPtr<u8>, @ptr src: [u8], n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    priv fn take(@ptr mut dst: [u8], src: std.ffi.MutPtr<u8>, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    priv fn sendmsg(fd: i32, msg: std.ffi.MutPtr<u8>, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg"
+    priv fn recvmsg(fd: i32, msg: std.ffi.MutPtr<u8>, flags: i32) -> i64 fails { std.os.Errno } = "recvmsg"
+    priv fn pipe2(@ptr mut fds: [i32], flags: i32) -> i32 fails { std.os.Errno } = "pipe2"
+    priv fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl"
+    priv fn memfd(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create"
+    priv fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate"
+    priv fn mmap(at: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap"
+    priv fn munmap(at: u64, len: u64) -> i32 = "munmap"
+}
+
+const BUF: u64 = 65536
+const IOV_AT: u64 = 56
+const CTL_AT: u64 = 72
+const CTL_LEN: u64 = 128
+const DATA_AT: u64 = 200
+const MSG_CMSG_CLOEXEC: i32 = 0x40000000
+const MSG_NOSIGNAL: i32 = 0x4000
+/// Descriptors the control space of one message holds.
+pub const FDS_PER_SEND: u64 = 28
+
+/// One reusable message block: header, one iovec, control space, data.
+@derive(Copy)
+pub struct Block { priv p: std.ffi.MutPtr<u8> }
+
+/// Allocates the one block a connection uses for every message.
+pub fn Block.open() -> Option<Block> needs { Sock } {
+    let .Some(p) = Sock.malloc(DATA_AT + BUF) else { return .None }
+    .Some(Block { p })
+}
+
+fn w64(b: Block, at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(b.p.raw() + at).write(v) }
+fn w32(b: Block, at: u64, v: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(b.p.raw() + at).write(v) }
+fn r64(b: Block, at: u64) -> u64 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(b.p.raw() + at).read() }
+fn r32(b: Block, at: u64) -> u32 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(b.p.raw() + at).read() }
+
+fn arm(b: Block, len: u64, ctl: u64) needs { std.Unsafe } {
+    let base = b.p.raw()
+    w64(b, 0, 0)
+    w64(b, 8, 0)
+    w64(b, 16, base + IOV_AT)
+    w64(b, 24, 1)
+    w64(b, 32, if ctl == 0 { 0 } else { base + CTL_AT })
+    w64(b, 40, ctl)
+    w64(b, 48, 0)
+    w64(b, IOV_AT, base + DATA_AT)
+    w64(b, IOV_AT + 8, len)
+}
+
+/// Sends at most one block of `bytes` with `fds`; returns how many bytes went.
+fn send(b: Block, sock: i32, bytes: [u8], fds: [i32]) -> u64 needs { Sock, std.Unsafe } fails { std.os.Errno } {
+    let n = std.num.min(bytes.len(), BUF)
+    let ctl: u64 = if fds.len() == 0 { 0 } else { 16 + (fds.len() * 4 + 7) / 8 * 8 }
+    arm(b, n, ctl)
+    let _ = Sock.put(std.ffi.MutPtr.from_raw<u8>(b.p.raw() + DATA_AT), bytes[0..n], n)
+    if ctl != 0 {
+        w64(b, CTL_AT, 16 + fds.len() * 4)
+        w32(b, CTL_AT + 8, 1)
+        w32(b, CTL_AT + 12, 1)
+        for i in 0..fds.len() { w32(b, CTL_AT + 16 + i * 4, fds[i].to_u32()) }
+    }
+    Sock.sendmsg(sock, b.p, MSG_NOSIGNAL)?.to_u64()
+}
+
+/// Appends what arrived to `out` and its descriptors to `fds`. 0 means the other side is gone.
+fn recv(b: Block, sock: i32, mut out: std.bytes.Bytes, mut fds: Vec<i32>) -> u64 needs { Sock, std.Unsafe } fails { std.os.Errno } {
+    arm(b, BUF, CTL_LEN)
+    let n = std.num.min(Sock.recvmsg(sock, b.p, MSG_CMSG_CLOEXEC)?.to_u64(), BUF)
+    let got = std.num.min(r64(b, 40), CTL_LEN)
+    let at: u64 = 0
+    while at + 16 <= got {
+        let clen = std.num.min(r64(b, CTL_AT + at), got - at)
+        if clen < 16 { break }
+        if r32(b, CTL_AT + at + 8) == 1 && r32(b, CTL_AT + at + 12) == 1 {
+            for i in 0..(clen - 16) / 4 { fds.push(r32(b, CTL_AT + at + 16 + i * 4).to_i32()) }
+        }
+        at += (clen + 7) / 8 * 8
+    }
+    let old = out.len()
+    out.resize(old + n, 0)
+    let _ = Sock.take(mut out.slice_mut(old, old + n), std.ffi.MutPtr.from_raw<u8>(b.p.raw() + DATA_AT), n)
+    n
+}
+
+pub fn shut(fd: i32) needs { std.os.Libc } { std.os.close(std.os.from_raw(fd)) ?? () }
+
+pub fn nonblock(fd: i32) needs { Sock } fails { std.os.Errno } { let _ = Sock.fcntl(fd, 4, std.os.O_NONBLOCK)? }
+
+/// `(read end, write end)`, both close-on-exec.
+pub fn pipe() -> (i32, i32) needs { Sock } fails { std.os.Errno } {
+    let ends: [i32; 2] = [0, 0]
+    let _ = Sock.pipe2(mut ends, std.os.O_CLOEXEC)?
+    (ends[0], ends[1])
+}
+
+/// Memory shared with the compositor: `fd` to hand over, `at` to draw into.
+@derive(Copy)
+pub struct Shared { pub fd: i32, pub at: u64, pub len: u64 }
+
+pub fn Shared.open(len: u64) -> Shared needs { Sock, std.os.Libc } fails { std.os.Errno } {
+    let fd = Sock.memfd(c"yobu", 1)?
+    errdefer shut(fd)
+    let _ = Sock.ftruncate(fd, len.to_i64())?
+    let at = Sock.mmap(0, len, 3, 1, fd, 0)
+    if at == -1 { fail std.os.Errno { code: std.os.ENOMEM } }
+    Shared { fd, at: at.to_u64(), len }
+}
+
+pub fn Shared.close(s: Shared) needs { Sock, std.os.Libc } {
+    let _ = Sock.munmap(s.at, s.len)
+    shut(s.fd)
+}
+
+/// Copies `len` bytes of a file the compositor sent (the keyboard map), then closes it.
+pub fn read_shared(fd: i32, len: u64) -> Vec<u8> needs { Sock, std.Unsafe, std.os.Libc } {
+    let at = Sock.mmap(0, len, 1, 2, fd, 0)
+    shut(fd)
+    if at == -1 { return [] }
+    let out: Vec<u8> = Vec.filled(len, 0)
+    let _ = Sock.take(mut out.view_of_mut(), std.ffi.MutPtr.from_raw<u8>(at.to_u64()), len)
+    let _ = Sock.munmap(at.to_u64(), len)
+    out
+}
