@@ -1,0 +1,139 @@
+/// Colouring for code cards, in one pass over at most 1200 characters.
+namespace yobu.shelf
+
+const COMMON: str = " as async await break case catch class const continue defer do else enum export extends for from function if import in interface let package return static struct switch throw try type var while yield "
+
+fn own_words(language: str) -> str {
+    match language {
+        "rust" => " crate dyn fn impl match mod move mut pub ref self Self trait unsafe use where "
+        "go" => " chan defer fallthrough func go goto map range select "
+        "python" => " and assert def del elif except finally global is lambda nonlocal not or pass raise with "
+        "shell" => " case done elif esac export fi function in local readonly then "
+        "powershell" => " begin class data do dynamicparam elseif end filter foreach function in param process return switch trap until using while workflow "
+        "javascript" => " delete instanceof new super this typeof void with "
+        "typescript" => " abstract any boolean declare keyof namespace never number private protected public readonly string unknown "
+        "sql" => " alter create delete distinct drop from group having insert into join limit order select table union update values where "
+        "c" => " auto char double extern float inline int long register restrict short signed sizeof typedef union unsigned void volatile "
+        "cpp" => " alignas constexpr namespace noexcept nullptr operator private protected public template typename virtual "
+        "csharp" => " base bool byte decimal delegate event explicit foreach get internal lock object out override params partial set string "
+        "java" => " abstract boolean byte final instanceof native private protected public strictfp synchronized throws transient void volatile "
+        "kotlin" => " actual companion data expect fun infix internal object open operator sealed suspend val when "
+        "swift" => " associatedtype convenience deinit extension fileprivate func guard inout protocol subscript var "
+        "dart" => " abstract covariant deferred extension external factory get library mixin operator part required set typedef "
+        "lua" => " and do elseif end false function local nil not or repeat then true until "
+        "php" => " echo elseif endforeach extends implements include namespace require use "
+        "solidity" => " address contract event external indexed mapping memory modifier payable storage uint "
+        "zig" => " align allowzero anyframe anytype comptime error defer enum fn noalias nosuspend opaque packed pub resume suspend test unreachable "
+        "json" | "jsonl" => " false null true "
+        _ => ""
+    }
+}
+
+fn starts_word(b: u8) -> bool { b == 95 || b == 36 || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }
+fn digit(b: u8) -> bool { b >= 48 && b <= 57 }
+fn space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
+
+fn upto(b: [u8], from: u64, what: str) -> u64 {
+    let at = std.bytes.find(b, from, b.len(), what)
+    if at >= b.len() { b.len() } else { at }
+}
+fn then_colon(b: [u8], from: u64) -> bool {
+    let i = from
+    while i < b.len() && space(b[i]) { i += 1 }
+    i < b.len() && b[i] == 58
+}
+
+pub fn highlight(code: str, language: str, t: Theme) -> Vec<Tint> {
+    let own = std.bytes.of_str(code)
+    let b = own.view_of()
+    let out: Vec<Tint> = []
+    let hash = yobu.base.one_of(["python", "ruby", "shell", "powershell", "yaml", "toml"], language)
+    let dash = language == "lua" || language == "sql"
+    let markup = yobu.base.one_of(["html", "xml", "svg", "vue"], language)
+    let c_like = !hash && !dash && !markup
+    let css = language == "css" || language == "scss"
+    let json = language == "json" || language == "jsonl"
+    let words = own_words(language)
+    let i: u64 = 0
+    while i < b.len() {
+        let x = b[i]
+        let y: u8 = if i + 1 < b.len() { b[i + 1] } else { 0 }
+        let color: u32 = 0
+        let end = i + 1
+        if markup && x == 60 {
+            let comment = std.bytes.find(b, i, b.len(), "<!--") == i
+            let stop = upto(b, i + 1, if comment { "-->" } else { ">" })
+            end = std.num.min(stop + (if comment { 3 } else { 1 }), b.len())
+            color = if comment { t.muted } else { t.primary }
+        } else if (c_like && x == 47 && y == 47) || (hash && x == 35 && y != 91) || (dash && x == 45 && y == 45) {
+            end = upto(b, i, "\n")
+            color = t.muted
+        } else if c_like && x == 47 && y == 42 {
+            end = std.num.min(upto(b, std.num.min(i + 2, b.len()), "*/") + 2, b.len())
+            color = t.muted
+        } else if x == 34 || x == 39 || x == 96 {
+            while end < b.len() {
+                if b[end] == 92 { end += 2; continue }
+                end += 1
+                if b[end - 1] == x { break }
+            }
+            end = std.num.min(end, b.len())
+            while end < b.len() && b[end] >= 128 && b[end] < 192 { end += 1 }
+            color = if json && then_colon(b, end) { t.primary } else { t.secondary }
+        } else if digit(x) {
+            while end < b.len() && (digit(b[end]) || (b[end] >= 65 && b[end] <= 70) || (b[end] >= 97 && b[end] <= 102) || b[end] == 95 || b[end] == 120 || b[end] == 88 || b[end] == 46) { end += 1 }
+            color = t.tertiary
+        } else if starts_word(x) {
+            while end < b.len() && (starts_word(b[end]) || digit(b[end])) { end += 1 }
+            let word = " ${code[i..end]} "
+            if COMMON.contains(word) || words.contains(word) || (language == "sql" && (words.contains(std.text.ascii_lower_str(word)) || COMMON.contains(std.text.ascii_lower_str(word)))) || (css && then_colon(b, end)) { color = t.primary }
+            else if " false nil None null true undefined ".contains(word) { color = t.tertiary }
+        }
+        if color != 0 { out.push(Tint { from: i.to_u32(), to: end.to_u32(), color }) }
+        i = end
+    }
+    out
+}
+
+/// A guess for code the daemon gave no language: the first rule that fits.
+pub fn detect(code: str) -> str {
+    let flat = " ${code.replace("\n", " \n ").replace("(", " ( ").replace("{", " { ")} "
+    if flat.contains(" package ") && flat.contains(" import ") { "go" }
+    else if flat.contains(" fn ") || flat.contains(" impl ") || flat.contains(" trait ") || flat.contains(" enum ") || flat.contains(" struct ") || code.contains("use std::") || code.contains("use crate::") { "rust" }
+    else if flat.contains(" def ") || (flat.contains(" from ") && flat.contains(" import ")) || code.trim().starts_with("class ") { "python" }
+    else if code.trim().starts_with("#!") || flat.contains(" fi ") || flat.contains(" esac ") || flat.contains(" then ") { "shell" }
+    else if flat.contains(" interface ") || code.contains(": string") || code.contains(": number") || code.contains(": boolean") { "typescript" }
+    else if flat.contains(" const ") || flat.contains(" let ") || flat.contains(" var ") || flat.contains(" function ") || code.contains("=>") { "javascript" }
+    else if starts_sql(std.text.ascii_upper_str(code.trim())) { "sql" }
+    else if (code.trim().starts_with("{") && code.trim().ends_with("}")) || (code.trim().starts_with("[") && code.trim().ends_with("]")) { "json" }
+    else { "code" }
+}
+fn starts_sql(s: str) -> bool {
+    for w in ["SELECT ", "INSERT ", "UPDATE ", "DELETE ", "CREATE "] { if s.starts_with(w) { return true } }
+    false
+}
+
+pub fn language_name(id: str) -> str {
+    match id {
+        "asm" => "Assembly", "cpp" => "C++", "csharp" => "C#", "css" => "CSS", "html" => "HTML"
+        "javascript" => "JavaScript", "json" => "JSON", "jsonl" => "JSON Lines", "objective-c" => "Objective-C"
+        "php" => "PHP", "powershell" => "PowerShell", "sql" => "SQL", "typescript" => "TypeScript", "xml" => "XML"
+        _ => capital(id)
+    }
+}
+pub fn capital(s: str) -> str {
+    if s == "" { return "" }
+    let n: u64 = 1
+    while n < s.len() && !s.is_char_boundary(n) { n += 1 }
+    let first = s[0..n].clone()
+    "${std.text.ascii_upper_str(first)}${s[n..s.len()]}"
+}
+
+pub fn language_mark(id: str) -> str {
+    let file = match id {
+        "jsx" => "javascript", "tsx" => "typescript", "h" => "c", "hpp" => "cpp", "bash" => "shell", "jsonl" => "json"
+        "scss" => "css", "erb" | "gemfile" | "gemspec" => "ruby", "dockerfile" => "docker", _ => id
+    }
+    if yobu.base.one_of(["c", "cpp", "csharp", "css", "dart", "docker", "go", "html", "java", "javascript", "json", "kotlin", "lua", "php",
+        "powershell", "python", "ruby", "rust", "shell", "solidity", "sql", "swift", "typescript", "vue", "zig"], file) { "lang-$file" } else { "code" }
+}

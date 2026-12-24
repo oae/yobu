@@ -1,0 +1,122 @@
+/// Colours: the built-in palette, or the ones Caelestia made from the wallpaper.
+namespace yobu.shelf
+
+@derive(Copy, Eq)
+pub struct Theme {
+    pub background: u32 = 0x0b1014ff
+    pub surface: u32 = 0x11191eff
+    pub lowest: u32 = 0x080c0fff
+    pub low: u32 = 0x0e1519ff
+    pub high: u32 = 0x1c272dff
+    pub text: u32 = 0xdbe4e8ff
+    pub muted: u32 = 0x9daeb5ff
+    pub outline: u32 = 0x3b4b51ff
+    pub primary: u32 = 0xa5c9d4ff
+    pub on_primary: u32 = 0x07343dff
+    pub container: u32 = 0x354a50ff
+    pub secondary: u32 = 0xb4cad0ff
+    pub tertiary: u32 = 0xd4b8e8ff
+    pub error: u32 = 0xffb4abff
+}
+pub fn Theme.builtin() -> Theme { Theme {} }
+
+fn nibble(b: u8) -> Option<u32> {
+    if b >= 48 && b <= 57 { .Some((b - 48).to_u32()) }
+    else if b >= 97 && b <= 102 { .Some((b - 87).to_u32()) }
+    else if b >= 65 && b <= 70 { .Some((b - 55).to_u32()) }
+    else { .None }
+}
+/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`, with or without the `#`.
+pub fn parse_color(s: str) -> Option<u32> {
+    let t = s.trim()
+    let from: u64 = if t.starts_with("#") { 1 } else { 0 }
+    let n = t.len() - from
+    if n != 3 && n != 4 && n != 6 && n != 8 { return .None }
+    let v: u32 = 0
+    for i in from..t.len() {
+        let .Some(d) = nibble(t.byte(i)) else { return .None }
+        v = v << 4 | d
+        if n < 6 { v = v << 4 | d }
+    }
+    .Some(if n == 3 || n == 6 { v << 8 | 255 } else { v })
+}
+
+fn pick(c: std.json.Cursor, key: str, or: u32) -> u32 {
+    let got = try { c.field(key)?.as_str()? }
+    match got { .Ok(s) => parse_color(s) ?? or, .Err(_) => or }
+}
+
+/// Caelestia's scheme over `t`; colours it does not name stay as they are.
+pub fn Theme.with_scheme(t: Theme, json: str) -> Theme {
+    let b = std.bytes.of_str(json)
+    let c = std.json.Cursor.new(b.view_of()).field("colours") catch { _ => return t }
+    Theme {
+        background: pick(c, "background", t.background)
+        surface: pick(c, "surfaceContainer", t.surface)
+        lowest: pick(c, "surfaceContainerLowest", t.lowest)
+        low: pick(c, "surfaceContainerLow", t.low)
+        high: pick(c, "surfaceContainerHighest", t.high)
+        text: pick(c, "onSurface", t.text)
+        muted: pick(c, "onSurfaceVariant", t.muted)
+        outline: pick(c, "outlineVariant", t.outline)
+        primary: pick(c, "primary", t.primary)
+        on_primary: pick(c, "onPrimary", t.on_primary)
+        container: pick(c, "secondaryContainer", t.container)
+        secondary: pick(c, "secondary", t.secondary)
+        tertiary: pick(c, "tertiary", t.tertiary)
+        error: pick(c, "error", t.error)
+    }
+}
+
+pub fn scheme_path() -> str needs { std.sys.Env } {
+    let state = yobu.base.state_dir()
+    "${std.path.parent(state) ?? state}/caelestia/scheme.json"
+}
+pub fn Theme.load(source: str) -> Theme needs { std.sys.Env, std.sys.Fs } {
+    if source == "builtin" { return Theme {} }
+    let text = std.sys.Fs.read_text(scheme_path()) catch { _ => return Theme {} }
+    Theme {}.with_scheme(text)
+}
+
+/// Hue and saturation, 0 to 1.
+fn hue_of(c: u32) -> (f64, f64) {
+    let r = channel(c, 24)
+    let g = channel(c, 16)
+    let b = channel(c, 8)
+    let most = std.num.max(r, std.num.max(g, b))
+    let least = std.num.min(r, std.num.min(g, b))
+    let d = most - least
+    if d <= 0.0 { return (0.0, 0.0) }
+    let l = (most + least) / 2.0
+    let s = d / (1.0 - (2.0 * l - 1.0).abs())
+    let h = if most == r { (g - b) / d } else if most == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
+    ((h / 6.0 + 1.0) % 1.0, s)
+}
+fn hsl(h: f64, s: f64, l: f64) -> u32 {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s
+    let six = h * 6.0
+    let x = c * (1.0 - (six % 2.0 - 1.0).abs())
+    let o: f64 = 0.0
+    let (r, g, b) = if six < 1.0 { (c, x, o) } else if six < 2.0 { (x, c, o) } else if six < 3.0 { (o, c, x) }
+        else if six < 4.0 { (o, x, c) } else if six < 5.0 { (x, o, c) } else { (c, o, x) }
+    let m = l - c / 2.0
+    byte(r + m) << 24 | byte(g + m) << 16 | byte(b + m) << 8 | 255
+}
+fn byte(v: f64) -> u32 { (std.num.clamp(v, 0.0, 1.0) * 255.0).round().to_u32() }
+
+/// The colour a kind of item is marked with, turned from the theme's main hue.
+pub fn Theme.accent(t: Theme, kind: str) -> u32 {
+    let turn: f64 = match kind {
+        "url" => 0.50, "image" => 0.10, "code" => 0.76, "file" => 0.34, "emoji" => 0.90, "html" => 0.62
+        "email" => 0.44, "phone" => 0.28, "data-url" => 0.82, _ => 0.0
+    }
+    let (h, s) = hue_of(t.primary)
+    hsl((h + turn) % 1.0, std.num.max(s, 0.48), 0.66)
+}
+
+fn linear(c: f64) -> f64 { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) } }
+/// Near-black or near-white, whichever reads on `c`.
+pub fn ink_on(c: u32) -> u32 {
+    let l = 0.2126 * linear(channel(c, 24)) + 0.7152 * linear(channel(c, 16)) + 0.0722 * linear(channel(c, 8))
+    if l > 0.42 { 0x171313ff } else { 0xfffaf8ff }
+}

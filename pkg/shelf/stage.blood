@@ -745,9 +745,10 @@ pub fn Stage.raise(mut s: Stage, n: Node, other: Node) {
 }
 
 /// Where a node is now: its centre stays put while `size` scales it, and nothing shows outside `within`.
-/// Costs nothing when nothing changed.
-pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: f64, within: Rect) {
-    if n.pixels_w == 0 { return }
+/// Costs nothing when nothing changed. False: the drawing's memory was given back and it is needed again
+/// to change the size shown; draw the node again (`finish`) and place it once more.
+pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: f64, within: Rect) -> bool {
+    if n.pixels_w == 0 { return true }
     let w = (n.w * size).round()
     let h = (n.h * size).round()
     let left = (x + (n.w - w) / 2.0).round()
@@ -758,6 +759,8 @@ pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: 
     let y1 = std.num.min(high + h, (within.y + within.h).round())
     let shade = if x1 <= x0 || y1 <= y0 || w < 1.0 || h < 1.0 { 0 } else { share(alpha) }
     let changed = false
+    let cut = Cut { x: (x0 - left).to_i32(), y: (y0 - high).to_i32(), w: (x1 - x0).to_i32(), h: (y1 - y0).to_i32(), all_w: w.to_i32(), all_h: h.to_i32() }
+    if shade != 0 && n.buffer == 0 && (cut.w != n.cut.w || cut.h != n.cut.h) { return false }
     if shade != 0 {
         if x0.to_i32() != n.at_x || y0.to_i32() != n.at_y {
             n.at_x = x0.to_i32()
@@ -767,7 +770,6 @@ pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: 
             s.c.i32(n.at_y)
             s.c.end()
         }
-        let cut = Cut { x: (x0 - left).to_i32(), y: (y0 - high).to_i32(), w: (x1 - x0).to_i32(), h: (y1 - y0).to_i32(), all_w: w.to_i32(), all_h: h.to_i32() }
         if cut != n.cut {
             // Hyprland works out a surface's size only when a buffer comes with the change. The same
             // buffer without damage does, and is not copied again.
@@ -801,6 +803,12 @@ pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: 
         changed = true
     }
     if changed { s.c.plain(n.surface, 6) }
+    // Whole again: the compositor has its copy, so ours can go.
+    if n.buffer != 0 && shade != 0 && cut.w == cut.all_w && cut.h == cut.all_h && size == 1.0 {
+        s.let_go(n.buffer)
+        n.buffer = 0
+    }
+    true
 }
 /// Makes a new drawing on a node part of the next frame even when it did not move.
 pub fn Stage.touch(mut s: Stage, n: Node) { s.c.plain(n.surface, 6) }

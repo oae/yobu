@@ -3,6 +3,7 @@ namespace yobu.shelf
 
 pub shareable extern service Cairo {
     priv fn image(data: u64, format: i32, w: i32, h: i32, stride: i32) -> u64 = "cairo_image_surface_create_for_data"
+    priv fn image_of(@ptr data: [u8], format: i32, w: i32, h: i32, stride: i32) -> u64 = "cairo_image_surface_create_for_data"
     priv fn create(surface: u64) -> u64 = "cairo_create"
     priv fn destroy(c: u64) = "cairo_destroy"
     priv fn surface_destroy(s: u64) = "cairo_surface_destroy"
@@ -35,6 +36,7 @@ pub shareable extern service Cairo {
     priv fn pattern_destroy(p: u64) = "cairo_pattern_destroy"
     priv fn font_map() -> u64 = "pango_cairo_font_map_new"
     priv fn font_context(map: u64) -> u64 = "pango_font_map_create_context"
+    priv fn exact_places(ctx: u64, on: i32) = "pango_context_set_round_glyph_positions"
     priv fn show_layout(c: u64, layout: u64) = "pango_cairo_show_layout"
     priv fn layout(ctx: u64) -> u64 = "pango_layout_new"
     priv fn layout_text(l: u64, @ptr s: [u8], n: i32) = "pango_layout_set_text"
@@ -53,6 +55,7 @@ pub shareable extern service Cairo {
     priv fn attrs() -> u64 = "pango_attr_list_new"
     priv fn attrs_add(list: u64, attr: u64) = "pango_attr_list_insert"
     priv fn attrs_drop(list: u64) = "pango_attr_list_unref"
+    priv fn no_hyphens(on: i32) -> u64 = "pango_attr_insert_hyphens_new"
     priv fn ink(r: u16, g: u16, b: u16) -> u64 = "pango_attr_foreground_new"
     priv fn font() -> u64 = "pango_font_description_new"
     priv fn font_family(d: u64, name: std.ffi.CStr) = "pango_font_description_set_family_static"
@@ -91,6 +94,8 @@ pub struct Type {
     /// 0 keeps the text on one unlimited line.
     pub width: f64 = 0.0
     pub lines: i32 = 1
+    /// How much height the text may fill, instead of a number of lines.
+    pub tall: f64 = 0.0
     pub align: Align = .Left
     pub leading: f64 = 0.0
     /// Break anywhere a word does not fit, instead of only between words.
@@ -107,7 +112,9 @@ pub struct Tint { pub from: u32, pub to: u32, pub color: u32 }
 pub struct Fonts { priv map: u64, priv ctx: u64 }
 pub fn Fonts.open() -> Fonts needs { Cairo } {
     let map = Cairo.font_map()
-    Fonts { map, ctx: Cairo.font_context(map) }
+    let ctx = Cairo.font_context(map)
+    Cairo.exact_places(ctx, 0)
+    Fonts { map, ctx }
 }
 
 /// Draws into premultiplied BGRA memory the caller owns, in logical pixels.
@@ -225,48 +232,59 @@ pub fn Pen.shoulder(p: Pen, corner: (f64, f64), along: (f64, f64), away: (f64, f
     p.color(color)
     Cairo.fill(p.c)
 }
-/// Premultiplied BGRA rows, `w * h * 4` bytes, one source pixel per device pixel at logical `x`, `y`.
-pub fn Pen.pixels(p: Pen, at: u64, w: i32, h: i32, x: f64, y: f64) needs { Cairo } { p.stamp(at, w, h, rect(x, y, w.to_f64() / p.scale, h.to_f64() / p.scale)) }
-/// The same, stretched over `r`.
-pub fn Pen.stamp(p: Pen, at: u64, w: i32, h: i32, r: Rect) needs { Cairo } {
-    let s = Cairo.image(at, 0, w, h, w * 4)
+/// Premultiplied BGRA rows.
+pub struct Bitmap { pub w: i32, pub h: i32, pub px: Vec<u8> }
+
+fn hold(_v: [u8]) {}
+/// Stretches a picture over `r`.
+pub fn Pen.stamp(p: Pen, b: Bitmap, r: Rect) needs { Cairo } {
+    if b.w <= 0 || b.h <= 0 || b.px.len() < b.w.to_u64() * b.h.to_u64() * 4 { return }
+    // cairo reads the pixels until the surface is destroyed below.
+    defer hold(b.px.view_of())
+    let s = Cairo.image_of(b.px.view_of(), 0, b.w, b.h, b.w * 4)
     Cairo.save(p.c)
     Cairo.translate(p.c, r.x, r.y)
-    Cairo.scale(p.c, r.w / w.to_f64(), r.h / h.to_f64())
+    Cairo.scale(p.c, r.w / b.w.to_f64(), r.h / b.h.to_f64())
     Cairo.set_surface(p.c, s, 0.0, 0.0)
     Cairo.paint(p.c)
     Cairo.restore(p.c)
     Cairo.surface_destroy(s)
 }
 
+/// Every text is laid out at this size and scaled when drawn: a size of its own would make the font
+/// library search all installed fonts again, 3 ms each time.
+const BASE: f64 = 16.0
+
 /// A laid-out text. Free it with `drop`.
 @derive(Copy)
-pub struct Text { priv l: u64, pub w: f64, pub h: f64, color: u32 }
+pub struct Text { priv l: u64, pub w: f64, pub h: f64, color: u32, k: f64 }
 
 pub fn Pen.lay(p: Pen, s: str, t: Type, tints: [Tint]) -> Text needs { Cairo, std.Unsafe } { lay(p.fonts, s, t, tints) }
 
 pub fn lay(fonts: Fonts, s: str, t: Type, tints: [Tint]) -> Text needs { Cairo, std.Unsafe } {
     let l = Cairo.layout(fonts.ctx)
+    let k = t.px / BASE
     let d = Cairo.font()
     Cairo.font_family(d, if t.mono { c"monospace" } else { c"sans-serif" })
-    Cairo.font_size(d, t.px * PANGO)
+    Cairo.font_size(d, BASE * PANGO)
     Cairo.font_weight(d, t.weight)
     Cairo.layout_font(l, d)
     Cairo.font_free(d)
     let b = std.bytes.of_str(s)
     Cairo.layout_text(l, b.view_of(), b.len().to_i32())
     if t.width > 0.0 {
-        Cairo.layout_width(l, (t.width * PANGO).to_i32())
+        Cairo.layout_width(l, (t.width / k * PANGO).to_i32())
         Cairo.layout_ellipsize(l, if t.middle { 2 } else { 3 })
-        // A negative height is a number of lines per paragraph; a positive one is a real height.
-        if t.lines > 1 { Cairo.layout_height(l, (t.lines.to_f64() * t.px * (if t.leading > 0.0 { t.leading } else { 1.22 }) * PANGO).to_i32()) }
+        let tall = if t.tall > 0.0 { t.tall / k } else if t.lines > 1 { t.lines.to_f64() * BASE * 1.45 } else { 0.0 }
+        if tall > 0.0 { Cairo.layout_height(l, (tall * PANGO).to_i32()) }
         Cairo.layout_wrap(l, if t.anywhere { 1 } else { 2 })
         Cairo.layout_align(l, match t.align { .Left => 0, .Centre => 1, .Right => 2 })
     }
-    if t.lines <= 1 { Cairo.layout_one_line(l, 1) }
+    if t.lines <= 1 && t.tall == 0.0 { Cairo.layout_one_line(l, 1) }
     if t.leading > 0.0 { Cairo.layout_spacing(l, t.leading.to_f32()) }
-    if tints.len() > 0 {
+    if tints.len() > 0 || t.width > 0.0 {
         let list = Cairo.attrs()
+        Cairo.attrs_add(list, Cairo.no_hyphens(0))
         for x in tints {
             let a = Cairo.ink(wide(x.color, 24), wide(x.color, 16), wide(x.color, 8))
             // PangoAttribute: a class pointer, then the first and last byte it covers.
@@ -280,25 +298,29 @@ pub fn lay(fonts: Fonts, s: str, t: Type, tints: [Tint]) -> Text needs { Cairo, 
     let w: [i32; 1] = [0]
     let h: [i32; 1] = [0]
     Cairo.layout_size(l, mut w, mut h)
-    Text { l, w: w[0].to_f64() / PANGO, h: h[0].to_f64() / PANGO, color: t.color }
+    Text { l, w: w[0].to_f64() / PANGO * k, h: h[0].to_f64() / PANGO * k, color: t.color, k }
 }
 pub fn Pen.show(p: Pen, t: Text, x: f64, y: f64) needs { Cairo } {
-    Cairo.move_to(p.c, x, y)
+    Cairo.save(p.c)
+    Cairo.translate(p.c, x, y)
+    Cairo.scale(p.c, t.k, t.k)
+    Cairo.move_to(p.c, 0.0, 0.0)
     p.color(t.color)
     Cairo.show_layout(p.c, t.l)
+    Cairo.restore(p.c)
 }
 pub fn Text.drop(t: Text) needs { Cairo } { Cairo.unref(t.l) }
 /// Where the caret stands before byte `at`: its x from the text's left edge.
 pub fn Text.caret(t: Text, at: u64) -> f64 needs { Cairo } {
     let r: [i32; 4] = [0; 4]
     Cairo.layout_cursor(t.l, at.to_i32(), mut r, 0)
-    r[0].to_f64() / PANGO
+    r[0].to_f64() / PANGO * t.k
 }
 /// The byte a click at `x`, `y` lands before, in a text of `s`.
 pub fn Text.hit(t: Text, s: str, x: f64, y: f64) -> u64 needs { Cairo } {
     let i: [i32; 1] = [0]
     let after: [i32; 1] = [0]
-    let _ = Cairo.layout_hit(t.l, (x * PANGO).to_i32(), (y * PANGO).to_i32(), mut i, mut after)
+    let _ = Cairo.layout_hit(t.l, (x / t.k * PANGO).to_i32(), (y / t.k * PANGO).to_i32(), mut i, mut after)
     let at = std.num.min(i[0].to_u64(), s.len())
     let left = after[0]
     while left > 0 && at < s.len() {

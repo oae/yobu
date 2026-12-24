@@ -1,0 +1,140 @@
+/// Small pictures: our own marks in any colour, and application icons from the desktop's icon theme.
+namespace yobu.shelf
+
+pub struct Icons {
+    priv ready: Map<str, Bitmap> = Map.new()
+    /// Icon folders to look in, the chosen theme first, then what it inherits.
+    priv themes: Vec<str> = []
+    pub scale: f64 = 1.0
+}
+
+const MAX_FILE: u64 = 2097152
+
+fn setting(text: str, key: str) -> Option<str> {
+    for line in text.lines() {
+        let l = line.trim()
+        if l.starts_with(key) && l[key.len()..l.len()].trim().starts_with("=") {
+            let v = l[key.len()..l.len()].trim()
+            return .Some(v[1..v.len()].trim().replace("\"", ""))
+        }
+    }
+    .None
+}
+
+pub fn Icons.open(scale: f64) -> Icons needs { std.sys.Env, std.sys.Fs } {
+    let out = Icons { scale }
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
+    let names: Vec<str> = []
+    for (file, key) in [("qt6ct/qt6ct.conf", "icon_theme"), ("gtk-3.0/settings.ini", "gtk-icon-theme-name"), ("gtk-4.0/settings.ini", "gtk-icon-theme-name")] {
+        let text = std.sys.Fs.read_text("$config/$file") catch { _ => continue }
+        if setting(text, key) is .Some(n) { names.push(n) }
+    }
+    let i: u64 = 0
+    // Each theme names the ones it falls back to; 24 is far more than any desktop has.
+    while i < names.len() && i < 24 {
+        let name = names[i].clone()
+        i += 1
+        if name == "" || name == "hicolor" || name.contains("/") || name.starts_with(".") { continue }
+        for base in ["$home/.icons", "$home/.local/share/icons", "/usr/share/icons"] {
+            let dir = "$base/$name"
+            if yobu.base.one_of(out.themes.view_of(), dir) { continue }
+            let index = std.sys.Fs.read_text("$dir/index.theme") catch { _ => continue }
+            out.themes.push(dir)
+            if setting(index, "Inherits") is .Some(more) { for m in more.split(",") { names.push(m.trim()) } }
+        }
+    }
+    out.themes.push("$home/.local/share/icons/hicolor")
+    out.themes.push("/usr/share/icons/hicolor")
+    out
+}
+
+fn from_svg(text: str, px: u64) -> Option<Bitmap> {
+    let b = std.bytes.of_str(text)
+    let s = svg.render(b.view_of(), px, px) catch { _ => return .None }
+    .Some(flip(s.width.to_i32(), s.height.to_i32(), s.pixels.view_of()))
+}
+/// Straight RGBA to premultiplied BGRA.
+fn flip(w: i32, h: i32, px: [u8]) -> Bitmap {
+    let out: Vec<u8> = Vec.with_capacity(px.len())
+    let i: u64 = 0
+    while i + 4 <= px.len() {
+        let a = px[i + 3].to_u32()
+        out.push(((px[i + 2].to_u32() * a + 127) / 255).to_u8())
+        out.push(((px[i + 1].to_u32() * a + 127) / 255).to_u8())
+        out.push(((px[i].to_u32() * a + 127) / 255).to_u8())
+        out.push(px[i + 3])
+        i += 4
+    }
+    Bitmap { w, h, px: out }
+}
+
+fn hex6(c: u32) -> str {
+    let s = std.bytes.Bytes.new()
+    s.push_hex((c >> 8).to_u64(), 6, .Lower)
+    "#${s.to_str() ?? "ffffff"}"
+}
+
+/// Draws one of our marks, `size` logical pixels wide, in `color`.
+pub fn Pen.mark(p: Pen, mut icons: Icons, name: str, r: Rect, color: u32) needs { Cairo } {
+    let px = std.num.max((r.w * p.scale).round().to_u64(), 1)
+    let key = "$name $px $color"
+    if !icons.ready.contains(key) {
+        let made = from_svg(mark(name).replace("#fffaf8", hex6(color)), px) ?? Bitmap { w: 0, h: 0, px: [] }
+        icons.ready.insert(key.clone(), made)
+    }
+    if icons.ready.get_view(key) is .Some(b) { p.stamp(b, r) }
+}
+
+fn plain(name: str) -> bool { name != "" && name.len() < 200 && !name.contains("/") && !name.contains("\0") && !name.starts_with(".") }
+
+fn read_small(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { _ => return .None }
+    if st.len == 0 || st.len > MAX_FILE { return .None }
+    (try std.sys.Fs.read(path)).ok()
+}
+
+fn load(path: str, px: u64) -> Option<Bitmap> needs { std.sys.Fs } {
+    if path.ends_with(".svg") {
+        let b = read_small(path)?
+        from_svg(std.text.from_utf8_lossy(b.view_of()), px)
+    } else if path.ends_with(".png") {
+        let b = read_small(path)?
+        let got = image.png_decode(b.view_of(), image.Caps { max_pixels: 4194304 }, .Libpng) catch { _ => return .None }
+        .Some(flip(got.w.to_i32(), got.h.to_i32(), got.pixels.view_of()))
+    } else { .None }
+}
+
+fn Icons.find(icons: Icons, name: str, px: u64) -> Option<Bitmap> needs { std.sys.Fs } {
+    if name.starts_with("/") { return load(name, px) }
+    if !plain(name) { return .None }
+    let near = if px <= 48 { ["48", "64", "96", "128", "256", "512"] } else { ["96", "128", "64", "256", "512", "48"] }
+    for dir in icons.themes {
+        for size in near {
+            for place in ["$dir/${size}x$size/apps/$name", "$dir/apps/$size/$name"] {
+                for end in ["svg", "png"] { if load("$place.$end", px) is .Some(b) { return .Some(b) } }
+            }
+        }
+        for place in ["$dir/scalable/apps/$name", "$dir/apps/scalable/$name"] { if load("$place.svg", px) is .Some(b) { return .Some(b) } }
+    }
+    for end in ["png", "svg"] { if load("/usr/share/pixmaps/$name.$end", px) is .Some(b) { return .Some(b) } }
+    .None
+}
+
+/// Draws an application's icon; one that is nowhere to be found draws as the generic application.
+pub fn Pen.app_icon(p: Pen, mut icons: Icons, name: str, r: Rect) needs { Cairo, std.sys.Fs } {
+    let px = std.num.max((r.w * p.scale).round().to_u64(), 1)
+    let key = "app $name $px"
+    if !icons.ready.contains(key) {
+        let made = icons.find(name, px) ?? icons.find("application-x-executable", px) ?? Bitmap { w: 0, h: 0, px: [] }
+        icons.ready.insert(key.clone(), made)
+    }
+    if icons.ready.get_view(key) is .Some(b) {
+        if b.w <= 0 { return }
+        // Keep the shape of icons that are not square.
+        let k = std.num.min(r.w / b.w.to_f64(), r.h / b.h.to_f64())
+        let w = b.w.to_f64() * k
+        let h = b.h.to_f64() * k
+        p.stamp(b, rect(r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, w, h))
+    }
+}
