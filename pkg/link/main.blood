@@ -1,4 +1,5 @@
-/// `yobu-link <url>`: prints one line, a `yobu.base.UrlPreview` or `{"error":"code"}`, and exits.
+/// `yobu-link <url>`, or the URL as a line of input: prints one line, a `yobu.base.UrlPreview` or
+/// `{"error":"code"}`, and exits.
 namespace yobu.link
 
 const PAGE_LIMIT: u64 = 2097152
@@ -7,13 +8,24 @@ const PICTURE_LIMIT: u64 = 4194304
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Dns, std.sys.Stdio, Curl } {
     provide { yobu.base.Posix } {
         yobu.base.lock_down()
-        let got = try preview(std.os.args().get_cloned(0) ?? "")
+        let got = try preview(std.os.args().get_cloned(0) ?? line_in())
         let (line, code) = match got {
             .Ok(p) => (std.json.encode(p), 0u8)
             .Err(e) => ("{\"error\":\"${e.why}\"}", 1u8)
         }
         std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { .. } => return 1 }
         code
+    }
+}
+
+/// The shelf talks to its helpers in lines, and keeps the pipe open for the answer.
+fn line_in() -> str needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.new()
+    loop {
+        let end = std.bytes.find_byte(b.view_of(), 0, b.len(), '\n')
+        if end < b.len() { return std.text.from_utf8_lossy(b.view_range(0, end)) }
+        let got = std.sys.Stdio.read_in_max(mut b, 16385 - std.num.min(b.len(), 16385)) catch { std.sys.IoError { .. } => 0 }
+        if got == 0 { return if b.len() > 16384 { "" } else { std.text.from_utf8_lossy(b.view_of()) } }
     }
 }
 

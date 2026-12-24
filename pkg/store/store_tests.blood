@@ -14,7 +14,7 @@ fn oversize(size: u64) -> yobu.base.Capture {
 fn add(mut s: Store, c: yobu.base.Capture, now: i64) -> i64 needs { Sqlite } fails { yobu.base.Fault } { s.insert(c, yobu.base.Config {}, now)?.id }
 /// The ids of a search, in order.
 fn ids(s: Store, query: str, now: i64) -> str needs { Sqlite } fails { yobu.base.Fault } {
-    std.text.join([i.id.clone() for i in s.query(query, 200, now)?], " ")
+    std.text.join([i.id.clone() for i in s.query(query, "", 200, now)?], " ")
 }
 fn result(id: i64, revision: i64, ocr: str, labels: Vec<yobu.base.Label>) -> yobu.base.JobResult {
     yobu.base.JobResult { job: "vision", id: "$id", revision, ocr_text: ocr.clone(), labels: labels.clone(), ocr_model: "o", object_model: "m" }
@@ -87,7 +87,7 @@ test "the same bytes keep one row with its title, mark and kind; a deleted id is
         let r = s.insert(yobu.base.Capture { sensitive: true, ..text("fn main") }, yobu.base.Config {}, 20)?
         assert r == Inserted { id: a, fresh: false }
         let _ = add(mut s, text("fn main"), 30)?
-        let all = s.query("", 9, 30)?
+        let all = s.query("", "", 9, 30)?
         assert all.len() == 1 && all[0].title == "mine" && all[0].favorite && all[0].created_at == 30
         assert all[0].kind == "code" && all[0].sensitive && all[0].metadata.language == .Some("rust")
         let b = add(mut s, text("b"), 31)?
@@ -103,9 +103,9 @@ test "titles are cut at 200 characters, not bytes" {
         defer Store.close(move s)
         let a = add(mut s, text("a"), 1)?
         s.rename(a, "ş".repeat(300), 2)?
-        assert s.query("", 1, 2)?[0].title == "ş".repeat(200)
+        assert s.query("", "", 1, 2)?[0].title == "ş".repeat(200)
         s.rename(a, "'); DROP TABLE clips; --", 3)?
-        assert s.query("drop table", 1, 3)?[0].title == "'); DROP TABLE clips; --"
+        assert s.query("drop table", "", 1, 3)?[0].title == "'); DROP TABLE clips; --"
     }
 }
 
@@ -154,9 +154,10 @@ test "classification: only plain text as it was, and only automatic titles chang
         assert !s.classify(secret, 1, "d", "c", 0.9, "C")? && !s.classify(99, 1, "d", "c", 0.9, "C")?
         s.rename(auto, "let x", 2)?
         assert s.classify(auto, 1, "d", "rust", 0.9, "Rust snippet")?
-        let all = s.query("", 9, 3)?
-        assert all[0].title == "let x" && all[0].metadata.language == .Some("rust") && all[0].icon == "text-x-script"
-        assert all[1].title == "My script" && all[1].kind == "code" && all[2].kind == "image" && all[3].kind == "text"
+        let all = s.query("", "", 9, 3)?
+        // All of the same second: the newest first.
+        assert all[3].title == "let x" && all[3].metadata.language == .Some("rust") && all[3].icon == "text-x-script"
+        assert all[2].title == "My script" && all[2].kind == "code" && all[1].kind == "image" && all[0].kind == "text"
     }
 }
 
@@ -173,7 +174,7 @@ test "cards: actions, tags, collections and the three surest labels" {
         let odd: Vec<yobu.base.Label> = [seen("cat", 0.5, 1), seen("dog", 0.9, 2), seen("cat", 0.4, 1), seen("bad", 1.5, 1), seen("none", 0.5, 0), seen("bird", 0.5, 1), seen("ant", 0.1, 1)]
         assert s.vision_finish(result(a, 1, "Merhaba dünya", odd), 5)?
         s.db.exec("INSERT INTO tags(id,name) VALUES(1,'z'),(2,'b'); INSERT INTO clip_tags VALUES(1,1),(1,2);INSERT INTO collections(id,name,color) VALUES(1,'late','red'),(2,'early','red'); INSERT INTO clip_collections VALUES(1,1,2),(1,2,1),(2,1,0);")?
-        let all = s.query("", 9, 5)?
+        let all = s.query("", "", 9, 5)?
         assert verbs(all[0]) == "favorite delete" && all[0].placeholder && all[0].size == 77 && all[0].metadata.vision is .None
         assert verbs(all[1]) == "paste copy open favorite delete" && all[1].actions[4].destructive && all[1].collections == ["late"]
         assert verbs(all[2]) == "paste copy favorite delete" && all[2].tags == ["b", "z"] && all[2].collections == ["early", "late"]
@@ -218,7 +219,7 @@ test "vision queue: order, results that came too late, cancelling and secrets" {
     }
 }
 
-/// The query of the older program, word for word, on the same rows.
+/// The query of the older program on the same rows, word for word but for `c.id DESC`: it left the order within a second open.
 fn today(s: Store, query: str, limit: i64, now: i64) -> Vec<str> needs { Sqlite } fails { yobu.base.Fault } {
     let columns = "c.id,c.mime,c.kind,c.title,c.preview,c.size,c.created_at,c.source_id,c.source_name,c.source_icon,c.source_confidence,c.favorite,c.sensitive,c.placeholder,cc.language"
     let lower = std.text.ascii_lower_str(query)
@@ -227,9 +228,9 @@ fn today(s: Store, query: str, limit: i64, now: i64) -> Vec<str> needs { Sqlite 
         else { (query.clone(), "SELECT rowid AS id,rank FROM clips_fts WHERE clips_fts MATCH ?1 UNION ALL SELECT rowid AS id,rank FROM clip_vision_fts WHERE clip_vision_fts MATCH ?1") }
     let fts = std.text.join(["\"${w.replace("\"", "\"\"")}\"*" for w in terms.split(" ") if w != ""], " AND ")
     let st = s.db.prepare(if query == "" {
-        "SELECT $columns FROM clips c LEFT JOIN clip_classifications cc ON cc.clip_id=c.id WHERE c.expires_at IS NULL OR c.expires_at>?2 ORDER BY c.favorite DESC,c.manual_order DESC,c.created_at DESC LIMIT ?3"
+        "SELECT $columns FROM clips c LEFT JOIN clip_classifications cc ON cc.clip_id=c.id WHERE c.expires_at IS NULL OR c.expires_at>?2 ORDER BY c.favorite DESC,c.manual_order DESC,c.created_at DESC,c.id DESC LIMIT ?3"
     } else {
-        "WITH matches AS ($matches), ranked AS (SELECT id,min(rank) AS rank FROM matches GROUP BY id) SELECT $columns FROM ranked r JOIN clips c ON c.id=r.id LEFT JOIN clip_classifications cc ON cc.clip_id=c.id WHERE c.expires_at IS NULL OR c.expires_at>?2 ORDER BY c.favorite DESC,r.rank,c.created_at DESC LIMIT ?3"
+        "WITH matches AS ($matches), ranked AS (SELECT id,min(rank) AS rank FROM matches GROUP BY id) SELECT $columns FROM ranked r JOIN clips c ON c.id=r.id LEFT JOIN clip_classifications cc ON cc.clip_id=c.id WHERE c.expires_at IS NULL OR c.expires_at>?2 ORDER BY c.favorite DESC,r.rank,c.created_at DESC,c.id DESC LIMIT ?3"
     })?
     defer Stmt.close(move st)
     st.text(1, fts)
@@ -277,8 +278,17 @@ test "every search answers the same rows in the same order as the older program"
         let ours: Vec<Vec<str>> = []
         let now: i64 = 1000 + 88000
         for q in queries { for limit in [200u64, 40, 21, 13, 7, 3, 2, 1] {
-            ours.push([row(i) for i in s.query(q, limit, now)?])
+            ours.push([row(i) for i in s.query(q, "", limit, now)?])
         } }
+        // One kind, or the favourites: the same answer with the rest left out.
+        for q in ["", "cafe", "ocr:cafe"] {
+            let all = s.query(q, "", 1000, now)?
+            assert all.len() > 40
+            for only in ["favorite", "image", "text", "code", "oversize", "url"] {
+                let some = [i.id.clone() for i in all if if only == "favorite" { i.favorite } else { i.kind == only }]
+                assert some == [i.id.clone() for i in s.query(q, only, 1000, now)?] && (only == "url" || some.len() > 0 || q == "ocr:cafe")
+            }
+        }
         s.db.exec("DROP INDEX clips_list_idx; DROP INDEX clips_meta_idx;")?
         let n: u64 = 0
         let rows: u64 = 0
@@ -298,7 +308,7 @@ test "listing, retention and counting never read a payload" {
         defer Store.close(move s)
         s.db.exec(META_INDEX)?
         // Only the 200 chosen cards and their relations may touch the table, by id.
-        for sql in [LIST.clone(), search_sql("$IN_CLIPS UNION ALL $IN_IMAGES?1"), "SELECT id $LOOSE"] {
+        for sql in [list_sql(""), list_sql(only_sql("url")), search_sql("$IN_CLIPS UNION ALL $IN_IMAGES?1", ""), search_sql(IN_CLIPS, only_sql("url")), "SELECT id $LOOSE"] {
             let st = s.db.prepare("EXPLAIN QUERY PLAN $sql")?
             defer Stmt.close(move st)
             while st.step()? {
@@ -320,7 +330,7 @@ test "search text cannot break the search" {
         assert ids(s, " \t\u{3000}alpha\0beta\n", 3)? == "$a" && ids(s, "\u{e000}", 3)? == "$b" && ids(s, "   ", 3)? == "$b $a"
         assert ids(s, "日", 3)? == "" && ids(s, "é", 3)? == "" && ids(s, "ocré", 3)? == ""
         assert ids(s, "alpha ".repeat(5000), 3)? == "$a" && ids(s, "ş".repeat(100000), 3)? == ""
-        assert ids(s, "al al al al al al al al al al al al zzz", 3)? == "$a" && s.query("", 0, 3)?.len() == 1
+        assert ids(s, "al al al al al al al al al al al al zzz", 3)? == "$a" && s.query("", "", 0, 3)?.len() == 1
     }
 }
 

@@ -39,6 +39,7 @@ pub linear struct App {
     clip: Clip
     bus: Bus = Bus {}
     key: Keyring = Keyring {}
+    key_tries: u32 = 0
     apps: Apps = Apps {}
     poll: std.sys.Poller
     timers: std.sys.TimerHeap
@@ -387,7 +388,8 @@ fn App.key_late(mut a: App) needs { Sys } {
     if (try a.seek_key(false)) is .Err(f) { a.leave_bus(f.why) }
 }
 
-/// History lives in memory only: says why, once, and looks for the key again every minute.
+/// History lives in memory only: says why, once, and looks for the key again. At login the keyring may be
+/// a moment behind, so that is soon at first, and in the end every minute.
 fn App.degraded(mut a: App, why: str) needs { Sys } {
     let text = "Secret Service unavailable; clipboard history is memory-only ($why)"
     if text != a.why {
@@ -395,7 +397,9 @@ fn App.degraded(mut a: App, why: str) needs { Sys } {
         say("warning: ${a.why}")
         a.changed = true
     }
-    a.timers.set(AT_KEY, if a.bus.sock < 0 { .None } else { .Some(std.sys.Clock.now() + WHOLE) })
+    let wait = std.num.min(SECOND << std.num.min(a.key_tries, 6).to_u64(), WHOLE)
+    a.key_tries += 1
+    a.timers.set(AT_KEY, if a.bus.sock < 0 { .None } else { .Some(std.sys.Clock.now() + wait) })
     a.open_door()
 }
 
@@ -428,7 +432,7 @@ fn App.unlock(mut a: App, key: [u8]) needs { Sys } fails { yobu.base.Fault } {
 fn unload(mut old: yobu.store.Store) -> Vec<(yobu.base.Item, yobu.store.Stored)> needs { Sys } fails { yobu.base.Fault } {
     let all: Vec<(yobu.base.Item, yobu.store.Stored)> = []
     loop {
-        let page = old.query("", 200, wall_seconds())?
+        let page = old.query("", "", 200, wall_seconds())?
         if page.is_empty() { break }
         for it in page {
             let id = std.num.parse_i64(it.id) ?? 0

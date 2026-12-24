@@ -245,7 +245,7 @@ fn App.warning(a: App) -> Option<str> {
 fn App.query(mut a: App, p: yobu.base.Params, now: i64) -> str needs { Sys } fails { yobu.base.Fault } {
     let from = std.sys.Clock.now()
     let query = p.query.trim()
-    let items = a.store.query(query, std.num.clamp(p.limit ?? 80, 1, 200), now)?
+    let items = a.store.query(query, p.kind, p.limit ?? 80, now)?
     std.json.encode(yobu.base.QueryResponse {
         items, query, memory_only: a.store.memory_only(), warning: a.warning(), elapsed_micros: (std.sys.Clock.now() - from) / 1000
     })
@@ -286,22 +286,24 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
             let .Some(title) = p.value else { fail yobu.base.Fault { why: "missing title" } }
             a.store.rename(id, title, now)?
         }
-        "delete" => { a.store.delete(id)?; drop_previews("$id") }
-        "clear" => { a.store.clear()?; drop_previews("") }
+        "delete" => {
+            let url = a.link(id) ?? ""
+            a.store.delete(id)?
+            drop_previews("$id-", yobu.base.revision_of(url))
+        }
+        "clear" => { a.store.clear()?; drop_previews("", "") }
         _ => fail yobu.base.Fault { why: "unsupported clipboard action" }
     }
     a.changed = true
     .Data("{\"action\":\"${p.action}\",\"activated\":$id$extra}")
 }
 
-/// Deletes the pictures made for a clip, or all of them for "": they go when the clip goes.
-fn drop_previews(id: str) needs { Sys } {
-    for folder in ["previews", "url-previews"] {
+/// What was made for a clip goes with it. Its pictures start with `clip`, those of the web page with `page`.
+fn drop_previews(clip: str, page: str) needs { Sys } {
+    for (folder, lead) in [("previews", clip.clone()), ("url-previews", page.clone())] {
         let dir = "${yobu.base.runtime_dir()}/$folder"
         let list = std.sys.Fs.list(dir) ?? []
-        for e in list {
-            if id == "" || e.name.starts_with("$id-") || e.name.starts_with("$id.") { std.sys.Fs.remove("$dir/${e.name}") ?? () }
-        }
+        for e in list { if e.name.starts_with(lead) { std.sys.Fs.remove("$dir/${e.name}") ?? () } }
     }
 }
 
