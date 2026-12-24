@@ -55,13 +55,16 @@ rtk proxy blood check
 rtk proxy blood lint pkg
 rtk proxy blood test --timeout=20
 rtk proxy scripts/build.sh
+rtk proxy scripts/e2e.sh
 rtk bash -n install.sh uninstall.sh scripts/*.sh
 rtk git diff --check
 ```
 
 Keep `BLOOD_QUERY_V2_COLD=1`: without it 0.0.22 can link stale objects. `blood`
-is in `~/.blood/bin`. Tests use made-up data, private sockets and their own
-runtime folder, never the live clipboard, database, keyring or session.
+is in `~/.blood/bin`. `scripts/e2e.sh` runs the built programs together in a
+sandbox of their own; `scripts/e2e.sh measure` prints memory, wake-ups and times.
+Tests use made-up data, private sockets and their own runtime folder, never the
+live clipboard, database, keyring or session.
 
 Use Conventional Commits. Never commit generated databases, clipboard
 contents, secrets, runtime sockets, or captured application/session data.
