@@ -1,0 +1,477 @@
+/// How the settings window looks: where its pieces are, and the drawing of each.
+namespace yobu.shelf
+
+const EDGE: f64 = 24.0
+/// Where the list of pages and the page start, below the title.
+const BODY: f64 = 88.0
+const NAV_W: f64 = 192.0
+const NAV_H: f64 = 44.0
+const NAV_STEP: f64 = 48.0
+/// What a page's lines have left and right of their text, for the light under the pointer.
+const IN: f64 = 12.0
+/// Everywhere in the window.
+const ALL: Rect = Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 }
+
+const NAME: Type = Type { px: 15.0, weight: 500 }
+const NOTE: Type = Type { px: 13.0 }
+
+/// The part of the window a page scrolls in.
+fn Prefs.view(p: Prefs) -> Rect {
+    let x = EDGE + NAV_W + 28.0 - IN
+    // A very wide window does not pull a line and its switch apart.
+    rect(x, BODY, std.num.clamp(p.w - x - EDGE + IN, 40.0, 800.0), std.num.max(p.h - BODY, 40.0))
+}
+fn Prefs.page_h(p: Prefs) -> f64 {
+    let n = p.lines.len()
+    if n == 0 { 0.0 } else { p.lines[n - 1].y + p.lines[n - 1].h + EDGE }
+}
+fn Prefs.most(p: Prefs) -> f64 { std.num.max(p.page_h() - p.view().h, 0.0) }
+/// Which entry of the list a page is, when the search shows it.
+fn Prefs.nav_place(p: Prefs, page: u64) -> Option<u64> {
+    if !p.found[page] { return .None }
+    let n: u64 = 0
+    for i in 0..page { if p.found[i] { n += 1 } }
+    .Some(n)
+}
+
+/// Where a piece is now, where it may show, and how much of it shines through.
+fn Prefs.spot(p: Prefs, i: u64) -> (Rect, Rect, f64) {
+    let v = p.view()
+    if i >= LINES + p.lines.len() {
+        if i == LINES + p.lines.len() { return (rect(0.0, 0.0, p.w, p.h), ALL, p.ask_show.at) }
+        let w = std.num.min(ASK_W, p.w - 64.0)
+        return (rect(((p.w - w) / 2.0).round(), ((p.h - p.ask_h) / 2.0).round() + (1.0 - p.ask_show.at) * 12.0, w, p.ask_h), ALL, p.ask_show.at)
+    }
+    if i >= LINES {
+        let l = p.lines[i - LINES].clone()
+        return (rect(v.x, v.y + l.y - p.roll.way.at + (1.0 - p.turn.at) * 10.0, v.w, l.h), v, p.turn.at * if p.is_off(i) { 0.45 } else { 1.0 })
+    }
+    if i >= NAV && i < CLOSE {
+        let n = p.nav_place(i - NAV)
+        return (rect(EDGE, BODY + (n ?? 0).to_f64() * NAV_STEP, NAV_W, NAV_H), ALL, if n is .Some(_) { 1.0 } else { 0.0 })
+    }
+    match i {
+        TITLE => (rect(EDGE, 20.0, NAV_W, 44.0), ALL, 1.0)
+        GLOW => (rect(EDGE, BODY + p.glide.at, NAV_W, NAV_H), ALL, if p.nav_place(p.page) is .Some(_) { 1.0 } else { 0.0 })
+        // Its cross, not its box, ends where the page does.
+        CLOSE => (rect(p.w - EDGE - 32.0, 20.0, 44.0, 44.0), ALL, 1.0)
+        SEARCH => (rect(p.w - EDGE - 40.0 - FIND_W, 20.0, FIND_W, 44.0), ALL, 1.0)
+        BANNER => (rect(EDGE, p.h - 16.0 - NAV_H - p.error_h, NAV_W, p.error_h), ALL, if p.h > BODY + NAV_STEP * 6.0 + NAV_H + p.error_h + 16.0 { 1.0 } else { 0.0 })
+        RESET => (rect(EDGE, p.h - 16.0 - NAV_H, NAV_W, NAV_H), ALL, if p.h > BODY + NAV_STEP * 6.0 + NAV_H + 16.0 { 1.0 } else { 0.0 })
+        _ => {
+            let all = std.num.max(p.page_h(), 1.0)
+            (rect(v.x + v.w + 3.0, v.y + p.roll.way.at / all * v.h, 4.0, std.num.max(v.h * v.h / all, 30.0).round()), rect(v.x, v.y, v.w + IN, v.h - 4.0), if p.most() == 0.0 { 0.0 } else { 1.0 })
+        }
+    }
+}
+
+/// Finds how tall the pieces are whose words need more than one line.
+fn App.measure(mut a: App) needs { Sys } {
+    let error = lay(a.s.fonts, a.prefs.error, ERROR, [])
+    a.prefs.error_h = if a.prefs.error == "" { 26.0 } else { (error.h + 32.0).ceil() }
+    error.drop()
+    let words = lay(a.s.fonts, question(a.prefs.ask).1, question_type(a.prefs.w), [])
+    a.prefs.ask_h = (words.h + 154.0).ceil()
+    words.drop()
+}
+
+const ERROR: Type = Type { px: 13.0, width: 160.0, lines: 6 }
+
+/// The window's own surface: one colour, stretched. Everything else lies on it.
+fn App.ground(mut a: App, w: Sheet) needs { Sys } fails { std.os.Errno } {
+    if a.look.theme != a.prefs.theme || w.scale != a.prefs.scale { for x in mut a.prefs.pieces { x.stale = true } }
+    a.prefs.theme = a.look.theme
+    a.prefs.scale = w.scale
+    let first = a.prefs.w == 0.0
+    a.prefs.w = w.w
+    a.prefs.h = w.h
+    if first && !a.has_room() { a.hide()? }
+    a.prefs.swept = false
+    let k = a.s.sketch(8.0, 8.0, 1.0)?
+    k.pen.fill(rect(0.0, 0.0, 8.0, 8.0), round(0.0), a.look.theme.surface)
+    a.s.finish_root(k, a.prefs.root)
+    a.s.slide(a.prefs.root, 0.0, 0.0, 1.0)
+    a.measure()
+}
+
+fn Rect.meets(a: Rect, b: Rect) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+/// Puts a piece where it belongs, drawn again first when it changed. One that does not show waits with that.
+fn App.lay_piece(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
+    let (r, within, alpha) = a.prefs.spot(i)
+    let n = a.prefs.pieces[i].node
+    if alpha > 0.0 && r.meets(within) && (a.prefs.pieces[i].stale || n.w != r.w || n.h != r.h) { a.draw_piece(i, r)?; n = a.prefs.pieces[i].node }
+    if !a.s.place(mut n, r.x, r.y, 1.0, alpha, within) {
+        a.draw_piece(i, r)?
+        n = a.prefs.pieces[i].node
+        let _ = a.s.place(mut n, r.x, r.y, 1.0, alpha, within)
+    }
+    a.prefs.pieces[i].node = n
+}
+fn App.draw_piece(mut a: App, i: u64, r: Rect) needs { Sys } fails { std.os.Errno } {
+    a.prefs.pieces[i].stale = false
+    let end = LINES + a.prefs.lines.len()
+    // The shade is one colour over everything: a few pixels do.
+    let k = if i == end { a.s.sketch(8.0, 8.0, 1.0)? } else { a.s.sketch(r.w, r.h, a.prefs.scale)? }
+    let p = k.pen
+    let t = a.look.theme
+    let all = rect(0.0, 0.0, r.w, r.h)
+    let cells: Vec<Rect> = []
+    if i > end { cells = a.draw_question(p, all) }
+    else if i == end { p.fill(all, round(0.0), 0x00000085); cells.push(all) }
+    else if i >= LINES { cells = a.draw_line(p, i, r) }
+    else if i >= NAV && i < CLOSE { a.draw_nav(p, i, all); cells.push(all) }
+    else {
+        match i {
+            TITLE => { let l = p.lay("Yobu settings", Type { px: 22.0, weight: 600, color: t.text }, []); p.show(l, 0.0, (r.h - l.h) / 2.0); l.drop() }
+            GLOW => p.fill(all, round(22.0), t.container)
+            CLOSE => {
+                let lit = a.prefs.lit(i, 0)
+                p.fill(all, round(15.0), alpha(t.high, lit))
+                p.mark(mut a.look.icons, "do-close", all.inset(12.0), mix(t.secondary, t.text, lit))
+                cells.push(all)
+            }
+            SEARCH => { a.draw_find(p, r); cells.push(all) }
+            BANNER => {
+                let bad = a.prefs.error != ""
+                if bad { p.fill(rect(0.0, 0.0, r.w, r.h - 8.0), round(16.0), alpha(t.error, 0.14)) }
+                let _ = p.text(if bad { a.prefs.error } else { "Changes apply at once." }, 16.0, if bad { 12.0 } else { 0.0 }, ERROR.in_color(if bad { t.error } else { t.muted }))
+            }
+            RESET => {
+                p.fill(all, round(22.0), alpha(t.high, a.prefs.lit(i, 0)))
+                p.beside("Restore defaults", all, 16.0, NAME.in_color(t.secondary))
+                cells.push(all)
+            }
+            _ => p.fill(all, round(2.0), alpha(t.muted, 0.5))
+        }
+    }
+    if a.prefs.focus.piece == i && a.prefs.focus.cell < cells.len() {
+        let on = cells[a.prefs.focus.cell]
+        p.outline(on, std.num.min(on.h / 2.0, 16.0), if a.prefs.kind(i).is_choice() { t.text } else { t.primary }, 2.0)
+    }
+    let n = a.prefs.pieces[i].node
+    a.s.finish(k, mut n, r.w, r.h)
+    a.prefs.pieces[i].node = n
+    a.prefs.pieces[i].cells = cells
+}
+
+/// One line of text from `x` on, in the middle of the height of `r`.
+fn Pen.beside(p: Pen, words: str, r: Rect, x: f64, t: Type) needs { Cairo, std.Unsafe } {
+    let l = p.lay(words, t, [])
+    p.show(l, r.x + x, r.y + (r.h - l.h) / 2.0)
+    l.drop()
+}
+fn App.draw_nav(mut a: App, p: Pen, i: u64, all: Rect) needs { Sys } {
+    let t = a.look.theme
+    let on = a.prefs.pieces[i].on.at
+    p.fill(all, round(22.0), alpha(t.high, a.prefs.lit(i, 0) * (1.0 - on)))
+    p.beside(PAGES[i - NAV].label, all, 16.0, NAME.in_color(mix(t.secondary, t.primary, on)))
+}
+/// Two texts, one under the other, in the middle of the height of `r`.
+fn Pen.pair(p: Pen, t: Theme, first: str, second: str, r: Rect) needs { Cairo, std.Unsafe } {
+    let width = std.num.max(r.w, 20.0)
+    let a = p.lay(first, Type { px: NAME.px, weight: NAME.weight, color: t.text, width }, [])
+    if second == "" { p.show(a, r.x, r.y + (r.h - a.h) / 2.0); a.drop(); return }
+    let b = p.lay(second, Type { px: NOTE.px, color: t.muted, width }, [])
+    let y = r.y + (r.h - a.h - 3.0 - b.h) / 2.0
+    p.show(a, r.x, y)
+    p.show(b, r.x, y + a.h + 3.0)
+    a.drop()
+    b.drop()
+}
+
+const FIND_W: f64 = 264.0
+const FIND_TYPE: Type = Type { px: 15.0 }
+fn App.draw_find(mut a: App, p: Pen, r: Rect) needs { Sys } {
+    let t = a.look.theme
+    let all = rect(0.0, 0.0, r.w, r.h)
+    let typing = a.prefs.typing.piece == SEARCH
+    p.fill(all, round(16.0), t.lowest)
+    if typing { p.outline(all, 16.0, t.primary, 2.0) } else { p.outline(all, 16.0, t.outline, 1.0) }
+    p.mark(mut a.look.icons, "do-search", rect(15.0, 12.0, 20.0, 20.0), if typing { t.primary } else { t.muted })
+    let end: f64 = 15.0
+    if !a.prefs.found.contains(true) {
+        let l = p.lay("No matches", NOTE.in_color(t.muted), [])
+        p.show(l, r.w - 16.0 - l.w, (r.h - l.h) / 2.0)
+        end += l.w + 12.0
+        l.drop()
+    }
+    let box = rect(FIND_X, 0.0, r.w - FIND_X - end, r.h)
+    if a.prefs.query == "" && (!typing || a.prefs.field.half == "") { p.beside("Search settings", box, 0.0, FIND_TYPE.in_color(t.muted)) }
+    if typing { a.draw_field(p, r, box, FIND_TYPE.in_color(t.text)) }
+    else if a.prefs.query != "" { p.beside(a.prefs.query, box, 0.0, Type { px: FIND_TYPE.px, color: t.text, width: box.w }) }
+}
+/// The text being typed, on one line, with its caret. `r` is where the piece is in the window.
+fn App.draw_field(mut a: App, p: Pen, r: Rect, box: Rect, style: Type) needs { Sys } {
+    let c = p.field(a.look.theme, mut a.prefs.field, box, style, true)
+    a.prefs.text_x = box.x - a.prefs.field.push
+    a.prefs.text_y = 0.0
+    a.draw_caret(p, r, c)
+}
+fn App.draw_caret(mut a: App, p: Pen, r: Rect, c: Rect) needs { Sys } {
+    if a.prefs.caret_on { p.fill(rect(c.x, c.y, 1.5, c.h), round(0.0), a.look.theme.primary) }
+    let at = rect(r.x + c.x, r.y + c.y, 2.0, c.h)
+    if at.x == a.prefs.caret.x && at.y == a.prefs.caret.y { return }
+    a.prefs.caret = at
+    a.s.typing(true, at)
+}
+
+@derive(Copy, Eq)
+enum Tone { Plain, Filled, Danger }
+/// A button as wide as its words need, which ends at `right`. Answers where it is.
+fn Pen.button(p: Pen, t: Theme, words: str, right: f64, y: f64, tone: Tone, lit: f64, on: bool) -> Rect needs { Cairo, std.Unsafe } {
+    let k = if on { 1.0 } else { 0.45 }
+    let (ground, ink): (u32, u32) = match tone {
+        .Filled => (mix(t.primary, t.text, 0.25 * lit), t.on_primary)
+        .Danger => (alpha(t.error, 0.12 + 0.12 * lit), t.error)
+        .Plain => (mix(t.high, t.container, lit), t.text)
+    }
+    let l = p.lay(words, Type { px: 14.0, weight: 600, color: alpha(ink, k) }, [])
+    let w = (l.w + 36.0).ceil()
+    let r = rect(right - w, y, w, 40.0)
+    p.fill(r, round(20.0), alpha(ground, channel(ground, 0) * k))
+    p.show(l, r.x + 18.0, r.y + (r.h - l.h) / 2.0)
+    l.drop()
+    r
+}
+/// Keeps the place of a cell that cannot be clicked now.
+const NO_CELL: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
+fn App.draw_line(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys } {
+    let t = a.look.theme
+    let line = a.prefs.lines[i - LINES].clone()
+    let says = a.prefs.pieces[i].says.clone()
+    let words = rect(IN, 1.0, r.w - IN * 2.0, r.h - 1.0)
+    if line.kind != .Heading && line.kind != .Edges && line.kind != .Deeds { p.fill(rect(IN, 0.0, words.w, 1.0), round(0.0), alpha(t.outline, 0.5)) }
+    match line.kind {
+        .Heading => {
+            let page = PAGES[a.prefs.page]
+            let _ = p.text(page.title, IN, 0.0, Type { px: 22.0, weight: 600, color: t.text, width: words.w })
+            let _ = p.text(page.about, IN, 34.0, Type { px: 15.0, color: t.muted, width: words.w })
+            []
+        }
+        .Edges => a.draw_edges(p, i, words)
+        .Switch => {
+            let on = a.prefs.pieces[i].on.at
+            let ground = rect(0.0, 4.0, r.w, r.h - 7.0)
+            p.fill(ground, round(16.0), alpha(t.high, 0.6 * a.prefs.lit(i, 0)))
+            p.pair(t, line.label, line.about, rect(IN, 1.0, words.w - 72.0, r.h - 1.0))
+            let track = rect(r.w - IN - 48.0, (r.h - 27.0) / 2.0, 48.0, 28.0)
+            p.fill(track, round(14.0), mix(t.high, t.primary, on))
+            p.outline(track, 14.0, alpha(t.outline, 1.0 - on), 1.0)
+            let size = 16.0 + 4.0 * on
+            p.fill(rect(track.x + 14.0 + 20.0 * on - size / 2.0, track.y + 14.0 - size / 2.0, size, size), round(size / 2.0), mix(t.muted, t.on_primary, on))
+            [ground]
+        }
+        .Number => a.draw_number(p, i, r)
+        .Choice => a.draw_chips(p, i, r, a.choices(line.key))
+        .Apps => a.draw_apps(p, i, r)
+        .Tally => {
+            let y: f64 = 17.0
+            let lines = says.lines()
+            for n in 0..lines.len() {
+                let (_, h) = p.text(lines[n], IN, y, Type { px: if n == 0 { NAME.px } else { NOTE.px }, weight: if n == 0 { NAME.weight } else { 400 }, color: if n == 0 { t.text } else { t.muted }, width: words.w })
+                y += h + 4.0
+                if n > 0 { continue }
+                let track = rect(IN, y + 6.0, words.w, 6.0)
+                p.fill(track, round(3.0), t.high)
+                let done = a.prefs.pieces[i].on.at
+                if done > 0.0 { p.fill(rect(track.x, track.y, std.num.max(track.w * done, 6.0), 6.0), round(3.0), t.primary) }
+                y += 22.0
+            }
+            []
+        }
+        .Deeds => {
+            let idle = says != "busy"
+            let wipe = p.button(t, "Delete analysis", r.w - IN, 14.0, .Danger, a.prefs.lit(i, 2), idle)
+            let stop = p.button(t, "Cancel queue", wipe.x - 8.0, 14.0, .Plain, a.prefs.lit(i, 1), says == "queued")
+            let redo = p.button(t, "Analyze all again", stop.x - 8.0, 14.0, .Plain, a.prefs.lit(i, 0), idle)
+            [if idle { redo } else { NO_CELL }, if says == "queued" { stop } else { NO_CELL }, if idle { wipe } else { NO_CELL }]
+        }
+    }
+}
+
+/// How far value `n` of a choice is chosen: the light goes from the old one to the new one.
+fn App.chosen(a: App, i: u64, value: str) -> f64 {
+    let x = a.prefs.pieces[i]
+    if value == x.says { x.on.at } else if value == x.was { 1.0 - x.on.at } else { 0.0 }
+}
+
+/// The four edges, each a small screen with the shelf where it would be.
+fn App.draw_edges(a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys } {
+    let t = a.look.theme
+    let names = a.choices("edge")
+    let w = (r.w - 36.0) / 4.0
+    let cells: Vec<Rect> = []
+    for n in 0u64..4 {
+        let cell = rect(r.x + n.to_f64() * (w + 12.0), 0.0, w, 100.0)
+        let on = a.chosen(i, names[n])
+        let ink = mix(t.secondary, t.on_primary, on)
+        p.fill(cell, round(16.0), mix(mix(t.high, t.container, a.prefs.lit(i, n)), t.primary, on))
+        let screen = rect((cell.x + (w - 64.0) / 2.0).round(), 15.0, 64.0, 42.0)
+        p.outline(screen, 7.0, ink, 2.0)
+        let in = screen.inset(5.0)
+        let shelf = match n { 0 => rect(in.x, in.y, in.w, 9.0), 1 => rect(in.x + in.w - 10.0, in.y, 10.0, in.h), 2 => rect(in.x, in.y + in.h - 9.0, in.w, 9.0), _ => rect(in.x, in.y, 10.0, in.h) }
+        p.fill(shelf, round(2.0), ink)
+        p.label(["Top", "Right", "Bottom", "Left"][n], rect(cell.x, 65.0, w, 24.0), NAME.in_color(ink))
+        cells.push(cell)
+    }
+    cells
+}
+
+const NUM_TYPE: Type = Type { px: 14.0 }
+fn App.draw_number(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys } {
+    let t = a.look.theme
+    let line = a.prefs.lines[i - LINES].clone()
+    let y = ((r.h - 35.0) / 2.0).round()
+    let more = rect(r.w - IN - 36.0, y, 36.0, 36.0)
+    let box = rect(more.x - 116.0, y, 110.0, 36.0)
+    let less = rect(box.x - 42.0, y, 36.0, 36.0)
+    p.pair(t, line.label, line.about, rect(IN, 1.0, less.x - IN - 16.0, r.h - 1.0))
+    for (cell, at) in [(0u64, less), (2, more)] {
+        p.fill(at, round(18.0), mix(t.high, t.container, a.prefs.lit(i, cell)))
+        p.fill(rect(at.x + 12.0, at.y + 17.0, 12.0, 2.0), round(1.0), t.text)
+        if cell == 2 { p.fill(rect(at.x + 17.0, at.y + 12.0, 2.0, 12.0), round(1.0), t.text) }
+    }
+    let typing = a.prefs.typing.piece == i
+    p.fill(box, round(12.0), t.lowest)
+    if typing { p.outline(box, 12.0, t.primary, 2.0) } else { p.outline(box, 12.0, t.outline, 1.0) }
+    let style = NUM_TYPE.in_color(t.text)
+    if typing {
+        let l = p.lay("${a.prefs.field.text}${a.prefs.field.half}", style, [])
+        let w = std.num.min(l.w + 3.0, box.w - 14.0)
+        l.drop()
+        a.draw_field(p, r, rect(box.x + (box.w - w) / 2.0, box.y, w, box.h), style)
+    } else { p.label(a.prefs.pieces[i].says, box, style) }
+    [less, box, more]
+}
+
+fn App.draw_chips(a: App, p: Pen, i: u64, r: Rect, values: Vec<str>) -> Vec<Rect> needs { Sys } {
+    let t = a.look.theme
+    let line = a.prefs.lines[i - LINES].clone()
+    let texts = [p.lay(choice_name(line.key, x), Type { px: 14.0, weight: 500 }, []) for x in values]
+    let x = r.w - IN + 6.0
+    for l in texts { x -= (l.w + 32.0).ceil() + 6.0 }
+    p.pair(t, line.label, line.about, rect(IN, 1.0, x - IN - 16.0, r.h - 1.0))
+    let cells: Vec<Rect> = []
+    for n in 0..values.len() {
+        let cell = rect(x, ((r.h - 35.0) / 2.0).round(), (texts[n].w + 32.0).ceil(), 36.0)
+        x += cell.w + 6.0
+        let on = a.chosen(i, values[n])
+        p.fill(cell, round(18.0), mix(mix(t.high, t.container, a.prefs.lit(i, n)), t.primary, on))
+        p.label(choice_name(line.key, values[n]), cell, Type { px: 14.0, weight: 500, color: mix(t.secondary, t.on_primary, on) })
+        texts[n].drop()
+        cells.push(cell)
+    }
+    cells
+}
+
+/// Where the text of the search field starts, and where that of the box does.
+const FIND_X: f64 = 45.0
+const APPS_X: f64 = 26.0
+const APPS_Y: f64 = 80.0
+/// From one line of the box to the next.
+const APP_H: f64 = 20.0
+const APP_TYPE: Type = Type { px: 13.0, mono: true }
+
+fn App.draw_apps(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys } {
+    let t = a.look.theme
+    let line = a.prefs.lines[i - LINES].clone()
+    p.pair(t, line.label, line.about, rect(IN, 6.0, r.w - IN * 2.0, 56.0))
+    let inner = rect(APPS_X, APPS_Y, r.w - APPS_X * 2.0, r.h - APPS_Y - 26.0)
+    let box = rect(IN, inner.y - 12.0, r.w - IN * 2.0, inner.h + 24.0)
+    let typing = a.prefs.typing.piece == i
+    p.fill(box, round(16.0), t.lowest)
+    if typing { p.outline(box, 16.0, t.primary, 2.0) } else { p.outline(box, 16.0, t.outline, 1.0) }
+    p.save()
+    p.clip(rect(inner.x - 1.0, inner.y, inner.w + 2.0, inner.h), round(0.0))
+    if typing {
+        let caret = a.follow_caret(p, inner)
+        p.app_lines(t, a.prefs.field, inner, a.prefs.text_x, a.prefs.text_y)
+        a.draw_caret(p, r, caret)
+    } else { p.app_lines(t, Field { text: a.prefs.pieces[i].says.clone() }, inner, APPS_X, APPS_Y) }
+    p.restore()
+    [box]
+}
+/// Moves the text of the box as little as the caret needs to show in `r`, and answers where the caret is.
+fn App.follow_caret(mut a: App, p: Pen, r: Rect) -> Rect needs { Cairo, std.Unsafe } {
+    let text = a.prefs.field.text.clone()
+    let from = line_start(text, a.prefs.field.at)
+    let before = (text[0..from].clone().split("\n").len() - 1).to_f64() * APP_H
+    let tall = text.split("\n").len().to_f64() * APP_H
+    let own = p.lay("${text[from..a.prefs.field.at]}${a.prefs.field.half}", APP_TYPE, [])
+    a.prefs.text_x = follow(a.prefs.text_x, own.w, 2.0, r.x, r.x + r.w)
+    a.prefs.text_y = std.num.max(follow(a.prefs.text_y, before, APP_H, r.y, r.y + r.h), std.num.min(r.y, r.y + r.h - tall))
+    let caret = rect(a.prefs.text_x + own.w, a.prefs.text_y + before, 2.0, APP_H - 1.0)
+    own.drop()
+    caret
+}
+/// Where a text that starts at `start` has to start for the part `at` in it to be between `low` and `high`.
+fn follow(start: f64, at: f64, size: f64, low: f64, high: f64) -> f64 {
+    if start + at < low { low - at } else if start + at + size > high { high - size - at } else { start }
+}
+/// The lines of the box, the first at `x`, `y`; only the ones that show in `r` are laid out.
+fn Pen.app_lines(p: Pen, t: Theme, f: Field, r: Rect, x: f64, y: f64) needs { Cairo, std.Unsafe } {
+    let from = line_start(f.text, f.at)
+    let start: u64 = 0
+    let high = y
+    for line in f.text.split("\n") {
+        let end = start + line.len()
+        if high + APP_H > r.y && high < r.y + r.h {
+            let half = f.half != "" && start == from
+            let l = p.lay(if half { "${f.text[start..f.at]}${f.half}${f.text[f.at..end]}" } else { line.clone() }, APP_TYPE.in_color(t.text), [])
+            let a = std.num.clamp(f.low(), start, end)
+            let b = std.num.clamp(f.high(), start, end)
+            if b > a { p.fill(rect(x + l.caret(a - start), high, l.caret(b - start) - l.caret(a - start), APP_H), round(3.0), alpha(t.primary, 0.45)) }
+            p.show(l, x, high)
+            l.drop()
+        }
+        start = end + 1
+        high += APP_H
+    }
+}
+
+/// The place in the typed text under the pointer.
+fn App.field_hit(a: App) -> u64 needs { Cairo, std.Unsafe } {
+    let (r, _, _) = a.prefs.spot(a.prefs.typing.piece)
+    let x = a.prefs.x - r.x - a.prefs.text_x
+    let text = a.prefs.field.text.clone()
+    let from: u64 = 0
+    let kind = a.prefs.kind(a.prefs.typing.piece)
+    if kind == .Apps {
+        let row = std.num.max((a.prefs.y - r.y - a.prefs.text_y) / APP_H, 0.0).to_u64()
+        for _ in 0..row {
+            let end = line_end(text, from)
+            if end >= text.len() { break }
+            from = end + 1
+        }
+    }
+    let line = text[from..line_end(text, from)].clone()
+    let l = lay(a.s.fonts, line, if kind == .Apps { APP_TYPE } else if kind == .Number { NUM_TYPE } else { FIND_TYPE }, [])
+    let at = l.hit(line, x, 4.0)
+    l.drop()
+    from + at
+}
+
+const ASK_W: f64 = 480.0
+/// Title, text and the words that do it.
+fn question(ask: Ask) -> (str, str, str) {
+    match ask {
+        .Wipe => ("Delete all image analysis?", "The text and the objects found in your images are deleted, and search no longer finds images by them. The images themselves stay.", "Delete analysis")
+        .Network => ("Look links up on the network?", "Yobu will ask the sites of the links you copy for their title and picture, over HTTPS and at public addresses only. Nothing else you copy leaves this computer.", "Allow")
+        .Less => ("Keep less of the history?", "Items beyond the new limits are deleted now and cannot be brought back. Favorites and collections stay.", "Delete older items")
+        .Defaults => ("Restore all defaults?", "Every setting goes back to how Yobu came, the ignored applications too. Items beyond the default limits are deleted: more than 30 days old, 1000 items or 256 MiB. Favorites and collections stay.", "Restore defaults")
+    }
+}
+fn question_type(w: f64) -> Type { Type { px: 15.0, leading: 1.1, width: std.num.max(std.num.min(ASK_W, w - 64.0) - 48.0, 40.0), lines: 8 } }
+fn App.draw_question(a: App, p: Pen, all: Rect) -> Vec<Rect> needs { Sys } {
+    let t = a.look.theme
+    let (title, text, yes) = question(a.prefs.ask)
+    let card = LINES + a.prefs.lines.len() + 1
+    p.fill(all, round(26.0), t.low)
+    p.outline(all, 26.0, t.outline, 1.0)
+    let _ = p.text(title, 24.0, 22.0, Type { px: 20.0, weight: 600, color: t.text, width: all.w - 48.0 })
+    let _ = p.text(text, 24.0, 62.0, question_type(a.prefs.w).in_color(t.muted))
+    let go = p.button(t, yes, all.w - 24.0, all.h - 64.0, if a.prefs.ask == .Wipe || a.prefs.ask == .Less { .Danger } else { .Filled }, a.prefs.lit(card, 1), true)
+    let no = p.button(t, "Cancel", go.x - 8.0, go.y, .Plain, a.prefs.lit(card, 0), true)
+    [no, go]
+}

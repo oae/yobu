@@ -1,0 +1,202 @@
+/// What the settings window offers: its pages, the lines on them, and how a line reads and changes the settings.
+namespace yobu.shelf
+
+/// `terms` are more words to find it by.
+pub struct Page { pub label: str, pub title: str, pub about: str, pub terms: str }
+
+pub const PAGES: [Page; 6] = [
+    Page { label: "General", title: "Shelf position", about: "The screen edge the shelf slides in from.", terms: "edge display theme appearance" }
+    Page { label: "History", title: "History", about: "How much Yobu keeps. Favorites and collections always stay.", terms: "retention storage budget expiry" }
+    Page { label: "Capture", title: "Capture", about: "The largest size Yobu stores of each kind.", terms: "mime limit exclude binary" }
+    Page { label: "Links", title: "Links", about: "How copied links look, and whether Yobu may look them up.", terms: "url preview metadata" }
+    Page { label: "Plugins", title: "Plugins", about: "Extra programs, each kept in a sandbox of its own.", terms: "extensions permission" }
+    Page { label: "Image search", title: "Image search", about: "Finds copied images by the text and the things in them, offline.", terms: "vision ocr detection index" }
+]
+pub const IMAGES: u64 = 5
+
+/// Whether a page has something the words in the search field look for.
+pub fn page_has(page: u64, words: str) -> bool {
+    let look = std.text.ascii_lower_str(words.trim())
+    if look == "" { return true }
+    let x = PAGES[page]
+    if std.text.ascii_lower_str("${x.label} ${x.title} ${x.about} ${x.terms}").contains(look) { return true }
+    for l in lines_of(page) { if std.text.ascii_lower_str("${l.label} ${l.about}").contains(look) { return true } }
+    false
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Heading, Edges, Switch, Number, Choice, Apps, Tally, Deeds }
+
+/// One line of a page. `y` counts from the top of the page.
+pub struct Line {
+    pub kind: Kind
+    pub key: str = ""
+    pub label: str = ""
+    pub about: str = ""
+    pub unit: str = ""
+    pub least: u64 = 1
+    /// 0: the hard limit for one capture.
+    pub most: u64 = 0
+    /// How far one press of a button goes.
+    pub step: u64 = 1
+    pub y: f64 = 0.0
+    pub h: f64 = 0.0
+}
+fn tall(about: str) -> f64 { if about == "" { 60.0 } else { 74.0 } }
+fn switch(key: str, label: str, about: str) -> Line { Line { kind: .Switch, key: key.clone(), label: label.clone(), about: about.clone(), h: tall(about) } }
+fn choice(key: str, label: str, about: str) -> Line { Line { kind: .Choice, key: key.clone(), label: label.clone(), about: about.clone(), h: tall(about) } }
+fn number(key: str, label: str, about: str, unit: str, least: u64, most: u64, step: u64) -> Line {
+    Line { kind: .Number, key: key.clone(), label: label.clone(), about: about.clone(), unit: unit.clone(), least, most, step, h: tall(about) }
+}
+
+/// Everything on a page from the top down.
+pub fn lines_of(page: u64) -> Vec<Line> {
+    let out: Vec<Line> = [Line { kind: .Heading, h: 76.0 }]
+    let more: Vec<Line> = match page {
+        0 => [
+            Line { kind: .Edges, key: "edge", label: "Shelf edge", h: 124.0 }
+            switch("follow", "Follow the focused monitor", "Opens on the monitor in use when Yobu is called.")
+            choice("monitor", "Monitor", "")
+            switch("paste", "Direct paste", "Pastes right after an item is chosen.")
+            choice("theme", "Colors", "Caelestia takes them from the wallpaper.")
+        ]
+        1 => [
+            number("retention", "Keep items for", "", "days", 1, 3650, 1)
+            number("items", "Items to keep", "", "", 1, 100000, 100)
+            number("budget", "Space to use", "The oldest items go when there is no more.", "MiB", 16, 8192, 64)
+            number("expiry", "Keep notes about too large items for", "", "hours", 1, 168, 1)
+        ]
+        2 => [
+            number("text", "Plain text", "", "MiB", 1, 0, 1)
+            number("html", "HTML", "", "MiB", 1, 0, 1)
+            number("image", "Images", "As they are copied, compressed.", "MiB", 1, 0, 1)
+            number("uris", "Files and folders", "Their list, not what is in them.", "MiB", 1, 0, 1)
+            number("hard", "Any item", "The four above cannot go over it.", "MiB", 1, 32, 1)
+            Line { kind: .Apps, key: "apps", label: "Ignored applications", about: "One application ID a line. Nothing copied in them is stored.", h: 206.0 }
+        ]
+        3 => [
+            switch("cards", "Link cards", "Show the site and the title of a copied link.")
+            switch("raw", "Show the whole address", "")
+            switch("badge", "Show the site", "")
+            switch("helper", "Look links up", "A separate program gets the title and the picture.")
+            switch("network", "Let it use the network", "HTTPS to public addresses, limited in time and size. Only the link goes out.")
+        ]
+        4 => [
+            switch("plugins", "Use plugins", "Each runs on its own, sandboxed with Bubblewrap.")
+            switch("plugin-network", "Network for plugins", "Not available yet.")
+        ]
+        _ => [
+            switch("vision", "Analyze copied images", "")
+            switch("ocr", "Read the text in them", "With PP-OCRv5.")
+            switch("objects", "Recognize the objects in them", "With YOLOX-Nano, 80 kinds of things.")
+            switch("files", "Copied image files too", "One local PNG, JPEG or WebP file at a time.")
+            switch("pause", "Wait while the shelf is open", "Keeps the shelf smooth.")
+            Line { kind: .Tally, h: 118.0 }
+            Line { kind: .Deeds, h: 68.0 }
+        ]
+    }
+    let y: f64 = 76.0
+    for x in move more {
+        let line = x
+        line.y = y
+        y += line.h
+        out.push(line)
+    }
+    out
+}
+
+/// What a choice is called.
+pub fn choice_name(key: str, value: str) -> str {
+    if key == "theme" { match value { "auto" => "Automatic", "builtin" => "Built-in", _ => "Caelestia" } } else { value.clone() }
+}
+
+/// Whether `c` keeps less of the history than `was`: the daemon deletes what is too much as soon as it knows.
+pub fn keeps_less(c: yobu.base.Config, was: yobu.base.Config) -> bool {
+    c.retention_days < was.retention_days || c.max_unpinned_items < was.max_unpinned_items || c.soft_budget_mib < was.soft_budget_mib
+}
+/// Takes back what would keep less.
+pub fn keep_more(mut c: yobu.base.Config, was: yobu.base.Config) {
+    c.retention_days = std.num.max(c.retention_days, was.retention_days)
+    c.max_unpinned_items = std.num.max(c.max_unpinned_items, was.max_unpinned_items)
+    c.soft_budget_mib = std.num.max(c.soft_budget_mib, was.soft_budget_mib)
+}
+
+// Each of these reads a setting, after changing it when there is something to change it `to`.
+fn put_flag(mut at: bool, to: Option<bool>) -> bool { at = to ?? at; at }
+fn put_number(mut at: u64, to: Option<u64>) -> u64 { at = to ?? at; at }
+fn put_word(mut at: str, to: Option<str>) -> str { if to is .Some(v) { at = v.clone() }; at.clone() }
+
+pub fn flag(mut c: yobu.base.Config, key: str, to: Option<bool>) -> bool {
+    match key {
+        "follow" => put_flag(mut c.follow_focused_monitor, to)
+        "paste" => put_flag(mut c.direct_paste, to)
+        "cards" => put_flag(mut c.url_preview.enabled, to)
+        "raw" => put_flag(mut c.url_preview.show_raw_url, to)
+        "badge" => put_flag(mut c.url_preview.show_site_badge, to)
+        "helper" => put_flag(mut c.providers.url_preview.enabled, to)
+        "network" => put_flag(mut c.providers.url_preview.network, to)
+        "plugins" => put_flag(mut c.plugins.enabled, to)
+        "vision" => put_flag(mut c.vision.enabled, to)
+        "ocr" => put_flag(mut c.vision.ocr_enabled, to)
+        "objects" => put_flag(mut c.vision.object_detection_enabled, to)
+        "files" => put_flag(mut c.vision.analyze_local_image_files, to)
+        "pause" => put_flag(mut c.vision.pause_while_yobu_visible, to)
+        _ => false
+    }
+}
+pub fn word(mut c: yobu.base.Config, key: str, to: Option<str>) -> str {
+    match key {
+        "edge" => put_word(mut c.edge, to)
+        "monitor" => put_word(mut c.monitor, to)
+        _ => put_word(mut c.theme_source, to)
+    }
+}
+fn amount(mut c: yobu.base.Config, key: str, to: Option<u64>) -> u64 {
+    match key {
+        "retention" => put_number(mut c.retention_days, to)
+        "items" => put_number(mut c.max_unpinned_items, to)
+        "budget" => put_number(mut c.soft_budget_mib, to)
+        "expiry" => put_number(mut c.oversize_expiry_hours, to)
+        "text" => put_number(mut c.capture.text_limit_mib, to)
+        "html" => put_number(mut c.capture.html_limit_mib, to)
+        "image" => put_number(mut c.capture.image_limit_mib, to)
+        "uris" => put_number(mut c.capture.uri_list_limit_mib, to)
+        _ => put_number(mut c.capture.event_hard_limit_mib, to)
+    }
+}
+pub fn Line.number(line: Line, mut c: yobu.base.Config) -> u64 { amount(mut c, line.key, .None) }
+/// The nearest number the line allows. The daemon refuses limits above the hard limit, so they follow it.
+pub fn Line.set_number(line: Line, mut c: yobu.base.Config, to: u64) {
+    let n = amount(mut c, line.key, .Some(line.allowed(c, to)))
+    if line.key != "hard" { return }
+    for key in ["text", "html", "image", "uris"] {
+        let was = amount(mut c, key, .None)
+        let _ = amount(mut c, key, .Some(std.num.min(was, n)))
+    }
+    c.capture.capture_once_hard_limit_mib = std.num.max(c.capture.capture_once_hard_limit_mib, n)
+}
+/// One press of a button away, on a whole step.
+pub fn Line.next(line: Line, n: u64, up: bool) -> u64 {
+    if up { (n / line.step + 1) * line.step } else { (std.num.max(n, 1) - 1) / line.step * line.step }
+}
+pub fn Line.allowed(line: Line, c: yobu.base.Config, n: u64) -> u64 { std.num.clamp(n, line.least, if line.most == 0 { c.capture.event_hard_limit_mib } else { line.most }) }
+
+/// The number a typed text starts with: "30 days" is 30.
+pub fn number_in(text: str) -> Option<u64> {
+    let t = text.trim()
+    let less = t.starts_with("-")
+    let from: u64 = if less || t.starts_with("+") { 1 } else { 0 }
+    let i = from
+    let n: u64 = 0
+    while i < t.len() && t.byte(i) >= 48 && t.byte(i) <= 57 {
+        n = std.num.min(n * 10 + (t.byte(i) - 48).to_u64(), 1000000000)
+        i += 1
+    }
+    if i == from { .None } else if less { .Some(0) } else { .Some(n) }
+}
+/// One name a line; spaces around it and empty lines do not count.
+pub fn apps_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() { if line.trim() != "" { out.push(line.trim()) } }
+    out
+}

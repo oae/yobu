@@ -1,0 +1,137 @@
+namespace yobu.shelf
+
+fn found(words: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for page in 0u64..6 { if page_has(page, words) { out.push(page) } }
+    out
+}
+fn line_named(page: u64, key: str) -> Line {
+    for x in lines_of(page) { if x.key == key { return x.clone() } }
+    Line { kind: .Heading }
+}
+
+test "the search looks at names, descriptions and other words, in any case" {
+    assert(found("") == [0, 1, 2, 3, 4, 5])
+    assert(found("  ") == [0, 1, 2, 3, 4, 5])
+    assert(found("network") == [3, 4])
+    assert(found("wallpaper") == [0])
+    assert(found("Ignored app") == [2])
+    assert(found("THEME") == [0])
+    assert(found(" storage ") == [1])
+    assert(found("yolox") == [5])
+    assert(found("よ").len() == 0)
+}
+
+test "a number is read from the start of what was typed" {
+    assert(number_in("30 days") == .Some(30))
+    assert(number_in("  45") == .Some(45))
+    assert(number_in("-5") == .Some(0))
+    assert(number_in("+7 MiB") == .Some(7))
+    assert(number_in("99999999999999999999999999") == .Some(1000000000))
+    assert(number_in("days") == .None)
+    assert(number_in("") == .None)
+    assert(number_in("-") == .None)
+}
+
+test "numbers stay inside the bounds of their line" {
+    let c = yobu.base.Config {}
+    let days = line_named(1, "retention")
+    days.set_number(mut c, 0)
+    assert(c.retention_days == 1)
+    days.set_number(mut c, 4000)
+    assert(c.retention_days == 3650 && days.number(mut c) == 3650)
+    line_named(1, "budget").set_number(mut c, 3)
+    assert(c.soft_budget_mib == 16)
+    line_named(2, "text").set_number(mut c, 500)
+    assert(c.capture.text_limit_mib == 32)
+}
+
+test "a lower hard limit takes the other limits with it" {
+    let c = yobu.base.Config {}
+    let hard = line_named(2, "hard")
+    c.capture.capture_once_hard_limit_mib = 8
+    hard.set_number(mut c, 2)
+    assert(c.capture.image_limit_mib == 2 && c.capture.text_limit_mib == 2 && c.capture.uri_list_limit_mib == 1)
+    line_named(2, "image").set_number(mut c, 25)
+    assert(c.capture.image_limit_mib == 2)
+    hard.set_number(mut c, 32)
+    // Raised again, the others stay; the limit for a single capture may not be below it.
+    assert(c.capture.image_limit_mib == 2 && c.capture.capture_once_hard_limit_mib == 32)
+    assert((try c.validate()).is_ok())
+}
+
+test "the buttons go to whole steps" {
+    let c = yobu.base.Config {}
+    let items = line_named(1, "items")
+    assert items.next(1000, true) == 1100 && items.next(1000, false) == 900
+    assert items.next(1042, true) == 1100 && items.next(1042, false) == 1000
+    items.set_number(mut c, items.next(100, false))
+    assert c.max_unpinned_items == 1
+    let days = line_named(1, "retention")
+    assert days.next(30, true) == 31 && days.next(30, false) == 29 && days.next(0, false) == 0
+}
+
+test "keeping less is seen, and taken back without the rest" {
+    let was = yobu.base.Config {}
+    let c = yobu.base.Config {}
+    c.retention_days = 90
+    c.edge = "top"
+    assert !keeps_less(c, was)
+    c.max_unpinned_items = 10
+    assert keeps_less(c, was)
+    keep_more(mut c, was)
+    assert !keeps_less(c, was)
+    assert c.retention_days == 90 && c.edge == "top" && c.max_unpinned_items == was.max_unpinned_items
+}
+
+test "excluded applications are one a line" {
+    assert(apps_in("1password\r\n  org.keepassxc.KeePassXC \n\n\t\nkitty") == ["1password", "org.keepassxc.KeePassXC", "kitty"])
+    assert(apps_in("\n \n").len() == 0)
+}
+
+test "every line on every page reads and changes a setting of its own" {
+    let changed: Vec<yobu.base.Config> = []
+    for page in 0u64..6 {
+        let y: f64 = 0.0
+        for x in lines_of(page) {
+            assert(x.y >= y)
+            y = x.y
+            let c = yobu.base.Config {}
+            match x.kind {
+                .Switch => { let was = flag(mut c, x.key, .None); let _ = flag(mut c, x.key, .Some(!was)) }
+                .Number => { let was = x.number(mut c); x.set_number(mut c, was - 1) }
+                .Choice | .Edges => { let _ = word(mut c, x.key, .Some("other")) }
+                _ => continue
+            }
+            // Plugins get no network: that line only says so.
+            if x.key == "plugin-network" { assert(c == yobu.base.Config {}); continue }
+            // The smallest limit cannot go lower.
+            if x.key == "uris" { continue }
+            assert(!(c == yobu.base.Config {}) && !changed.contains(c))
+            changed.push(c)
+        }
+    }
+    assert(changed.len() == 24)
+}
+
+test "the text of a box moves only when the caret would leave it" {
+    assert follow(66.0, 16.0, 16.0, 66.0, 138.0) == 66.0
+    assert follow(66.0, 64.0, 16.0, 66.0, 138.0) == 58.0
+    assert follow(58.0, 0.0, 16.0, 66.0, 138.0) == 66.0
+}
+
+test "a page follows a finger exactly and stops at its ends" {
+    let r = Roll {}
+    r.send(30.0, 0.0)
+    r.step(0.006, 100.0)
+    assert r.way.at == 30.0 && r.still()
+    r.send(500.0, 0.0)
+    r.step(0.006, 100.0)
+    assert r.way.at == 100.0
+    r.send(0.0, 3.0)
+    for _ in 0u64..200 { r.step(0.006, 100.0) }
+    assert r.way.at == 100.0 && r.still()
+    r.send(0.0, 0.0 - 1.0)
+    for _ in 0u64..200 { r.step(0.006, 100.0) }
+    assert r.way.at == 10.0 && r.still()
+}

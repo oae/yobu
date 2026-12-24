@@ -1,8 +1,818 @@
-/// The settings window.
+/// The settings window: what it knows, what keys and clicks do in it, and one step of its motion.
 namespace yobu.shelf
 
-pub struct Prefs { pub root: u32 = 0 }
-pub fn App.open_prefs(mut a: App) needs { Sys } fails { std.os.Errno } { let _ = a.root }
-pub fn App.answer_prefs(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } { let _ = (a.root, want, r.ok) }
-pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } { let _ = (a.root, e is .Outside) }
-pub fn App.step_prefs(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } { let _ = (a.root, now) }
+// The pieces every page has, each above the ones before it. The lines of the page follow, then the two of a question.
+const TITLE: u64 = 0
+const GLOW: u64 = 1
+const NAV: u64 = 2
+const CLOSE: u64 = 8
+const SEARCH: u64 = 9
+const BANNER: u64 = 10
+const RESET: u64 = 11
+const THUMB: u64 = 12
+const LINES: u64 = 13
+
+/// One drawing in the window, and the cells of it that can be clicked.
+struct Piece {
+    node: Node
+    cells: Vec<Rect> = []
+    stale: bool = true
+    /// What it says, and said before; `on` goes from the one to the other.
+    says: str = ""
+    was: str = ""
+    on: Spring = Spring { pull: FADE, near: 0.004 }
+}
+
+@derive(Copy, Eq)
+struct Place { piece: u64, cell: u64 = 0 }
+const NOWHERE: Place = Place { piece: 0xffffffffffffffff }
+
+@derive(Copy, Eq)
+enum Ask { Network, Wipe, Less, Defaults }
+
+const A_MOMENT: u64 = 400000000
+
+/// The light on a cell the pointer is on, or was a moment ago.
+@derive(Copy)
+struct Light { at: Place, show: Spring }
+
+/// Something that scrolls: a wheel sends it on, a touchpad moves it and lets it roll out.
+@derive(Copy)
+struct Roll { way: Spring = Spring {}, moved: f64 = 0.0, drift: f64 = 0.0 }
+
+fn Roll.send(mut r: Roll, by: f64, steps: f64) {
+    if steps == 0.0 { r.moved += by; return }
+    r.way.pull = 26.0
+    r.way.to += steps * 90.0
+}
+fn Roll.let_go(mut r: Roll) {
+    let v = r.drift
+    r.drift = 0.0
+    if v.abs() < 60.0 { return }
+    r.way.jump(r.way.at + r.moved)
+    r.moved = 0.0
+    r.way.pull = 9.0
+    r.way.to += v / 6.0
+    r.way.speed = v
+}
+fn Roll.step(mut r: Roll, dt: f64, most: f64) {
+    if r.moved != 0.0 {
+        let to = std.num.clamp(r.way.at + r.moved, 0.0, most)
+        r.drift = r.drift * 0.5 + (to - r.way.at) / dt * 0.5
+        r.way.jump(to)
+        r.moved = 0.0
+        return
+    }
+    r.way.to = std.num.clamp(r.way.to, 0.0, most)
+    r.way.step(dt)
+    if r.way.at < 0.0 || r.way.at > most { r.way.jump(r.way.to) }
+}
+fn Roll.still(r: Roll) -> bool { r.way.still() && r.moved == 0.0 }
+
+pub struct Prefs {
+    /// 0 when the window is closed.
+    pub root: u32 = 0
+    priv w: f64 = 0.0
+    priv h: f64 = 0.0
+    priv scale: f64 = 1.0
+    priv theme: Theme = Theme {}
+    priv beat: Beat = Beat.new()
+    /// Something changed that the next frame has to show.
+    priv dirty: bool = false
+    /// The drawing memory of the last large change is given back.
+    priv swept: bool = false
+
+    /// The settings as they stand here, the ones in the file, and the ones on their way there.
+    priv conf: yobu.base.Config = yobu.base.Config {}
+    priv saved: yobu.base.Config = yobu.base.Config {}
+    priv sent: yobu.base.Config = yobu.base.Config {}
+    priv revision: str = ""
+    priv loaded: bool = false
+    priv loading: bool = false
+    priv saving: bool = false
+    /// When what changed is saved: a moment after the last change.
+    priv save_at: Option<u64> = .None
+    /// The user knows that less of the history will be kept.
+    priv agreed: bool = false
+    /// The daemon works on a button of the image search page.
+    priv busy: bool = false
+    priv error: str = ""
+    priv error_h: f64 = 0.0
+    priv tally: Option<yobu.base.VisionStatus> = .None
+    priv tally_at: Option<u64> = .None
+
+    priv page: u64 = 0
+    priv built: Option<u64> = .None
+    priv pieces: Vec<Piece> = []
+    priv lines: Vec<Line> = []
+    priv query: str = ""
+    /// The pages the search shows.
+    priv found: Vec<bool> = [true, true, true, true, true, true]
+    priv roll: Roll = Roll {}
+    priv glide: Spring = Spring { pull: 32.0 }
+    priv turn: Spring = Spring { pull: 28.0, near: 0.004 }
+
+    /// A question waits for its answer.
+    priv asking: bool = false
+    priv ask: Ask = .Network
+    priv ask_h: f64 = 0.0
+    priv ask_show: Spring = Spring { pull: FADE, near: 0.004 }
+
+    priv x: f64 = -1.0
+    priv y: f64 = -1.0
+    priv at: Place = NOWHERE
+    priv down: Place = NOWHERE
+    priv down_at: u64 = 0
+    priv down_x: f64 = 0.0
+    priv down_y: f64 = 0.0
+    priv lights: Vec<Light> = []
+    /// A button of a number is held down; when it counts again.
+    priv hold_at: Option<u64> = .None
+    /// What the keyboard is on, when that is no field.
+    priv focus: Place = NOWHERE
+
+    /// The field with the caret, what is typed in it, and where in its piece the text starts.
+    priv typing: Place = NOWHERE
+    priv field: Field = Field {}
+    priv text_x: f64 = 0.0
+    priv text_y: f64 = 0.0
+    priv choosing: bool = false
+    priv caret: Rect = rect(0.0, 0.0, 2.0, 16.0)
+    priv caret_on: bool = false
+    priv blink_at: Option<u64> = .None
+}
+
+const NO_DAEMON: str = "Unable to connect to the Yobu daemon"
+
+@derive(std.Json)
+struct Loaded {
+    config: yobu.base.Config
+    revision: str = ""
+    @std.Json(rename: "visionStatus") vision: Option<yobu.base.VisionStatus> = .None
+}
+
+const WIDE: f64 = 900.0
+const HIGH: f64 = 680.0
+/// Whether the shelf, which lies above every window, leaves the settings free.
+fn App.has_room(a: App) -> bool {
+    let .Some(i) = a.target() else { return true }
+    let x = a.s.screens[i]
+    let edge = edge_of(a.conf().edge)
+    let scale = if a.prefs.w > 0.0 { a.prefs.scale } else { a.scale }
+    (if edge is .Top | .Bottom { x.h / scale - HIGH } else { x.w / scale - WIDE }) / 2.0 >= DEEP
+}
+
+pub fn App.open_prefs(mut a: App) needs { Sys } fails { std.os.Errno } {
+    if a.prefs.root != 0 { return }
+    a.type_on(false)
+    a.s.release_grab()
+    a.s.listen(a.root, false)
+    let root = a.s.window("Yobu Settings — ${PAGES[0].label}", WIDE, HIGH, 760.0, 560.0)
+    // A change of the last window that is still on its way counts more than what the file says.
+    let late = a.prefs.loaded && a.prefs.conf != a.prefs.saved
+    if !late { a.prefs = Prefs {} }
+    a.prefs.root = root
+    for _ in 0..LINES { let node = a.s.node(root); a.prefs.pieces.push(Piece { node }) }
+    if !late { a.load_prefs() }
+    if !a.has_room() { a.hide()? }
+    a.s.c.flush()?
+}
+
+/// Closes the window. The shelf has the keyboard again.
+fn App.close_prefs(mut a: App) needs { Sys } fails { std.os.Errno } {
+    a.leave_field()?
+    if a.prefs.loaded && !a.prefs.agreed { keep_more(mut a.prefs.conf, a.prefs.saved) }
+    for x in a.prefs.pieces { a.s.drop_node(x.node) }
+    a.s.close(a.prefs.root)
+    // What is still on its way to the file outlives the window.
+    let p = std.mem.replace(mut a.prefs, Prefs {})
+    a.prefs.conf = p.conf.clone()
+    a.prefs.saved = p.saved.clone()
+    a.prefs.sent = p.sent.clone()
+    a.prefs.revision = p.revision.clone()
+    a.prefs.loaded = p.loaded
+    a.prefs.saving = p.saving
+    a.prefs.agreed = p.agreed
+    if a.prefs.loaded { a.cfg = a.prefs.conf.clone() }
+    a.save_prefs()
+    a.wear(.None)?
+    if a.open { a.s.listen(a.root, true); a.dirty = true } else { a.leave_at = .Some(std.sys.Clock.now() + LINGER) }
+    let _ = Posix.trim(0)
+}
+
+/// Has the open shelf wear these settings, or the saved ones; it is drawn again only when it looks different.
+fn App.wear(mut a: App, move draft: Option<yobu.base.Config>) needs { Sys } fails { std.os.Errno } {
+    let was = a.conf()
+    a.draft = draft
+    let now = a.conf()
+    let there = was.edge != now.edge || was.follow_focused_monitor != now.follow_focused_monitor || was.monitor != now.monitor
+    if there && a.prefs.root != 0 { if a.has_room() { a.show("", std.sys.Clock.now())? } else { a.hide()? } }
+    if there || was.theme_source != now.theme_source || was.url_preview != now.url_preview { a.dress()? }
+}
+/// A setting is another now: the shelf shows it at once, and it is saved when nothing changes for a moment.
+fn App.try_on(mut a: App) needs { Sys } fails { std.os.Errno } {
+    a.prefs.dirty = true
+    a.prefs.save_at = .Some(std.sys.Clock.now() + if keeps_less(a.prefs.conf, a.prefs.saved) { A_MOMENT * 2 } else { A_MOMENT })
+    a.wear(.Some(a.prefs.conf.clone()))?
+}
+
+fn App.blame(mut a: App, why: str) needs { Sys } {
+    a.prefs.error = why.clone()
+    if a.prefs.root == 0 { return }
+    a.measure()
+    a.prefs.pieces[BANNER].stale = true
+    a.prefs.dirty = true
+}
+
+/// Reads the settings again; what was not saved is dropped when they come.
+fn App.load_prefs(mut a: App) needs { Sys } {
+    a.prefs.loading = a.send("settings_get", yobu.base.Params {}, .Settings)
+    if !a.prefs.loading { a.blame(NO_DAEMON); a.prefs.save_at = .Some(std.sys.Clock.now() + 2 * SECOND) }
+}
+/// Sends what changed. What would delete a part of the history is asked about first.
+fn App.save_prefs(mut a: App) needs { Sys } {
+    a.prefs.save_at = .None
+    if !a.prefs.loaded || a.prefs.saving || a.prefs.asking || a.prefs.conf == a.prefs.saved { return }
+    if keeps_less(a.prefs.conf, a.prefs.saved) && !a.prefs.agreed { a.ask_about(.Less); return }
+    a.prefs.agreed = false
+    a.prefs.sent = a.prefs.conf.clone()
+    let p = yobu.base.Params { config: .Some(a.prefs.conf.clone()), base_revision: a.prefs.revision.clone() }
+    a.prefs.saving = a.send("settings_update", p, .Save)
+    if a.prefs.saving { if a.prefs.error != "" { a.blame("") } } else {
+        a.blame(NO_DAEMON)
+        a.prefs.save_at = .Some(std.sys.Clock.now() + 2 * SECOND)
+    }
+}
+/// Time has come to save, with the window or, for the last change, without it. The same goes for a daemon that did not answer.
+fn App.tend_saving(mut a: App, now: u64) needs { Sys } {
+    if !past(a.prefs.save_at, now) || a.prefs.saving || a.prefs.loading { return }
+    if a.prefs.loaded { a.save_prefs() } else { a.prefs.save_at = .None; if a.prefs.root != 0 { a.load_prefs() } }
+}
+fn App.vision(mut a: App, action: str) needs { Sys } {
+    a.prefs.busy = a.send("vision_command", yobu.base.Params { action: action.clone() }, .Count)
+    a.blame(if a.prefs.busy { "" } else { NO_DAEMON })
+}
+
+pub fn App.answer_prefs(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } {
+    let why = r.error ?? "Request failed"
+    if want == .Save {
+        a.prefs.saving = false
+        if r.ok {
+            let c = std.json.Cursor.new(std.bytes.of_str(r.data).view_of())
+            a.prefs.revision = c.str_or("revision", "") ?? ""
+            a.prefs.saved = a.prefs.sent.clone()
+            a.cfg = a.prefs.sent.clone()
+            // Something else changed since.
+            if a.prefs.conf != a.prefs.saved && a.prefs.save_at == .None { a.save_prefs() }
+            return
+        }
+        if a.prefs.root == 0 { a.prefs.loaded = false; a.cfg = a.prefs.saved.clone(); a.dress()?; a.tell(why)?; return }
+        // The file is another than thought, or does not take this: back to what it says.
+        a.load_prefs()
+        a.blame(if why.contains("changed outside") { "Another program changed the settings. These are the ones it left." } else { why })
+        return
+    }
+    if a.prefs.root == 0 { return }
+    match want {
+        .Settings => {
+            a.prefs.loading = false
+            if !r.ok { a.blame(why); return }
+            let got = std.json.decode<Loaded>(r.data) catch { _ => { a.blame("Invalid response from the Yobu daemon"); return } }
+            a.drop_field()
+            if a.prefs.error == NO_DAEMON { a.blame("") }
+            a.prefs.loaded = true
+            a.prefs.revision = got.revision.clone()
+            a.prefs.saved = got.config.clone()
+            a.prefs.conf = got.config.clone()
+            a.prefs.tally = got.vision.clone()
+            a.prefs.dirty = true
+            a.wear(.Some(a.prefs.conf.clone()))?
+            a.prefs.save_at = .None
+        }
+        .Tally => {
+            let got = (try std.json.decode<yobu.base.VisionStatus>(r.data)).ok()
+            if r.ok && got != a.prefs.tally { a.prefs.tally = got; a.prefs.dirty = true }
+        }
+        .Count => {
+            a.prefs.busy = false
+            if !r.ok { a.blame(why) }
+            if a.prefs.tally_at is .Some(_) { a.prefs.tally_at = .Some(0) }
+            a.prefs.dirty = true
+        }
+        _ => {}
+    }
+}
+
+/// The next moment the window has something to do by itself.
+pub fn Prefs.wake_at(p: Prefs) -> Option<u64> {
+    let next: Option<u64> = .None
+    for t in [p.blink_at, p.tally_at, if p.saving || p.loading { .None } else { p.save_at }, p.hold_at] {
+        if t is .Some(at) { next = .Some(std.num.min(at, next ?? at)) }
+    }
+    next
+}
+fn App.tend_prefs(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
+    if past(a.prefs.hold_at, now) {
+        a.prefs.hold_at = .Some(now + 60000000)
+        let down = a.prefs.down
+        if a.prefs.at == down { a.click(down)? }
+    }
+    if past(a.prefs.blink_at, now) {
+        let on = !a.prefs.caret_on
+        a.blink()
+        a.prefs.caret_on = on
+    }
+    if past(a.prefs.tally_at, now) {
+        a.prefs.tally_at = .Some(now + SECOND)
+        if !a.talk.wants.contains(.Tally) { let _ = a.send("vision_command", yobu.base.Params { action: "status" }, .Tally) }
+    }
+    // A daemon that went away answers nothing any more.
+    let lost = a.prefs.loading && !a.talk.wants.contains(.Settings) || a.prefs.saving && !a.talk.wants.contains(.Save) || a.prefs.busy && !a.talk.wants.contains(.Count)
+    if lost {
+        if a.prefs.saving || a.prefs.loading { a.prefs.save_at = .Some(now + 2 * SECOND) }
+        a.prefs.loading = false
+        a.prefs.saving = false
+        a.prefs.busy = false
+        a.blame(NO_DAEMON)
+    }
+}
+
+/// Handles one thing that happened to the settings window.
+pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
+    let own = a.prefs.root
+    match e {
+        .Closed { root } => if root == own { a.close_prefs()? }
+        .Ready { root, w: _, h: _ } => if root == own { a.prefs.dirty = true }
+        .Screens => {
+            // The monitors to choose from may be others.
+            for i in LINES..a.prefs.pieces.len() { a.prefs.pieces[i].stale = true }
+            a.prefs.dirty = true
+        }
+        .Focus { root, on } => if root == own && a.prefs.typing != NOWHERE {
+            a.blink()
+            if !on { a.prefs.caret_on = false; a.prefs.blink_at = .None }
+        }
+        .Press { key } => if a.s.focus == own { a.press_prefs(key)? }
+        .Commit { text } => if a.s.focus == own { a.type_prefs(text)? }
+        .Preedit { text } => if a.s.focus == own && a.prefs.typing != NOWHERE { a.prefs.field.half = text.clone(); a.blink() }
+        .Move { root, x, y } => if root == own { a.point_prefs(x, y) }
+        .Leave { root } => if root == own { a.point_prefs(-1.0, -1.0) }
+        .Down { root, button, x, y } => if root == own && button == LEFT_BUTTON { a.point_prefs(x, y); a.down_prefs()? }
+        .Up { root, button, x, y } => if root == own && button == LEFT_BUTTON {
+            // A number has counted while its button was down.
+            let down = if a.prefs.hold_at is .Some(_) { NOWHERE } else { a.prefs.down }
+            a.prefs.down = NOWHERE
+            a.prefs.hold_at = .None
+            a.prefs.choosing = false
+            a.point_prefs(x, y)
+            if down == a.prefs.at && down != NOWHERE { a.click(down)? }
+        }
+        .Wheel { root, x: _, y, steps } => if root == own && !a.prefs.asking {
+            a.prefs.roll.send(y, steps)
+            a.prefs.dirty = true
+        }
+        .Rest { root } => if root == own {
+            a.prefs.roll.let_go()
+            a.prefs.dirty = true
+        }
+        _ => {}
+    }
+}
+
+fn App.press_prefs(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
+    if k.sym == ESCAPE { if a.prefs.asking { a.reply(false)? } else { a.close_prefs()? }; return }
+    if k.alt || k.logo { return }
+    if k.sym == TAB || k.sym == BACK_TAB { a.next_stop(k.shift || k.sym == BACK_TAB)?; return }
+    let ok = k.sym == RETURN || k.sym == ENTER
+    let on = a.prefs.focus
+    if on != NOWHERE && (ok || k.sym == 0x20) { a.click(on)?; return }
+    if a.prefs.asking { return }
+    let step: i64 = if k.sym == UP { -1 } else if k.sym == DOWN { 1 } else { 0 }
+    if a.prefs.kind(on.piece).is_choice() {
+        let by = if k.sym == LEFT { -1 } else if k.sym == RIGHT { 1 } else { step }
+        let to = on.cell.to_i64() + by
+        if by != 0 && to >= 0 && to < a.choices(a.prefs.lines[on.piece - LINES].key).len().to_i64() {
+            let next = Place { piece: on.piece, cell: to.to_u64() }
+            a.focus_on(next)?
+            a.click(next)?
+        }
+        return
+    }
+    if a.prefs.typing == NOWHERE || a.prefs.typing.piece == SEARCH {
+        if k.sym == PAGE_UP || k.sym == PAGE_DOWN {
+            a.prefs.roll.way.to += (a.prefs.view().h - 60.0) * if k.sym == PAGE_UP { -1.0 } else { 1.0 }
+            a.prefs.dirty = true
+            return
+        }
+        let page = a.prefs.page.to_i64() + step
+        while step != 0 && page >= 0 && page < 6 {
+            if a.prefs.found[page.to_u64()] { a.turn_to(page.to_u64())?; return }
+            page += step
+        }
+    }
+    if a.prefs.typing == NOWHERE { return }
+    if ok { a.keep_number()? }
+    if step != 0 && a.prefs.kind(a.prefs.typing.piece) == .Number {
+        a.keep_number()?
+        let line = a.prefs.lines[a.prefs.typing.piece - LINES].clone()
+        let n = line.number(mut a.prefs.conf)
+        line.set_number(mut a.prefs.conf, line.next(n, step < 0))
+        a.prefs.field.set(a.says(a.prefs.typing.piece))
+        a.prefs.field.from = 0
+        a.blink()
+        a.try_on()?
+        return
+    }
+    match a.prefs.field.press(k) {
+        .Changed => a.typed()?
+        .Moved => a.blink()
+        .Copy => a.s.give(a.prefs.field.picked())
+        .Cut => { a.s.give(a.prefs.field.picked()); a.type_prefs("")? }
+        .Paste => a.s.fetch()?
+        .No => {}
+    }
+}
+/// Text for the field with the caret, from the input method or the clipboard.
+pub fn App.type_prefs(mut a: App, text: str) needs { Sys } fails { std.os.Errno } {
+    if a.prefs.typing == NOWHERE { return }
+    a.prefs.field.half = ""
+    a.prefs.field.insert(text)
+    a.typed()?
+}
+fn App.typed(mut a: App) needs { Sys } fails { std.os.Errno } {
+    a.blink()
+    if a.prefs.typing.piece == SEARCH {
+        a.find(a.prefs.field.text.clone())
+        if a.prefs.found[a.prefs.page] { return }
+        for i in 0u64..6 { if a.prefs.found[i] { a.turn_to(i)?; return } }
+    } else if a.prefs.kind(a.prefs.typing.piece) == .Apps {
+        a.prefs.conf.capture.excluded_apps = apps_in(a.prefs.field.text)
+        a.try_on()?
+    }
+}
+fn App.find(mut a: App, words: str) {
+    a.prefs.query = words.clone()
+    a.prefs.found = [page_has(i, words) for i in 0u64..6]
+    a.prefs.pieces[SEARCH].stale = true
+    a.prefs.dirty = true
+}
+/// The caret shows now, and blinks from here on.
+fn App.blink(mut a: App) needs { Sys } {
+    a.prefs.caret_on = true
+    a.prefs.blink_at = .Some(std.sys.Clock.now() + 530000000)
+    a.prefs.pieces[a.prefs.typing.piece].stale = true
+    a.prefs.dirty = true
+}
+
+fn App.enter_field(mut a: App, at: Place) needs { Sys } fails { std.os.Errno } {
+    a.leave_field()?
+    let kind = a.prefs.kind(at.piece)
+    a.prefs.typing = at
+    a.prefs.field = Field { many_lines: kind == .Apps }
+    a.prefs.text_x = if kind == .Apps { APPS_X } else { FIND_X }
+    a.prefs.text_y = APPS_Y
+    a.prefs.field.set(if at.piece == SEARCH { a.prefs.query.clone() } else { a.says(at.piece) })
+    // All of a number is chosen, so that typing replaces it.
+    if kind == .Number { a.prefs.field.from = 0 }
+    a.blink()
+    a.show_line(at.piece)
+}
+/// Has a line of the page show whole.
+fn App.show_line(mut a: App, piece: u64) {
+    if piece < LINES || piece >= LINES + a.prefs.lines.len() { return }
+    let line = a.prefs.lines[piece - LINES].clone()
+    a.prefs.dirty = true
+    let low = line.y + line.h + 12.0 - a.prefs.view().h
+    if a.prefs.roll.way.to > line.y { a.prefs.roll.way.to = line.y } else if a.prefs.roll.way.to < low { a.prefs.roll.way.to = low }
+}
+/// Takes the caret away and keeps what was typed.
+fn App.leave_field(mut a: App) needs { Sys } fails { std.os.Errno } {
+    a.keep_number()?
+    a.drop_field()
+}
+fn App.drop_field(mut a: App) needs { Sys } {
+    if a.prefs.typing == NOWHERE { return }
+    a.prefs.pieces[a.prefs.typing.piece].stale = true
+    a.prefs.typing = NOWHERE
+    a.prefs.blink_at = .None
+    a.prefs.dirty = true
+    a.s.typing(false, a.prefs.caret)
+}
+/// A typed number counts from here on; until then it only stands in its field.
+fn App.keep_number(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let piece = a.prefs.typing.piece
+    if a.prefs.kind(piece) != .Number { return }
+    if number_in(a.prefs.field.text) is .Some(n) {
+        a.prefs.lines[piece - LINES].set_number(mut a.prefs.conf, n)
+        a.try_on()?
+    }
+    a.prefs.field.set(a.says(piece))
+    a.blink()
+}
+/// Everything the Tab key stops at, in its order.
+fn App.stops(a: App) -> Vec<Place> {
+    let end = LINES + a.prefs.lines.len()
+    if a.prefs.asking { return [Place { piece: end + 1 }, Place { piece: end + 1, cell: 1 }] }
+    let all: Vec<Place> = [Place { piece: SEARCH }]
+    for piece in LINES..end {
+        if a.prefs.is_off(piece) { continue }
+        match a.prefs.kind(piece) {
+            .Switch | .Apps => all.push(Place { piece })
+            .Number => all.push(Place { piece, cell: 1 })
+            .Edges | .Choice => all.push(Place { piece, cell: a.choices(a.prefs.lines[piece - LINES].key).index_of(a.prefs.pieces[piece].says) ?? 0 })
+            .Deeds => for cell in 0..a.prefs.pieces[piece].cells.len() { if a.prefs.pieces[piece].cells[cell].w > 0.0 { all.push(Place { piece, cell }) } }
+            _ => {}
+        }
+    }
+    all.push(Place { piece: RESET })
+    all
+}
+fn App.next_stop(mut a: App, back: bool) needs { Sys } fails { std.os.Errno } {
+    let all = a.stops()
+    let n = all.len()
+    let at = if a.prefs.typing != NOWHERE { a.prefs.typing } else { a.prefs.focus }
+    let now = if back { 0 } else { n - 1 }
+    for i in 0..n { if all[i].piece == at.piece && (all[i].cell == at.cell || a.prefs.kind(at.piece).is_choice()) { now = i } }
+    a.focus_on(all[(now + if back { n - 1 } else { 1 }) % n])?
+}
+fn App.focus_on(mut a: App, at: Place) needs { Sys } fails { std.os.Errno } {
+    if a.prefs.is_field(at) { a.no_focus(); a.enter_field(at)?; return }
+    a.leave_field()?
+    a.no_focus()
+    a.prefs.focus = at
+    if at == NOWHERE { return }
+    a.prefs.pieces[at.piece].stale = true
+    a.show_line(at.piece)
+    a.prefs.dirty = true
+}
+fn App.no_focus(mut a: App) {
+    let at = a.prefs.focus
+    a.prefs.focus = NOWHERE
+    if at.piece < a.prefs.pieces.len() { a.prefs.pieces[at.piece].stale = true; a.prefs.dirty = true }
+}
+
+fn Kind.is_choice(k: Kind) -> bool { k == .Edges || k == .Choice }
+/// What kind of line a piece is; `Heading`, which does nothing, for the ones that are none.
+fn Prefs.kind(p: Prefs, piece: u64) -> Kind { if piece >= LINES && piece - LINES < p.lines.len() { p.lines[piece - LINES].kind } else { .Heading } }
+fn Prefs.is_field(p: Prefs, at: Place) -> bool { at.piece == SEARCH || p.kind(at.piece) == .Apps || p.kind(at.piece) == .Number && at.cell == 1 }
+/// The monitor only counts while the shelf does not follow the focus.
+fn Prefs.is_off(p: Prefs, piece: u64) -> bool {
+    if p.kind(piece) == .Heading { return false }
+    let key = p.lines[piece - LINES].key.clone()
+    key == "plugin-network" || key == "monitor" && p.conf.follow_focused_monitor
+}
+
+/// The cell under the pointer. The topmost piece there decides.
+fn Prefs.under(p: Prefs) -> Place {
+    if p.x < 0.0 { return NOWHERE }
+    let least = if p.asking { LINES + p.lines.len() } else { 0 }
+    let i = if p.asking { p.pieces.len() } else { std.num.min(p.pieces.len(), LINES + p.lines.len()) }
+    while i > least {
+        i -= 1
+        let (r, within, alpha) = p.spot(i)
+        if alpha == 0.0 || !within.has(p.x, p.y) || !r.has(p.x, p.y) { continue }
+        if p.is_off(i) { return NOWHERE }
+        for cell in 0..p.pieces[i].cells.len() { if p.pieces[i].cells[cell].has(p.x - r.x, p.y - r.y) { return Place { piece: i, cell } } }
+        return NOWHERE
+    }
+    NOWHERE
+}
+/// The pointer is at `x`, `y`, or gone.
+fn App.point_prefs(mut a: App, x: f64, y: f64) needs { Sys } {
+    a.prefs.x = x
+    a.prefs.y = y
+    if a.prefs.choosing { a.prefs.field.go(a.field_hit(), true); a.blink() }
+    a.light_up()
+}
+/// Lights the cell under the pointer: it moved, or what is under it did.
+fn App.light_up(mut a: App) {
+    let at = a.prefs.under()
+    if at == a.prefs.at || a.prefs.choosing { return }
+    a.prefs.at = at
+    let lit = at == NOWHERE
+    for x in mut a.prefs.lights {
+        x.show.to = if x.at == at { 1.0 } else { 0.0 }
+        if x.at == at { lit = true }
+    }
+    if !lit { a.prefs.lights.push(Light { at, show: Spring { to: 1.0, pull: FADE, near: 0.004 } }) }
+    a.prefs.dirty = true
+    a.s.point_with(if at == NOWHERE { 1 } else if a.prefs.is_field(at) { 9 } else { 4 })
+}
+fn Prefs.lit(p: Prefs, piece: u64, cell: u64) -> f64 {
+    for x in p.lights { if x.at.piece == piece && x.at.cell == cell { return x.show.at } }
+    0.0
+}
+
+fn App.down_prefs(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let at = a.prefs.at
+    let now = std.sys.Clock.now()
+    let near = (a.prefs.x - a.prefs.down_x).abs() < 6.0 && (a.prefs.y - a.prefs.down_y).abs() < 6.0
+    let twice = at == a.prefs.typing && near && now - a.prefs.down_at < 400000000
+    a.prefs.down = at
+    a.prefs.down_at = now
+    a.prefs.down_x = a.prefs.x
+    a.prefs.down_y = a.prefs.y
+    a.no_focus()
+    if a.prefs.kind(at.piece) == .Number && at.cell != 1 {
+        a.leave_field()?
+        a.click(at)?
+        a.prefs.hold_at = .Some(now + A_MOMENT)
+        return
+    }
+    if at == NOWHERE || !a.prefs.is_field(at) { a.leave_field()?; return }
+    if at != a.prefs.typing {
+        a.enter_field(at)?
+        if a.prefs.kind(at.piece) == .Number { return }
+    }
+    a.prefs.field.go(a.field_hit(), false)
+    if twice { a.prefs.field.word() } else { a.prefs.choosing = true }
+    a.blink()
+}
+
+/// Does what a click on `at` is for.
+fn App.click(mut a: App, at: Place) needs { Sys } fails { std.os.Errno } {
+    let end = LINES + a.prefs.lines.len()
+    if at.piece >= end {
+        // A click beside the question means no as well.
+        a.reply(at.piece == end + 1 && at.cell == 1)?
+    } else if at.piece >= LINES { a.click_line(at.piece - LINES, at.cell)? }
+    else if at.piece == CLOSE { a.close_prefs()? }
+    else if at.piece >= NAV && at.piece < CLOSE {
+        if a.prefs.typing.piece == SEARCH { a.drop_field() }
+        a.find("")
+        a.turn_to(at.piece - NAV)?
+    } else if at.piece == RESET && a.prefs.loaded { a.ask_about(.Defaults) }
+}
+fn App.click_line(mut a: App, i: u64, cell: u64) needs { Sys } fails { std.os.Errno } {
+    let line = a.prefs.lines[i].clone()
+    match line.kind {
+        .Switch => {
+            let on = !flag(mut a.prefs.conf, line.key, .None)
+            if on && line.key == "network" { a.ask_about(.Network); return }
+            let _ = flag(mut a.prefs.conf, line.key, .Some(on))
+        }
+        .Number => {
+            let n = line.number(mut a.prefs.conf)
+            if cell == 1 { return }
+            line.set_number(mut a.prefs.conf, line.next(n, cell == 2))
+        }
+        .Edges | .Choice => { let _ = word(mut a.prefs.conf, line.key, .Some(a.choices(line.key).get_cloned(cell) ?? "")) }
+        .Deeds => { if cell == 2 { a.ask_about(.Wipe) } else { a.vision(if cell == 0 { "reindex" } else { "cancel" }) }; return }
+        _ => return
+    }
+    a.try_on()?
+}
+fn App.choices(a: App, key: str) -> Vec<str> {
+    match key {
+        "edge" => ["top", "right", "bottom", "left"]
+        "theme" => ["auto", "caelestia", "builtin"]
+        _ => [x.name.clone() for x in a.s.screens]
+    }
+}
+
+fn App.ask_about(mut a: App, ask: Ask) needs { Sys } {
+    a.end_question()
+    a.drop_field()
+    a.no_focus()
+    a.prefs.hold_at = .None
+    a.prefs.asking = true
+    a.prefs.ask = ask
+    a.prefs.ask_show.to = 1.0
+    for _ in 0u64..2 { let node = a.s.node(a.prefs.root); a.prefs.pieces.push(Piece { node }) }
+    a.measure()
+    a.prefs.dirty = true
+}
+/// The answer to the question.
+fn App.reply(mut a: App, yes: bool) needs { Sys } fails { std.os.Errno } {
+    a.no_focus()
+    a.prefs.asking = false
+    a.prefs.ask_show.to = 0.0
+    a.prefs.dirty = true
+    match a.prefs.ask {
+        .Network => if yes { let _ = flag(mut a.prefs.conf, "network", .Some(true)); a.try_on()? }
+        .Wipe => if yes { a.vision("clear") }
+        .Less => if yes { a.prefs.agreed = true; a.save_prefs() } else { keep_more(mut a.prefs.conf, a.prefs.saved); a.try_on()? }
+        .Defaults => if yes { a.prefs.agreed = true; a.prefs.conf = yobu.base.Config {}; a.try_on()? }
+    }
+}
+fn App.end_question(mut a: App) {
+    a.prefs.ask_show.jump(0.0)
+    a.cut_pieces(LINES + a.prefs.lines.len())
+}
+fn App.cut_pieces(mut a: App, n: u64) {
+    for i in n..a.prefs.pieces.len() { a.s.drop_node(a.prefs.pieces[i].node) }
+    a.prefs.pieces.truncate(n)
+    a.prefs.lights.retain { x => x.at.piece < n }
+}
+
+fn App.turn_to(mut a: App, page: u64) needs { Sys } fails { std.os.Errno } {
+    if a.prefs.typing.piece != SEARCH { a.leave_field()? }
+    a.prefs.page = page
+    a.prefs.dirty = true
+    a.s.retitle(a.prefs.root, "Yobu Settings — ${PAGES[page].label}")
+}
+/// Puts the pieces of the chosen page in the window, in the same frame that takes the old ones out.
+fn App.build_page(mut a: App, now: u64) {
+    let page = a.prefs.page
+    a.cut_pieces(LINES)
+    a.prefs.asking = false
+    a.prefs.lines = lines_of(page)
+    for _ in a.prefs.lines { let node = a.s.node(a.prefs.root); a.prefs.pieces.push(Piece { node }) }
+    a.prefs.built = .Some(page)
+    a.prefs.roll = Roll {}
+    a.prefs.turn.jump(0.0)
+    a.prefs.turn.to = 1.0
+    a.prefs.at = NOWHERE
+    a.prefs.down = NOWHERE
+    a.prefs.hold_at = .None
+    a.prefs.focus = NOWHERE
+    a.prefs.tally_at = if page == IMAGES { .Some(now) } else { .None }
+    a.prefs.swept = false
+}
+
+/// What a piece has to say now.
+fn App.says(mut a: App, piece: u64) -> str {
+    if piece >= NAV && piece < CLOSE { return "${piece - NAV == a.prefs.page}" }
+    if piece == BANNER { return a.prefs.error.clone() }
+    let kind = a.prefs.kind(piece)
+    if kind == .Heading { return "" }
+    let line = a.prefs.lines[piece - LINES].clone()
+    match kind {
+        .Switch => "${flag(mut a.prefs.conf, line.key, .None)}"
+        .Number => "${line.number(mut a.prefs.conf)} ${line.unit}".trim()
+        .Edges | .Choice => {
+            let now = word(mut a.prefs.conf, line.key, .None)
+            if now == "" { a.choices(line.key).get_cloned(0) ?? "" } else { now }
+        }
+        .Apps => std.text.join(a.prefs.conf.capture.excluded_apps, "\n")
+        .Tally => if a.prefs.tally is .Some(t) {
+            "${t.complete} of ${t.eligible} images analyzed\n${t.queued} waiting  ·  ${t.running} running  ·  ${t.failed} not possible\n${t.ocr_model}  ·  ${t.object_model}"
+        } else { "" }
+        .Deeds => if a.prefs.busy { "busy" } else if a.prefs.tally is .Some(t) && t.queued > 0 { "queued" } else { "idle" }
+        _ => ""
+    }
+}
+/// Compares every piece with the settings; one that has something new to say is drawn again.
+fn App.catch_up(mut a: App) {
+    for i in 0..a.prefs.pieces.len() {
+        let says = a.says(i)
+        if says == a.prefs.pieces[i].says { continue }
+        let was = std.mem.replace(mut a.prefs.pieces[i].says, says.clone())
+        a.prefs.pieces[i].stale = true
+        if says == "true" || says == "false" { a.prefs.pieces[i].on.to = if says == "true" { 1.0 } else { 0.0 } } else if a.prefs.kind(i).is_choice() {
+            a.prefs.pieces[i].on.jump(0.0)
+            a.prefs.pieces[i].on.to = 1.0
+        } else if a.prefs.kind(i) == .Tally && a.prefs.tally is .Some(t) {
+            a.prefs.pieces[i].on.to = if t.eligible == 0 { 0.0 } else { std.num.min(t.complete.to_f64() / t.eligible.to_f64(), 1.0) }
+        }
+        if was == "" { a.prefs.pieces[i].on.jump(a.prefs.pieces[i].on.to) }
+        a.prefs.pieces[i].was = was
+    }
+    // The mark glides between the entries that show; after none did, it is simply there.
+    let shown = a.prefs.nav_place(a.prefs.page)
+    if shown is .Some(n) { a.prefs.glide.to = n.to_f64() * NAV_STEP } else { a.prefs.glide.jump(0.0) }
+}
+
+fn Prefs.still(p: Prefs) -> bool {
+    for x in p.pieces { if !x.on.still() { return false } }
+    for x in p.lights { if !x.show.still() { return false } }
+    p.roll.still() && p.glide.still() && p.turn.still() && p.ask_show.still()
+}
+fn App.move_prefs(mut a: App, dt: f64) {
+    a.prefs.roll.step(dt, a.prefs.most())
+    a.prefs.glide.step(dt)
+    a.prefs.turn.step(dt)
+    a.prefs.ask_show.step(dt)
+    if !a.prefs.asking && a.prefs.ask_show.at == 0.0 { a.end_question() }
+    for i in 0..a.prefs.pieces.len() { if !a.prefs.pieces[i].on.still() { a.prefs.pieces[i].on.step(dt); a.prefs.pieces[i].stale = true } }
+    for i in 0..a.prefs.lights.len() {
+        if a.prefs.lights[i].show.still() { continue }
+        a.prefs.lights[i].show.step(dt)
+        a.prefs.pieces[a.prefs.lights[i].at.piece].stale = true
+    }
+    a.prefs.lights.retain { x => x.show.at != 0.0 || x.show.to != 0.0 }
+}
+
+/// Prepares one frame, when the compositor is ready for one and something changed or moves.
+pub fn App.step_prefs(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
+    a.tend_saving(now)
+    if a.prefs.root == 0 { return }
+    a.tend_prefs(now)?
+    let .Some(w) = a.s.sheet(a.prefs.root) else { return }
+    if w.waiting || w.w == 0.0 { return }
+    let same = w.w == a.prefs.w && w.h == a.prefs.h && w.scale == a.prefs.scale && a.look.theme == a.prefs.theme
+    if same && !a.prefs.dirty && a.prefs.still() {
+        a.prefs.beat.rest()
+        if !a.prefs.swept { a.prefs.swept = true; a.s.trim() }
+        return
+    }
+    a.prefs.dirty = false
+    if !same { a.ground(w)? }
+    if a.prefs.loaded && a.prefs.built != .Some(a.prefs.page) { a.build_page(now) }
+    a.catch_up()
+    a.move_prefs(a.prefs.beat.tick(now, w.hz))
+    for i in 0..a.prefs.pieces.len() { a.lay_piece(i)? }
+    a.light_up()
+    a.s.present(a.prefs.root)
+    a.s.c.flush()?
+}
