@@ -277,9 +277,9 @@ def test():
     for item in (image, file):
         got = card(item)
         facts = os.stat(got["path"])
-        # As large as the card shows it: filling 340 x 278 unless that cuts off too much.
-        whole = min(340 / got["width"], 278 / got["height"])
-        k = min(max(340 / got["width"], 278 / got["height"]), whole * 4 / 3, 2)
+        # As large as the card shows it: filling 340 x 278, or whole when that would cut off too much.
+        whole, full = sorted((340 / got["width"], 278 / got["height"]))
+        k = min(full if whole >= full * 0.8 else whole, 2)
         fits = abs(got["w"] - got["width"] * k) <= 1 and abs(got["h"] - got["height"] * k) <= 1
         ok(f"a preview of the {item['kind']}", fits and facts.st_size == got["w"] * got["h"] * 4 and facts.st_mode & 0o777 == 0o600 and got["previewKind"] == "image", got)
     shelf.act(image["id"], "delete")
