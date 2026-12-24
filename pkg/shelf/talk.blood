@@ -189,7 +189,10 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
             let d = std.json.decode<yobu.base.VisionDetails>(r.data) catch { std.json.Bad { .. } => return }
             a.open_report(d)
         }
-        .Scan => { if r.ok { a.tell("Queued for image analysis")? } else { a.complain(why)? } }
+        .Scan => {
+            if !r.ok { a.complain(why)?; return }
+            a.tell(if r.data.contains("\"queued\":true") { "Queued for image analysis" } else { "This one is not analyzed" })?
+        }
         .Settings | .Save | .Tally | .Count => a.answer_prefs(want, r)?
         .Nothing => {}
     }
@@ -212,8 +215,16 @@ pub fn App.want_preview(mut a: App, at: u64) needs { Sys } {
     if a.items[at].placeholder || a.items[at].sensitive || kind != "image" && kind != "file" && !(kind == "url" && a.links_allowed()) { return }
     let id = a.items[at].id.clone()
     let created = a.items[at].created_at
-    if a.talk.seen.get_view(id) is .Some(s) { if s.created == created { return } }
-    if a.talk.seen.len() > 128 { a.talk.seen.clear() }
+    if a.talk.seen.get_view(id) is .Some(s) {
+        // The lens keeps only the newest pictures: one that is gone is made again.
+        let path = if s.link is .Some(l) { l.image_path.clone() } else { s.preview.path.clone() }
+        if s.created == created && (path == "" || (std.sys.Fs.exists(path) ?? false)) { return }
+    }
+    if a.talk.seen.len() > 128 {
+        // The cards in the row keep theirs: they are drawn again when they move out and back in.
+        let old = std.mem.take(mut a.talk.seen)
+        for s in a.slots { if old.remove(s.id) is .Some(x) { a.talk.seen.insert(s.id.clone(), x) } }
+    }
     a.talk.seen.insert(id.clone(), Seen { created })
     if kind == "url" { a.talk.links.push(id); a.next_link(); return }
     if !a.talk.lens.open() { a.talk.lens = Pipe.start([yobu.base.sibling("yobu-lens"), "preview"], true); a.talk.lens_owes = 0 }
