@@ -22,7 +22,15 @@ pub fn Client.close(move c: Client) needs { std.os.Libc } {
 }
 
 pub fn Client.send(mut c: Client, method: str, move params: Option<Params>) needs { std.sys.Fs } fails { Fault } {
-    let line = std.json.encode(Request { method: method.clone(), params })
+    c.put(std.json.encode(Request { method: method.clone(), params }))?
+}
+
+/// The same, with parameters that are JSON text already: `job_done` takes a whole `JobResult`.
+pub fn Client.send_json(mut c: Client, method: str, params: str) needs { std.sys.Fs } fails { Fault } {
+    c.put("{\"method\":\"$method\",\"params\":$params}")?
+}
+
+fn Client.put(mut c: Client, move line: str) needs { std.sys.Fs } fails { Fault } {
     line.push("\n")
     std.sys.Fs.write_all(c.fd, line) catch { _ => fail Fault { why: GONE } }
 }
@@ -54,10 +62,14 @@ pub fn Client.line(mut c: Client) -> str needs { std.sys.Fs } fails { Fault } {
 
 /// Exactly `n` raw bytes that follow a reply.
 pub fn Client.bytes(mut c: Client, n: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
-    while c.inbox.len() < n { c.more()? }
+    let early = std.num.min(n, c.inbox.len())
     let out = std.bytes.Bytes.with_capacity(n)
-    out.push_bytes(c.inbox.view_range(0, n))
-    c.inbox.consume(n)
+    out.push_bytes(c.inbox.view_range(0, early))
+    c.inbox.consume(early)
+    while out.len() < n {
+        let got = std.sys.Fs.read_some_max(c.fd, mut out, n - out.len()) catch { _ => fail Fault { why: "Yobu daemon request timed out" } }
+        if got == 0 { fail Fault { why: GONE } }
+    }
     out
 }
 

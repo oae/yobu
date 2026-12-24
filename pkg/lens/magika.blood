@@ -1,0 +1,167 @@
+/// Magika's standard_v3_3 graph: is this text code, and in which language?
+namespace yobu.lens
+
+const TIME: u64 = 512
+const CHAN: u64 = 256
+const OUT: u64 = 512
+const LABELS: u64 = 214
+const BLOCK: u64 = 16
+const WINDOW: u64 = 1280 // five steps of 256 channels
+const STEPS: u64 = 508
+
+// Offsets in `magika.bin`, in f32s.
+const EMBED: u64 = 655_360
+const SCALE0: u64 = 671_808
+const SHIFT0: u64 = 672_320
+const BIAS1: u64 = 672_832
+const SCALE1: u64 = 673_344
+const SHIFT1: u64 = 673_856
+const DENSE: u64 = 674_368
+const BIAS2: u64 = 783_936
+
+/// The model's labels that are code, under the names Yobu stores.
+const CODE: [(u64, str); 83] = [
+    (7, "asm"), (8, "asp"), (9, "autohotkey"), (10, "autoit"), (11, "awk"), (12, "batch"), (13, "bazel"), (17, "c"), (21, "clojure"), (22, "cmake")
+    (23, "cobol"), (25, "coffeescript"), (26, "cpp"), (29, "csharp"), (30, "csharp"), (31, "css"), (32, "csv"), (33, "dart"), (38, "dm")
+    (41, "dockerfile"), (47, "elixir"), (51, "ruby"), (52, "erlang"), (56, "ruby"), (57, "ruby"), (59, "gitattributes"), (60, "gitmodules")
+    (61, "go"), (62, "gradle"), (63, "groovy"), (66, "handlebars"), (67, "haskell"), (68, "hcl"), (70, "htaccess"), (71, "html"), (75, "ignorefile")
+    (78, "python"), (81, "java"), (83, "javascript"), (84, "jinja"), (87, "json"), (88, "jsonl"), (89, "julia"), (90, "kotlin"), (93, "lisp")
+    (95, "lua"), (97, "m4"), (99, "makefile"), (101, "matlab"), (102, "mht"), (113, "objective-c"), (114, "ocaml"), (124, "pascal"), (130, "perl")
+    (131, "php"), (136, "powershell"), (139, "prolog"), (141, "proto"), (143, "python"), (147, "r"), (155, "ruby"), (156, "rust"), (157, "scala")
+    (158, "scss"), (161, "shell"), (162, "smali"), (164, "solidity"), (165, "sql"), (174, "swift"), (176, "tcl"), (177, "textproto"), (183, "tsv")
+    (185, "twig"), (187, "typescript"), (188, "vba"), (189, "vcxproj"), (190, "verilog"), (191, "vhdl"), (193, "vue"), (206, "xml"), (209, "yaml")
+    (210, "yara"), (211, "zig")
+]
+
+fn threshold(label: u64) -> f32 {
+    match label {
+        75 | 124 => 0.95
+        66 | 114 | 147 | 165 | 183 | 211 => 0.9
+        _ => 0.5
+    }
+}
+
+fn gelu(x: f32) -> f32 {
+    x * (0.5 * (1.0 + std.f32.tanh(0.7978845834732056 * (x + x * (x * (0.044714998453855515 * x))))))
+}
+
+/// Table lookup (the first dense layer and its GELU depend only on the byte), then LayerNorm over time.
+fn features(w: [f32], input: [u16], mut x: [f32]) {
+    for t in 0..TIME * 4 {
+        let row = EMBED + input[t].to_u64() * 64
+        for j in 0..8u64 { std.simd.f32x8.load_slice(w, row + j * 8).store_slice(mut x, t * 64 + j * 8) }
+    }
+    for c in 0..CHAN / 8 {
+        let sum = std.simd.f32x8.splat(0.0)
+        let square = std.simd.f32x8.splat(0.0)
+        for t in 0..TIME {
+            let v = std.simd.f32x8.load_slice(x, t * CHAN + c * 8)
+            sum = sum.add(v)
+            square = std.simd.f32x8.fma(v, v, square)
+        }
+        let n = std.simd.f32x8.splat(0.001953125)
+        let mean = sum.mul(n)
+        let variance = square.mul(n).sub(mean.mul(mean)).max(std.simd.f32x8.splat(0.0))
+        let inverse = std.simd.f32x8.splat(1.0).div(variance.add(std.simd.f32x8.splat(0.000001)).sqrt())
+        for t in 0..TIME {
+            let at = t * CHAN + c * 8
+            let scale = inverse.mul(std.simd.f32x8.splat(w[SCALE0 + t]))
+            let v = std.simd.f32x8.load_slice(x, at).sub(mean).mul(scale).add(std.simd.f32x8.splat(w[SHIFT0 + t]))
+            v.store_slice(mut x, at)
+        }
+    }
+}
+
+/// The 512x256x5 convolution, four steps by sixteen outputs at a time. GELU falls and then rises,
+/// so its largest value over time is at the smallest or the largest input: keep only those two.
+fn convolve(w: [f32], x: [f32], mut y: [f32]) {
+    for b in 0..OUT / BLOCK {
+        let base = b * WINDOW * BLOCK
+        let bias0 = std.simd.f32x8.load_slice(w, BIAS1 + b * BLOCK)
+        let bias1 = std.simd.f32x8.load_slice(w, BIAS1 + b * BLOCK + 8)
+        let hi0 = std.simd.f32x8.splat(std.f32.NEG_INFINITY)
+        let hi1 = hi0
+        let lo0 = std.simd.f32x8.splat(std.f32.INFINITY)
+        let lo1 = lo0
+        for s in 0..STEPS / 4 {
+            let x0: [f32] = x[s * 4 * CHAN..s * 4 * CHAN + WINDOW + 3 * CHAN]
+            let a0 = bias0
+            let a1 = bias1
+            let b0 = bias0
+            let b1 = bias1
+            let c0 = bias0
+            let c1 = bias1
+            let d0 = bias0
+            let d1 = bias1
+            for i in 0..WINDOW {
+                let w0 = std.simd.f32x8.load_slice(w, base + i * 16)
+                let w1 = std.simd.f32x8.load_slice(w, base + i * 16 + 8)
+                let p = std.simd.f32x8.splat(x0[i])
+                a0 = std.simd.f32x8.fma(p, w0, a0)
+                a1 = std.simd.f32x8.fma(p, w1, a1)
+                let q = std.simd.f32x8.splat(x0[i + 256])
+                b0 = std.simd.f32x8.fma(q, w0, b0)
+                b1 = std.simd.f32x8.fma(q, w1, b1)
+                let r = std.simd.f32x8.splat(x0[i + 512])
+                c0 = std.simd.f32x8.fma(r, w0, c0)
+                c1 = std.simd.f32x8.fma(r, w1, c1)
+                let u = std.simd.f32x8.splat(x0[i + 768])
+                d0 = std.simd.f32x8.fma(u, w0, d0)
+                d1 = std.simd.f32x8.fma(u, w1, d1)
+            }
+            hi0 = hi0.max(a0).max(b0).max(c0).max(d0)
+            hi1 = hi1.max(a1).max(b1).max(c1).max(d1)
+            lo0 = lo0.min(a0).min(b0).min(c0).min(d0)
+            lo1 = lo1.min(a1).min(b1).min(c1).min(d1)
+        }
+        for i in 0..8u64 {
+            y[b * BLOCK + i] = std.f32.max(gelu(hi0.lane(i)), gelu(lo0.lane(i)))
+            y[b * BLOCK + 8 + i] = std.f32.max(gelu(hi1.lane(i)), gelu(lo1.lane(i)))
+        }
+    }
+}
+
+/// The most likely label of 2048 features (0..=256) and its probability.
+fn infer(w: [f32], input: [u16]) -> (u64, f32) {
+    let x: Vec<f32> = Vec.filled(TIME * CHAN, 0.0)
+    features(w, input, mut x)
+    let y: [f32; 512] = [0.0; 512]
+    convolve(w, x, mut y)
+    let sum: f32 = 0.0
+    let square: f32 = 0.0
+    for v in y { sum += v; square += v * v }
+    let mean = sum * 0.001953125
+    let inverse = 1.0 / (std.f32.max(0.0, square * 0.001953125 - mean * mean) + 0.000001).sqrt()
+    let out: [f32; 214] = [0.0; 214]
+    for l in 0..LABELS { out[l] = w[BIAS2 + l] }
+    for i in 0..OUT {
+        let v = (y[i] - mean) * (inverse * w[SCALE1 + i]) + w[SHIFT1 + i]
+        for l in 0..LABELS { out[l] += v * w[DENSE + i * LABELS + l] }
+    }
+    let best: u64 = 0
+    for l in 0..LABELS { if out[l] >= out[best] { best = l } }
+    let total: f32 = 0.0
+    for l in 0..LABELS { total += std.f32.exp(out[l] - out[best]) }
+    (best, 1.0 / total)
+}
+
+fn blank(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+
+/// The language of `text` and how sure the model is, or `.None` when it is not code.
+/// `text` is the clip, or its first and last KiB when it is longer than two.
+pub fn language(weights: [f32], text: [u8]) -> Option<(str, f32)> {
+    let from: u64 = 0
+    while from < text.len() && blank(text[from]) { from += 1 }
+    // Too short for the model: Magika answers "text" by rule.
+    if text.len() - from < 8 { return .None }
+    let to = text.len()
+    while blank(text[to - 1]) { to -= 1 }
+    let input: [u16; 2048] = [256; 2048]
+    for i in 0..std.num.min(1024, text.len() - from) { input[i] = text[from + i].to_u16() }
+    for i in 0..std.num.min(1024, to) { input[2047 - i] = text[to - 1 - i].to_u16() }
+    let (best, p) = infer(weights, input)
+    for known in CODE {
+        if known.0 == best && p >= threshold(best) { return .Some((known.1.clone(), std.num.clamp(p, 0.0, 1.0))) }
+    }
+    .None
+}

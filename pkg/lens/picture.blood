@@ -1,0 +1,83 @@
+/// Pictures from outside: sized up from the header alone, and only then decoded.
+namespace yobu.lens
+
+pub const CLIP_CAP: u64 = 26_214_400
+pub const FILE_CAP: u64 = 16_777_216
+const SIDE_CAP: u32 = 8192
+const CAPS: image.Caps = image.Caps { max_pixels: 20_000_000, max_chunks: 100_000 }
+
+fn code_of(e: image.Error) -> Failed {
+    Failed { code: match e { .Malformed => "decode_failed", .Unsupported => "unsupported_image", .PixelLimit { .. } => "unsafe_dimensions" } }
+}
+
+/// By the first bytes, never by a name or a MIME type.
+fn is_picture(b: [u8]) -> bool {
+    b.starts_with(b"\x89PNG\r\n\x1a\n") || b.starts_with(b"\xff\xd8\xff") || (b.len > 12 && b.starts_with("RIFF") && b[8..12].starts_with("WEBP"))
+}
+
+/// PNG, JPEG and WebP within 8192 a side and 20 million pixels; nothing else is ever decoded.
+pub fn inspect(bytes: [u8]) -> image.Header fails { Failed } {
+    if !is_picture(bytes) { fail Failed { code: "unsupported_image" } }
+    let h = image.inspect(bytes, CAPS) catch { e => fail code_of(e) }
+    if h.w > SIDE_CAP || h.h > SIDE_CAP { fail Failed { code: "unsafe_dimensions" } }
+    h
+}
+
+/// Straight RGBA at full size.
+pub fn decode(bytes: [u8]) -> image.Image fails { Failed } {
+    let _ = inspect(bytes)?
+    image.decode(bytes, CAPS) catch { e => fail code_of(e) }
+}
+
+/// The picture scaled to cover `w` x `h` and cut to its middle, as premultiplied BGRA rows.
+pub fn cover(bytes: [u8], h: image.Header, to_w: u32, to_h: u32) -> Vec<u8> fails { Failed } {
+    let (cw, ch) = middle(h.w, h.h, to_w, to_h)
+    // A JPEG can be decoded small; stop at the size that still has a pixel for every one asked for.
+    let eighths: u32 = 8
+    if h.format is .Jpeg { while eighths > 1 && cw * (eighths / 2) / 8 >= to_w && ch * (eighths / 2) / 8 >= to_h { eighths = eighths / 2 } }
+    let pic = if eighths < 8 {
+        image.jpeg_decode_with(bytes, CAPS, image.JpegOptions { scale: eighths }) catch { e => fail code_of(e) }
+    } else {
+        image.decode(bytes, CAPS) catch { e => fail code_of(e) }
+    }
+    let (cw, ch) = middle(pic.w, pic.h, to_w, to_h)
+    let out = if cw == to_w && ch == to_h { crop(move pic, cw, ch) } else {
+        let cut = crop(move pic, cw, ch)
+        let filter: image.Filter = if cw >= to_w && ch >= to_h { .Box } else { .Bilinear }
+        image.resample(cut, to_w, to_h, filter) catch { e => fail code_of(e) }
+    }
+    let px = move out.pixels
+    premultiply(mut px)
+    px
+}
+
+/// The largest part of `w` x `h` with the shape of the target.
+fn middle(w: u32, h: u32, to_w: u32, to_h: u32) -> (u32, u32) {
+    let (a, b) = (w.to_u64() * to_h.to_u64(), h.to_u64() * to_w.to_u64())
+    if a > b { (std.num.max(b / to_h.to_u64(), 1).to_u32(), h) } else { (w, std.num.max(a / to_w.to_u64(), 1).to_u32()) }
+}
+
+/// The middle `w` x `h`, moved to the front of the same buffer.
+fn crop(move pic: image.Image, w: u32, h: u32) -> image.Image {
+    if w == pic.w && h == pic.h { return pic }
+    let row = pic.w.to_u64() * 4
+    let from = ((pic.h - h) / 2).to_u64() * row + ((pic.w - w) / 2).to_u64() * 4
+    let keep = w.to_u64() * 4
+    let px = move pic.pixels
+    for y in 0..h.to_u64() { px.copy_within(y * keep, from + y * row, keep) }
+    px.truncate(keep * h.to_u64())
+    image.Image { w, h, pixels: px }
+}
+
+fn premultiply(mut px: Vec<u8>) {
+    for i in 0..px.len() / 4 {
+        let at = i * 4
+        let a = px[at + 3].to_u32()
+        let r = px[at].to_u32()
+        let g = px[at + 1].to_u32()
+        let b = px[at + 2].to_u32()
+        px[at] = ((b * a + 127) / 255).to_u8()
+        px[at + 1] = ((g * a + 127) / 255).to_u8()
+        px[at + 2] = ((r * a + 127) / 255).to_u8()
+    }
+}

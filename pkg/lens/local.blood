@@ -1,0 +1,101 @@
+/// Local files named by untrusted `file:` links: opened once, and read through that one handle.
+namespace yobu.lens
+
+const REMOTE: [str; 17] = [
+    "9p", "afs", "autofs", "ceph", "cifs", "davfs", "fuse", "gfs", "gfs2", "glusterfs", "lustre", "ncpfs", "nfs", "nfs4", "ocfs2", "smb3", "sshfs"
+]
+
+pub linear struct Local { fd: std.os.Fd, pub stat: std.sys.Stat, pub name: Option<str> }
+
+/// The links of a `text/uri-list`, without its comments.
+pub fn uris(list: [u8]) -> Vec<str> fails { Failed } {
+    let text = std.text.from_utf8_slice(list) catch { _ => fail Failed { code: "invalid_uri_list" } }
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let link = line.trim()
+        if !link.is_empty() && !link.starts_with("#") { out.push(link.clone()) }
+    }
+    out
+}
+
+/// The path of a hostless `file:` link, without `..`.
+fn path_of(uri: str) -> Vec<u8> fails { Failed } {
+    let no = Failed { code: "unsupported_source" }
+    let low = std.text.ascii_lower_str(uri)
+    let from: u64 = if low.starts_with("file:///") { 7 } else if low.starts_with("file://localhost/") { 16 } else if low.starts_with("file:/") { 5 } else { fail no }
+    let end = from
+    while end < uri.len && uri.byte(end) != '?' && uri.byte(end) != '#' { end += 1 }
+    let path = std.enc.percent_decode_bytes(uri[from..end]) catch { _ => fail no }
+    if path.view_of().starts_with("//") || path.contains(0) { fail no }
+    if std.bytes.find(path, 0, path.len(), "/../") < path.len() || path.view_of().ends_with("/..") { fail no }
+    path
+}
+
+fn unescape(field: str) -> str {
+    field.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
+}
+
+/// Whether the deepest mount that holds `path` is a disk or memory of this machine.
+fn is_local(mountinfo: str, path: [u8]) -> bool {
+    let best: u64 = 0
+    let local = false
+    for line in mountinfo.lines() {
+        let cut = line.find(" - ") catch { std.NotFound { .. } => continue }
+        let before = line[0..cut].split_whitespace()
+        let after = line[cut + 3..line.len].split_whitespace()
+        if before.len() < 5 || after.is_empty() { continue }
+        let mount = unescape(before[4])
+        let at = std.bytes.of_str(mount)
+        let holds = mount == "/" || (path.starts_with(at) && (path.len == at.len() || path[at.len()] == '/'))
+        // A later mount on the same place hides the earlier one.
+        if holds && at.len() >= best {
+            best = at.len()
+            local = !after[0].starts_with("fuse.") && !std.slice.any(REMOTE, |r| r == after[0])
+        }
+    }
+    local
+}
+
+/// Opens a regular file or a folder on a local disk. A link, a device or a remote mount is refused,
+/// also when a linked parent folder leads there.
+pub fn Local.open(uri: str) -> Local needs { std.sys.Fs } fails { Failed } {
+    let no = Failed { code: "unsupported_source" }
+    let path = path_of(uri)?
+    let mounts = std.sys.Fs.read_text("/proc/self/mountinfo") catch { _ => fail no }
+    if !is_local(mounts, path) { fail no }
+    let os = std.path.OsPath.from_bytes(path)
+    // Looked at before it is opened: opening a device can already do something.
+    let seen = std.sys.Fs.stat_os(os) catch { _ => fail no }
+    if !(seen.kind is .File | .Dir) { fail no }
+    let fd = std.sys.Fs.open_mode_os(os, .ReadNonBlockNoFollow, 0) catch { _ => fail no }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd) catch { _ => fail no }
+    let real = std.sys.Fs.read_link("/proc/self/fd/${fd.borrow().raw_fd()}") catch { _ => fail no }
+    if stat.kind != seen.kind || !is_local(mounts, real) { fail no }
+    let slash = path.len()
+    while slash > 0 && path[slash - 1] != '/' { slash -= 1 }
+    Local { fd, stat, name: (try std.text.from_utf8_slice(path[slash..path.len()])).ok() }
+}
+
+pub fn Local.close(move l: Local) needs { std.sys.Fs } {
+    let Local { fd, stat: _, name: _ } = l
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// The first `cap` bytes, or all of a file no longer than that.
+pub fn Local.head(l: Local, cap: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Failed } {
+    let out = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(l.fd, 0, std.num.min(cap, l.stat.len), mut out) catch { _ => fail Failed { code: "source_changed" } }
+    out
+}
+
+/// The whole file, if it stayed as it was while it was read.
+pub fn Local.all(l: Local) -> std.bytes.Bytes needs { std.sys.Fs } fails { Failed } {
+    if l.stat.len > FILE_CAP { fail Failed { code: "image_too_large" } }
+    let out = std.bytes.Bytes.new()
+    let changed = Failed { code: "source_changed" }
+    let got = std.sys.Fs.read_at(l.fd, 0, l.stat.len + 1, mut out) catch { _ => fail changed }
+    let now = std.sys.Fs.stat_fd(l.fd) catch { _ => fail changed }
+    if got != l.stat.len || now.len != l.stat.len || now.modified.ns != l.stat.modified.ns { fail changed }
+    out
+}
