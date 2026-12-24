@@ -49,3 +49,27 @@ test "secrets are recognised only in the first 16 KiB" {
     far.push_str("AKIA")
     assert !looks_sensitive(far.view_of())
 }
+
+test "protocol: what the command line prints has its names in alphabetical order" {
+    let s = VisionStatus { eligible: 1, queued: 0, running: 0, complete: 1, failed: 0 }
+    let item = Item {
+        actions: [Action { destructive: false, icon: "i", id: "copy", label: "Copy" }], collections: [], created_at: 7, favorite: false, icon: "i", id: "1", kind: "image"
+        metadata: Metadata { vision: .Some(VisionSummary { has_text: true, labels: [Label { confidence: 0.5, count: 2, label: "dog" }], state: "complete" }) }
+        placeholder: false, preview: "p", sensitive: false, size: 3, source: .Some(Source {}), subtitle: "image/png", tags: [], title: "Image"
+    }
+    assert std.json.encode(item) == r#"{"actions":[{"destructive":false,"icon":"i","id":"copy","label":"Copy"}],"collections":[],"createdAt":7,"favorite":false,"icon":"i","id":"1","kind":"image","metadata":{"language":null,"vision":{"hasText":true,"labels":[{"confidence":0.5,"count":2,"label":"dog"}],"state":"complete"}},"placeholder":false,"preview":"p","provider":"clipboard","sensitive":false,"size":3,"source":{"confidence":0.0,"icon":"application-x-executable","id":"unknown","name":"Unknown application"},"subtitle":"image/png","tags":[],"title":"Image"}"#
+    assert std.json.encode(Status { bytes: 3, items: 1, memory_only: false, vision: s, warning: .None }) == r#"{"bytes":3,"items":1,"memoryOnly":false,"vision":{"complete":1,"eligible":1,"failed":0,"objectModel":"YOLOX-Nano-COCO","ocrModel":"PP-OCRv5-mobile-det+latin-rec","queued":0,"running":0},"warning":null}"#
+    assert std.json.encode(QueryResponse { elapsed_micros: 1, items: [], memory_only: false, query: "", warning: .None }) == r#"{"elapsedMicros":1,"items":[],"memoryOnly":false,"provider":"clipboard","query":"","warning":null}"#
+    assert std.json.encode(VisionConfig {}) == r#"{"analyze_local_image_files":true,"enabled":true,"object_detection_enabled":true,"ocr_enabled":true,"pause_while_yobu_visible":true}"#
+}
+
+test "pictures: what follows the end of a PNG is left out" {
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\x02IDATab....\0\0\0\0IEND...."
+    for more in ["", "x", "\0\0\0\0IEND...."] {
+        let b = png[..].to_vec()
+        for x in std.bytes.of_str(more) { b.push(x) }
+        assert png_alone(b.view_of()).len() == png.len()
+    }
+    // Cut off, a length that points outside, and no PNG at all: as it was.
+    for odd in [png[0..30].to_vec(), b"\x89PNG\r\n\x1a\n\xff\xff\xff\xffIEND....".to_vec(), b"\xff\xd8\xffIEND".to_vec(), []] { assert png_alone(odd.view_of()).len() == odd.len() }
+}
