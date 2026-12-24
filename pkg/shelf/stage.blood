@@ -28,7 +28,7 @@ pub enum Input {
 }
 
 @derive(Copy)
-enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, Buffer, Scale, Grab, WmBase, XdgSurface, Toplevel, Feedback }
+enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, Buffer, Scale, Grab, WmBase, XdgSurface, Toplevel, Feedback, Device, Offer, Source }
 
 pub struct Screen { pub id: u32, priv global: u32, pub name: str = "", pub hz: f64 = 60.0, pub w: f64 = 1920.0, pub h: f64 = 1080.0 }
 
@@ -137,7 +137,7 @@ pub struct Stage {
     /// When frames really reached the screen; only filled while measuring.
     pub shown: Vec<u64> = []
     pub measuring: bool = false
-    pub mine: str = ""
+    pub clips: Clips = Clips {}
 }
 
 pub fn Stage.open(path: str) -> Stage needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, std.sys.Env, std.sys.Clock } fails { std.os.Errno } {
@@ -197,6 +197,7 @@ fn Stage.offer(mut s: Stage, name: u32, iface: str, version: u32) {
     else if iface == "wp_cursor_shape_manager_v1" { s.shapes = s.c.bind(r, name, iface, 1) }
     else if iface == "hyprland_focus_grab_manager_v1" { s.grabs = s.c.bind(r, name, iface, 1) }
     else if iface == "zwp_text_input_manager_v3" { s.ime_manager = s.c.bind(r, name, iface, 1) }
+    else if iface == "wl_data_device_manager" { s.clips.manager = s.c.bind(r, name, iface, std.num.min(version, 3)) }
     else if iface == "wp_presentation" { s.times = s.c.bind(r, name, iface, 1) }
     else if iface == "xdg_wm_base" {
         s.wm = s.c.bind(r, name, iface, 1)
@@ -209,6 +210,7 @@ fn Stage.offer(mut s: Stage, name: u32, iface: str, version: u32) {
         s.kinds.insert(id, .Output)
         s.screens.push(Screen { id, global: name })
     }
+    s.clip_device()
     if s.ime_manager != 0 && s.ime == 0 && s.seat != 0 {
         s.ime = s.c.id()
         s.kinds.insert(s.ime, .Ime)
@@ -307,6 +309,7 @@ fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu
             if e.op == 1 { s.shown.push((s.c.arg(e, 1).to_u64()) * 1000000000 + s.c.arg(e, 2).to_u64()) }
             if e.op != 0 { s.forget(e.obj) }
         }
+        .Device | .Offer | .Source => s.clip_event(kind, e)
         .Shell => {}
     }
 }
@@ -363,6 +366,7 @@ fn Stage.point(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) {
         s.py = s.c.arg_fixed(e, 2)
         out.push(.Move { root: s.hover, x: s.px, y: s.py })
     } else if e.op == 3 {
+        s.clips.serial = s.c.arg(e, 0)
         let button = s.c.arg(e, 2)
         if s.c.arg(e, 3) == 1 {
             // Under a focus grab the click that ends it arrives too, outside the window.
@@ -410,6 +414,7 @@ fn Stage.type_key(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yo
         out.push(.Focus { root: s.focus, on: false })
         s.focus = 0
     } else if e.op == 3 {
+        s.clips.serial = s.c.arg(e, 0)
         let code = s.c.arg(e, 2)
         if s.c.arg(e, 3) == 0 {
             if code == s.held { s.repeat_at = .None }
@@ -769,6 +774,8 @@ pub fn Stage.raise(mut s: Stage, n: Node, other: Node) {
     s.c.end()
 }
 
+const SMALL_DRAWING: f64 = 100000.0
+
 /// Where a node is now: its centre stays put while `size` scales it, and nothing shows outside `within`.
 /// Costs nothing when nothing changed. False: the drawing's memory was given back and it is needed again
 /// to change the size shown; draw the node again (`finish`) and place it once more.
@@ -828,8 +835,8 @@ pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: 
         changed = true
     }
     if changed { s.c.plain(n.surface, 6) }
-    // Whole again: the compositor has its copy, so ours can go.
-    if n.buffer != 0 && shade != 0 && cut.w == cut.all_w && cut.h == cut.all_h && size == 1.0 {
+    // Whole again: the compositor has its copy, so ours can go. Small ones cost less to keep than to draw.
+    if n.buffer != 0 && n.w * n.h > SMALL_DRAWING && shade != 0 && cut.w == cut.all_w && cut.h == cut.all_h && size == 1.0 {
         s.let_go(n.buffer)
         n.buffer = 0
     }

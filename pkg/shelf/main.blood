@@ -33,8 +33,8 @@ fn run() needs { Sys } fails { std.os.Errno } {
         let wait = a.sleep(files_at, std.sys.Clock.now())
         let fds = std.os.poll_batch(a.s.c.sock, std.os.POLLIN)
         let at: u64 = 1
-        for fd in [a.talk.daemon.fd, a.talk.lens.fd, a.talk.link.fd, files.fd] { fds.items[at] = std.os.PollFd { fd, events: std.os.POLLIN, revents: 0 }; at += 1 }
-        let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(5), wait) catch { std.os.Errno { code } => { if code == std.os.EINTR { continue }; fail std.os.Errno { code } } }
+        for fd in [a.talk.daemon.fd, a.talk.lens.fd, a.talk.link.fd, files.fd, a.s.clips.inflow] { fds.items[at] = std.os.PollFd { fd, events: std.os.POLLIN, revents: 0 }; at += 1 }
+        let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(6), wait) catch { std.os.Errno { code } => { if code == std.os.EINTR { continue }; fail std.os.Errno { code } } }
         if fds.items[0].revents != 0 { a.s.pump(mut got)? }
         if fds.items[1].revents != 0 {
             // Nothing to show and nobody to ask: the next daemon starts us again.
@@ -43,6 +43,7 @@ fn run() needs { Sys } fails { std.os.Errno } {
         if fds.items[2].revents != 0 { a.hear_lens() }
         if fds.items[3].revents != 0 { a.hear_link() }
         if fds.items[4].revents != 0 { files.drain(); files_at = .Some(std.sys.Clock.now() + 40000000) }
+        if fds.items[5].revents != 0 { if a.s.fetched() is .Some(text) { a.pasted(text) } }
     }
 }
 
@@ -63,15 +64,16 @@ fn App.due(mut a: App, mut files_at: Option<u64>, now: u64) -> bool needs { Sys 
     if past(a.talk.ask_at, now) { a.ask() }
     if past(a.talk.lens_end, now) { a.talk.lens.close(false); a.talk.lens_end = .None; reap() }
     if past(a.talk.link_end, now) { a.late_link(); reap() }
+    if past(a.talk.undo_until, now) { a.really_delete() }
     if past(a.note_until, now) { a.note_until = .None; a.note_show.to = 0.0; a.dirty = true }
     if past(a.blink_at, now) { a.caret_on = !a.caret_on; a.blink_at = .Some(now + 530000000); a.dirty = true }
-    past(a.leave_at, now) && !a.open && a.root == 0 && a.prefs.root == 0
+    past(a.leave_at, now) && !a.open && a.root == 0 && a.prefs.root == 0 && !a.s.owns_clipboard()
 }
 
 /// Milliseconds until the next thing is due; -1 when nothing is.
 fn App.sleep(a: App, files_at: Option<u64>, now: u64) -> i32 {
     let next: u64 = 0xffffffffffffffff
-    for t in [files_at, a.talk.beat_at, a.talk.ask_at, a.talk.lens_end, a.talk.link_end, a.note_until, a.blink_at, a.leave_at, a.s.repeat_at] {
+    for t in [files_at, a.talk.beat_at, a.talk.ask_at, a.talk.lens_end, a.talk.link_end, a.talk.undo_until, a.note_until, a.blink_at, a.leave_at, a.s.repeat_at] {
         if t is .Some(at) { next = std.num.min(next, at) }
     }
     if a.root != 0 && a.ready && !a.filled { next = std.num.min(next, a.hold_until) }

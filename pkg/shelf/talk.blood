@@ -30,7 +30,17 @@ pub struct Talk {
     pub link_id: str = ""
     pub link_end: Option<u64> = .None
     pub links: Vec<str> = []
+    /// A deleted item that can still be brought back, and its place.
+    pub undo: Option<(yobu.base.Item, u64)> = .None
+    pub undo_until: Option<u64> = .None
+    /// How many items the next answer may bring, and whether there may be more.
+    pub many: u64 = PAGE
+    pub more: bool = false
 }
+
+/// Items asked for at a time.
+const PAGE: u64 = 100
+const MOST: u64 = 1000
 
 /// Connects when needed. The daemon answers with an event when it started us to show something.
 pub fn App.dial(mut a: App) -> bool needs { Sys } {
@@ -48,12 +58,38 @@ pub fn App.send(mut a: App, method: str, move p: yobu.base.Params, want: Want) -
     a.talk.daemon.say(std.json.encode(yobu.base.Request { method: method.clone(), params: .Some(p) }))
 }
 
+/// The row nears its end: more of the history, if there is any.
+pub fn App.ask_more(mut a: App) needs { Sys } {
+    if !a.talk.more || a.talk.asking || a.scroll.to + a.spot.reach() * 2.0 < a.spot.most(a.shown.len()) { return }
+    a.talk.more = false
+    a.talk.many += PAGE
+    a.ask()
+}
+
+/// The time to bring a deleted item back is over.
+pub fn App.really_delete(mut a: App) needs { Sys } {
+    let gone = std.mem.take(mut a.talk.undo)
+    a.talk.undo_until = .None
+    if gone is .Some(g) { let _ = a.send("action", yobu.base.Params { id: .Some(g.0.id.clone()), action: "delete" }, .Act) }
+}
+fn App.undo(mut a: App) needs { Sys } {
+    let gone = std.mem.take(mut a.talk.undo)
+    a.talk.undo_until = .None
+    let .Some(g) = gone else { return }
+    let back = a.items.clone()
+    let at = std.num.min(g.1, back.len())
+    back.insert(at, g.0) ?? ()
+    a.fill(back, .Refresh)
+    for i in 0..a.shown.len() { if a.shown[i] == at { a.pick(i, true); break } }
+    a.note_until = .Some(0)
+}
+
 /// Asks for the items that match the search text, now or when the answer on its way is in.
 pub fn App.ask(mut a: App) needs { Sys } {
     a.talk.ask_at = .None
     if a.talk.asking && a.talk.daemon.open() { a.talk.stale = true; return }
     a.talk.stale = false
-    if a.send("query", yobu.base.Params { query: a.query.text.clone(), limit: .Some(100) }, .Query) { a.talk.asking = true } else { a.ask_later() }
+    if a.send("query", yobu.base.Params { query: a.query.text.clone(), kind: if a.tab == 0 { "" } else { TABS[a.tab].0.clone() }, limit: .Some(a.talk.many) }, .Query) { a.talk.asking = true } else { a.ask_later() }
 }
 fn App.ask_later(mut a: App) needs { Sys } {
     a.talk.asking = false
@@ -125,7 +161,10 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
             a.talk.other = false
             a.filled = true
             a.look.now = wall()
-            a.fill(q.items, how)
+            a.talk.more = q.items.len() >= a.talk.many && a.talk.many < MOST
+            let items = q.items
+            if a.talk.undo is .Some(gone) { items.retain(|x| x.id != gone.0.id) }
+            a.fill(items, how)
             a.warn(q.warning ?? "")
         }
         .Act => if !r.ok { a.complain(why)? }

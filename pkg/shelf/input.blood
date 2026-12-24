@@ -183,6 +183,7 @@ pub fn App.type_on(mut a: App, on: bool) needs { std.sys.Clock } {
 /// The search text is another: ask for its items.
 fn App.asked_other(mut a: App) needs { Sys } {
     a.talk.other = true
+    a.talk.many = PAGE
     a.type_on(a.typing)
     a.ask()
 }
@@ -192,7 +193,10 @@ pub fn App.choose_tab(mut a: App, tab: u64) needs { Sys } {
     a.tab = tab
     a.stale.tabs = true
     a.glow_to(false)
+    // What is here shows at once; the daemon knows the rest.
     a.fill(a.items.clone(), .Other)
+    a.talk.many = PAGE
+    a.ask()
 }
 
 /// Does `name` with the item at `index` of the row.
@@ -226,11 +230,14 @@ pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
             a.dirty = true
         }
         "delete" => {
-            if !a.send("action", p, .Act) { return }
-            // Gone at once: the ones after it close the gap while the daemon does the work.
+            // Gone from the row at once, from the history when the time to undo it is over.
+            a.really_delete()
             let left = a.items.clone()
-            let _ = left.remove(at) ?? a.items[at].clone()
+            let gone = left.remove(at) ?? a.items[at].clone()
+            a.talk.undo = .Some((gone, at))
+            a.talk.undo_until = .Some(std.sys.Clock.now() + 5 * SECOND)
             a.fill(left, .Refresh)
+            a.tell("Deleted · Ctrl+Z brings it back")?
         }
         _ => {}
     }
@@ -259,6 +266,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     if k.sym == ALT_L || k.sym == ALT_R { a.choose_tab(if a.tab == 1 { 0 } else { 1 }); return }
     if k.ctrl && !k.alt && !k.logo {
         if k.sym == 0x66 { a.type_on(true); return }
+        if k.sym == 0x7a && a.talk.undo is .Some(_) { a.undo(); return }
         if k.sym == 0x73 { a.deed(a.sel, "star")?; return }
         if k.sym >= 0x31 && k.sym <= 0x39 { a.deed((k.sym - 0x31).to_u64(), "paste")?; return }
     }
@@ -270,6 +278,10 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     match k.sym {
         RIGHT | DOWN => { if a.sel + 1 < n { a.pick(a.sel + 1, true) }; return }
         LEFT | UP => { if a.sel > 0 { a.pick(a.sel - 1, true) } else { a.type_on(true) }; return }
+        HOME => { a.pick(0, true); return }
+        END => { a.pick(if n == 0 { 0 } else { n - 1 }, true); return }
+        PAGE_DOWN => { a.pick(a.sel + a.screenful(), true); return }
+        PAGE_UP => { a.pick(a.sel - std.num.min(a.sel, a.screenful()), true); return }
         DELETE => { a.deed(a.sel, "delete")?; return }
         BACKSPACE => {
             if a.query.text == "" { a.choose_tab(0); return }
@@ -284,6 +296,16 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     a.query.go(a.query.text.len(), false)
     a.query.insert(k.text)
     a.typing = true
+    a.asked_other()
+}
+
+/// How many whole cards show.
+fn App.screenful(a: App) -> u64 { std.num.max((a.spot.reach() / a.spot.pitch()).to_u64(), 1) }
+
+/// Text from the clipboard for the search field.
+pub fn App.pasted(mut a: App, text: str) needs { Sys } {
+    if !a.typing || text == "" { return }
+    a.query.insert(text)
     a.asked_other()
 }
 

@@ -1,5 +1,115 @@
-/// Copy and paste inside our own text fields.
+/// Copy and paste inside our own text fields, through the ordinary clipboard.
 namespace yobu.shelf
 
-pub fn Stage.give(mut s: Stage, text: str) { s.mine = text.clone() }
-pub fn Stage.fetch(mut s: Stage) needs { yobu.wire.Sock, std.os.Libc } fails { std.os.Errno } { let _ = s.mine }
+pub struct Clips {
+    priv manager: u32 = 0
+    priv device: u32 = 0
+    /// What the clipboard holds now, and whether that is text.
+    priv offer: u32 = 0
+    priv texts: Map<u32, bool> = Map.new()
+    /// The newest key or click: the compositor wants to know what a copy answers.
+    priv serial: u32 = 0
+    /// Our own copy, while it is the clipboard.
+    priv source: u32 = 0
+    priv mine: str = ""
+    /// Text on its way to us.
+    pub inflow: i32 = -1
+    priv got: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+const TEXT: str = "text/plain;charset=utf-8"
+
+fn Stage.clip_device(mut s: Stage) {
+    if s.clips.manager == 0 || s.clips.device != 0 || s.seat == 0 { return }
+    let id = s.c.id()
+    s.clips.device = id
+    s.kinds.insert(id, .Device)
+    s.c.begin(s.clips.manager, 1)
+    s.c.u32(id)
+    s.c.u32(s.seat)
+    s.c.end()
+}
+
+fn Stage.clip_event(mut s: Stage, kind: Obj, e: yobu.wire.Ev) needs { yobu.wire.Sock, std.os.Libc } {
+    if kind is .Device {
+        if e.op == 0 {
+            let id = s.c.arg(e, 0)
+            s.kinds.insert(id, .Offer)
+            s.clips.texts.insert(id, false)
+        } else if e.op == 5 {
+            let old = s.clips.offer
+            s.clips.offer = s.c.arg(e, 0)
+            if old != 0 && old != s.clips.offer { s.drop_offer(old) }
+        } else if e.op == 1 {
+            // Something is dragged over us; it is not for us.
+            let dragged = s.c.arg(e, 4)
+            if dragged != 0 { s.drop_offer(dragged) }
+        }
+    } else if kind is .Offer {
+        if e.op == 0 && s.c.arg_text(e, 0) == TEXT { s.clips.texts.insert(e.obj, true) }
+    } else if e.op == 1 {
+        let .Some(fd) = s.c.take_fd() else { return }
+        let b = std.bytes.of_str(s.clips.mine)
+        let at: u64 = 0
+        while at < b.len() {
+            let n = std.os.Libc.write(fd, b.view_range(at, b.len())) catch { _ => break }
+            if n <= 0 { break }
+            at += n.to_u64()
+        }
+        yobu.wire.shut(fd)
+    } else if e.op == 2 {
+        s.c.plain(e.obj, 1)
+        s.forget(e.obj)
+        if e.obj == s.clips.source { s.clips.source = 0; s.clips.mine = "" }
+    }
+}
+fn Stage.drop_offer(mut s: Stage, id: u32) {
+    if !s.clips.texts.contains(id) { return }
+    let _ = s.clips.texts.remove(id)
+    s.c.plain(id, 2)
+    s.forget(id)
+}
+
+/// The clipboard is ours: it is empty once this program ends.
+pub fn Stage.owns_clipboard(s: Stage) -> bool { s.clips.source != 0 }
+
+pub fn Stage.give(mut s: Stage, text: str) {
+    if s.clips.device == 0 { return }
+    let id = s.c.child(s.clips.manager, 0)
+    s.kinds.insert(id, .Source)
+    s.c.begin(id, 0)
+    s.c.text(TEXT)
+    s.c.end()
+    s.c.begin(s.clips.device, 1)
+    s.c.u32(id)
+    s.c.u32(s.clips.serial)
+    s.c.end()
+    s.clips.source = id
+    s.clips.mine = text.clone()
+}
+/// Asks for the clipboard's text; `inflow` can be read from when it comes.
+pub fn Stage.fetch(mut s: Stage) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc } fails { std.os.Errno } {
+    if s.clips.inflow >= 0 || s.clips.offer == 0 || !(s.clips.texts.lookup(s.clips.offer) ?? false) { return }
+    let (out, into) = yobu.wire.pipe()?
+    defer yobu.wire.shut(into)
+    errdefer yobu.wire.shut(out)
+    yobu.wire.nonblock(out)?
+    s.c.begin(s.clips.offer, 1)
+    s.c.text(TEXT)
+    s.c.end()
+    s.c.fd(into)
+    s.c.flush()?
+    s.clips.inflow = out
+    s.clips.got = std.bytes.Bytes.new()
+}
+/// The whole text, once all of it is here.
+pub fn Stage.fetched(mut s: Stage) -> Option<str> needs { std.os.Libc } {
+    let part: [u8; 16384] = [0; 16384]
+    let n = std.os.Libc.read(s.clips.inflow, mut part) catch { std.os.Errno { code } => { if code == std.os.EAGAIN || code == std.os.EINTR { return .None }; -1 } }
+    if n > 0 && s.clips.got.len() < LONGEST { s.clips.got.push_bytes(part[0..n.to_u64()]); return .None }
+    yobu.wire.shut(s.clips.inflow)
+    s.clips.inflow = -1
+    let text = std.text.from_utf8_lossy(s.clips.got.view_of())
+    s.clips.got = std.bytes.Bytes.new()
+    .Some(text)
+}

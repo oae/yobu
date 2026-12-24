@@ -147,6 +147,7 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     a.stale = Stale {}
     a.wide.jump(44.0)
     a.hold_until = now + PATIENCE
+    a.talk.many = PAGE
     a.look.now = std.sys.Clock.wall().ns / 1000000000
     if a.root == 0 { a.filled = false; a.build()? } else {
         a.s.take_clicks(a.root)
@@ -224,6 +225,7 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
 pub fn App.hide(mut a: App) needs { Sys } fails { std.os.Errno } {
     if !a.open { return }
     a.open = false
+    a.really_delete()
     a.talk.beat_at = .None
     a.tell_active(false)
     if a.root == 0 { return }
@@ -232,6 +234,7 @@ pub fn App.hide(mut a: App) needs { Sys } fails { std.os.Errno } {
     if !a.ready || a.slid < 0.0 { a.tear_down(); a.forget(); return }
     a.s.let_through(a.root)
     a.s.listen(a.root, false)
+    a.redraw_shown()?
     a.reveal.to = 0.0
     a.dirty = true
 }
@@ -307,6 +310,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     if a.open && a.prefs.root == 0 && !first && !a.s.holding() { a.s.hold(a.root) }
     if !a.scroll.still() || a.scroll.at != a.rolled { a.rolled = a.scroll.at; a.look_under() }
     a.recall()
+    a.ask_more()
     a.lay()?
     a.s.present(a.root)
     a.s.c.flush()?
@@ -314,7 +318,9 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.paint(now + (0.45 * SECOND.to_f64() / a.hz).to_u64())?
 }
 
-const ALL: Rect = Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 }
+const FAR: f64 = 100000.0
+/// Where parts may show: up to the window's right and lower end. Hyprland squeezes what goes past those.
+fn Spot.pane(s: Spot) -> Rect { rect(-FAR, -FAR, FAR + s.w, FAR + s.h) }
 
 /// Puts every part where it belongs now.
 fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
@@ -327,7 +333,8 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
         a.s.slide(a.root, x, y, fade)
         a.slid = open
     }
-    let row = if p.side { rect(ALL.x, p.list.y + dy, ALL.w, p.list.h) } else { rect(p.list.x + dx, ALL.y, p.list.w, ALL.h) }
+    let pane = p.pane()
+    let row = if p.side { rect(pane.x, p.list.y + dy, pane.w, p.list.h) } else { rect(p.list.x + dx, pane.y, p.list.w, pane.h) }
     for i in 0..a.slots.len() { a.lay_card(i, dx, dy, fade, row)? }
 
     let pressed = if a.slot_at(a.sel) is .Some(i) { a.slots[i].press.at } else { 1.0 }
@@ -356,5 +363,5 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.lay_head(dx, dy, fade)?
     a.lay_rest(dx, dy, fade)?
 }
-/// A part that is always shown whole.
-pub fn App.put(mut a: App, mut n: Node, x: f64, y: f64, alpha: f64) { let _ = a.s.place(mut n, x, y, 1.0, alpha, ALL) }
+/// Places a part that stands still on the panel. False: draw it again first, see `Stage.place`.
+pub fn App.put(mut a: App, mut n: Node, x: f64, y: f64, alpha: f64) -> bool { a.s.place(mut n, x, y, 1.0, alpha, a.spot.pane()) }
