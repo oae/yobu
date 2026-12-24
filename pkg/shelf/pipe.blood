@@ -15,6 +15,15 @@ pub shareable extern service Posix {
     priv fn watcher(flags: i32) -> i32 = "inotify_init1"
     priv fn watch(fd: i32, path: std.ffi.CStr, mask: u32) -> i32 = "inotify_add_watch"
     pub fn trim(pad: u64) -> i32 = "malloc_trim"
+    priv fn prctl(op: i32, arg: u64, a: u64, b: u64, c: u64) -> i32 = "prctl"
+}
+
+/// Whether the kernel may give memory in pieces of 2 MB where nobody asked for that: a waste in a program this
+/// small. What it starts would inherit a no.
+pub fn huge_pages(ok: bool) needs { Posix } {
+    if ok { let _ = Posix.prctl(41, 0, 0, 0, 0); return }
+    // Kernels before 6.18 know only no huge pages at all.
+    if Posix.prctl(41, 1, 2, 0, 0) != 0 { let _ = Posix.prctl(41, 1, 0, 0, 0) }
 }
 
 /// `fd` is -1 when there is nobody on the other side.
@@ -68,7 +77,9 @@ pub fn Pipe.start(words: Vec<str>, talk: bool) -> Pipe needs { Posix, std.Unsafe
     if strings(words.clone(), std.sys.inherited_env()) is .Some((p, env)) {
         provide { std.mem.Arena } {
             if (try std.ffi.CStr.from_str(words[0])) is .Ok(path) {
+                huge_pages(true)
                 went = Posix.spawn(mut pid, path, a, 0, std.ffi.MutPtr.from_raw<u64>(p.raw()), std.ffi.MutPtr.from_raw<u64>(env))
+                huge_pages(false)
             }
         }
         Posix.unblock(p)
