@@ -140,7 +140,7 @@ pub struct Stage {
     pub clips: Clips = Clips {}
 }
 
-pub fn Stage.open(path: str) -> Stage needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, std.sys.Env, std.sys.Clock } fails { std.os.Errno } {
+pub fn Stage.open(path: str) -> Stage needs { std.sys.Stdio, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, std.sys.Env, std.sys.Clock } fails { std.os.Errno } {
     let s = Stage { c: yobu.wire.Conn.open(path)?, fonts: Fonts.open(), board: Board.open() }
     s.registry = s.c.registry()
     s.kinds.insert(s.registry, .Registry)
@@ -152,7 +152,7 @@ pub fn Stage.open(path: str) -> Stage needs { yobu.wire.Sock, std.Unsafe, std.os
 }
 
 /// Sends, then handles everything up to the compositor's answer.
-pub fn Stage.settle(mut s: Stage, mut out: Vec<Input>) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Xkb, std.sys.Clock } fails { std.os.Errno } {
+pub fn Stage.settle(mut s: Stage, mut out: Vec<Input>) needs { std.sys.Stdio, yobu.wire.Sock, std.Unsafe, std.os.Libc, Xkb, std.sys.Clock } fails { std.os.Errno } {
     let mark = s.c.sync()
     s.c.flush()?
     loop {
@@ -165,13 +165,13 @@ pub fn Stage.settle(mut s: Stage, mut out: Vec<Input>) needs { yobu.wire.Sock, s
 }
 
 /// Reads what the compositor sent and turns it into `out`.
-pub fn Stage.pump(mut s: Stage, mut out: Vec<Input>) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Xkb, std.sys.Clock } fails { std.os.Errno } {
+pub fn Stage.pump(mut s: Stage, mut out: Vec<Input>) needs { std.sys.Stdio, yobu.wire.Sock, std.Unsafe, std.os.Libc, Xkb, std.sys.Clock } fails { std.os.Errno } {
     if !s.c.read()? { fail std.os.Errno { code: std.os.EPIPE } }
     while s.c.next() is .Some(e) { s.handle(e, mut out)? }
 }
 
 /// Handles what an earlier read already brought.
-pub fn Stage.leftover(mut s: Stage, mut out: Vec<Input>) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Xkb, std.sys.Clock } fails { std.os.Errno } {
+pub fn Stage.leftover(mut s: Stage, mut out: Vec<Input>) needs { std.sys.Stdio, yobu.wire.Sock, std.Unsafe, std.os.Libc, Xkb, std.sys.Clock } fails { std.os.Errno } {
     while s.c.next() is .Some(e) { s.handle(e, mut out)? }
 }
 pub fn Stage.pressed_ctrl(s: Stage) -> bool needs { Xkb } { s.board.ctrl() }
@@ -226,10 +226,14 @@ fn Stage.forget(mut s: Stage, id: u32) {
     let _ = s.owner.remove(id)
 }
 
-fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Xkb, std.sys.Clock } fails { std.os.Errno } {
+fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Xkb, std.sys.Clock, std.sys.Stdio } fails { std.os.Errno } {
     if e.obj == yobu.wire.DISPLAY {
         // An error here means a request of ours was wrong; the compositor closes the connection.
-        if e.op == 0 { fail std.os.Errno { code: std.os.EPROTO } }
+        if e.op == 0 {
+            // Says which rule we broke, in the compositor's words; nothing of the user's is in it.
+            std.sys.Stdio.eprintln("yobu-shelf: object ${s.c.arg(e, 0)}, error ${s.c.arg(e, 1)}: ${s.c.arg_text(e, 2)}")
+            fail std.os.Errno { code: std.os.EPROTO }
+        }
         s.c.freed(s.c.arg(e, 0))
         return
     }
@@ -697,6 +701,13 @@ fn Stage.show_buffer(mut s: Stage, buffer: u32, surface: u32) {
     if s.slab_of(buffer) is .Some(i) { s.slabs[i].lent = true }
 }
 
+/// `long` pixels from `from`, in the 256ths the protocol counts in, never past `end`: two numbers rounded up
+/// would reach over it.
+pub fn span(from: f64, long: f64, end: f64) -> (f64, f64) {
+    let a = std.num.clamp((from * 256.0).floor() / 256.0, 0.0, end - 1.0)
+    (a, std.num.clamp((long * 256.0).floor() / 256.0, 1.0 / 256.0, end - a))
+}
+
 /// Puts a drawing on a node. It shows with the window's next frame.
 pub fn Stage.finish(mut s: Stage, k: Sketch, mut n: Node, w: f64, h: f64) needs { Cairo } {
     let old = n.buffer
@@ -707,6 +718,17 @@ pub fn Stage.finish(mut s: Stage, k: Sketch, mut n: Node, w: f64, h: f64) needs 
     n.h = h
     n.pixels_w = k.w
     n.pixels_h = k.h
+    if n.cut != (Cut {}) {
+        // The part that showed of the old drawing may lie outside this one. The compositor ends the connection
+        // over that, and `place` says nothing of a part that is hidden.
+        s.c.begin(n.view, 1)
+        for _ in 0..4 { s.c.fixed(-1.0) }
+        s.c.end()
+        s.c.begin(n.view, 2)
+        s.c.i32(w.ceil().to_i32())
+        s.c.i32(h.ceil().to_i32())
+        s.c.end()
+    }
     n.cut = Cut {}
     n.shade = 1
 }
@@ -767,13 +789,6 @@ pub fn Stage.drop_node(mut s: Stage, n: Node) {
     s.c.plain(n.sub, 0)
     s.c.plain(n.surface, 0)
 }
-/// Moves `n` directly above `other`.
-pub fn Stage.raise(mut s: Stage, n: Node, other: Node) {
-    s.c.begin(n.sub, 2)
-    s.c.u32(other.surface)
-    s.c.end()
-}
-
 const SMALL_DRAWING: f64 = 100000.0
 
 /// Where a node is now: its centre stays put while `size` scales it, and nothing shows outside `within`.
@@ -810,10 +825,12 @@ pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: 
             let kx = n.pixels_w.to_f64() / w
             let ky = n.pixels_h.to_f64() / h
             s.c.begin(n.view, 1)
-            s.c.fixed((x0 - left) * kx)
-            s.c.fixed((y0 - high) * ky)
-            s.c.fixed(std.num.min((x1 - x0) * kx, n.pixels_w.to_f64() - (x0 - left) * kx))
-            s.c.fixed(std.num.min((y1 - y0) * ky, n.pixels_h.to_f64() - (y0 - high) * ky))
+            let (sx, sw) = span((x0 - left) * kx, (x1 - x0) * kx, n.pixels_w.to_f64())
+            let (sy, sh) = span((y0 - high) * ky, (y1 - y0) * ky, n.pixels_h.to_f64())
+            s.c.fixed(sx)
+            s.c.fixed(sy)
+            s.c.fixed(sw)
+            s.c.fixed(sh)
             s.c.end()
             s.c.begin(n.view, 2)
             s.c.i32(cut.w)

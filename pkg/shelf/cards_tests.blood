@@ -1,0 +1,63 @@
+namespace yobu.shelf
+
+test "every card has the same size and begins at the same line as the search field" {
+    for edge in [Edge.Top, Edge.Bottom] {
+        let s = Spot.new(edge, 5120.0, 468.0, false)
+        assert s.card_w == 338.0 && s.card_h == 368.0
+        assert s.card(0.0).0 == s.head.x
+        assert s.card(s.pitch()).0 == s.head.x + 338.0 + GAP
+    }
+    for edge in [Edge.Left, Edge.Right] {
+        let s = Spot.new(edge, 468.0, 2160.0, false)
+        assert s.card_w == 420.0 && s.card_h == 422.0
+        assert s.card(0.0).0 == s.head.x
+        // A warning takes a line of its own there, and the cards move down by it.
+        assert Spot.new(edge, 468.0, 2160.0, true).card(0.0).1 == s.card(0.0).1 + 50.0
+    }
+}
+test "the ring around the first and the last card lies inside the row" {
+    let s = Spot.new(.Bottom, 1920.0, 468.0, false)
+    let most = s.most(20)
+    assert s.card(0.0).0 - s.list.x == CLEAR
+    let last = s.card(19.0 * s.pitch() - most).0 + s.card_w
+    assert (s.list.x + s.list.w - last - CLEAR).abs() < 0.001
+    assert s.most(1) == 0.0
+}
+test "words searched for are marked wherever they are, whatever their case" {
+    let got = hits("The Fox and the fox", "fox the", 1, 2)
+    assert got.len() == 4
+    assert got[0].from == 4 && got[0].to == 7 && got[1].from == 16
+    assert hits("anything", "", 1, 2).len() == 0
+    assert hits("anything", "  ", 1, 2).len() == 0
+}
+test "a link is told apart by its project or its page" {
+    assert link_title("https://github.com/some-owner/some-project/issues/42") == "some-owner / some-project #42"
+    assert link_title("https://github.com/some-owner/some-project") == "some-owner / some-project"
+    assert link_title("https://www.example.com/articles/a-made-up-page?from=home#top") == "A made up page"
+    assert link_title("https://example.com/") == "example.com"
+    assert link_title("https://example.com/%C4%B1%C5%9F%C4%B1k") == "ışık"
+}
+test "ages read like words" {
+    assert ago(0) == "Just now"
+    assert ago(59) == "Just now"
+    assert ago(60) == "1 min"
+    assert ago(7200) == "2 h"
+    assert ago(86400) == "1 day"
+    assert ago(172800) == "2 days"
+}
+test "a colour's own text is dark on light and light on dark" {
+    assert ink_on(0x81b29aff) == 0x171313ff
+    assert ink_on(0x8f3cc4ff) == 0xfffaf8ff
+    assert ink_on(0xffffffff) == 0x171313ff
+}
+test "the part of a drawing that shows never reaches past its end" {
+    for size in 300u64..420 {
+        for off in 0u64..40 {
+            let end = size.to_f64()
+            let k = end / (end * 0.985).round()
+            let (a, long) = span(off.to_f64() * k, (end * 0.985).round() * k - off.to_f64() * k, end)
+            assert a >= 0.0 && long > 0.0 && a + long <= end
+            assert (a * 256.0).round() + (long * 256.0).round() <= end * 256.0
+        }
+    }
+}

@@ -1,18 +1,23 @@
-/// What a card looks like. A card is drawn once; everything that moves or changes on it later (the
-/// picture that arrives, the selection, the buttons under the pointer) is a surface above it.
+/// What a card looks like: what it is and how old, the clip itself, where it came from. All cards have one
+/// size. A card is drawn once; everything that moves or changes on it later is a surface above it.
 namespace yobu.shelf
 
 pub const HEAD: f64 = 46.0
 pub const FOOT: f64 = 44.0
-pub const ROUND: f64 = 28.0
-const PAPER: u32 = 0xfffaf8ff
-const NIGHT: u32 = 0x05060800
+pub const ROUND: f64 = 23.0
 
 /// What the link settings allow a card to show.
 @derive(Copy)
 pub struct LinkLook { pub enabled: bool = true, pub raw: bool = true, pub badge: bool = true }
 
-pub struct Look { pub theme: Theme, pub icons: Icons, pub links: LinkLook = LinkLook {}, pub now: i64 = 0 }
+pub struct Look {
+    pub theme: Theme
+    pub icons: Icons
+    pub links: LinkLook = LinkLook {}
+    pub now: i64 = 0
+    /// The words searched for, in small letters: cards mark them.
+    pub words: str = ""
+}
 
 /// What a helper found out about an item after the card was drawn.
 pub struct Extra {
@@ -22,10 +27,11 @@ pub struct Extra {
 }
 
 pub fn ago(seconds: i64) -> str {
-    if seconds < 60 { "just now" }
-    else if seconds < 3600 { "${seconds / 60}m ago" }
-    else if seconds < 86400 { "${seconds / 3600}h ago" }
-    else { "${seconds / 86400}d ago" }
+    if seconds < 60 { "Just now" }
+    else if seconds < 3600 { "${seconds / 60} min" }
+    else if seconds < 86400 { "${seconds / 3600} h" }
+    else if seconds < 172800 { "1 day" }
+    else { "${seconds / 86400} days" }
 }
 pub fn bytes_text(n: i64) -> str {
     if n <= 0 { "" }
@@ -38,14 +44,6 @@ fn tenths(n: i64, unit: i64) -> str {
     "${t / 10}.${t % 10}"
 }
 
-fn kind_mark(item: yobu.base.Item, language: str) -> str {
-    match item.kind {
-        "code" => language_mark(language)
-        "text" | "image" | "color" | "emoji" | "file" | "phone" => item.kind.clone()
-        "html" => "rich-text", "url" => "link", "email" => "mail", "data-url" => "data", "oversize" => "warning"
-        _ => "clipboard"
-    }
-}
 pub fn language_of(item: yobu.base.Item) -> str {
     if item.kind != "code" { return "" }
     if item.metadata.language is .Some(l) { return l.clone() }
@@ -53,8 +51,6 @@ pub fn language_of(item: yobu.base.Item) -> str {
 }
 /// The colour a colour item names.
 fn own_color(item: yobu.base.Item) -> Option<u32> { if item.kind == "color" { parse_color(item.title) } else { .None } }
-fn accent_of(t: Theme, item: yobu.base.Item) -> u32 { own_color(item) ?? t.accent(item.kind) }
-
 /// `%41` and the like, as UTF-8.
 pub fn unescape(s: str) -> str {
     let out = ""
@@ -91,243 +87,336 @@ fn host_of(url: str) -> str {
     let host = rest[0..end].clone()
     if host.starts_with("www.") { host[4..host.len()].clone() } else { host }
 }
-fn site_of(url: str) -> str {
-    let host = std.text.ascii_lower_str(host_of(url))
-    match host {
-        "youtube.com" | "youtu.be" => "YouTube", "github.com" => "GitHub", "x.com" | "twitter.com" => "X"
-        "reddit.com" => "Reddit", "spotify.com" => "Spotify"
-        _ => {
-            let dot = host.find(".") ?? host.len()
-            if dot == 0 { "Link" } else { let name = host[0..dot].clone(); capital(name) }
-        }
-    }
+fn first_letter(s: str) -> str {
+    let end: u64 = 1
+    while end < s.len() && !s.is_char_boundary(end) { end += 1 }
+    capital(s[0..std.num.min(end, s.len())].clone())
 }
-fn about_link(url: str) -> str {
+/// What tells a link from others of its site: the project, or the last part of its path in plain words.
+pub fn link_title(url: str) -> str {
     let host = host_of(url)
     let at = url.find("://") ?? 0
-    let from = if at == 0 { 0 } else { at + 3 }
-    let path = url[from..url.len()].clone()
+    let rest = url[(if at == 0 { 0 } else { at + 3 })..url.len()].clone()
     let end: u64 = 0
-    while end < path.len() && path.byte(end) != 63 && path.byte(end) != 35 { end += 1 }
-    let leaf = ""
+    while end < rest.len() && rest.byte(end) != 63 && rest.byte(end) != 35 { end += 1 }
+    let parts: Vec<str> = []
     let first = true
-    for part in path[0..end].clone().split("/") {
+    for part in rest[0..end].clone().split("/") {
         if first { first = false; continue }
-        if part != "" { leaf = part.clone() }
+        if part != "" { parts.push(unescape(part.clone())) }
     }
-    if leaf == "" { return "Website · $host" }
-    "${capital(unescape(leaf).replace("-", " ").replace("_", " ").trim())} · $host"
+    if parts.len() == 0 { return host }
+    if (host == "github.com" || host == "gitlab.com" || host == "codeberg.org") && parts.len() > 1 {
+        let name = "${parts[0]} / ${parts[1]}"
+        return if parts.len() > 3 && (parts[2] == "issues" || parts[2] == "pull" || parts[2] == "pulls") { "$name #${parts[3]}" } else { name }
+    }
+    capital(parts[parts.len() - 1].replace("-", " ").replace("_", " ").trim().clone())
 }
 
-fn body_ground(t: Theme, item: yobu.base.Item) -> u32 {
-    if own_color(item) is .Some(c) { mix(t.surface, c, 0.9 * (c & 255).to_f64() / 255.0) } else { t.surface }
+/// A file that shows as a picture, by its name.
+fn pictured(path: str) -> bool {
+    let p = std.text.ascii_lower_str(path)
+    for end in [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".svg", ".tif", ".tiff"] { if p.ends_with(end) { return true } }
+    false
 }
+/// Few enough letters to be shown large.
+fn brief(s: str) -> bool {
+    let n: u64 = 0
+    let lines: u64 = 1
+    for c in s.chars() { n += 1; if c == '\n' { lines += 1 }; if n > 60 || lines > 3 { return false } }
+    true
+}
+/// Hidden on the card, whatever it is.
+fn secret(item: yobu.base.Item) -> bool { item.sensitive && item.kind != "image" && item.kind != "file" }
+/// One file that shows as a picture.
+fn picture_file(item: yobu.base.Item) -> bool { let p = item.preview.trim(); item.kind == "file" && !p.contains("\n") && pictured(p) }
+/// Where a card's picture goes, if its kind has one; what the picture is stands below it.
+pub fn picture_box(item: yobu.base.Item, w: f64, h: f64) -> Option<Rect> {
+    let under: f64 = if item.kind == "image" { 40.0 } else if item.kind == "url" { 110.0 } else if picture_file(item) { 66.0 } else { return .None }
+    .Some(rect(10.0, HEAD, w - 20.0, h - HEAD - FOOT - under))
+}
+
+/// The mark and the word for what an item is.
+fn what(item: yobu.base.Item, language: str, folder: bool) -> (str, str) {
+    if item.placeholder { return ("warning", "Too large") }
+    if secret(item) { return ("lock", "Secret") }
+    match item.kind {
+        "code" => (language_mark(language), language_name(language))
+        "text" => ("text", "Text"), "image" => ("image", "Image"), "url" => ("link", "Link"), "color" => ("color", "Color"), "emoji" => ("emoji", "Emoji")
+        "html" => ("rich-text", "Rich text"), "email" => ("mail", "Email"), "phone" => ("phone", "Phone"), "data-url" => ("data", "Data")
+        "file" => if item.preview.trim().contains("\n") { ("file", "Files") } else if folder { ("folder", "Folder") } else { ("file", "File") }
+        _ => ("clipboard", "Clip")
+    }
+}
+
+/// The marks on the words searched for.
+pub fn hits(s: str, words: str, color: u32, ground: u32) -> Vec<Tint> {
+    let out: Vec<Tint> = []
+    if words == "" { return out }
+    let low = std.text.ascii_lower_str(s)
+    for word in words.split(" ") {
+        if word == "" { continue }
+        let from: u64 = 0
+        while out.len() < 200 {
+            let .Ok(at) = (try low[from..low.len()].find(word)) else { break }
+            out.push(Tint { from: (from + at).to_u32(), to: (from + at + word.len()).to_u32(), color, ground })
+            from += at + word.len()
+        }
+    }
+    out
+}
+fn Look.marks(l: Look, s: str) -> Vec<Tint> { hits(s, l.words, l.theme.primary, mix(l.theme.surface, l.theme.primary, 0.16)) }
+/// The text from shortly before the first word found, when that would not show otherwise.
+fn Look.from_hit(l: Look, s: str) -> str {
+    let got = hits(s, l.words, 0, 0)
+    let first = 0xffffffffu32
+    for x in got { first = std.num.min(first, x.from) }
+    if got.len() == 0 || first < 220 { return s.clone() }
+    let at = first.to_u64() - 40
+    while at > 0 && !s.is_char_boundary(at) { at -= 1 }
+    "…${s[at..s.len()].clone()}"
+}
+
+fn shown_path(path: str) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? "/nonexistent"
+    if path == home || path.starts_with("$home/") { "~${path[home.len()..path.len()].clone()}" } else { path.clone() }
+}
+
+/// What stands at the end of the lower line.
+fn size_text(item: yobu.base.Item, extra: Option<view Extra>, folder: bool) -> str {
+    if folder || secret(item) { return "" }
+    if item.kind != "file" { return bytes_text(item.size) }
+    let n = paths_of(item).len()
+    let .Some(x) = extra else { return "" }
+    if n > 1 { "${std.num.max(x.preview.total ?? 0, n)} items" } else { bytes_text((x.preview.size ?? 0).to_i64()) }
+}
+fn size_of_picture(x: yobu.base.Preview) -> str { if x.width is .Some(w) { "$w × ${x.height ?? 0}" } else { "" } }
+
+const LEAD: Type = Type { px: 22.0, weight: 600, leading: 0.94 }
+const PLAIN: Type = Type { px: 17.0, leading: 1.08 }
+const CODE: Type = Type { px: 14.0, mono: true, leading: 1.14, anywhere: true }
+const SMALL: Type = Type { px: 13.0, weight: 500 }
+fn Type.in_color(t: Type, color: u32) -> Type { let n = t; n.color = color; n }
+/// At most `lines` lines of `width`.
+fn Type.within(t: Type, width: f64, lines: i32) -> Type { let n = t; n.width = width; n.lines = lines; n }
 
 /// A whole card, `w` by `h`.
-pub fn Pen.card(p: Pen, mut look: Look, item: yobu.base.Item, w: f64, h: f64, extra: Option<view Extra>) needs { Cairo, std.Unsafe, std.sys.Fs } {
+pub fn Pen.card(p: Pen, mut look: Look, item: yobu.base.Item, w: f64, h: f64, extra: Option<view Extra>) needs { Cairo, std.Unsafe, std.sys.Fs, std.sys.Env } {
     let t = look.theme
-    let accent = accent_of(t, item)
+    let edge = alpha(t.outline, 0.48)
     let language = language_of(item)
-    p.save()
-    p.clip(rect(0.0, 0.0, w, h), round(ROUND))
-    p.fill(rect(0.0, 0.0, w, h), round(0.0), alpha(t.surface, 0.84))
+    let folder = if extra is .Some(x) { x.preview.preview_kind == "directory" } else { false }
+    p.fill(rect(0.0, 0.0, w, h), round(ROUND), t.surface)
 
-    let head = mix(t.high, accent, if item.kind == "color" { 0.30 } else { 0.16 })
-    p.fill(rect(0.0, 0.0, w, HEAD), round(0.0), alpha(head, 0.92))
-    p.fill(rect(11.0, 8.0, 30.0, 30.0), round(15.0), alpha(t.text, 0.10))
-    p.mark(mut look.icons, kind_mark(item, language), rect(17.5, 14.5, 17.0, 17.0), PAPER)
-    let when = ago(std.num.max(look.now - item.created_at, 0))
-    let line = p.lay(if item.kind == "code" { "$when · ${language_name(language)}" } else { when }, Type { px: 11.0, weight: 600, color: t.muted, width: w - 50.0 - 64.0 }, [])
-    p.show(line, 50.0, (HEAD - line.h) / 2.0)
-    line.drop()
-    p.save()
-    p.clip(rect(w - 56.0, 0.0, 56.0, HEAD), round(0.0))
-    p.move_by(w - 28.0 + 6.0, HEAD / 2.0 - 3.0)
-    p.turn(-11.0)
-    let icon = if item.source is .Some(s) { s.icon.clone() } else { item.icon.clone() }
-    p.app_icon(mut look.icons, icon, rect(-38.0, -38.0, 76.0, 76.0))
-    p.restore()
+    let (glyph, name) = what(item, language, folder)
+    p.mark(mut look.icons, glyph, rect(16.0, 14.0, 18.0, 18.0), if item.placeholder { t.error } else { t.primary })
+    let age = p.lay(ago(std.num.max(look.now - item.created_at, 0)), SMALL.in_color(t.muted), [])
+    p.show(age, w - 16.0 - age.w, 23.0 - age.h / 2.0)
+    age.drop()
+    let l = p.lay(name, Type { px: 14.0, weight: 600, color: t.text, width: w - 220.0 }, [])
+    p.show(l, 43.0, 23.0 - l.h / 2.0)
+    if item.favorite { p.mark(mut look.icons, "do-starred", rect(43.0 + l.w + 8.0, 14.0, 18.0, 18.0), t.tertiary) }
+    l.drop()
 
-    p.save()
-    p.move_by(0.0, HEAD)
-    let body = rect(0.0, 0.0, w, h - HEAD - FOOT)
-    p.fill(body, round(0.0), alpha(body_ground(t, item), 0.80))
-    p.body(mut look, item, body, extra, language)
-    p.restore()
+    p.body(mut look, item, w, h, extra, folder, language)
 
-    p.fill(rect(0.0, h - FOOT, w, FOOT), round(0.0), alpha(t.high, 0.76))
-    let size = p.lay(bytes_text(item.size), Type { px: 11.0, color: t.muted }, [])
-    p.show(size, w - 12.0 - size.w, h - FOOT / 2.0 - size.h / 2.0)
-    let star: f64 = if item.favorite { 22.0 } else { 0.0 }
-    if item.favorite { p.mark(mut look.icons, "do-starred", rect(11.0, h - FOOT / 2.0 - 8.0, 16.0, 16.0), t.tertiary) }
-    let who = if item.source is .Some(s) { s.name.clone() } else { item.title.clone() }
-    let name = p.lay(who, Type { px: 12.0, weight: 600, color: t.text, width: w - 32.0 - star - size.w }, [])
-    p.show(name, 12.0 + star, h - FOOT / 2.0 - name.h / 2.0)
-    name.drop()
-    size.drop()
-    p.restore()
-}
-
-/// The ground of a card's lower strip, opaque: the buttons that cover the size are drawn on it.
-pub fn foot_ground(t: Theme) -> u32 { mix(t.surface, t.high, 0.76) }
-
-/// The middle of a card again, opaque, once `extra` is known: it fades in over the first one.
-pub fn Pen.body_with(p: Pen, mut look: Look, item: yobu.base.Item, w: f64, h: f64, extra: Extra) needs { Cairo, std.Unsafe, std.sys.Fs } {
-    let r = rect(0.0, 0.0, w, h)
-    p.fill(r, round(0.0), body_ground(look.theme, item) | 255)
-    p.body(mut look, item, r, .Some(extra), language_of(item))
-}
-
-/// Enough of a secret to tell it from another, and no more.
-pub fn masked(s: str) -> str {
-    let word = s.trim()
-    let head = 0u64
-    while head < word.len() && head < 4 && word.byte(head) > 32 && word.byte(head) < 127 { head += 1 }
-    let tail = word.len()
-    if word.len() >= 20 { while tail > word.len() - 4 && word.byte(tail - 1) > 32 && word.byte(tail - 1) < 127 { tail -= 1 } }
-    "${word[0..head].clone()}••••••••••${word[tail..word.len()].clone()}"
-}
-
-fn Pen.body(p: Pen, mut look: Look, item: yobu.base.Item, r: Rect, extra: Option<view Extra>, language: str) needs { Cairo, std.Unsafe, std.sys.Fs } {
-    let t = look.theme
-    if item.sensitive && item.kind != "image" && item.kind != "file" {
-        let l = p.lay(masked(item.preview), Type { px: 16.0, mono: true, weight: 600, color: t.text, width: r.w - 30.0, align: .Centre }, [])
-        p.show(l, 15.0, r.h / 2.0 - l.h - 3.0)
-        l.drop()
-        let _ = p.text("Looks like a password or key, so it is hidden here. It pastes as usual.", 30.0, r.h / 2.0 + 6.0, Type { px: 12.0, color: t.muted, width: r.w - 60.0, lines: 3, align: .Centre })
-        return
+    p.fill(rect(2.0, h - FOOT, w - 4.0, 1.0), round(0.0), edge)
+    let middle = h - 21.5
+    if item.source is .Some(s) {
+        p.app_icon(mut look.icons, s.icon, s.name, rect(16.0, middle - 10.0, 20.0, 20.0), t)
+        let size = p.lay(size_text(item, extra, folder), SMALL.in_color(t.muted), [])
+        p.show(size, w - 16.0 - size.w, middle - size.h / 2.0)
+        let who = p.lay(s.name, Type { px: 13.0, weight: 550, color: t.secondary, width: w - 72.0 - size.w }, look.marks(s.name).view_of())
+        p.show(who, 44.0, middle - who.h / 2.0)
+        size.drop()
+        who.drop()
     }
+    p.outline(rect(0.0, 0.0, w, h), ROUND, edge, 1.0)
+}
+
+/// Text in `box`; what does not fit fades away at its end.
+fn Pen.flow(p: Pen, s: str, box: Rect, style: Type, tints: [Tint], ground: u32) needs { Cairo, std.Unsafe } {
+    let t = style
+    t.width = box.w
+    // Two lines more than fit, so that the end lies outside.
+    t.tall = box.h + 60.0
+    let l = p.lay(s, t, tints)
+    p.save()
+    p.clip(rect(box.x - 4.0, box.y - 2.0, box.w + 8.0, box.h + 2.0), round(0.0))
+    p.show(l, box.x, box.y)
+    if l.h > box.h + 1.0 { p.fade_down(rect(box.x - 4.0, box.y + box.h - 36.0, box.w + 8.0, 36.0), [(0.0, ground & 0xffffff00), (1.0, ground)]) }
+    p.restore()
+    l.drop()
+}
+/// Prose: a few words large and alone, else a first line that stands by itself over the rest.
+fn Pen.prose(p: Pen, look: Look, s: str, box: Rect) needs { Cairo, std.Unsafe } {
+    let t = look.theme
+    let text = look.from_hit(s.trim())
+    if brief(text) {
+        let l = p.lay(text, Type { px: 27.0, weight: 500, color: t.text, width: box.w, tall: 220.0, leading: 0.95 }, look.marks(text).view_of())
+        let fits = l.h < 114.0
+        if fits { p.show(l, box.x, box.y + (box.h - l.h) / 2.0) }
+        l.drop()
+        if fits { return }
+    }
+    let y = box.y
+    let cut = text.find("\n") ?? 0
+    let first = text.byte(0)
+    // Not the first of a list: `-`, `*`, or the start of a bullet.
+    if cut > 0 && cut <= 90 && first != 45 && first != 42 && !text.starts_with("•") {
+        let head = text[0..cut].trim().clone()
+        let l = p.lay(head, LEAD.in_color(t.text).within(box.w, 4), look.marks(head).view_of())
+        let fits = l.h < 62.0
+        if fits { p.show(l, box.x, y - 2.0); y += l.h + 8.0; text = text[cut..text.len()].trim().clone() }
+        l.drop()
+    }
+    p.flow(text, rect(box.x, y, box.w, box.y + box.h - y), PLAIN.in_color(t.text), look.marks(text).view_of(), t.surface)
+}
+/// A large mark with a line or two below it, in the middle of the card.
+fn Pen.centred(p: Pen, mut look: Look, w: f64, h: f64, glyph: str, color: u32, words: str, small: str, dots: bool) needs { Cairo, std.Unsafe } {
+    let t = look.theme
+    let a = LEAD.in_color(t.text).within(w - 48.0, 3)
+    a.align = .Centre
+    a.anywhere = true
+    let l = p.lay(words, a, look.marks(words).view_of())
+    let b = SMALL.in_color(t.muted).within(w - 48.0, 3)
+    b.align = .Centre
+    let k = p.lay(small, b, [])
+    let under = if dots { 18.0 } else if small == "" { 0.0 } else { k.h + 8.0 }
+    let y = HEAD + (h - HEAD - FOOT - 42.0 - 12.0 - l.h - under) / 2.0
+    p.mark(mut look.icons, glyph, rect((w - 42.0) / 2.0, y, 42.0, 42.0), color)
+    y += 54.0
+    p.show(l, 24.0, y)
+    y += l.h + 8.0
+    // Always as many dots: not even the length is told.
+    if dots { for i in 0..8 { p.fill(rect(w / 2.0 - 63.0 + i.to_f64() * 17.0, y + 3.0, 7.0, 7.0), round(3.5), t.secondary) } }
+    else if small != "" { p.show(k, 24.0, y) }
+    l.drop()
+    k.drop()
+}
+
+fn Pen.body(p: Pen, mut look: Look, item: yobu.base.Item, w: f64, h: f64, extra: Option<view Extra>, folder: bool, language: str) needs { Cairo, std.Unsafe, std.sys.Env } {
+    let t = look.theme
+    let box = rect(18.0, HEAD + 10.0, w - 36.0, h - HEAD - FOOT - 22.0)
+    if item.placeholder { p.centred(mut look, w, h, "warning", t.error, "Too large to keep", item.preview, false); return }
+    if secret(item) { p.centred(mut look, w, h, "lock", t.primary, "Hidden content", "", true); return }
     match item.kind {
-        "image" => if extra is .Some(x) { p.picture_card(look, item, r, x) }
-        "url" => p.link_card(look, item, r, extra)
-        "file" => p.file_card(mut look, item, r, extra)
+        "image" => p.picture_part(mut look, item, w, h, extra)
+        "url" => p.link_part(mut look, item, box, w, h, extra)
+        "file" => p.file_part(mut look, item, box, w, h, extra, folder)
         "color" => {
-            let l = p.lay(item.title, Type { px: 23.0, weight: 700, color: ink_on(body_ground(t, item)), width: r.w - 30.0, align: .Centre }, [])
-            p.show(l, 15.0, (r.h - l.h) / 2.0)
-            l.drop()
+            let ground = if own_color(item) is .Some(c) { mix(t.surface, c, (c & 255).to_f64() / 255.0) | 255 } else { t.high }
+            let r = rect(10.0, HEAD, w - 20.0, h - HEAD - FOOT - 10.0)
+            p.fill(r, round(14.0), ground)
+            p.label(item.title.trim().clone(), r, Type { px: 26.0, weight: 600, mono: true, color: ink_on(ground), width: r.w - 20.0 })
         }
         "emoji" => {
-            let l = p.lay(item.preview.replace("\n", " "), Type { px: 58.0, color: t.text, width: r.w - 30.0, align: .Centre }, [])
-            p.show(l, 15.0, (r.h - l.h) / 2.0)
+            let l = p.lay(item.preview.trim().replace("\n", " "), Type { px: 76.0, color: t.text, width: w - 24.0, lines: 2, align: .Centre }, [])
+            p.show(l, 12.0, HEAD + (h - HEAD - FOOT - l.h) / 2.0)
             l.drop()
         }
         "code" => {
-            let l = p.lay(item.preview, Type { px: 12.0, mono: true, color: t.text, width: r.w - 30.0, tall: r.h - 28.0, leading: 1.08, anywhere: true }, highlight(item.preview, language, t).view_of())
-            p.save()
-            p.clip(r.inset(12.0), round(0.0))
-            p.show(l, 15.0, 15.0)
-            p.restore()
-            l.drop()
+            let words = look.from_hit(item.preview)
+            let tints = highlight(words, language, t)
+            // Later ones win: the words searched for show over the colours of the code.
+            for x in look.marks(words) { tints.push(x) }
+            p.flow(words, box, CODE.in_color(t.text), tints.view_of(), t.surface)
         }
-        _ => {
-            p.save()
-            p.clip(r.inset(12.0), round(0.0))
-            let _ = p.text(item.preview, 15.0, 15.0, Type { px: 14.0, color: t.text, width: r.w - 30.0, tall: r.h - 28.0 })
-            p.restore()
-        }
+        _ => p.prose(look, item.preview, box)
     }
 }
 
-/// A small label; answers its width.
-fn Pen.chip(p: Pen, s: str, x: f64, y: f64, h: f64, px: f64, ground: u32, edge: u32) -> f64 needs { Cairo, std.Unsafe } {
-    let l = p.lay(s, Type { px, weight: 600, color: PAPER }, [])
-    let w = (l.w + if h > 24.0 { 20.0 } else { 16.0 }).ceil()
-    let r = if h > 24.0 { 11.0 } else { 9.0 }
-    p.fill(rect(x, y, w, h), round(r), ground)
-    if edge != 0 { p.outline(rect(x, y, w, h), r, edge, 1.0) }
-    p.show(l, x + (w - l.w) / 2.0, y + (h - l.h) / 2.0)
+/// A small label on a picture; answers its width.
+fn Pen.chip(p: Pen, s: str, x: f64, y: f64, t: Theme) -> f64 needs { Cairo, std.Unsafe } {
+    let l = p.lay(s, Type { px: 12.0, weight: 550, color: t.text }, [])
+    let w = (l.w + 16.0).ceil()
+    p.fill(rect(x, y, w, 24.0), round(9.0), t.surface)
+    p.show(l, x + 8.0, y + 12.0 - l.h / 2.0)
     l.drop()
     w
 }
-
 /// What image analysis found: up to three things, and whether there is text.
-fn Pen.findings(p: Pen, t: Theme, item: yobu.base.Item, r: Rect, up: f64, edges: bool) needs { Cairo, std.Unsafe } {
+fn Pen.findings(p: Pen, t: Theme, item: yobu.base.Item, r: Rect) needs { Cairo, std.Unsafe } {
     let .Some(v) = item.metadata.vision else { return }
-    let x = 12.0
-    let ground = 0x08090bd1
-    let accent = alpha(accent_of(t, item), 0.70)
+    let x = r.x + 10.0
+    let y = r.y + r.h - 34.0
     for i in 0..std.num.min(v.labels.len(), 3) {
         let l = v.labels[i]
-        let name = if l.count > 1 && edges { "${l.label} ×${l.count}" } else { l.label.clone() }
-        x += p.chip(name, x, r.h - up - 24.0, 24.0, 10.0, ground, if edges { accent } else { 0 }) + 5.0
-        if x > r.w - 60.0 { return }
+        if x > r.x + r.w - 90.0 { return }
+        x += p.chip(if l.count > 1 { "${l.label} ×${l.count}" } else { l.label.clone() }, x, y, t) + 5.0
     }
-    if v.has_text { let _ = p.chip("OCR", x, r.h - up - 24.0, 24.0, 10.0, ground, if edges { alpha(t.primary, 0.75) } else { 0 }) }
+    if v.has_text && x < r.x + r.w - 50.0 { let _ = p.chip("Text", x, y, t) }
+}
+/// The picture itself. Before it is known there is its place; words, when there will be none.
+fn Pen.shown_picture(p: Pen, mut look: Look, item: yobu.base.Item, r: Rect, extra: Option<view Extra>) needs { Cairo, std.Unsafe } {
+    let t = look.theme
+    p.fill(r, round(14.0), t.high)
+    let .Some(x) = extra else { return }
+    if x.picture is .Some(b) { p.picture(b, r, 14.0) } else {
+        p.mark(mut look.icons, "image", rect(r.x + (r.w - 28.0) / 2.0, r.y + r.h / 2.0 - 30.0, 28.0, 28.0), t.muted)
+        p.label("No preview", rect(r.x, r.y + r.h / 2.0 + 4.0, r.w, 20.0), SMALL.in_color(t.muted))
+    }
+    p.findings(t, item, r)
+}
+fn Pen.picture_part(p: Pen, mut look: Look, item: yobu.base.Item, w: f64, h: f64, extra: Option<view Extra>) needs { Cairo, std.Unsafe } {
+    let r = picture_box(item, w, h) ?? rect(0.0, 0.0, 0.0, 0.0)
+    p.shown_picture(mut look, item, r, extra)
+    let dims = if extra is .Some(x) { size_of_picture(x.preview) } else { "" }
+    if dims != "" { let _ = p.text(dims, 18.0, r.y + r.h + 10.0, Type { px: 14.0, color: look.theme.secondary }) }
 }
 
-fn size_line(x: yobu.base.Preview) -> str { "${x.width ?? 0}×${x.height ?? 0} · ${bytes_text((x.size ?? 0).to_i64())}" }
-
-fn Pen.picture_card(p: Pen, look: Look, item: yobu.base.Item, r: Rect, x: Extra) needs { Cairo, std.Unsafe } {
-    let .Some(b) = x.picture else { return }
-    p.stamp(b, r)
-    p.findings(look.theme, item, r, 50.0, true)
-    let _ = p.chip(size_line(x.preview), 12.0, r.h - 42.0, 30.0, 12.0, 0x0a0a0dc7, 0)
-}
-
-fn Pen.link_card(p: Pen, look: Look, item: yobu.base.Item, r: Rect, extra: Option<view Extra>) needs { Cairo, std.Unsafe } {
+/// The site, then what tells the link from others, then all of it.
+fn Pen.link_part(p: Pen, mut look: Look, item: yobu.base.Item, box: Rect, w: f64, h: f64, extra: Option<view Extra>) needs { Cairo, std.Unsafe } {
     let t = look.theme
     let url = item.preview.trim().clone()
-    let site = site_of(url)
-    let raw = !look.links.enabled || look.links.raw
-    if extra is .Some(x) {
-        if x.link is .Some(page) {
-            if x.picture is .Some(b) {
-                p.stamp(b, r)
-                p.fade_down(r, [(0.28, NIGHT), (0.72, NIGHT | 115), (1.0, NIGHT | 240)])
-                let w = r.w - 52.0
-                let title = p.lay(if page.title == "" { site } else { page.title.clone() }, Type { px: 16.0, weight: 700, color: 0xffffffff, width: w, lines: 2 }, [])
-                let about = p.lay(page.description, Type { px: 12.0, color: 0xe7e7eaff, width: w, lines: 2 }, [])
-                let link = p.lay(url, Type { px: 10.0, color: 0xc4c6ccff, width: w, lines: 2, anywhere: true }, [])
-                let h = title.h + (if page.description == "" { 0.0 } else { about.h + 3.0 }) + (if look.links.raw { link.h + 3.0 } else { 0.0 })
-                let box = rect(15.0, r.h - 15.0 - h - 22.0, r.w - 30.0, h + 22.0)
-                p.fill(box, round(13.0), 0x040506e0)
-                p.outline(box, 13.0, 0xffffff29, 1.0)
-                let y = box.y + 11.0
-                p.show(title, 26.0, y)
-                y += title.h + 3.0
-                if page.description != "" { p.show(about, 26.0, y); y += about.h + 3.0 }
-                if look.links.raw { p.show(link, 26.0, y) }
-                title.drop()
-                about.drop()
-                link.drop()
-                return
+    let title = link_title(url)
+    let about = ""
+    let y = box.y
+    let floor = box.y + box.h
+    let pictured = false
+    if extra is .Some(got) {
+        if got.link is .Some(page) {
+            if page.title != "" { title = page.title.clone() }
+            about = page.description.clone()
+            if got.picture is .Some(b) {
+                let r = picture_box(item, w, h) ?? box
+                p.picture(b, r, 14.0)
+                y = r.y + r.h + 8.0
+                floor += 6.0
+                pictured = true
             }
         }
     }
-    let w = r.w - 30.0
-    // A page without a usable picture still gives its own words.
-    let head = site.clone()
-    let below = about_link(url)
-    if extra is .Some(x) {
-        if x.link is .Some(page) {
-            if page.title != "" { head = page.title.clone() }
-            if page.description != "" { below = page.description.clone() }
-        }
+    let host = host_of(url)
+    let x = box.x
+    if look.links.enabled && look.links.badge {
+        p.fill(rect(x, y, 20.0, 20.0), round(6.0), mix(t.surface, t.primary, 0.16))
+        p.label(first_letter(host), rect(x, y, 20.0, 20.0), Type { px: 12.0, weight: 700, color: t.primary })
+        x += 28.0
     }
-    let name = p.lay(head, Type { px: 21.0, weight: 700, color: t.text, width: w, lines: 2, align: .Centre }, [])
-    let about = p.lay(below, Type { px: 13.0, weight: 600, color: t.muted, width: w, lines: 2, align: .Centre }, [])
-    let link = p.lay(url, Type { px: 11.0, color: t.muted, width: w, lines: 3, anywhere: true, align: .Centre }, [])
-    let badge = look.links.enabled && look.links.badge
-    let h = name.h + 8.0 + about.h + (if badge { 56.0 } else { 0.0 }) + (if raw { link.h + 8.0 } else { 0.0 })
-    let y = std.num.max((r.h - h) / 2.0, 8.0)
-    if badge {
-        let accent = accent_of(t, item)
-        let box = rect((r.w - 48.0) / 2.0, y, 48.0, 48.0)
-        p.fill(box, round(16.0), accent)
-        let end: u64 = 1
-        while end < site.len() && !site.is_char_boundary(end) { end += 1 }
-        let first = site[0..std.num.min(end, site.len())].clone()
-        p.label(first, box, Type { px: 22.0, weight: 700, color: ink_on(accent) })
-        y += 56.0
+    let site = p.lay(host, Type { px: if pictured { 13.0 } else { 14.0 }, weight: 600, color: if pictured { t.muted } else { t.primary }, width: box.x + box.w - x }, look.marks(host).view_of())
+    p.show(site, x, y + 10.0 - site.h / 2.0)
+    site.drop()
+    y += if pictured { 21.0 } else { 30.0 }
+    let style = if pictured { Type { px: 19.0, weight: 600, leading: 0.93 } } else { LEAD }
+    let head = p.lay(title, style.in_color(t.text).within(box.w, if pictured { 1 } else { 3 }), look.marks(title).view_of())
+    p.show(head, box.x, y)
+    y += head.h + if pictured { 1.0 } else { 9.0 }
+    head.drop()
+    if about != "" && floor - y > 18.0 {
+        let l = p.lay(about, Type { px: 14.0, color: t.secondary, width: box.w, lines: if pictured { 2 } else { 4 } }, look.marks(about).view_of())
+        if y + l.h <= floor + 2.0 { p.show(l, box.x, y); y += l.h + 9.0 }
+        l.drop()
     }
-    p.show(name, 15.0, y)
-    y += name.h + 8.0
-    p.show(about, 15.0, y)
-    y += about.h + 8.0
-    if raw { p.show(link, 15.0, y) }
-    name.drop()
-    about.drop()
-    link.drop()
+    if !pictured && (look.links.raw || !look.links.enabled) && floor - y > 18.0 {
+        let u = CODE.in_color(t.muted)
+        u.width = box.w
+        u.tall = floor - y
+        u.middle = true
+        let l = p.lay(url, u, look.marks(url).view_of())
+        if y + l.h <= floor + 4.0 { p.show(l, box.x, y) }
+        l.drop()
+    }
 }
 
 fn plural(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
@@ -345,80 +434,50 @@ fn collection_line(x: yobu.base.Preview) -> str {
     std.text.join(parts, " · ")
 }
 
-fn Pen.file_card(p: Pen, mut look: Look, item: yobu.base.Item, r: Rect, extra: Option<view Extra>) needs { Cairo, std.Unsafe } {
+fn Pen.file_part(p: Pen, mut look: Look, item: yobu.base.Item, box: Rect, w: f64, h: f64, extra: Option<view Extra>, folder: bool) needs { Cairo, std.Unsafe, std.sys.Env } {
     let t = look.theme
-    let accent = accent_of(t, item)
     let paths = paths_of(item)
-    if paths.len() == 0 { let _ = p.text(item.title, 15.0, 15.0, Type { px: 14.0, color: t.text, width: r.w - 30.0, lines: 2 }); return }
-    let kind = if extra is .Some(x) { x.preview.preview_kind.clone() } else { "" }
+    if paths.len() == 0 { p.prose(look, item.title, box); return }
+    if paths.len() > 1 { p.files_part(mut look, paths, box, extra); return }
     let name = base_name(paths[0])
-    let place = folder_of(paths[0])
-    if paths.len() > 1 {
-        // The preview text stops after 1200 characters; the daemon counted every line.
-        let total = if extra is .Some(x) { std.num.max(x.preview.total ?? 0, paths.len()) } else { paths.len() }
-        let y = 15.0
-        y += p.text("$total items", 15.0, y, Type { px: 17.0, weight: 700, color: t.text }).1 + 6.0
-        if extra is .Some(x) {
-            let line = collection_line(x.preview)
-            if line != "" { y += p.text(line, 15.0, y, Type { px: 10.0, weight: 600, color: alpha(t.text, 0.72), width: r.w - 30.0 }).1 + 6.0 }
-        } else { y += 18.0 }
-        for i in 0..std.num.min(paths.len(), 4) {
-            let row = rect(15.0, y, r.w - 30.0, 34.0)
-            p.fill(row, round(11.0), alpha(mix(t.high, accent, 0.05), 0.94))
-            p.outline(row, 11.0, alpha(t.outline, 0.42), 1.0)
-            let folder = if extra is .Some(x) { i < x.preview.entry_kinds.len() && x.preview.entry_kinds[i] == "directory" } else { false }
-            p.mark(mut look.icons, if folder { "folder" } else { "file" }, rect(24.0, y + 8.5, 17.0, 17.0), if folder { accent } else { PAPER })
-            let l = p.lay(base_name(paths[i]), Type { px: 11.0, weight: 600, color: t.text, width: r.w - 30.0 - 43.0, middle: true }, [])
-            p.show(l, 49.0, y + (34.0 - l.h) / 2.0)
-            l.drop()
-            y += 40.0
-        }
-        if total > 4 { let _ = p.text("+${total - 4} more", 15.0, y, Type { px: 11.0, weight: 600, color: alpha(t.text, 0.68), width: r.w - 30.0, align: .Centre }) }
+    let place = shown_path(folder_of(paths[0]))
+    if picture_box(item, w, h) is .Some(r) {
+        p.shown_picture(mut look, item, r, extra)
+        let l = p.lay(name, Type { px: 19.0, weight: 600, color: t.text, width: box.w, middle: true, leading: 0.93 }, look.marks(name).view_of())
+        p.show(l, box.x, r.y + r.h + 8.0)
+        l.drop()
+        let dims = if extra is .Some(x) { size_of_picture(x.preview) } else { "" }
+        let _ = p.text(if dims == "" { place } else { dims }, box.x, r.y + r.h + 34.0, Type { px: 14.0, color: t.secondary, width: box.w, middle: true })
         return
     }
-    if kind == "image" {
-        if extra is .Some(x) {
-            if x.picture is .Some(b) {
-                p.stamp(b, r)
-                p.fade_down(r, [(0.50, NIGHT), (1.0, NIGHT | 224)])
-                p.findings(t, item, r, 76.0, false)
-                p.fill(rect(11.0, r.h - 69.0, r.w - 22.0, 58.0), round(14.0), 0x050608d1)
-                let l = p.lay(name, Type { px: 15.0, weight: 700, color: PAPER, width: r.w - 44.0, middle: true }, [])
-                p.show(l, 22.0, r.h - 40.0 - l.h + 2.0)
-                l.drop()
-                let _ = p.text(size_line(x.preview), 22.0, r.h - 36.0, Type { px: 10.0, color: 0xd8d5d5ff, width: r.w - 44.0 })
-                return
-            }
-        }
+    let words = if extra is .Some(x) { if x.preview.preview_kind == "text" { x.preview.excerpt ?? "" } else { "" } } else { "" }
+    if words == "" { p.centred(mut look, w, h, if folder { "folder" } else { "file" }, t.primary, name, place, false); return }
+    p.mark(mut look.icons, "file", rect(box.x, box.y + 2.0, 32.0, 32.0), t.primary)
+    let l = p.lay(name, Type { px: 16.0, weight: 600, color: t.text, width: box.w - 42.0, middle: true }, look.marks(name).view_of())
+    p.show(l, box.x + 42.0, box.y - 2.0)
+    l.drop()
+    let _ = p.text(place, box.x + 42.0, box.y + 20.0, Type { px: 13.0, weight: 500, color: t.muted, width: box.w - 42.0, middle: true })
+    p.flow(words, rect(box.x, box.y + 52.0, box.w, box.h - 52.0), CODE.in_color(t.text), [], t.surface)
+}
+fn Pen.files_part(p: Pen, mut look: Look, paths: Vec<str>, box: Rect, extra: Option<view Extra>) needs { Cairo, std.Unsafe } {
+    let t = look.theme
+    // The preview text stops after 1200 characters; the daemon counted every line.
+    let total = if extra is .Some(x) { std.num.max(x.preview.total ?? 0, paths.len()) } else { paths.len() }
+    let _ = p.text("$total items", box.x, box.y - 2.0, LEAD.in_color(t.text))
+    let line = if extra is .Some(x) { collection_line(x.preview) } else { "" }
+    if line != "" { let _ = p.text(line, box.x, box.y + 29.0, Type { px: 13.0, weight: 500, color: t.muted, width: box.w }) }
+    let y = box.y + 54.0
+    let room = ((box.h - 54.0 - 20.0) / 36.0).floor().to_u64()
+    let show = std.num.min(paths.len(), room)
+    for i in 0..show {
+        let folder = if extra is .Some(x) { i < x.preview.entry_kinds.len() && x.preview.entry_kinds[i] == "directory" } else { false }
+        p.mark(mut look.icons, if folder { "folder" } else { "file" }, rect(box.x, y + 9.0, 18.0, 18.0), t.primary)
+        let own = base_name(paths[i])
+        let l = p.lay(own, Type { px: 15.0, color: t.text, width: box.w - 27.0, middle: true }, look.marks(own).view_of())
+        p.show(l, box.x + 27.0, y + 18.0 - l.h / 2.0)
+        l.drop()
+        y += 36.0
+        p.fill(rect(box.x, y - 1.0, box.w, 1.0), round(0.0), alpha(t.outline, 0.48))
     }
-    if kind == "directory" {
-        let title = p.lay(name, Type { px: 16.0, weight: 700, color: t.text, width: r.w - 36.0, align: .Centre, middle: true }, [])
-        let y = (r.h - 68.0 - title.h - 44.0) / 2.0
-        let tile = rect((r.w - 82.0) / 2.0, y, 82.0, 68.0)
-        p.fill(tile, round(22.0), alpha(accent, 0.22))
-        p.outline(tile, 22.0, alpha(accent, 0.55), 1.0)
-        p.mark(mut look.icons, "folder", rect(tile.x + 19.0, tile.y + 12.0, 44.0, 44.0), accent)
-        p.show(title, 18.0, y + 75.0)
-        y += 75.0 + title.h + 7.0
-        title.drop()
-        y += p.text(place, 18.0, y, Type { px: 10.0, color: t.muted, width: r.w - 36.0, align: .Centre, middle: true }).1 + 7.0
-        let _ = p.text("Folder", 18.0, y, Type { px: 10.0, weight: 600, color: accent, width: r.w - 36.0, align: .Centre })
-        return
-    }
-    let y = if kind == "text" { 15.0 } else { (r.h - 38.0) / 2.0 }
-    p.fill(rect(15.0, y, 38.0, 38.0), round(12.0), 0x050608ad)
-    p.mark(mut look.icons, "file", rect(23.5, y + 8.5, 21.0, 21.0), PAPER)
-    let _ = p.text(name, 62.0, y + 2.0, Type { px: 14.0, weight: 700, color: t.text, width: r.w - 77.0, middle: true })
-    let _ = p.text(place, 62.0, y + 21.0, Type { px: 10.0, color: t.muted, width: r.w - 77.0, middle: true })
-    if kind == "text" {
-        if extra is .Some(x) {
-            let box = rect(15.0, 61.0, r.w - 30.0, r.h - 76.0)
-            p.fill(box, round(13.0), alpha(t.surface, 0.62))
-            p.outline(box, 13.0, alpha(t.outline, 0.55), 1.0)
-            p.save()
-            p.clip(box.inset(9.0), round(0.0))
-            let _ = p.text(x.preview.excerpt ?? "", 26.0, 72.0, Type { px: 11.0, mono: true, color: t.text, width: r.w - 52.0, tall: box.h - 20.0, anywhere: true })
-            p.restore()
-        }
-    }
+    if total > show { let _ = p.text("+${total - show} more", box.x, y + 6.0, SMALL.in_color(t.muted)) }
 }

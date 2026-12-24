@@ -11,14 +11,14 @@ pub const SECOND: u64 = 1000000000
 const LINGER: u64 = 60 * SECOND
 /// How long the panel waits for the first answer before it comes in without cards.
 const PATIENCE: u64 = 80000000
-/// Fades of about 140 ms.
+/// Fades of about 140 ms, and of about 80.
 const FADE: f64 = 34.0
+const QUICK: f64 = 60.0
 
 /// The parts of the window besides the cards.
 @derive(Copy)
 pub struct Parts {
-    pub sel: Node = Node {}
-    pub hot: Node = Node {}
+    pub key: Node = Node {}
     pub bar: Node = Node {}
     pub search: Node = Node {}
     pub glow: Node = Node {}
@@ -33,7 +33,7 @@ pub struct Parts {
 
 /// Parts to draw again with the next frame.
 @derive(Copy)
-pub struct Stale { pub search: bool = true, pub tabs: bool = true, pub buttons: bool = true, pub bar: bool = true, pub report: bool = true }
+pub struct Stale { pub search: bool = true, pub tabs: bool = true, pub buttons: bool = true, pub bar: bool = true, pub key: bool = true, pub report: bool = true }
 
 pub struct App {
     pub s: Stage
@@ -60,7 +60,7 @@ pub struct App {
     pub leave_at: Option<u64> = .None
     pub dirty: bool = false
     pub beat: Beat = Beat.new()
-    pub reveal: Spring = Spring { pull: 25.3, damp: 0.806, near: 0.001 }
+    pub reveal: Spring = Spring { pull: 34.0, near: 0.001 }
     priv slid: f64 = -1.0
     pub parts: Parts = Parts {}
     pub stale: Stale = Stale {}
@@ -76,6 +76,8 @@ pub struct App {
     pub caret_at: Rect = rect(0.0, 0.0, 2.0, 20.0)
     pub warning: str = ""
     pub note: str = ""
+    /// The key those words speak of.
+    pub note_key: str = ""
     pub note_until: Option<u64> = .None
     pub note_show: Spring = Spring { pull: FADE, near: 0.004 }
     pub empty: str = ""
@@ -89,18 +91,25 @@ pub struct App {
     priv rolled: f64 = 0.0
     /// The chosen card, by its place in `shown`.
     pub sel: u64 = 0
-    pub sel_at: Spring = Spring { pull: 32.0 }
-    pub sel_show: Spring = Spring { pull: FADE, near: 0.004 }
+    pub ring: Ring = Ring {}
+    pub ring_was: Ring = Ring {}
+    /// The faint line around the card under the pointer.
+    pub edge: Node = Node {}
+    /// The card under the pointer, the one its buttons are drawn for, and when they may show: sweeping across the
+    /// row lights nothing.
     pub hot: Option<u64> = .None
-    pub hot_show: Spring = Spring { pull: FADE, near: 0.004 }
-    priv hot_at: u64 = 0
+    pub hot_was: u64 = 0
+    pub hot_at: Option<u64> = .None
+    pub hot_show: Spring = Spring { pull: QUICK, near: 0.004 }
     pub hand: Hand = Hand {}
 
     pub tab_at: Vec<Rect> = []
-    pub glow_x: Spring = Spring { pull: 32.0 }
-    pub glow_y: Spring = Spring { pull: 32.0 }
-    pub glow_w: Spring = Spring { pull: 32.0 }
-    pub wide: Spring = Spring { at: 44.0, to: 44.0, pull: 30.0 }
+    /// Short names, where the long ones do not fit.
+    pub brief: bool = false
+    pub glow_x: Spring = Spring { pull: 36.0 }
+    pub glow_y: Spring = Spring { pull: 36.0 }
+    /// The tab the bright one is drawn for.
+    pub glow_of: u64 = 99
 
     pub report: Report = Report {}
     pub prefs: Prefs = Prefs {}
@@ -145,7 +154,6 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     a.sel = 0
     a.scroll.jump(0.0)
     a.stale = Stale {}
-    a.wide.jump(44.0)
     a.hold_until = now + PATIENCE
     a.talk.many = PAGE
     a.look.now = std.sys.Clock.wall().ns / 1000000000
@@ -183,15 +191,18 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     if a.ready && w == a.spot.w && h == a.spot.h { return }
     a.drop_parts()
     a.spot = Spot.new(a.spot.edge, w, h, a.warning != "")
-    let n = std.num.min((a.spot.reach() / a.spot.pitch()).ceil().to_u64() + 8, 40)
+    let n = std.num.min((a.spot.reach() / a.spot.pitch()).ceil().to_u64() + 6, 40)
     for _ in 0..n {
         let card = a.s.node(a.root)
         let over = a.s.node(a.root)
         a.slots.push(Slot { card, over })
     }
     let root = a.root
+    a.edge = a.s.node(root)
+    a.ring_was.node = a.s.node(root)
+    a.ring.node = a.s.node(root)
     a.parts = Parts {
-        sel: a.s.node(root), hot: a.s.node(root), bar: a.s.node(root), search: a.s.node(root), glow: a.s.node(root), tabs: a.s.node(root)
+        key: a.s.node(root), bar: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
         buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), empty: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
     }
     a.ready = true
@@ -211,13 +222,17 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.s.finish_root(k, a.root)
     a.slid = -1.0
     for i in 0..a.slots.len() { a.slots[i].fresh = false; a.slots[i].covered = false }
-    a.draw_tints()?
+    // Drawn again when they are next placed: the size does not fit any more.
+    a.ring.node.w = 0.0
+    a.ring_was.node.w = 0.0
+    a.edge.w = 0.0
+    a.measure_tabs()
+    a.glow_to(true)
     a.draw_banner()?
     a.stale = Stale {}
     a.empty = ""
     if a.note != "" { a.draw_note()? }
-    a.scroll.to = std.num.clamp(a.scroll.to, 0.0, a.spot.most(a.shown.len()))
-    a.sel_at.jump(a.sel.to_f64() * a.spot.pitch())
+    a.scroll.to = std.num.clamp(a.scroll.to, 0.0, a.most())
     a.dirty = true
 }
 
@@ -243,8 +258,14 @@ fn App.drop_parts(mut a: App) {
     for x in a.slots { a.s.drop_node(x.card); a.s.drop_node(x.over) }
     let p = a.parts
     a.parts = Parts {}
-    for n in [p.sel, p.hot, p.bar, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.empty, p.note, p.report] { a.s.drop_node(n) }
+    for n in [p.key, p.bar, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.empty, p.note, p.report] { a.s.drop_node(n) }
     a.slots = []
+    a.tab_at.clear()
+    for n in [a.ring.node, a.ring_was.node, a.edge] { a.s.drop_node(n) }
+    // Which card is chosen stays: the parts may be made anew after the cards came.
+    a.ring.node = Node {}
+    a.ring_was.node = Node {}
+    a.edge = Node {}
 }
 fn App.tear_down(mut a: App) needs { Sys } {
     if a.root == 0 { return }
@@ -255,6 +276,10 @@ fn App.tear_down(mut a: App) needs { Sys } {
     a.screen = ""
     a.hand = Hand {}
     a.hot = .None
+    a.hot_at = .None
+    a.hot_show.jump(0.0)
+    a.ring = Ring {}
+    a.ring_was = Ring {}
     a.reveal.jump(0.0)
     a.beat.rest()
 }
@@ -274,7 +299,7 @@ fn App.forget(mut a: App) needs { Sys } {
 }
 
 fn App.still(a: App) -> bool {
-    for s in [a.reveal, a.scroll, a.sel_at, a.sel_show, a.hot_show, a.note_show, a.empty_show, a.wide, a.glow_x, a.glow_y, a.glow_w, a.report.show] { if !s.still() { return false } }
+    for s in [a.reveal, a.scroll, a.ring.show, a.ring_was.show, a.hot_show, a.note_show, a.empty_show, a.glow_x, a.glow_y, a.report.show] { if !s.still() { return false } }
     for s in a.slots { if !s.still() { return false } }
     a.pulled == 0.0
 }
@@ -296,15 +321,13 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     let dt = a.beat.tick(if first { std.sys.Clock.now() } else { now }, a.hz)
     a.reveal.step(dt)
     a.roll(dt)
-    a.sel_at.step(dt)
-    a.sel_show.step(dt)
+    a.ring.show.step(dt)
+    a.ring_was.show.step(dt)
     a.hot_show.step(dt)
     a.note_show.step(dt)
     a.empty_show.step(dt)
-    a.wide.step(dt)
     a.glow_x.step(dt)
     a.glow_y.step(dt)
-    a.glow_w.step(dt)
     a.report.show.step(dt)
     for i in 0..a.slots.len() { a.slots[i].step(dt) }
     if a.open && a.prefs.root == 0 && !first && !a.s.holding() { a.s.hold(a.root) }
@@ -334,34 +357,41 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
         a.slid = open
     }
     let pane = p.pane()
-    let row = if p.side { rect(pane.x, p.list.y + dy, pane.w, p.list.h) } else { rect(p.list.x + dx, pane.y, p.list.w, pane.h) }
+    // Cards run on to the panel's own end.
+    let row = if p.side { rect(pane.x, p.list.y + dy, pane.w, p.body.y + p.body.h - p.list.y - 2.0) } else { rect(p.body.x + dx, pane.y, p.body.w, pane.h) }
+    // The row steps back while a sheet lies over it.
+    let part = fade
+    let fade = fade * (1.0 - 0.6 * a.report.show.at)
+    let marked = part * (1.0 - a.report.show.at)
     for i in 0..a.slots.len() { a.lay_card(i, dx, dy, fade, row)? }
 
-    let pressed = if a.slot_at(a.sel) is .Some(i) { a.slots[i].press.at } else { 1.0 }
-    let (sx, sy) = p.card(a.sel_at.at - a.scroll.at)
-    let none = a.shown.len() == 0
-    let mark = a.parts.sel
-    if !a.s.place(mut mark, sx + dx, sy + dy, pressed, if none { 0.0 } else { 0.11 * a.sel_show.at * fade }, row) { a.draw_tint(mut mark)?; let _ = a.s.place(mut mark, sx + dx, sy + dy, pressed, 0.11 * a.sel_show.at * fade, row) }
-    a.parts.sel = mark
+    let t = a.look.theme
+    let hot = a.hot_show.at * fade
+    let edge = a.edge
+    a.lay_around(mut edge, a.hot_was, hot, 0.0, 1.0, t.outline, dx, dy, row)?
+    a.edge = edge
+    let ring = a.ring_was
+    a.lay_around(mut ring.node, ring.index, ring.show.at * marked, CLEAR - 1.0, 3.0, t.primary, dx, dy, row)?
+    a.ring_was.node = ring.node
+    ring = a.ring
+    a.lay_around(mut ring.node, ring.index, ring.show.at * marked, CLEAR - 1.0, 3.0, t.primary, dx, dy, row)?
+    a.ring.node = ring.node
 
-    if a.hot is .Some(i) { a.hot_at = i }
-    let (hx, hy) = p.card(a.along(a.hot_at) - a.scroll.at)
-    let glow = if none || a.hot_at == a.sel { 0.0 } else { 0.055 * a.hot_show.at * fade }
-    let press = if a.slot_at(a.hot_at) is .Some(i) { a.slots[i].press.at } else { 1.0 }
-    let hot = a.parts.hot
-    if !a.s.place(mut hot, hx + dx, hy + dy, press, glow, row) { a.draw_tint(mut hot)?; let _ = a.s.place(mut hot, hx + dx, hy + dy, press, glow, row) }
-    a.parts.hot = hot
+    if a.stale.key { a.draw_key()? }
+    let key = a.parts.key
+    let plain = if a.item_at(a.sel) is .Some(at) { !a.items[at].placeholder } else { false }
+    let (kx, ky, shown): (f64, f64, f64) = if a.slot_at(a.sel) is .Some(i) { let (x, y) = a.card_at(i); (x + p.card_w - 16.0 - key.w, y + 10.0, if plain { a.ring.show.at * marked * a.slots[i].show.at } else { 0.0 }) } else { (0.0, 0.0, 0.0) }
+    let _ = a.s.place(mut key, kx + dx, ky + dy, 1.0, shown, row)
+    a.parts.key = key
 
     if a.stale.bar && a.hot is .Some(_) { a.draw_bar()? }
     let bar = a.parts.bar
-    let bar_fade = if none { 0.0 } else { a.hot_show.at * fade }
-    let bx = hx + dx + p.card_w - 8.0 - bar.w
-    let by = hy + dy + p.card_h - FOOT + 7.0
-    if !a.s.place(mut bar, bx, by, 1.0, bar_fade, row) { a.draw_bar()?; bar = a.parts.bar; let _ = a.s.place(mut bar, bx, by, 1.0, bar_fade, row) }
+    let (bx, by, lit): (f64, f64, f64) = if a.slot_at(a.hot_was) is .Some(i) { let (x, y) = a.foot_at(i, bar.w); (x, y, hot * a.slots[i].show.at) } else { (0.0, 0.0, 0.0) }
+    let _ = a.s.place(mut bar, bx + dx, by + dy, 1.0, lit, row)
     a.parts.bar = bar
 
     a.lay_head(dx, dy, fade)?
-    a.lay_rest(dx, dy, fade)?
+    a.lay_rest(dx, dy, part)?
 }
 /// Places a part that stands still on the panel. False: draw it again first, see `Stage.place`.
 pub fn App.put(mut a: App, mut n: Node, x: f64, y: f64, alpha: f64) -> bool { a.s.place(mut n, x, y, 1.0, alpha, a.spot.pane()) }

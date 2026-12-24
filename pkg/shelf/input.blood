@@ -16,6 +16,8 @@ pub struct Hand {
     pub from_y: f64 = 0.0
     pub dragging: bool = false
     pub ctrl: bool = false
+    /// The keys are in use: a pointer that only lies there marks nothing.
+    pub quiet: bool = false
 }
 
 const LEFT_BUTTON: u32 = 272
@@ -54,26 +56,26 @@ fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
     if a.report.open { return .Page(a.report_at(x, y)) }
     if a.field_at().has(x, y) { return .Search }
     let (bx, by) = a.buttons_at()
-    if rect(bx, by, 44.0, 44.0).has(x, y) { return .Settings }
-    if rect(bx + 50.0, by, 48.0, 44.0).has(x, y) { return .Close }
+    for which in [Spotted.Settings, Spotted.Close] { let r = button_rect(which); if rect(bx + r.x, by, r.w, r.h).has(x, y) { return which } }
     let (tx, ty) = a.tabs_at()
     for i in 0..a.tab_at.len() { let r = a.tab_at[i]; if rect(tx + r.x, ty + r.y, r.w, r.h).has(x, y) { return .Tab(i) } }
     if !a.spot.list.has(x, y) { return .Nothing }
     if a.deed_at(x, y) is .Some(i) { return .Deed(i) }
     let (cx, cy) = a.spot.card(-a.scroll.at)
     let along = if a.spot.side { y - cy } else { x - cx }
-    if along < 0.0 { return .Nothing }
-    let index = (along / a.spot.pitch()).to_u64()
-    let inside = if a.spot.side { x >= cx && x < cx + a.spot.card_w } else { y >= cy && y < cy + a.spot.card_h }
-    if inside && index < a.shown.len() && along - index.to_f64() * a.spot.pitch() < a.spot.pitch() - GAP { .Card(index) } else { .Nothing }
+    let across = if a.spot.side { x - cx } else { y - cy }
+    if along < 0.0 || across < 0.0 || across >= (if a.spot.side { a.spot.card_w } else { a.spot.card_h }) || a.shown.len() == 0 { return .Nothing }
+    let index = a.index_at(along)
+    if along < a.start(index) + a.spot.pitch() - GAP { .Card(index) } else { .Nothing }
 }
 
 /// The pointer is at `x`, `y`, or gone.
-fn App.moved(mut a: App, x: f64, y: f64) {
+fn App.moved(mut a: App, x: f64, y: f64) needs { std.sys.Clock } {
     let dx = x - a.hand.x
     let dy = y - a.hand.y
     a.hand.x = x
     a.hand.y = y
+    if dx != 0.0 || dy != 0.0 { a.hand.quiet = false }
     if a.hand.down == .Search && x >= 0.0 { a.stale.search = true; a.dirty = true; return }
     if a.hand.down is .Card(i) {
         if x < 0.0 { return }
@@ -88,14 +90,15 @@ fn App.moved(mut a: App, x: f64, y: f64) {
 }
 
 /// Finds what is under the pointer again: it moved, or the cards did.
-pub fn App.look_under(mut a: App) {
+pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     if a.hand.dragging { return }
-    let at = a.spotted(a.hand.x, a.hand.y)
+    let at = if a.hand.quiet { Spotted.Nothing } else { a.spotted(a.hand.x, a.hand.y) }
     let was = a.hand.at
     let hot: Option<u64> = match at { .Card(i) => .Some(i), .Deed(_) => a.hot, _ => .None }
     if hot != a.hot {
         a.hot = hot
-        if hot is .Some(_) { a.hot_show.at = std.num.min(a.hot_show.at, 0.2); a.hot_show.to = 1.0; a.stale.bar = true } else { a.hot_show.to = 0.0 }
+        a.hot_show.to = 0.0
+        a.hot_at = if hot is .Some(_) { .Some(std.sys.Clock.now() + 40000000) } else { .None }
         a.dirty = true
     }
     if at == was { return }
@@ -105,10 +108,20 @@ pub fn App.look_under(mut a: App) {
     if at == .Settings || at == .Close || was == .Settings || was == .Close { a.stale.buttons = true }
     if at is .Page(_) || was is .Page(_) { a.stale.report = true }
     a.dirty = true
-    a.s.point_with(match at { .Nothing => 1, .Search => 9, .Page(n) => if n == 0 { 1 } else { 4 }, _ => 4 })
+    a.s.point_with(match at { .Nothing => 1, .Search => 9, .Page(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, _ => 4 })
+}
+/// The pointer has rested on a card for a moment: its buttons come.
+pub fn App.warm(mut a: App) {
+    a.hot_at = .None
+    let .Some(i) = a.hot else { return }
+    if a.hot_was != i { a.hot_show.at = 0.0 }
+    a.hot_was = i
+    a.hot_show.to = 1.0
+    a.stale.bar = true
+    a.dirty = true
 }
 /// The row holds other items than before: what was under the pointer may be another card.
-pub fn App.hot_again(mut a: App) {
+pub fn App.hot_again(mut a: App) needs { std.sys.Clock } {
     a.stale.bar = true
     if a.hot is .Some(i) { if i >= a.shown.len() { a.hot = .None; a.hot_show.to = 0.0 } }
     a.look_under()
@@ -121,7 +134,7 @@ fn App.down(mut a: App) needs { Sys } {
     a.hand.dragging = false
     if a.scroll.pull < 20.0 && !a.scroll.still() { a.scroll.jump(a.scroll.at) }
     match a.hand.at {
-        .Card(i) => if a.slot_at(i) is .Some(s) { a.slots[s].press.to = 0.97; a.dirty = true }
+        .Card(i) => if a.slot_at(i) is .Some(s) { a.slots[s].press.to = 0.985; a.dirty = true }
         .Search => {
             let was = a.typing
             a.type_on(true)
@@ -153,7 +166,7 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
         .Tab(i) => a.choose_tab(i)
         .Settings => a.open_prefs()?
         .Close => if a.prefs.root == 0 { a.hide()? }
-        .Page(n) => a.press_page(n)
+        .Page(n) => a.press_page(n)?
         _ => {}
     }
 }
@@ -161,9 +174,10 @@ fn App.kind_at(a: App, index: u64) -> str { if a.item_at(index) is .Some(at) { a
 
 fn App.wheel(mut a: App, x: f64, y: f64, steps: f64) {
     let by = if x.abs() > y.abs() { x } else { y }
+    a.hand.quiet = false
     if a.report.open { a.roll_page(if steps != 0.0 { steps * 60.0 } else { by }); return }
     if steps == 0.0 { a.pulled += by; a.dirty = true; return }
-    // One card a notch, from where the row is going already.
+    // About one card a notch, from where the row is going already.
     a.roll_to(a.scroll.to + steps * a.spot.pitch())
 }
 
@@ -176,7 +190,6 @@ pub fn App.type_on(mut a: App, on: bool) needs { std.sys.Clock } {
     }
     a.caret_on = true
     a.blink_at = if on { .Some(std.sys.Clock.now() + 530000000) } else { .None }
-    a.wide.to = if on || a.query.text != "" { a.field_wide() } else { 44.0 }
     a.stale.search = true
     a.dirty = true
 }
@@ -237,7 +250,7 @@ pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
             a.talk.undo = .Some((gone, at))
             a.talk.undo_until = .Some(std.sys.Clock.now() + 5 * SECOND)
             a.fill(left, .Refresh)
-            a.tell("Deleted · Ctrl+Z brings it back")?
+            a.tell_key("Deleted", "Ctrl+Z")?
         }
         _ => {}
     }
@@ -246,9 +259,11 @@ pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
 fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     if !a.open { return }
     a.caret_on = true
+    if !a.hand.quiet { a.hand.quiet = true; a.look_under() }
     if a.report.open {
         match k.sym {
-            ESCAPE | RETURN | ENTER => a.close_report()
+            ESCAPE => a.close_report()
+            RETURN | ENTER => a.press_page(TAKE)?
             DOWN | RIGHT => a.roll_page(60.0)
             UP | LEFT => a.roll_page(-60.0)
             PAGE_DOWN => a.roll_page(260.0)
@@ -300,7 +315,10 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
 }
 
 /// How many whole cards show.
-fn App.screenful(a: App) -> u64 { std.num.max((a.spot.reach() / a.spot.pitch()).to_u64(), 1) }
+fn App.screenful(a: App) -> u64 {
+    if a.shown.len() == 0 { return 1 }
+    std.num.max(a.index_at(a.start(a.sel) + a.spot.reach()) - a.sel, 2) - 1
+}
 
 /// Text from the clipboard for the search field.
 pub fn App.pasted(mut a: App, text: str) needs { Sys } {

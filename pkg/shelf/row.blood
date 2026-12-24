@@ -4,7 +4,7 @@ namespace yobu.shelf
 /// A place for one card. Its nodes are used again for the next item that scrolls in.
 pub struct Slot {
     pub card: Node
-    /// The preview, once it came, over the middle of the card.
+    /// The card with its preview: it fades in over the one without, which is hidden after that.
     pub over: Node
     /// The item shown; empty when the slot is free.
     pub id: str = ""
@@ -17,7 +17,7 @@ pub struct Slot {
     /// The card node holds some drawing of this item, and it is the newest.
     pub drawn: bool = false
     pub fresh: bool = false
-    /// The preview is on `over`.
+    /// The card with its preview is on `over`.
     pub covered: bool = false
     /// The preview is part of the card's own drawing.
     pub whole: bool = false
@@ -46,25 +46,30 @@ fn Slot.free(mut s: Slot) {
     s.over_show.jump(0.0)
 }
 
+/// Where place `index` begins along the row.
+pub fn App.start(a: App, index: u64) -> f64 { index.to_f64() * a.spot.pitch() }
+/// How far the row can be scrolled.
+pub fn App.most(a: App) -> f64 { a.spot.most(a.shown.len()) }
+/// The place that `along` lies in, or the gap after it. The first or last when it lies outside.
+pub fn App.index_at(a: App, along: f64) -> u64 {
+    let n = a.shown.len()
+    if n == 0 || along <= 0.0 { return 0 }
+    std.num.min((along / a.spot.pitch()).to_u64(), n - 1)
+}
+
 /// The slot that shows place `index` of the row.
 pub fn App.slot_at(a: App, index: u64) -> Option<u64> {
     for i in 0..a.slots.len() { if a.slots[i].id != "" && !a.slots[i].leaving && a.slots[i].index == index { return .Some(i) } }
     .None
-}
-/// Where a card is along the row now, with the way it still has to go.
-fn App.along(a: App, index: u64) -> f64 {
-    let own = index.to_f64() * a.spot.pitch()
-    if a.slot_at(index) is .Some(i) { own + a.slots[i].off.at } else { own }
 }
 pub fn App.item_at(a: App, index: u64) -> Option<u64> { if index < a.shown.len() { .Some(a.shown[index]) } else { .None } }
 
 /// The places that show or are about to: one more on each side.
 fn App.near(a: App) -> (u64, u64) {
     let n = a.shown.len()
-    let pitch = a.spot.pitch()
-    let from = std.num.max((a.scroll.at / pitch).floor() - 1.0, 0.0).to_u64()
-    let to = ((a.scroll.at + a.spot.reach()) / pitch).ceil().to_u64() + 1
-    (std.num.min(from, n), std.num.min(to, n))
+    if n == 0 { return (0, 0) }
+    let from = a.index_at(a.scroll.at)
+    (if from > 0 { from - 1 } else { 0 }, std.num.min(a.index_at(a.scroll.at + a.spot.reach()) + 2, n))
 }
 
 /// Gives every place that shows a slot, and takes back the ones that left.
@@ -94,12 +99,12 @@ fn App.recall(mut a: App) needs { Sys } {
 fn App.paint(mut a: App, end: u64) needs { Sys } fails { std.os.Errno } {
     loop {
         let best: Option<u64> = .None
-        let rank: f64 = 1000000.0
-        let middle = (a.scroll.at + a.spot.reach() / 2.0) / a.spot.pitch()
+        let rank: f64 = 1000000000.0
+        let middle = a.scroll.at + a.spot.reach() / 2.0
         for i in 0..a.slots.len() {
             let s = a.slots[i]
             if s.id == "" || s.leaving { continue }
-            let cost = (s.index.to_f64() - middle).abs() + if !s.drawn { 0.0 } else if !s.fresh { 1000.0 } else if !s.covered && !s.whole && a.preview_ready(s.index) { 2000.0 } else { continue }
+            let cost = (a.start(s.index) + a.spot.pitch() / 2.0 - middle).abs() + if !s.drawn { 0.0 } else if !s.fresh { 100000.0 } else if !s.covered && !s.whole && a.preview_ready(s.index) { 200000.0 } else { continue }
             if cost < rank { rank = cost; best = .Some(i) }
         }
         let .Some(i) = best else { return }
@@ -114,33 +119,32 @@ fn App.paint(mut a: App, end: u64) needs { Sys } fails { std.os.Errno } {
     }
 }
 
-fn App.draw_card(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
-    let .Some(at) = a.item_at(a.slots[i].index) else { return }
+/// Draws what a slot shows on `n`; true when the preview is part of it.
+fn App.draw_on(mut a: App, i: u64, mut n: Node) -> bool needs { Sys } fails { std.os.Errno } {
+    let .Some(at) = a.item_at(a.slots[i].index) else { return false }
     let w = a.spot.card_w
     let h = a.spot.card_h
     let extra = a.preview_of(at)
     let k = a.s.sketch(w, h, a.scale)?
     k.pen.card(mut a.look, a.items[at], w, h, if extra is .Some(x) { .Some(x) } else { .None })
-    let n = a.slots[i].card
     a.s.finish(k, mut n, w, h)
+    extra is .Some(_)
+}
+fn App.draw_card(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
+    if a.slots[i].covered { a.draw_over(i)?; a.slots[i].fresh = true; return }
+    let n = a.slots[i].card
+    a.slots[i].whole = a.draw_on(i, mut n)?
     a.slots[i].card = n
     a.slots[i].drawn = true
     a.slots[i].fresh = true
-    a.slots[i].whole = extra is .Some(_)
-    a.slots[i].covered = false
 }
 fn App.draw_over(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
-    let .Some(at) = a.item_at(a.slots[i].index) else { return }
-    let w = a.spot.card_w
-    let h = a.spot.card_h - HEAD - FOOT
-    let .Some(extra) = a.preview_of(at) else { a.slots[i].covered = true; return }
-    let k = a.s.sketch(w, h, a.scale)?
-    k.pen.body_with(mut a.look, a.items[at], w, h, extra)
     let n = a.slots[i].over
-    a.s.finish(k, mut n, w, h)
+    let _ = a.draw_on(i, mut n)?
     a.slots[i].over = n
     if !a.slots[i].covered { a.slots[i].over_show.jump(0.0); a.slots[i].over_show.to = 1.0 }
     a.slots[i].covered = true
+    a.slots[i].whole = true
 }
 
 /// Cards slide out past the window's end on these edges, and cutting them there takes their drawings. All at
@@ -149,40 +153,74 @@ fn App.redraw_shown(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.spot.edge is .Top | .Left { return }
     for i in 0..a.slots.len() {
         let s = a.slots[i]
-        if s.id != "" && s.drawn && s.card.buffer == 0 && s.card.shade != 0 { a.draw_card(i)? }
+        let n = if s.covered { s.over } else { s.card }
+        if s.id != "" && s.drawn && n.buffer == 0 && n.shade != 0 { a.draw_card(i)? }
     }
 }
 
+/// Where a slot's card is in the window now.
+fn App.card_at(a: App, i: u64) -> (f64, f64) {
+    let s = a.slots[i]
+    a.spot.card(a.start(s.index) + s.off.at - a.scroll.at)
+}
+
 fn App.lay_card(mut a: App, i: u64, dx: f64, dy: f64, fade: f64, row: Rect) needs { Sys } fails { std.os.Errno } {
-    let p = a.spot
-    let along = a.slots[i].index.to_f64() * p.pitch() + a.slots[i].off.at - a.scroll.at
-    let (x, y) = p.card(along)
+    let (cx, cy) = a.card_at(i)
+    let x = cx + dx
+    let y = cy + dy
     let show = std.num.clamp(a.slots[i].show.at, 0.0, 1.0)
     let live = a.slots[i].id != "" && a.slots[i].drawn
     let size = a.slots[i].press.at * (0.94 + 0.06 * show)
+    let covered = a.slots[i].covered && a.slots[i].over_show.still()
     let card = a.slots[i].card
-    if !a.s.place(mut card, x + dx, y + dy, size, if live { fade * show } else { 0.0 }, row) {
+    if !a.s.place(mut card, x, y, size, if live && !covered { fade * show } else { 0.0 }, row) {
         a.draw_card(i)?
         card = a.slots[i].card
-        let _ = a.s.place(mut card, x + dx, y + dy, size, fade * show, row)
+        let _ = a.s.place(mut card, x, y, size, fade * show, row)
     }
     a.slots[i].card = card
     let over = a.slots[i].over
-    // Scaled around the middle of the card, not its own.
-    let oy = HEAD + (p.card_h - HEAD - FOOT) / 2.0 - p.card_h / 2.0
-    let top = y + dy + HEAD + oy * (size - 1.0)
     let seen = if live && a.slots[i].covered { fade * show * a.slots[i].over_show.at } else { 0.0 }
-    if !a.s.place(mut over, x + dx, top, size, seen, row) {
+    if !a.s.place(mut over, x, y, size, seen, row) {
         a.draw_over(i)?
         over = a.slots[i].over
-        let _ = a.s.place(mut over, x + dx, top, size, seen, row)
+        let _ = a.s.place(mut over, x, y, size, seen, row)
     }
     a.slots[i].over = over
 }
 
+/// The bright line around the chosen card, a little away from it. While another is chosen the old one fades.
+@derive(Copy)
+pub struct Ring {
+    pub node: Node = Node {}
+    pub index: u64 = 0
+    pub show: Spring = Spring { pull: QUICK, near: 0.004 }
+}
+/// Lays `n` around the card at `index`, `out` pixels away from it, drawing it first when it has to be.
+fn App.lay_around(mut a: App, mut n: Node, index: u64, seen: f64, out: f64, width: f64, color: u32, dx: f64, dy: f64, row: Rect) needs { Sys } fails { std.os.Errno } {
+    let w = a.spot.card_w + out * 2.0
+    let h = a.spot.card_h + out * 2.0
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let size: f64 = 1.0
+    let shade: f64 = 0.0
+    if a.slot_at(index) is .Some(i) {
+        let at = a.card_at(i)
+        x = at.0 - out + dx
+        y = at.1 - out + dy
+        size = a.slots[i].press.at
+        shade = seen * a.slots[i].show.at
+    }
+    if (shade <= 0.0 || n.w == w && n.h == h) && a.s.place(mut n, x, y, size, shade, row) { return }
+    let k = a.s.sketch(w, h, a.scale)?
+    k.pen.outline(rect(0.0, 0.0, w, h), ROUND + out, color, width)
+    a.s.finish(k, mut n, w, h)
+    let _ = a.s.place(mut n, x, y, size, shade, row)
+}
+
 /// Moves the row on by one frame.
 fn App.roll(mut a: App, dt: f64) {
-    let most = a.spot.most(a.shown.len())
+    let most = a.most()
     if a.pulled != 0.0 {
         let to = std.num.clamp(a.scroll.at + a.pulled, 0.0, most)
         a.drift = a.drift * 0.5 + (to - a.scroll.at) / dt * 0.5
@@ -196,27 +234,34 @@ pub fn App.let_roll(mut a: App) {
     a.drift = 0.0
     if v.abs() < 60.0 { return }
     a.scroll.pull = 9.0
-    a.scroll.to = std.num.clamp(a.scroll.at + v / 6.0, 0.0, a.spot.most(a.shown.len()))
+    a.scroll.to = std.num.clamp(a.scroll.at + v / 6.0, 0.0, a.most())
     a.scroll.speed = v
     a.dirty = true
 }
 pub fn App.roll_to(mut a: App, to: f64) {
     a.scroll.pull = 26.0
-    a.scroll.to = std.num.clamp(to, 0.0, a.spot.most(a.shown.len()))
+    a.scroll.to = std.num.clamp(to, 0.0, a.most())
     a.dirty = true
 }
 
-/// Chooses a card; `follow` scrolls just far enough to show all of it.
+/// Chooses a card; `follow` scrolls just far enough to show all of it and some of the next.
 pub fn App.pick(mut a: App, index: u64, follow: bool) {
     let n = a.shown.len()
     a.sel = if n == 0 { 0 } else { std.num.min(index, n - 1) }
-    let pitch = a.spot.pitch()
-    let at = a.sel.to_f64() * pitch
-    if a.sel_show.at < 0.01 { a.sel_at.jump(at) } else { a.sel_at.to = at }
-    a.sel_show.to = 1.0
+    if a.sel != a.ring.index {
+        let spare = a.ring_was
+        a.ring_was = a.ring
+        a.ring = spare
+        a.ring.index = a.sel
+        a.ring.show.jump(0.6)
+        a.ring_was.show.to = 0.0
+    }
+    a.ring.show.to = 1.0
+    a.stale.key = true
     if follow {
-        let low = at + pitch - GAP + 12.0 - a.spot.reach()
-        if a.scroll.to > at { a.roll_to(at) } else if a.scroll.to < low { a.roll_to(low) }
+        let at = a.start(a.sel)
+        let low = at + a.spot.pitch() + 48.0 - a.spot.reach()
+        if a.scroll.to > at - 48.0 { a.roll_to(at - 48.0) } else if a.scroll.to < low { a.roll_to(low) }
     }
     a.dirty = true
 }
@@ -250,29 +295,28 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
         a.shown.push(i)
     }
     a.items = items
-    let pitch = a.spot.pitch()
     let shift: f64 = 0.0
-    if how == .Other { shift = -a.scroll.at; a.scroll.jump(0.0) } else if a.scroll.at > pitch * 0.5 {
+    if how == .Other { shift = -a.scroll.at; a.scroll.jump(0.0) } else if a.scroll.at > 150.0 {
         // Something came before the cards in view: they stay where they are.
         let first: Option<u64> = .None
         for i in 0..a.slots.len() {
             let s = a.slots[i]
-            if s.id == "" || s.leaving || !place.contains(s.id) || s.index.to_f64() * pitch < a.scroll.at - pitch { continue }
+            if s.id == "" || s.leaving || !place.contains(s.id) || a.start(s.index + 1) < a.scroll.at { continue }
             if first is .Some(f) && a.slots[f].index <= s.index { continue }
             first = .Some(i)
         }
-        if first is .Some(f) { shift = ((place.lookup(a.slots[f].id) ?? 0).to_f64() - a.slots[f].index.to_f64()) * pitch }
+        if first is .Some(f) { shift = a.start(place.lookup(a.slots[f].id) ?? 0) - a.start(a.slots[f].index) }
         a.scroll.at += shift
-        a.scroll.to = std.num.clamp(a.scroll.to + shift, 0.0, a.spot.most(a.shown.len()))
+        a.scroll.to = std.num.clamp(a.scroll.to + shift, 0.0, a.most())
     }
-    let far = a.spot.reach() + pitch * 2.0
+    let far = a.spot.reach() + 700.0
     for i in 0..a.slots.len() {
         if a.slots[i].id == "" { continue }
         let was = a.slots[i].index
         if !a.slots[i].leaving && place.lookup(a.slots[i].id) is .Some(now) {
             if !(old[old_shown[was]] == a.items[a.shown[now]]) { a.slots[i].fresh = false }
             a.slots[i].index = now
-            a.slots[i].off.at = std.num.clamp(a.slots[i].off.at + (was.to_f64() - now.to_f64()) * pitch + shift, -far, far)
+            a.slots[i].off.at = std.num.clamp(a.slots[i].off.at + a.start(was) - a.start(now) + shift, -far, far)
         } else {
             if !a.slots[i].leaving { a.slots[i].leaving = true; a.slots[i].show.to = 0.0; a.slots[i].show.pull = 40.0 }
             a.slots[i].off.jump(a.slots[i].off.at + shift)
@@ -280,8 +324,9 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
     }
     // The chosen item keeps its mark; when it is gone, the card that took its place gets it.
     let index = if how == .Other { 0 } else { place.lookup(chosen) ?? a.sel }
+    a.ring_was.show.jump(0.0)
+    if place.contains(chosen) { a.ring.index = index }
     a.pick(index, false)
-    if how == .Other { a.sel_at.jump(0.0) }
     a.hot_again()
     a.dirty = true
 }

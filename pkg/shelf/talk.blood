@@ -60,7 +60,7 @@ pub fn App.send(mut a: App, method: str, move p: yobu.base.Params, want: Want) -
 
 /// The row nears its end: more of the history, if there is any.
 pub fn App.ask_more(mut a: App) needs { Sys } {
-    if !a.talk.more || a.talk.asking || a.scroll.to + a.spot.reach() * 2.0 < a.spot.most(a.shown.len()) { return }
+    if !a.talk.more || a.talk.asking || a.scroll.to + a.spot.reach() * 2.0 < a.most() { return }
     a.talk.more = false
     a.talk.many += PAGE
     a.ask()
@@ -165,6 +165,12 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
             let items = q.items
             if a.talk.undo is .Some(gone) { items.retain(|x| x.id != gone.0.id) }
             a.fill(items, how)
+            let words = std.text.ascii_lower_str(a.query.text.trim())
+            if words != a.look.words {
+                a.look.words = words
+                for i in 0..a.slots.len() { a.slots[i].fresh = false }
+            }
+            a.stale.search = true
             a.warn(q.warning ?? "")
         }
         .Act => if !r.ok { a.complain(why)? }
@@ -208,8 +214,9 @@ pub fn App.want_preview(mut a: App, at: u64) needs { Sys } {
     a.talk.seen.insert(id.clone(), Seen { created })
     if kind == "url" { a.talk.links.push(id); a.next_link(); return }
     if !a.talk.lens.open() { a.talk.lens = Pipe.start([yobu.base.sibling("yobu-lens"), "preview"], true); a.talk.lens_owes = 0 }
-    let w = (a.spot.card_w * a.scale).round().to_u32()
-    let h = ((a.spot.card_h - HEAD - FOOT) * a.scale).round().to_u32()
+    let box = picture_box(a.items[at], a.spot.card_w, a.spot.card_h) ?? rect(0.0, 0.0, a.spot.card_w, a.spot.card_h)
+    let w = (box.w * a.scale).round().to_u32()
+    let h = (box.h * a.scale).round().to_u32()
     if !a.talk.lens.say(std.json.encode(yobu.base.PreviewAsk { id: id.clone(), kind, w, h })) { a.settle_preview(id, .Failed, yobu.base.Preview {}, .None); return }
     a.talk.lens_owes += 1
     a.talk.lens_end = .None

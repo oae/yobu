@@ -1,19 +1,26 @@
-/// What image analysis found in one picture, on a sheet over the cards.
+/// What image analysis found in one picture: a sheet over the row, at the card it belongs to.
 namespace yobu.shelf
 
 pub struct Report {
     pub open: bool = false
-    pub show: Spring = Spring { pull: 34.0, near: 0.004 }
+    pub show: Spring = Spring { pull: 44.0, near: 0.004 }
     priv about: yobu.base.VisionDetails = yobu.base.VisionDetails { id: "", state: "", ocr_text: "", labels: [], ocr_model: "", object_model: "", analyzed_at: .None, error_code: .None }
+    /// Where its card stood along the row.
+    priv from: f64 = 0.0
     priv push: f64 = 0.0
     priv most: f64 = 0.0
 }
 
+/// What can be pressed on the sheet. `OUTSIDE` is everything around it.
 const CLOSE_PAGE: u64 = 1
 const REDO: u64 = 2
 const WIPE: u64 = 3
+const TAKE: u64 = 4
+const OUTSIDE: u64 = 9
 
-pub fn App.open_report(mut a: App, move d: yobu.base.VisionDetails) {
+pub fn App.open_report(mut a: App, move d: yobu.base.VisionDetails) needs { std.sys.Clock } {
+    a.report.from = a.start(a.sel) - a.scroll.at
+    for i in 0..a.shown.len() { if a.items[a.shown[i]].id == d.id { a.report.from = a.start(i) - a.scroll.at; break } }
     a.report.about = d
     a.report.open = true
     a.report.push = 0.0
@@ -22,30 +29,62 @@ pub fn App.open_report(mut a: App, move d: yobu.base.VisionDetails) {
     a.look_under()
     a.dirty = true
 }
-fn App.close_report(mut a: App) {
+fn App.close_report(mut a: App) needs { std.sys.Clock } {
     a.report.open = false
     a.report.show.to = 0.0
     a.look_under()
     a.dirty = true
 }
+/// The sheet covers the panel's depth. On a side it is as wide as the cards, and stands under the tabs.
 fn App.report_box(a: App) -> Rect {
-    let b = a.spot.body
-    let w = std.num.min(b.w, 760.0)
-    rect(b.x + (b.w - w) / 2.0, b.y, w, b.h)
+    let s = a.spot
+    if s.side { return rect(s.head.x, s.list.y + CLEAR, s.head.w, std.num.min(s.list.h - CLEAR * 2.0, 860.0)) }
+    let w = std.num.min(s.head.w, 900.0)
+    rect(std.num.clamp(s.head.x + a.report.from, s.head.x, s.head.x + s.head.w - w).round(), s.body.y + (s.body.h - 420.0) / 2.0, w, std.num.min(420.0, s.body.h))
 }
-fn page_button(w: f64, h: f64, which: u64) -> Rect {
-    match which { CLOSE_PAGE => rect(w - 64.0, 18.0, 40.0, 40.0), REDO => rect(w - 256.0, h - 56.0, 100.0, 36.0), _ => rect(w - 148.0, h - 56.0, 124.0, 36.0) }
+/// The picture as its card shows it, so that it needs no other drawing.
+fn App.report_picture(a: App) -> Rect {
+    let s = a.spot
+    rect(if s.side { 10.0 } else { PAD }, 68.0, s.card_w - 20.0, s.card_h - HEAD - FOOT - 40.0)
+}
+const PAD: f64 = 24.0
+/// Where the words begin: beside the picture, or below it.
+fn App.report_words(a: App) -> Rect {
+    let b = a.report_box()
+    let r = a.report_picture()
+    if a.spot.side { rect(10.0, r.y + r.h + 36.0, b.w - 20.0, b.h - r.y - r.h - 36.0 - 68.0) } else { rect(r.x + r.w + PAD, 68.0, b.w - r.x - r.w - PAD * 2.0, b.h - 68.0 - 68.0) }
+}
+fn App.page_button(a: App, which: u64) -> Rect {
+    let b = a.report_box()
+    let y = b.h - 56.0
+    let x = a.report_words().x
+    match which {
+        CLOSE_PAGE => rect(b.w - 58.0, 14.0, 44.0, 44.0)
+        TAKE => rect(x, y, 116.0, 38.0)
+        REDO => rect(b.w - (if a.spot.side { 10.0 } else { PAD }) - 136.0 - 8.0 - 104.0, y, 104.0, 38.0)
+        _ => rect(b.w - (if a.spot.side { 10.0 } else { PAD }) - 136.0, y, 136.0, 38.0)
+    }
 }
 fn App.report_at(a: App, x: f64, y: f64) -> u64 {
     let b = a.report_box()
-    for i in [CLOSE_PAGE, REDO, WIPE] { if page_button(b.w, b.h, i).has(x - b.x, y - b.y) { return i } }
+    if !b.has(x, y) { return OUTSIDE }
+    for i in [CLOSE_PAGE, REDO, WIPE, TAKE] { if a.page_button(i).has(x - b.x, y - b.y) { return if i == TAKE && a.report.about.ocr_text == "" { 0 } else { i } } }
     0
 }
-fn App.press_page(mut a: App, which: u64) needs { Sys } {
+fn App.press_page(mut a: App, which: u64) needs { Sys } fails { std.os.Errno } {
     if which == 0 { return }
-    if which != CLOSE_PAGE {
-        let p = yobu.base.Params { id: .Some(a.report.about.id.clone()), action: if which == REDO { "reanalyze" } else { "clear" } }
-        let _ = a.send("vision_command", p, if which == REDO { .Scan } else { .Act })
+    let p = yobu.base.Params { id: .Some(a.report.about.id.clone()) }
+    match which {
+        TAKE => {
+            if a.report.about.ocr_text == "" { return }
+            // The daemon has the text, and stays to hand it out when this program is gone.
+            p.action = "copy"
+            if a.send("vision_command", p, .Act) { a.tell("Text copied")? }
+            return
+        }
+        REDO => { p.action = "reanalyze"; let _ = a.send("vision_command", p, .Scan) }
+        WIPE => { p.action = "clear"; let _ = a.send("vision_command", p, .Act) }
+        _ => {}
     }
     a.close_report()
 }
@@ -57,63 +96,106 @@ fn App.roll_page(mut a: App, by: f64) {
     a.dirty = true
 }
 
+/// One word for the state the daemon names, when it is not simply done.
+fn state_words(d: yobu.base.VisionDetails) -> str {
+    if d.error_code is .Some(c) { return "Analysis failed ($c)" }
+    if d.state == "complete" || d.state == "" { "" } else { capital(d.state.replace("_", " ")) }
+}
+
 fn App.draw_report(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale.report = false
     let t = a.look.theme
     let b = a.report_box()
-    let w = b.w
-    let h = b.h
-    let k = a.s.sketch(w, h, a.scale)?
+    let k = a.s.sketch(b.w, b.h, a.scale)?
     let p = k.pen
-    p.fill(rect(0.0, 0.0, w, h), round(ROUND), alpha(t.background, 0.96))
-    let _ = p.text("Image analysis", 24.0, 22.0, Type { px: 22.0, weight: 700, color: t.text })
-    let state = p.lay(a.report.about.state, Type { px: 12.0, weight: 600, color: t.primary }, [])
-    p.show(state, w - 76.0 - state.w, 38.0 - state.h / 2.0)
-    state.drop()
-    let close = page_button(w, h, CLOSE_PAGE)
-    if a.hand.at == .Page(CLOSE_PAGE) { p.fill(close, round(20.0), t.high) }
-    p.mark(mut a.look.icons, "do-close", close.inset(11.0), t.text)
-    let ocr = if a.report.about.ocr_model == "" { "disabled" } else { a.report.about.ocr_model.clone() }
-    let objects = if a.report.about.object_model == "" { "disabled" } else { a.report.about.object_model.clone() }
-    let _ = p.text("OCR: $ocr · Objects: $objects", 24.0, 64.0, Type { px: 10.0, color: t.muted, width: w - 48.0 })
-    let x: f64 = 24.0
-    let y: f64 = 86.0
-    for l in a.report.about.labels {
-        let many = if l.count > 1 { " ×${l.count}" } else { "" }
-        let s = p.lay("${l.label}$many · ${(l.confidence * 100.0).round().to_i32()}%", Type { px: 11.0, color: t.text }, [])
-        let wide = (s.w + 20.0).ceil()
-        if x + wide > w - 24.0 { x = 24.0; y += 37.0 }
-        // More than fits leaves room for the text.
-        if y > h - 190.0 { s.drop(); break }
-        p.fill(rect(x, y, wide, 30.0), round(11.0), t.high)
-        p.outline(rect(x, y, wide, 30.0), 11.0, t.outline, 1.0)
-        p.show(s, x + 10.0, y + 15.0 - s.h / 2.0)
-        s.drop()
-        x += wide + 7.0
+    let all = rect(0.0, 0.0, b.w, b.h)
+    p.fill(all, round(26.0), t.surface)
+    p.outline(all, 26.0, t.outline, 1.0)
+    let head = p.lay("Image analysis", LEAD.in_color(t.text), [])
+    p.show(head, if a.spot.side { 18.0 } else { PAD }, 36.0 - head.h / 2.0)
+    head.drop()
+    let close = a.page_button(CLOSE_PAGE)
+    if a.hand.at == .Page(CLOSE_PAGE) { p.fill(close, round(15.0), t.high) }
+    p.mark(mut a.look.icons, "do-close", close.inset(12.0), if a.hand.at == .Page(CLOSE_PAGE) { t.text } else { t.secondary })
+
+    let d = a.report.about.clone()
+    let r = a.report_picture()
+    p.fill(r, round(14.0), t.high)
+    let dims = ""
+    for i in 0..a.items.len() {
+        if a.items[i].id != d.id { continue }
+        if a.preview_of(i) is .Some(x) {
+            if x.picture is .Some(m) { p.picture(m, r, 14.0) }
+            dims = size_of_picture(x.preview)
+            let size = bytes_text(if a.items[i].kind == "file" { (x.preview.size ?? 0).to_i64() } else { a.items[i].size })
+            if size != "" { dims = if dims == "" { size } else { "$dims · $size" } }
+        }
+        break
     }
-    if a.report.about.labels.len() > 0 { y += 42.0 }
-    let box = rect(24.0, y, w - 48.0, h - y - 68.0)
-    p.fill(box, round(14.0), t.surface)
-    p.outline(box, 14.0, t.outline, 1.0)
-    let words = if a.report.about.ocr_text == "" { "No searchable text detected." } else { a.report.about.ocr_text.clone() }
-    // `lines` far above any real count: the text wraps, and is as tall as it is.
-    let s = p.lay(words, Type { px: 13.0, mono: true, color: t.text, width: box.w - 24.0, tall: 1000000.0 }, [])
-    a.report.most = std.num.max(s.h - box.h + 24.0, 0.0)
-    p.save()
-    p.clip(box.inset(1.0), round(13.0))
-    p.show(s, box.x + 12.0, box.y + 12.0 - a.report.push)
-    p.restore()
-    s.drop()
-    let foot = if a.report.about.error_code is .Some(c) { "Status: $c" } else { "Derived metadata is encrypted with clipboard history." }
-    let _ = p.text(foot, 24.0, h - 45.0, Type { px: 10.0, color: t.muted, width: w - 300.0 })
-    for (which, name) in [(REDO, "Reanalyze"), (WIPE, "Delete analysis")] {
-        let r = page_button(w, h, which)
+    let state = state_words(d)
+    let small = SMALL.in_color(t.muted)
+    small.width = r.w
+    let y = r.y + r.h + 8.0
+    let line = p.text(if state == "" { dims } else { state }, if a.spot.side { 18.0 } else { r.x }, y, if state == "" { small } else { SMALL.in_color(t.error).within(r.w, 1) })
+    // On a side there is no room for which models looked.
+    if !a.spot.side {
+        let models: Vec<str> = []
+        for m in [d.ocr_model.clone(), d.object_model.clone()] { if m != "" { models.push(m.clone()) } }
+        let _ = p.text(std.text.join(models, "\n"), r.x, y + line.1 + 4.0, Type { px: 12.0, color: alpha(t.muted, 0.8), width: r.w, lines: 2 })
+    }
+
+    let w = a.report_words()
+    let x = w.x
+    let top = w.y
+    if d.labels.len() > 0 {
+        for l in d.labels {
+            let many = if l.count > 1 { " ×${l.count}" } else { "" }
+            let s = p.lay("${l.label}$many", Type { px: 14.0, weight: 550, color: t.text }, [])
+            let c = p.lay("${(l.confidence * 100.0).round().to_i32()}%", Type { px: 12.0, weight: 500, color: t.muted }, [])
+            let wide = (s.w + c.w + 28.0).ceil()
+            if x + wide > w.x + w.w { x = w.x; top += 36.0 }
+            // More than fits leaves room for the text.
+            let fits = top < w.y + w.h - 130.0
+            if fits {
+                p.fill(rect(x, top, wide, 30.0), round(10.0), t.high)
+                p.show(s, x + 11.0, top + 15.0 - s.h / 2.0)
+                p.show(c, x + 17.0 + s.w, top + 15.5 - c.h / 2.0)
+            }
+            s.drop()
+            c.drop()
+            if !fits { break }
+            x += wide + 6.0
+        }
+        top += 42.0
+    }
+    let box = rect(w.x, top, w.w, w.y + w.h - top)
+    p.fill(box, round(14.0), t.background)
+    if d.ocr_text == "" { p.label(if d.ocr_model == "" { "Reading text is switched off" } else { "No text in this picture" }, box, Type { px: 15.0, color: t.muted }) } else {
+        // `tall` far above any real text: it wraps, and is as tall as it is.
+        let s = p.lay(d.ocr_text, Type { px: 15.0, color: t.text, width: box.w - 32.0, tall: 1000000.0, leading: 1.12 }, [])
+        a.report.most = std.num.max(s.h - box.h + 28.0, 0.0)
+        a.report.push = std.num.min(a.report.push, a.report.most)
+        p.save()
+        p.clip(box, round(14.0))
+        p.show(s, box.x + 16.0, box.y + 14.0 - a.report.push)
+        if a.report.push < a.report.most { p.fade_down(rect(box.x, box.y + box.h - 40.0, box.w, 40.0), [(0.0, t.background & 0xffffff00), (1.0, t.background)]) }
+        p.restore()
+        s.drop()
+    }
+    for (which, name) in [(TAKE, "Copy text"), (REDO, "Reanalyze"), (WIPE, "Delete analysis")] {
+        let q = a.page_button(which)
         let on = a.hand.at == .Page(which)
-        p.fill(r, round(12.0), if !on { t.surface } else if which == WIPE { alpha(t.error, 0.22) } else { t.high })
-        p.label(name, r, Type { px: 12.0, weight: 600, color: if which == WIPE { t.error } else { t.text } })
+        if which == TAKE {
+            if d.ocr_text == "" { continue }
+            p.fill(q, round(13.0), if on { mix(t.primary, t.text, 0.25) } else { t.primary })
+            p.label(name, q, Type { px: 14.0, weight: 600, color: t.on_primary })
+            continue
+        }
+        if on { p.fill(q, round(13.0), mix(t.surface, if which == WIPE { t.error } else { t.primary }, 0.16)) }
+        p.label(name, q, Type { px: 14.0, weight: 550, color: if which == WIPE { t.error } else if on { t.primary } else { t.secondary } })
     }
     let n = a.parts.report
-    a.s.finish(k, mut n, w, h)
+    a.s.finish(k, mut n, b.w, b.h)
     a.parts.report = n
 }
 
@@ -122,11 +204,13 @@ fn App.lay_report(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails {
     if a.report.open && a.stale.report { a.draw_report()? }
     let n = a.parts.report
     let b = a.report_box()
-    let y = b.y + dy + (1.0 - shown) * 12.0
-    if !a.put(mut n, b.x + dx, y, shown * fade) {
+    let (ix, iy) = a.spot.away(shown * 0.03 + 0.97)
+    let x = b.x + dx + ix
+    let y = b.y + dy + iy
+    if !a.put(mut n, x, y, shown * fade) {
         a.draw_report()?
         n = a.parts.report
-        let _ = a.put(mut n, b.x + dx, y, shown * fade)
+        let _ = a.put(mut n, x, y, shown * fade)
     }
     a.parts.report = n
 }
