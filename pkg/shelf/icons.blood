@@ -27,7 +27,7 @@ pub fn Icons.open(scale: f64) -> Icons needs { std.sys.Env, std.sys.Fs } {
     let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
     let names: Vec<str> = []
     for (file, key) in [("qt6ct/qt6ct.conf", "icon_theme"), ("gtk-3.0/settings.ini", "gtk-icon-theme-name"), ("gtk-4.0/settings.ini", "gtk-icon-theme-name")] {
-        let text = std.sys.Fs.read_text("$config/$file") catch { _ => continue }
+        let text = std.sys.Fs.read_text("$config/$file") catch { std.sys.IoError { .. } => continue, std.Malformed { .. } => continue }
         if setting(text, key) is .Some(n) { names.push(n) }
     }
     let i: u64 = 0
@@ -39,7 +39,7 @@ pub fn Icons.open(scale: f64) -> Icons needs { std.sys.Env, std.sys.Fs } {
         for base in ["$home/.icons", "$home/.local/share/icons", "/usr/share/icons"] {
             let dir = "$base/$name"
             if yobu.base.one_of(out.themes.view_of(), dir) { continue }
-            let index = std.sys.Fs.read_text("$dir/index.theme") catch { _ => continue }
+            let index = std.sys.Fs.read_text("$dir/index.theme") catch { std.sys.IoError { .. } => continue, std.Malformed { .. } => continue }
             out.themes.push(dir)
             if setting(index, "Inherits") is .Some(more) { for m in more.split(",") { names.push(m.trim()) } }
         }
@@ -51,7 +51,7 @@ pub fn Icons.open(scale: f64) -> Icons needs { std.sys.Env, std.sys.Fs } {
 
 fn from_svg(text: str, px: u64) -> Option<Bitmap> {
     let b = std.bytes.of_str(text)
-    let s = svg.render(b.view_of(), px, px) catch { _ => return .None }
+    let .Some(s) = (try svg.render(b.view_of(), px, px)).ok() else { return .None }
     .Some(flip(s.width.to_i32(), s.height.to_i32(), s.pixels.view_of()))
 }
 /// Straight RGBA to premultiplied BGRA.
@@ -89,7 +89,7 @@ pub fn Pen.mark(p: Pen, mut icons: Icons, name: str, r: Rect, color: u32) needs 
 fn plain(name: str) -> bool { name != "" && name.len() < 200 && !name.contains("/") && !name.contains("\0") && !name.starts_with(".") }
 
 fn read_small(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
-    let st = std.sys.Fs.stat(path) catch { _ => return .None }
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
     if st.len == 0 || st.len > MAX_FILE { return .None }
     (try std.sys.Fs.read(path)).ok()
 }
@@ -100,7 +100,7 @@ fn load(path: str, px: u64) -> Option<Bitmap> needs { std.sys.Fs } {
         from_svg(std.text.from_utf8_lossy(b.view_of()), px)
     } else if path.ends_with(".png") {
         let b = read_small(path)?
-        let got = image.png_decode(b.view_of(), image.Caps { max_pixels: 4194304 }, .Libpng) catch { _ => return .None }
+        let .Some(got) = (try image.png_decode(b.view_of(), image.Caps { max_pixels: 4194304 }, .Libpng)).ok() else { return .None }
         .Some(flip(got.w.to_i32(), got.h.to_i32(), got.pixels.view_of()))
     } else { .None }
 }

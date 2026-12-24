@@ -118,12 +118,12 @@ pub fn App.hear(mut a: App) -> bool needs { Sys } fails { std.os.Errno } {
     let alive = a.talk.daemon.fill()
     while a.talk.daemon.line() is .Some(line) {
         if line.starts_with(r#"{"event""#) {
-            let e = std.json.decode<yobu.base.Event>(line) catch { _ => continue }
+            let e = std.json.decode<yobu.base.Event>(line) catch { std.json.Bad { .. } => continue }
             a.obey(e)?
             continue
         }
         let want = if a.talk.wants.len() > 0 { a.talk.wants.remove(0) ?? Want.Nothing } else { Want.Nothing }
-        let r = std.json.decode<yobu.base.Reply>(line) catch { _ => yobu.base.Reply { ok: false, error: .Some("Invalid response from the Yobu daemon") } }
+        let r = std.json.decode<yobu.base.Reply>(line) catch { std.json.Bad { .. } => yobu.base.Reply { ok: false, error: .Some("Invalid response from the Yobu daemon") } }
         a.answer(want, r)?
     }
     if !alive {
@@ -157,7 +157,7 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
             if a.talk.stale { a.ask(); return }
             if !a.open { return }
             if !r.ok { a.ask_later(); return }
-            let q = std.json.decode<yobu.base.QueryResponse>(r.data) catch { _ => { a.ask_later(); return } }
+            let q = std.json.decode<yobu.base.QueryResponse>(r.data) catch { std.json.Bad { .. } => { a.ask_later(); return } }
             a.talk.tries = 0
             let first = !a.filled
             let how: Change = if a.talk.other || first { .Other } else { .Refresh }
@@ -186,7 +186,7 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
         }
         .Details => {
             if !r.ok { a.complain(why)?; return }
-            let d = std.json.decode<yobu.base.VisionDetails>(r.data) catch { _ => return }
+            let d = std.json.decode<yobu.base.VisionDetails>(r.data) catch { std.json.Bad { .. } => return }
             a.open_report(d)
         }
         .Scan => { if r.ok { a.tell("Queued for image analysis")? } else { a.complain(why)? } }
@@ -261,7 +261,7 @@ pub fn App.hear_lens(mut a: App) needs { Sys } {
     let alive = a.talk.lens.fill()
     while a.talk.lens.line() is .Some(line) {
         a.talk.lens_owes -= std.num.min(a.talk.lens_owes, 1)
-        let p = std.json.decode<yobu.base.Preview>(line) catch { _ => continue }
+        let p = std.json.decode<yobu.base.Preview>(line) catch { std.json.Bad { .. } => continue }
         let id = p.id.clone()
         let stand: Stand = if p.error is .Some(_) { .Failed } else { .Ready }
         a.settle_preview(id, stand, p, .None)
@@ -301,7 +301,7 @@ fn App.preview_of(a: App, at: u64) -> Option<Extra> needs { std.sys.Fs, std.sys.
 fn picture_in(path: str, w: u32, h: u32) -> Option<Bitmap> needs { std.sys.Fs, std.sys.Env } {
     if path == "" || w == 0 || h == 0 || w > 8192 || h > 8192 || !path.starts_with("${yobu.base.runtime_dir()}/") || path.contains("/../") { return .None }
     let size = w.to_u64() * h.to_u64() * 4
-    let px = std.sys.Fs.read_regular_bounded_nofollow(path, size) catch { _ => return .None }
+    let px = std.sys.Fs.read_regular_bounded_nofollow(path, size) catch { std.sys.IoError { .. } => return .None }
     if px.len() != size { return .None }
     .Some(Bitmap { w: w.to_i32(), h: h.to_i32(), px: px.into_vec() })
 }
