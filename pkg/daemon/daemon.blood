@@ -1,0 +1,455 @@
+/// The resident program: one thread, one loop, no wake-ups while nothing happens. Wayland, control
+/// clients, D-Bus, clipboard pipes and a few deadlines all arrive as events and never wait on each other.
+namespace yobu.daemon
+
+/// Everything the daemon asks of the machine.
+pub bundle Sys = {
+    std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Poll, std.sys.Process, std.sys.Stdio,
+    std.sys.ProcSys, std.Unsafe, yobu.wire.Sock, yobu.base.Posix, yobu.store.Sqlite
+}
+
+/// What a watched descriptor is, carried in its token.
+const WAYLAND: u64 = 1
+const DOOR: u64 = 2
+const SIGNALS: u64 = 3
+const PEER: u64 = 4
+const PIPE: u64 = 5
+const BUS: u64 = 6
+
+/// Deadlines with a fixed slot. Descriptors use their own number past `FD_SLOTS`.
+const AT_PASTE: u64 = 0
+const AT_KEY: u64 = 1
+const AT_LENS: u64 = 2
+const AT_SHELF: u64 = 3
+const FD_SLOTS: u64 = 16
+
+const MS: u64 = 1000000
+const SECOND: u64 = 1000000000
+/// A clipboard pipe may stay silent for this long, and an incoming one may take this long in all.
+const IDLE: u64 = 10000000000
+const WHOLE: u64 = 60000000000
+
+pub linear struct App {
+    store: yobu.store.Store
+    /// Why history is memory-only, while it is.
+    why: str = ""
+    config: yobu.base.Config
+    /// The time and size of config.toml when `config` was read.
+    stamp: (i64, u64)
+    clip: Clip
+    bus: Bus = Bus {}
+    key: Keyring = Keyring {}
+    key_tries: u32 = 0
+    apps: Apps = Apps {}
+    poll: std.sys.Poller
+    timers: std.sys.TimerHeap
+    door: i32
+    door_open: bool = false
+    peers: Vec<Peer> = []
+    /// The next client's number: descriptors come round again, numbers do not.
+    number: u64 = 1
+    /// The window that had the focus when the shelf was asked for.
+    focus: str = ""
+    /// Pastes waiting for that window to get its focus back: client, clip, window.
+    pastes: Vec<(u64, i64, str)> = []
+    /// An event for a shelf that is still starting, and when to give up on it.
+    pending: Option<yobu.base.Event> = .None
+    pending_until: u64 = 0
+    /// D-Bus calls that start the shelf, each with the client that waits for it.
+    starts: Vec<(u32, u64)> = []
+    /// Text and code clips whose language the model has not seen: id and created time.
+    code: Vec<(i64, i64)> = []
+    vision_due: bool = false
+    quiet_until: u64 = 0
+    lens: i32 = 0
+    lens_after: u64 = 0
+    lens_tries: u32 = 0
+    /// It closed its connection.
+    lens_left: bool = false
+    changed: bool = false
+    /// Bytes moved since memory was last handed back.
+    moved: u64 = 0
+    out: Option<u8> = .None
+}
+
+pub fn wall_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+pub fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("yobu: $text") }
+
+fn App.watch(mut a: App, fd: i32, kind: u64, write: bool) needs { std.sys.Poll } {
+    let t = std.sys.Token { raw: kind << 32 | fd.to_u64() }
+    std.sys.Poll.register(mut a.poll, fd, t, std.sys.Interest.of(if write { .Writable } else { .Readable })) ?? ()
+}
+
+/// Forgets a descriptor and closes it.
+fn App.forget(mut a: App, fd: i32) needs { std.sys.Poll, std.os.Libc } {
+    a.timers.set(FD_SLOTS + fd.to_u64(), .None)
+    std.sys.Poll.deregister(mut a.poll, fd) ?? ()
+    yobu.wire.shut(fd)
+}
+
+fn App.fd_deadline(mut a: App, fd: i32, at: u64) { a.timers.set(FD_SLOTS + fd.to_u64(), .Some(at)) }
+
+/// Takes the control socket, unless another daemon answers on it.
+fn take_door() -> i32 needs { Sys } fails { yobu.base.Fault } {
+    yobu.base.secure_dir(yobu.base.runtime_dir())?
+    let path = yobu.base.socket_path()
+    let live = try std.os.unix_connect(path)
+    if move live is .Ok(fd) {
+        yobu.wire.shut(std.os.into_raw(move fd))
+        fail yobu.base.Fault { why: "Yobu daemon is already running" }
+    }
+    std.sys.Fs.remove(path) ?? ()
+    let l = std.os.unix_listen_with_mode(path, 64, 0o600) catch { _ => fail yobu.base.Fault { why: "unable to open the control socket" } }
+    let fd = std.os.into_raw(move l)
+    yobu.wire.nonblock(fd) ?? ()
+    fd
+}
+
+pub fn run() -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
+    let door = take_door()?
+    let config = yobu.base.Config.load()?
+    for name in ["previews", "url-previews", "file-previews"] { std.sys.Fs.remove_tree("${yobu.base.runtime_dir()}/$name") ?? () }
+    let clip = Clip.open(yobu.wire.display_path() ?? "") catch { _ => fail yobu.base.Fault { why: "unable to reach the Wayland compositor" } }
+    let poll = std.sys.Poll.open() catch { _ => fail yobu.base.Fault { why: "unable to watch for events" } }
+    let store = yobu.store.Store.memory("starting")?
+    let a = App { store, config, clip, poll, timers: std.sys.TimerHeap.new(), door, stamp: (0, 0) }
+    let code = try a.serve()
+    if code is .Ok(_) { std.sys.Fs.remove(yobu.base.socket_path()) ?? () }
+    let App { store, .. } = a
+    yobu.store.Store.close(move store)
+    code?
+}
+
+fn App.serve(mut a: App) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
+    let signals = std.sys.Signals.open([.Term, .Int]) catch { _ => fail yobu.base.Fault { why: "unable to watch for signals" } }
+    defer std.sys.Signals.close(move signals) ?? ()
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) { a.watch(fd.raw_fd(), SIGNALS, false) }
+    a.stamp = config_stamp()
+    a.watch(a.clip.conn.sock, WAYLAND, false)
+    a.join_bus()
+    let ready: Vec<std.sys.PollEvent> = []
+    loop {
+        a.settle()
+        if a.out is .Some(code) { return code }
+        let _ = std.sys.Poll.wait_timers(mut a.poll, mut a.timers, mut ready, .None) catch { _ => fail yobu.base.Fault { why: "unable to watch for events" } }
+        for e in ready {
+            if e.token.timer_slot() is .Some(slot) {
+                if a.timers.take_fired(slot) { a.deadline(slot) }
+                continue
+            }
+            let fd = (e.token.raw & 0xffffffff).to_i32()
+            match e.token.raw >> 32 {
+                WAYLAND => a.on_wayland()
+                DOOR => a.accept()
+                PEER => a.on_peer(fd)
+                PIPE => a.on_pipe(fd)
+                BUS => a.on_bus()
+                _ => a.out = .Some(0)
+            }
+        }
+    }
+}
+
+/// What follows from a round of events: answers go out, the shelf hears of changes, helpers start.
+fn App.settle(mut a: App) needs { Sys } {
+    if a.changed {
+        a.changed = false
+        let _ = a.tell(yobu.base.Event { event: "changed" })
+    }
+    a.flush_peers()
+    a.run_lens()
+    a.moved += std.mem.take(mut a.clip.dropped)
+    // Large transfers leave large holes. Memory goes back once the last of them is over.
+    if a.moved < 1048576 || !a.clip.idle() { return }
+    for p in a.peers { if p.out.len() > 0 { return } }
+    a.moved = 0
+    let _ = yobu.base.Posix.malloc_trim(0)
+}
+
+fn App.deadline(mut a: App, slot: u64) needs { Sys } {
+    if slot == AT_PASTE { a.paste_now() }
+    else if slot == AT_KEY { a.key_late() }
+    else if slot == AT_SHELF { a.shelf_late() }
+    else if slot >= FD_SLOTS {
+        let fd = (slot - FD_SLOTS).to_i32()
+        if a.clip.is_push(fd) { a.forget(fd); a.clip.end_push(fd) }
+        else if a.clip.take_pull(fd) is .Some(p) { a.forget(fd); a.moved += p.data.len() }
+        else { a.job_overdue(fd) }
+    }
+}
+
+// Settings on disk.
+
+fn config_stamp() -> (i64, u64) needs { std.sys.Fs, std.sys.Env } {
+    let st = std.sys.Fs.stat(yobu.base.config_path()) catch { std.sys.IoError { .. } => return (0, 0) }
+    (st.modified.ns, st.len)
+}
+
+/// Reads config.toml again when it changed. A broken edit keeps the settings in use.
+fn App.refresh(mut a: App) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let now = config_stamp()
+    if now == a.stamp { return }
+    a.stamp = now
+    match try yobu.base.Config.load() {
+        .Ok(c) => a.config = c
+        .Err(f) => say("${f.why}; the previous settings stay in use")
+    }
+}
+
+// The clipboard.
+
+fn App.on_wayland(mut a: App) needs { Sys } {
+    let t = a.clip.turn() catch { std.os.Errno { .. } => .Gone }
+    for fd in std.mem.take(mut a.clip.opened) {
+        a.watch(fd, PIPE, true)
+        a.fd_deadline(fd, std.sys.Clock.now() + WHOLE)
+    }
+    match move t {
+        .Quiet => return
+        .Blind => say("warning: the compositor offers no clipboard control; nothing is captured")
+        .Gone => { say("the Wayland compositor hung up"); a.out = .Some(1) }
+        .Selection(o) => {
+            a.on_selection(o)
+            a.clip.drop_offer(o.id)
+            a.clip.conn.flush() ?? ()
+        }
+    }
+}
+
+/// Capture is off until the time in `pause-until`. A stale or unreadable file is removed.
+pub fn paused() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let path = "${yobu.base.state_dir()}/pause-until"
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => "0" }
+    if (std.num.parse_i64(text.trim()) ?? 0) > wall_seconds() { return true }
+    std.sys.Fs.remove(path) ?? ()
+    false
+}
+
+/// Someone copied something: decides from the types and the focused application alone what to read.
+fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
+    if is_ours(o.mimes.view_of()) { return }
+    let ways = wanted(o.mimes.view_of())
+    if ways.is_empty() || paused() { return }
+    a.refresh()
+    let win = active_window() ?? Win.default()
+    let from = a.apps.source(win.class)
+    for app in a.config.capture.excluded_apps { if std.text.eq_ignore_ascii_case(app, from.id) { return } }
+    let now = std.sys.Clock.now()
+    for w in ways {
+        let .Some(limit) = a.config.mime_limit(w.1) else { continue }
+        let p = Pull { fd: -1, mime: w.1.clone(), limit, data: std.bytes.Bytes.new(), started: now, secret: is_secret(o.mimes.view_of()), from: from.clone() }
+        let fd = a.clip.receive(o.id, w.0, move p) ?? -1
+        if fd < 0 { continue }
+        a.watch(fd, PIPE, false)
+        a.fd_deadline(fd, now + IDLE)
+        if a.clip.surplus() is .Some(old) { a.forget(old); let _ = a.clip.take_pull(old) }
+    }
+}
+
+fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
+    let now = std.sys.Clock.now()
+    if a.clip.is_push(fd) {
+        let step = a.clip.push(fd)
+        a.moved += step.1
+        if step.0 { a.forget(fd); a.clip.end_push(fd) } else if step.1 > 0 { a.fd_deadline(fd, now + WHOLE) }
+        return
+    }
+    if a.clip.pull(fd) is .Some(p) {
+        a.forget(fd)
+        a.moved += p.data.len()
+        let Pull { data, mime, limit, secret, from, .. } = p
+        if capture_of(mime, data.into_vec(), limit, secret, from) is .Some(c) {
+            if c.kind == "file" && names_local(c.preview) { c.title = "Local file" }
+            let _ = a.keep(c, wall_seconds()) catch { yobu.base.Fault { why } => { say(why); 0i64 } }
+        }
+        return
+    }
+    for p in a.clip.pulls { if p.fd == fd { a.fd_deadline(fd, std.num.min(now + IDLE, p.started + WHOLE)); break } }
+}
+
+/// Stores a capture and queues what the models should look at.
+fn App.keep(mut a: App, c: yobu.base.Capture, now: i64) -> i64 needs { Sys } fails { yobu.base.Fault } {
+    let kept = a.store.insert(c, a.config, now)?
+    a.changed = true
+    if c.sensitive || c.placeholder { return kept.id }
+    let waiting = false
+    for q in mut a.code { if q.0 == kept.id { q.1 = now; waiting = true } }
+    if kept.fresh && !waiting && (c.kind == "text" || c.kind == "code") {
+        if a.code.len() >= 64 { let _ = a.code.remove(0) ?? (0, 0) }
+        a.code.push((kept.id, now))
+    }
+    if !vision_on(a.config) { return kept.id }
+    let file = c.kind == "file" && a.config.vision.analyze_local_image_files && names_an_image((c.payload ?? []).view_of())
+    if c.kind == "image" || file {
+        if a.store.vision_enqueue(kept.id, "capture", now)? { a.vision_due = true }
+    }
+    kept.id
+}
+
+pub fn vision_on(c: yobu.base.Config) -> bool { c.vision.enabled && (c.vision.ocr_enabled || c.vision.object_detection_enabled) }
+
+/// Makes a stored clip the clipboard and moves it to the top.
+fn App.take_out(mut a: App, id: i64) needs { Sys } fails { yobu.base.Fault } {
+    let .Some(st) = a.store.payload(id)? else { fail yobu.base.Fault { why: "item has no pasteable payload" } }
+    a.clip.own(st.mime, st.bytes)?
+    a.store.touch(id, wall_seconds())?
+    a.changed = true
+}
+
+fn App.paste_now(mut a: App) needs { Sys } {
+    for p in std.mem.take(mut a.pastes) {
+        // A refusal still leaves the clip on the clipboard, which is all a copy would do.
+        let _ = paste_into(p.2)
+        a.answer_later(p.0, "{\"action\":\"paste\",\"activated\":${p.1}}", "")
+    }
+}
+
+// The session bus: the key, the tray and the shelf's unit.
+
+const NO_SHELF: str = "Yobu UI did not accept the command"
+
+fn App.join_bus(mut a: App) needs { Sys } {
+    a.timers.set(AT_KEY, .Some(std.sys.Clock.now() + 3 * SECOND))
+    let up = try {
+        a.bus = Bus.open(bus_path())?
+        a.bus.match_signal("type='signal',sender='$DBUS',member='NameOwnerChanged',arg0='$SS'")?
+        tray_open(mut a.bus)?
+        a.seek_key(true)?
+    }
+    if a.bus.sock >= 0 { a.watch(a.bus.sock, BUS, false) }
+    if up is .Err(f) { a.leave_bus(f.why) }
+}
+
+/// Without a bus there is no tray and no key; copying and the control socket still work.
+fn App.leave_bus(mut a: App, why: str) needs { Sys } {
+    if a.bus.sock >= 0 { a.forget(a.bus.sock) }
+    a.bus = Bus {}
+    a.key = Keyring {}
+    for s in std.mem.take(mut a.starts) { a.answer_later(s.1, "", NO_SHELF) }
+    say("tray unavailable: $why")
+    if a.store.memory_only() { a.degraded(why) }
+}
+
+fn App.on_bus(mut a: App) needs { Sys } {
+    match try { a.read_bus()? } {
+        .Ok(up) => if !up { a.leave_bus("the session bus hung up") }
+        .Err(f) => a.leave_bus(f.why)
+    }
+}
+
+fn App.read_bus(mut a: App) -> bool needs { Sys } fails { yobu.base.Fault } {
+    let up = a.bus.fill()
+    while a.bus.take()? is .Some(m) { a.on_message(m)? }
+    up
+}
+
+fn App.on_message(mut a: App, m: Msg) needs { Sys } fails { yobu.base.Fault } {
+    if m.kind == CALL {
+        let count = if m.member.starts_with("Get") { a.store.counts()?.items } else { 0 }
+        if tray_call(mut a.bus, m, count)? { let _ = a.shelf("toggle", 0) catch { yobu.base.Fault { why } => { say(why); false } } }
+        return
+    }
+    if new_owner(m) is .Some(p) {
+        let here = p.1 != ""
+        if p.0 == WATCHER { if here { tray_register(mut a.bus)? } }
+        else if here { if a.store.memory_only() && !a.key.busy() { a.seek_key(true)? } }
+        else if a.key.busy() { a.key = Keyring {}; a.degraded("the Secret Service went away") }
+        return
+    }
+    for i in 0..a.starts.len() {
+        if a.starts[i].0 != m.reply_to { continue }
+        let who = a.starts.swap_remove(i) ?? (0, 0)
+        if m.kind == ERROR { a.pending = .None; a.answer_later(who.1, "", NO_SHELF) } else { a.answer_later(who.1, "null", "") }
+        return
+    }
+    let got = a.key.feed(mut a.bus, m)?
+    match move got {
+        .Waiting => return
+        .Asking => a.degraded("waiting for the keyring to be unlocked")
+        .Failed(why) => a.degraded(why)
+        .Key(key) => a.unlock(key.view_of()) catch { yobu.base.Fault { why } => { say(why); a.out = .Some(1) } }
+    }
+}
+
+fn database_path() -> str needs { std.sys.Env } { "${yobu.base.data_dir()}/yobu.db" }
+
+/// Looks for the key again. Only a database that does not exist yet may get a new one.
+fn App.seek_key(mut a: App, ask: bool) needs { Sys } fails { yobu.base.Fault } {
+    let known = std.sys.Fs.exists(database_path()) ?? true
+    a.key.start(mut a.bus, ask, if known { .None } else { .Some(yobu.base.random_bytes(32)?) })?
+}
+
+fn App.key_late(mut a: App) needs { Sys } {
+    a.open_door()
+    if a.bus.sock < 0 || !a.store.memory_only() { return }
+    a.timers.set(AT_KEY, .Some(std.sys.Clock.now() + WHOLE))
+    if a.key.asking() { return }
+    if (try a.seek_key(false)) is .Err(f) { a.leave_bus(f.why) }
+}
+
+/// History lives in memory only: says why, once, and looks for the key again. At login the keyring may be
+/// a moment behind, so that is soon at first, and in the end every minute.
+fn App.degraded(mut a: App, why: str) needs { Sys } {
+    let text = "Secret Service unavailable; clipboard history is memory-only ($why)"
+    if text != a.why {
+        a.why = text
+        say("warning: ${a.why}")
+        a.changed = true
+    }
+    let wait = std.num.min(SECOND << std.num.min(a.key_tries, 6).to_u64(), WHOLE)
+    a.key_tries += 1
+    a.timers.set(AT_KEY, if a.bus.sock < 0 { .None } else { .Some(std.sys.Clock.now() + wait) })
+    a.open_door()
+}
+
+/// Lets clients in, once it is known which history they will see.
+fn App.open_door(mut a: App) needs { std.sys.Poll } {
+    if a.door_open { return }
+    a.door_open = true
+    a.watch(a.door, DOOR, false)
+}
+
+/// Opens the database and carries over what was copied before the key was there.
+fn App.unlock(mut a: App, key: [u8]) needs { Sys } fails { yobu.base.Fault } {
+    if !a.store.memory_only() { return }
+    a.timers.set(AT_KEY, .None)
+    yobu.base.secure_dir(yobu.base.data_dir())?
+    let old = std.mem.replace(mut a.store, yobu.store.Store.open(database_path(), key)?)
+    a.why = ""
+    a.code.clear()
+    let carried = try a.carry(mut old)
+    yobu.store.Store.close(move old)
+    carried?
+    a.store.vision_reset()?
+    a.store.prune(a.config, wall_seconds())?
+    a.vision_due = a.store.vision_status()?.queued > 0
+    a.changed = true
+    a.open_door()
+}
+
+/// What a history in memory held, oldest first.
+fn unload(mut old: yobu.store.Store) -> Vec<(yobu.base.Item, yobu.store.Stored)> needs { Sys } fails { yobu.base.Fault } {
+    let all: Vec<(yobu.base.Item, yobu.store.Stored)> = []
+    loop {
+        let page = old.query("", "", 200, wall_seconds())?
+        if page.is_empty() { break }
+        for it in page {
+            let id = std.num.parse_i64(it.id) ?? 0
+            if old.payload(id)? is .Some(st) { all.push((it.clone(), st)) }
+            old.delete(id)?
+        }
+    }
+    all.reverse()
+    all
+}
+
+fn App.carry(mut a: App, mut old: yobu.store.Store) needs { Sys } fails { yobu.base.Fault } {
+    for x in unload(mut old)? {
+        let from = x.0.source ?? yobu.base.Source {}
+        let .Some(c) = capture_of(x.1.mime, x.1.bytes.clone(), x.1.bytes.len(), x.1.sensitive, from) else { continue }
+        let id = a.keep(c, x.0.created_at)?
+        if x.0.title != c.title { a.store.rename(id, x.0.title, x.0.created_at)? }
+        if x.0.favorite { a.store.set_favorite(id, true, x.0.created_at)? }
+    }
+}

@@ -1,0 +1,175 @@
+/// Work for `yobu-lens`: which clip it looks at next, what becomes of its answer, and when it runs.
+namespace yobu.daemon
+
+/// A job a client is busy with.
+@derive(Copy)
+pub struct Work { pub vision: bool, pub id: i64, pub revision: i64, pub flags: yobu.base.VisionConfig }
+
+const JOB_LIMIT: u64 = 120000000000
+const CODES: [str; 9] = [
+    "image_too_large", "unsupported_source", "invalid_uri_list", "source_changed", "unsupported_image", "unsafe_dimensions"
+    "decode_failed", "inference_failed", "cancelled"
+]
+
+fn App.quiet(a: App) -> bool needs { std.sys.Clock } { a.config.vision.pause_while_yobu_visible && std.sys.Clock.now() < a.quiet_until }
+
+fn App.next_job(mut a: App, i: u64) -> Answer needs { Sys } fails { yobu.base.Fault } {
+    if std.mem.take(mut a.peers[i].work) is .Some(w) { a.job_lost(w) }
+    a.lens_tries = 0
+    a.peers[i].worker = true
+    a.refresh()
+    while a.code.len() > 0 {
+        let c = a.code.pop() ?? (0, 0)
+        let .Some(st) = a.store.payload(c.0)? else { continue }
+        if st.created != c.1 || st.sensitive { continue }
+        let n = st.bytes.len()
+        let sample = if n <= 2048 { st.bytes } else { edges(st.bytes.view_of()) }
+        a.begin_work(i, Work { vision: false, id: c.0, revision: c.1, flags: a.config.vision })
+        return .Raw(std.json.encode(yobu.base.Job { job: "code", id: "${c.0}", size: sample.len() }), sample)
+    }
+    while a.vision_due && vision_on(a.config) && !a.quiet() {
+        let .Some(j) = a.store.vision_next(wall_seconds())? else { a.vision_due = false; break }
+        let w = Work { vision: true, id: std.num.parse_i64(j.id) ?? 0, revision: j.revision, flags: a.config.vision }
+        let .Some(st) = a.store.payload(w.id)? else { a.fail_work(w, "inference_failed"); continue }
+        if st.kind == "file" && !a.config.vision.analyze_local_image_files { a.fail_work(w, "cancelled"); continue }
+        j.job = "vision"
+        j.size = st.bytes.len()
+        j.mime = st.mime
+        j.ocr = a.config.vision.ocr_enabled
+        j.objects = a.config.vision.object_detection_enabled
+        a.begin_work(i, w)
+        return .Raw(std.json.encode(j), st.bytes)
+    }
+    .Data("null")
+}
+
+/// The first and last 1024 bytes: enough to tell a language by.
+fn edges(b: [u8]) -> Vec<u8> {
+    let out = b[0..1024].to_vec()
+    for x in b[b.len() - 1024..] { out.push(x) }
+    out
+}
+
+fn App.begin_work(mut a: App, i: u64, move w: Work) needs { std.sys.Clock } {
+    a.peers[i].work = .Some(w)
+    a.fd_deadline(a.peers[i].fd, std.sys.Clock.now() + JOB_LIMIT)
+}
+
+fn App.job_done(mut a: App, i: u64, line: str) needs { Sys } fails { yobu.base.Fault } {
+    let r = try { std.json.Cursor.new(line).field("params")?.decode<yobu.base.JobResult>()? } catch { _ => fail yobu.base.Fault { why: "invalid request" } }
+    let .Some(w) = std.mem.take(mut a.peers[i].work) else { fail yobu.base.Fault { why: "there is no such job" } }
+    a.timers.set(FD_SLOTS + a.peers[i].fd.to_u64(), .None)
+    if r.job != (if w.vision { "vision" } else { "code" }) || r.id != "${w.id}" { a.job_lost(w); fail yobu.base.Fault { why: "there is no such job" } }
+    let now = wall_seconds()
+    if !w.vision {
+        let language = r.language ?? ""
+        if !plain_word(language) { return }
+        if a.store.classify(w.id, w.revision, clip(r.detector, 64), language, std.num.clamp(r.confidence, 0.0, 1.0), language_title(language))? { a.changed = true }
+        return
+    }
+    a.changed = true
+    // The lens says only that the text looked like a secret, not what it was.
+    if r.error == .Some("sensitive") || yobu.base.looks_sensitive(std.bytes.of_str(r.ocr_text).view_of()) { a.store.vision_drop_sensitive(w.id)?; return }
+    r.revision = w.revision
+    a.refresh()
+    if a.config.vision != w.flags { r.error = .Some("cancelled") }
+    if r.error is .Some(code) { a.fail_work(w, if yobu.base.one_of(CODES, code) { code } else { "inference_failed" }); return }
+    r.ocr_text = clip(r.ocr_text, 65536)
+    r.labels.truncate(80)
+    let _ = a.store.vision_finish(r, now)?
+}
+
+fn plain_word(s: str) -> bool {
+    if s == "" || s.len() > 40 { return false }
+    for i in 0..s.len() { if !(std.text.is_ascii_alnum(s.byte(i)) || s.byte(i) == '-') { return false } }
+    true
+}
+
+fn App.fail_work(mut a: App, w: Work, code: str) needs { Sys } {
+    let r = yobu.base.JobResult { job: "vision", id: "${w.id}", revision: w.revision, error: .Some(code.clone()) }
+    let _ = a.store.vision_finish(r, wall_seconds()) catch { yobu.base.Fault { why } => { say(why); false } }
+    a.changed = true
+}
+
+/// The worker went away with the job. It is never tried again by itself.
+fn App.job_lost(mut a: App, w: Work) needs { Sys } { if w.vision { a.fail_work(w, "inference_failed") } }
+
+/// Two minutes on one clip: the worker is stuck.
+fn App.job_overdue(mut a: App, fd: i32) needs { Sys } {
+    let i = a.peer_with(fd)
+    if i == a.peers.len() { return }
+    if a.lens > 0 { let _ = std.sys.ProcSys.kill(a.lens, 9) }
+    a.part(i)
+}
+
+fn App.vision_command(mut a: App, p: yobu.base.Params, now: i64) -> str needs { Sys } fails { yobu.base.Fault } {
+    let out = match p.action {
+        "status" => return std.json.encode(a.store.vision_status()?)
+        "reindex" => "{\"queued\":${a.store.vision_reindex(a.config.vision.analyze_local_image_files, now)?}}"
+        "cancel" => "{\"cancelled\":${a.store.vision_cancel(false)?}}"
+        "reanalyze" => {
+            let id = clip_id(p)?
+            let .Some(st) = a.store.payload(id)? else { return "{\"queued\":false}" }
+            let ok = st.kind != "file" || a.config.vision.analyze_local_image_files
+            "{\"queued\":${ok && a.store.vision_enqueue(id, "manual", now)?}}"
+        }
+        "copy" => {
+            let text = a.store.vision_details(clip_id(p)?)?.ocr_text
+            let bytes: Vec<u8> = std.bytes.of_str(text)[0..text.len()].to_vec()
+            let limit = a.config.mime_limit(TEXT) ?? 0
+            let .Some(c) = capture_of(TEXT, bytes.clone(), limit, false, yobu.base.Source { id: "yobu", name: "Yobu", icon: "yobu" }) else { fail yobu.base.Fault { why: "no text was found in this image" } }
+            a.clip.own(TEXT, bytes)?
+            return "{\"copied\":${a.keep(c, now)?}}"
+        }
+        "clear" => "{\"removed\":${a.store.vision_clear(if p.id is .None { .None } else { .Some(clip_id(p)?) })?}}"
+        _ => fail yobu.base.Fault { why: "unsupported vision command" }
+    }
+    a.vision_due = true
+    a.changed = true
+    out
+}
+
+/// Starts `yobu-lens` when something waits for it, and looks after the one that runs.
+fn App.run_lens(mut a: App) needs { Sys } {
+    let now = std.sys.Clock.now()
+    if a.lens > 0 && ended(a.lens) { a.lens = 0; a.lens_left = false }
+    // It is gone a moment after it hung up.
+    let look = now + (if a.lens_left { 20 * MS } else { SECOND })
+    let vision = a.vision_due && vision_on(a.config)
+    let hold = vision && a.quiet()
+    if a.code.is_empty() && !vision {
+        a.timers.set(AT_LENS, if a.lens == 0 { .None } else { .Some(look) })
+        return
+    }
+    if a.lens > 0 { a.timers.set(AT_LENS, .Some(look)); return }
+    if a.code.is_empty() && hold { a.timers.set(AT_LENS, .Some(a.quiet_until)); return }
+    if now < a.lens_after { a.timers.set(AT_LENS, .Some(a.lens_after)); return }
+    // At most every 2 s, and one that never asks for work less and less often.
+    a.lens_after = now + (2 * SECOND << std.num.min(a.lens_tries, 8).to_u64())
+    a.lens_tries += 1
+    a.lens = start_lens()
+    a.timers.set(AT_LENS, .Some(now + SECOND))
+}
+
+fn start_lens() -> i32 needs { std.sys.Fs, std.sys.Process } {
+    let c = std.sys.command(yobu.base.sibling("yobu-lens"))
+    std.sys.arg(mut c, "work")
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: false, detached: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(c, opts) catch { std.sys.IoError { .. } => return 0 }
+    let_go(move child)
+}
+
+/// Leaves a started program to itself; answers its process id.
+fn let_go(move child: std.sys.IoChild) -> i32 needs { std.sys.Process } {
+    match std.sys.IoChild.detach(move child) {
+        .Ok(pid) => pid.to_i32()
+        .Err(e) => { let std.sys.IoDetachError { child: left, error: _ } = move e; std.sys.IoChild.abort(move left); 0 }
+    }
+}
+
+/// Collects a child that has exited.
+fn ended(pid: i32) -> bool needs { std.sys.ProcSys } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    let got = std.sys.ProcSys.wait(pid, mut status, std.sys.WNOHANG) ?? pid
+    got != 0
+}

@@ -1,0 +1,171 @@
+/// SQLCipher through its own C functions, with the few operations the store needs.
+namespace yobu.store
+
+const ROW: i32 = 100
+const DONE: i32 = 101
+/// `SQLITE_TRANSIENT`: SQLite copies the bytes before the call returns.
+const COPY: i64 = -1
+
+pub shareable extern service Sqlite {
+    priv fn open(path: std.ffi.CStr, mut db: Option<std.ffi.MutPtr<u8>>, flags: i32, vfs: Option<std.ffi.CStr>) -> i32 = "sqlite3_open_v2"
+    priv fn close(db: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_close"
+    priv fn key(db: std.ffi.MutPtr<u8>, @ptr key: [u8], n: i32) -> i32 = "sqlite3_key"
+    priv fn busy(db: std.ffi.MutPtr<u8>, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    priv fn exec(db: std.ffi.MutPtr<u8>, sql: std.ffi.CStr, cb: i64, arg: i64, err: i64) -> i32 = "sqlite3_exec"
+    priv fn prepare(db: std.ffi.MutPtr<u8>, @ptr sql: [u8], n: i32, mut st: Option<std.ffi.MutPtr<u8>>, tail: i64) -> i32 = "sqlite3_prepare_v2"
+    priv fn step(st: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_step"
+    priv fn reset(st: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_reset"
+    priv fn finalize(st: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_finalize"
+    priv fn bind_int(st: std.ffi.MutPtr<u8>, i: i32, v: i64) -> i32 = "sqlite3_bind_int64"
+    priv fn bind_real(st: std.ffi.MutPtr<u8>, i: i32, v: f64) -> i32 = "sqlite3_bind_double"
+    priv fn bind_text(st: std.ffi.MutPtr<u8>, i: i32, v: [u8], free: i64, utf8: u8) -> i32 = "sqlite3_bind_text64"
+    priv fn bind_blob(st: std.ffi.MutPtr<u8>, i: i32, v: [u8], free: i64) -> i32 = "sqlite3_bind_blob64"
+    priv fn col_int(st: std.ffi.MutPtr<u8>, i: i32) -> i64 = "sqlite3_column_int64"
+    priv fn col_real(st: std.ffi.MutPtr<u8>, i: i32) -> f64 = "sqlite3_column_double"
+    priv fn col_type(st: std.ffi.MutPtr<u8>, i: i32) -> i32 = "sqlite3_column_type"
+    priv fn col_text(st: std.ffi.MutPtr<u8>, i: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_text"
+    priv fn col_len(st: std.ffi.MutPtr<u8>, i: i32) -> i32 = "sqlite3_column_bytes"
+    priv fn changes(db: std.ffi.MutPtr<u8>) -> i64 = "sqlite3_changes64"
+    priv fn blob_open(db: std.ffi.MutPtr<u8>, base: std.ffi.CStr, table: std.ffi.CStr, column: std.ffi.CStr, row: i64, write: i32, mut blob: Option<std.ffi.MutPtr<u8>>) -> i32 = "sqlite3_blob_open"
+    priv fn blob_len(blob: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_blob_bytes"
+    priv fn blob_read(blob: std.ffi.MutPtr<u8>, @ptr mut out: [u8], n: i32, from: i32) -> i32 = "sqlite3_blob_read"
+    priv fn blob_close(blob: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_blob_close"
+    priv fn copy(@ptr mut dst: [u8], src: std.ffi.Ptr<u8>, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    priv fn fchmod(fd: i32, mode: u32) -> i32 = "fchmod"
+}
+
+linear struct Db { priv h: std.ffi.MutPtr<u8> }
+linear struct Stmt { priv h: std.ffi.MutPtr<u8> }
+
+/// The code decides the sentence; SQLite's own message could quote what the user searched for.
+fn fault(code: i32) -> yobu.base.Fault {
+    yobu.base.Fault {
+        why: match code & 255 {
+            5 | 6 => "clipboard history is in use by another program"
+            11 => "clipboard history is damaged"
+            13 => "the disk is full"
+            26 => "clipboard history cannot be opened with this key"
+            _ => "clipboard history could not be read or written"
+        }
+    }
+}
+
+fn check(code: i32) fails { yobu.base.Fault } { if code != 0 { fail fault(code) } }
+
+/// A connection for one thread that waits up to 5 s for a lock.
+fn Db.open(path: str) -> Db needs { Sqlite } fails { yobu.base.Fault } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { _ => fail fault(1) }
+        let h: Option<std.ffi.MutPtr<u8>> = .None
+        let code = Sqlite.open(name, mut h, 0x8006, .None)
+        let .Some(db) = h else { fail fault(code) }
+        if code != 0 {
+            let _ = Sqlite.close(db)
+            fail fault(code)
+        }
+        let _ = Sqlite.busy(db, 5000)
+        Db { h: db }
+    }
+}
+
+fn Db.close(move d: Db) needs { Sqlite } {
+    let Db { h } = d
+    let _ = Sqlite.close(h)
+}
+
+/// Hands over the raw key before anything touches the file, and refuses a library that would write plain text.
+fn Db.unlock(d: Db, key: [u8]) needs { Sqlite } fails { yobu.base.Fault } {
+    let text = std.bytes.Bytes.with_capacity(67)
+    text.push_str("x'")
+    for b in key { text.push_hex(b.to_u64(), 2, .Lower) }
+    text.push_str("'")
+    let code = Sqlite.key(d.h, text.view_of(), 67)
+    let spent = text.slice_mut(0, 67)
+    std.mem.volatile_zero(mut spent)
+    check(code)?
+    let st = d.prepare("PRAGMA cipher_version")?
+    defer Stmt.close(move st)
+    if !st.step()? || st.text_at(0) == "" { fail yobu.base.Fault { why: "SQLCipher is not active; refusing persistent storage" } }
+}
+
+/// Runs fixed SQL without parameters.
+fn Db.exec(d: Db, sql: str) needs { Sqlite } fails { yobu.base.Fault } {
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { _ => fail fault(1) }
+        check(Sqlite.exec(d.h, text, 0, 0, 0))?
+    }
+}
+
+fn Db.prepare(d: Db, sql: str) -> Stmt needs { Sqlite } fails { yobu.base.Fault } {
+    let h: Option<std.ffi.MutPtr<u8>> = .None
+    let code = Sqlite.prepare(d.h, sql, sql.len().to_i32(), mut h, 0)
+    let .Some(st) = h else { fail fault(code) }
+    Stmt { h: st }
+}
+
+/// Prepares `sql` with numbers for its first parameters.
+fn Db.with(d: Db, sql: str, args: [i64]) -> Stmt needs { Sqlite } fails { yobu.base.Fault } {
+    let st = d.prepare(sql)?
+    for i in 0..args.len() { st.int(i.to_i32() + 1, args[i]) }
+    st
+}
+
+/// Runs one change and answers how many rows it touched.
+fn Db.run(d: Db, sql: str, args: [i64]) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
+    let st = d.with(sql, args)?
+    defer Stmt.close(move st)
+    st.done(d)?
+}
+
+/// Reads a payload straight into its final buffer, without a second copy inside SQLite.
+fn Db.payload(d: Db, id: i64) -> Vec<u8> needs { Sqlite } fails { yobu.base.Fault } {
+    let h: Option<std.ffi.MutPtr<u8>> = .None
+    let code = Sqlite.blob_open(d.h, c"main", c"clips", c"payload", id, 0, mut h)
+    let .Some(blob) = h else { fail fault(code) }
+    let n = Sqlite.blob_len(blob)
+    let out: Vec<u8> = Vec.filled(n.to_u64(), 0)
+    let read = Sqlite.blob_read(blob, mut out.view_of_mut(), n, 0)
+    let _ = Sqlite.blob_close(blob)
+    check(read)?
+    out
+}
+
+fn Stmt.close(move s: Stmt) needs { Sqlite } {
+    let Stmt { h } = s
+    let _ = Sqlite.finalize(h)
+}
+/// Starts over for another id.
+fn Stmt.again(s: Stmt, id: i64) needs { Sqlite } {
+    let _ = Sqlite.reset(s.h)
+    s.int(1, id)
+}
+fn Stmt.int(s: Stmt, i: i32, v: i64) needs { Sqlite } { let _ = Sqlite.bind_int(s.h, i, v) }
+fn Stmt.real(s: Stmt, i: i32, v: f64) needs { Sqlite } { let _ = Sqlite.bind_real(s.h, i, v) }
+fn Stmt.text(s: Stmt, i: i32, v: str) needs { Sqlite } { let _ = Sqlite.bind_text(s.h, i, v, COPY, 1) }
+/// `v` is not copied: it must live until the statement has run.
+fn Stmt.blob(s: Stmt, i: i32, v: [u8]) needs { Sqlite } { let _ = Sqlite.bind_blob(s.h, i, v, 0) }
+
+/// True while there is a row.
+fn Stmt.step(s: Stmt) -> bool needs { Sqlite } fails { yobu.base.Fault } {
+    match Sqlite.step(s.h) {
+        ROW => true
+        DONE => false
+        code => fail fault(code)
+    }
+}
+/// Runs a change to its end; the rows it touched.
+fn Stmt.done(s: Stmt, d: Db) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
+    while s.step()? {}
+    Sqlite.changes(d.h).to_u64()
+}
+fn Stmt.int_at(s: Stmt, i: i32) -> i64 needs { Sqlite } { Sqlite.col_int(s.h, i) }
+fn Stmt.real_at(s: Stmt, i: i32) -> f64 needs { Sqlite } { Sqlite.col_real(s.h, i) }
+fn Stmt.is_null(s: Stmt, i: i32) -> bool needs { Sqlite } { Sqlite.col_type(s.h, i) == 5 }
+fn Stmt.text_at(s: Stmt, i: i32) -> str needs { Sqlite } {
+    let .Some(p) = Sqlite.col_text(s.h, i) else { return "" }
+    let n = Sqlite.col_len(s.h, i).to_u64()
+    let out: Vec<u8> = Vec.filled(n, 0)
+    let _ = Sqlite.copy(mut out.view_of_mut(), p, n)
+    std.text.from_utf8_lossy(out)
+}
+fn Stmt.maybe_text(s: Stmt, i: i32) -> Option<str> needs { Sqlite } { if s.is_null(i) { .None } else { .Some(s.text_at(i)) } }

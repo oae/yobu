@@ -1,0 +1,111 @@
+/// What other programs send: D-Bus bytes, URI lists, window descriptions, requests and plugin files.
+namespace yobu.daemon
+
+/// A bus whose inbox already holds `bytes`.
+fn heard(bytes: [u8]) -> Bus {
+    let b = Bus {}
+    b.inbox.push_bytes(bytes)
+    b
+}
+
+fn signal(name: str, owner: str) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    put_str(mut body, name)
+    put_str(mut body, "")
+    put_str(mut body, owner)
+    let h = std.bytes.Bytes.new()
+    h.push_bytes(['l', SIGNAL, 0, 1])
+    h.push_u32_le(body.len().to_u32())
+    h.push_u32_le(7)
+    let a = begin_array(mut h, 8)
+    field(mut h, 1, "o", "/org/freedesktop/DBus")
+    field(mut h, 3, "s", "NameOwnerChanged")
+    field(mut h, 7, "s", DBUS)
+    field(mut h, 8, "g", "sss")
+    end_array(mut h, a)
+    pad(mut h, 8)
+    h.push_bytes(body.view_of())
+    h
+}
+
+test "bus: a message arrives in pieces, and the next one stays" {
+    let one = signal(SS, ":1.5")
+    let b = heard(one.view_range(0, one.len() - 1))
+    assert b.take()? is .None
+    b.inbox.push_bytes(one.view_range(one.len() - 1, one.len()))
+    b.inbox.push_bytes(one.view_range(0, 20))
+    let m = b.take()? ?? return assert false
+    assert new_owner(m) == .Some((SS, ":1.5")) && m.serial == 7
+    assert b.take()? is .None && b.inbox.len() == 20
+}
+
+test "bus: every damaged byte is refused or harmless" {
+    let one = signal(WATCHER, "")
+    for i in 0..one.len() {
+        for v in [0u8, 1, 0x7f, 0xff] {
+            let bad = std.bytes.Bytes.new()
+            bad.push_bytes(one.view_of())
+            bad.set(i, v)
+            let b = heard(bad.view_of())
+            if (try b.take()) is .Ok(.Some(m)) { let _ = new_owner(m) }
+        }
+    }
+    let foreign = heard([0x42, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    let huge = heard(['l', 1, 0, 1, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0])
+    assert (try foreign.take()) is .Err(_) && (try huge.take()) is .Err(_)
+}
+
+test "bus: lengths past the end fail instead of reading on" {
+    let r = Rd {}
+    assert (try get_str(mut r, [0xff, 0xff, 0xff, 0xff, 0x41])) is .Err(_)
+    let r = Rd {}
+    assert (try get_strs(mut r, [0xff, 0, 0, 0, 1, 0, 0, 0, 0x41, 0])) is .Err(_)
+    let r = Rd {}
+    assert (try get_bytes(mut r, [3, 0, 0, 0, 1, 2])) is .Err(_)
+}
+
+test "offers: one text type, a file list instead of text, and a picture beside it" {
+    assert wanted(["TEXT", "STRING", "text/plain", TEXT]) == [(TEXT, TEXT)]
+    assert wanted(["text/html", "UTF8_STRING"]) == [("UTF8_STRING", TEXT)]
+    assert wanted(["text/html", "image/png"]) == [("image/png", "image/png")]
+    assert wanted(["text/html"]) == [("text/html", TEXT)]
+    assert wanted(["text/plain", "image/png", "text/uri-list"]) == [("text/uri-list", "text/uri-list"), ("image/png", "image/png")]
+    assert wanted(["application/x-thing", "image/jpeg"]).is_empty()
+    assert is_ours([MARK, "text/plain"]) && !is_ours(["text/plain"]) && is_secret(["text/plain", SECRET_HINT])
+}
+
+test "requests: split, joined, without a line end, and too long" {
+    let p = Peer { fd: -1, number: 1 }
+    p.inbox.push_str("{\"a\"")
+    assert next_line(mut p) is .None
+    p.inbox.push_str(":1}\nsecond\nlast")
+    assert next_line(mut p) == .Some("{\"a\":1}")
+    p.busy = true
+    assert next_line(mut p) is .None
+    p.busy = false
+    assert next_line(mut p) == .Some("second") && next_line(mut p) is .None
+    p.ended = true
+    assert next_line(mut p) == .Some("last") && next_line(mut p) is .None
+    let q = Peer { fd: -1, number: 2 }
+    q.inbox.resize(MAX_LINE + 1, 'x')
+    assert next_line(mut q) == .Some("") && q.ended && q.inbox.len() == 0
+}
+
+test "windows: only a plain address reaches Hyprland" {
+    let w = parse_window(std.bytes.of_str("{\"address\":\"0x55aa\",\"class\":\"\",\"initialClass\":\"a.B\",\"title\":\"t\"}").view_of())? ?? return assert false
+    assert w.class == "a.B" && w.address == "0x55aa"
+    assert parse_window(std.bytes.of_str("{}").view_of())? is .None && (try parse_window([])) is .Err(_)
+    assert parse_monitor(std.bytes.of_str("[{\"name\":\"a\",\"focused\":false},{\"focused\":true,\"name\":\"b\"}]").view_of())? == "b"
+    assert plain_address("0x55aA") && !plain_address("0x") && !plain_address("55aa") && !plain_address("0x1\" })os.exit()")
+    assert clean_id("a b\"/é.C") == "ab.C" && friendly("org.some_app") == "Org Some App"
+    let entry = "[Desktop Entry]\nName= Real \nIcon=i\nStartupWMClass=X\n[Desktop Action n]\nName=Other\n"
+    assert match_entry(entry, "x", false) == .Some(("Real", "i")) && match_entry(entry, "y", false) is .None
+}
+
+test "plugins: identifiers, answers and compact JSON" {
+    assert valid_id("dev.a-b_c") && !valid_id("plain") && !valid_id("../a.b") && !valid_id("")
+    assert result_of(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"a\": [1, \"x y\\\" \"]}}").view_of())? == "{\"a\":[1,\"x y\\\" \"]}"
+    for bad in ["", "[]", "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":1}", "{\"jsonrpc\":\"1.0\",\"id\":1}", "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{}}"] {
+        assert (try result_of(std.bytes.of_str(bad).view_of())) is .Err(_)
+    }
+}

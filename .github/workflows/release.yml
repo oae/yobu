@@ -15,48 +15,32 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04
             artifact: yobu-linux-x86_64
-          - runner: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
             artifact: yobu-linux-aarch64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-        with:
-          toolchain: 1.88.0
-      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
-        with:
-          key: ${{ matrix.target }}
-      - name: Test embedded classifier
-        run: |
-          cargo test --locked --target ${{ matrix.target }} embedded_model_detects_representative_languages
-          cargo test --locked --target ${{ matrix.target }} embedded_models_accept_a_bounded_blank_image
-      - name: Build release executable
-        run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Verify self-contained classifier
-        run: |
-          if ldd target/${{ matrix.target }}/release/yobu | grep -q onnxruntime; then
-            echo "ONNX Runtime must be statically linked" >&2
-            exit 1
-          fi
-          test ! -e target/${{ matrix.target }}/release/model.onnx
-          test $(stat -c '%s' target/${{ matrix.target }}/release/yobu) -le 73400320
-          target/${{ matrix.target }}/release/yobu --version
+      - name: Install the pinned Blood toolchain
+        run: scripts/ci-setup.sh
+      - name: Build
+        run: scripts/build.sh
+      - name: Test
+        run: blood test --timeout=20
       - name: Assemble archive
         env:
           ARTIFACT: ${{ matrix.artifact }}
         run: |
-          install -Dm755 target/${{ matrix.target }}/release/yobu "dist/$ARTIFACT/yobu"
-          cp -a app assets config.default.toml systemd "dist/$ARTIFACT/"
-          cp -a LICENSE README.md THIRD_PARTY_NOTICES.md "dist/$ARTIFACT/"
-          test -z "$(find "dist/$ARTIFACT" -type f -name '*.onnx' -print -quit)"
-          mkdir -p "dist/$ARTIFACT/docs"
-          cp -a docs/licenses "dist/$ARTIFACT/docs/"
-          tar -C dist -czf "dist/$ARTIFACT.tar.gz" "$ARTIFACT"
-          sha256sum "dist/$ARTIFACT.tar.gz" > "dist/$ARTIFACT.tar.gz.sha256"
+          out="dist/$ARTIFACT"
+          mkdir -p "$out/docs"
+          cp -a build/yobu build/yobu-shelf build/yobu-lens build/yobu-link "$out/"
+          cp -a assets systemd config.default.toml LICENSE README.md THIRD_PARTY_NOTICES.md "$out/"
+          cp -a docs/licenses "$out/docs/"
+          cp pkg/store/native/LICENSE.txt "$out/docs/licenses/SQLCIPHER.txt"
+          cp pkg/lens/models/LICENSE-ncnn.txt "$out/docs/licenses/NCNN.txt"
+          tar -C dist -czf "$out.tar.gz" "$ARTIFACT"
+          (cd dist && sha256sum "$ARTIFACT.tar.gz" > "$ARTIFACT.tar.gz.sha256")
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.artifact }}
@@ -68,7 +52,7 @@ jobs:
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:

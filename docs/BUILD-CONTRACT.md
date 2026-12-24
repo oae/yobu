@@ -25,7 +25,8 @@ CLI output stays what it is today (checklist items 3 to 15): the reply's `data` 
 
 Same as today, same shapes: `query`, `action`, `file_preview` data shapes, `url_source`, `settings_get`,
 `settings_update`, `vision_details`, `vision_command`, `vision_activity`, `status`.
-`ingest`, `thumbnail` and the hidden CLI commands for them are gone: capture is in the daemon.
+`query` also takes `kind`: one of the item kinds, or `favorite`; `limit` may be up to 1000. Of clips copied in the
+same second the newest comes first. `ingest`, `thumbnail` and the hidden CLI commands for them are gone: capture is in the daemon.
 
 New:
 
@@ -42,6 +43,7 @@ New:
   then N raw bytes (code jobs: at most 2048 bytes, first 1024 + last 1024).
 - `job_done {"job":"code","id":"12","detector":..,"language":..|null,"confidence":0.98}` or
   `{"job":"vision","id":"12","revision":R,"ocr_text":..,"labels":[{"label":..,"confidence":..,"count":n}],"ocr_model":..,"object_model":..,"error":..|null}`.
+  For text that looks like a secret the error is `sensitive`, nothing of the text is sent, and the clip gets marked.
 
 The daemon starts `yobu-lens work` when jobs are waiting and image analysis is not paused, and restarts it at
 most once per 2 s. A job whose worker dies is failed with `inference_failed`, never retried by itself.
@@ -53,6 +55,15 @@ One JSON line in, one out: `{"id":"12","kind":"image"|"file","w":680,"h":556}` g
 premultiplied BGRA rows with no header, scaled to COVER w x h (centre crop), `width`/`height` the original size.
 Other `previewKind`s are today's (`collection`, `directory`, `text`, `none`), or `{"id":..,"error":"code"}`.
 It gets bytes from the daemon with `payload`. Cache key: clip id + created time, so a reused id never shows an old picture.
+The newest 48 pictures are kept; the daemon deletes those of a deleted clip.
+
+## Link previews: `yobu-link`, one URL each
+
+The URL is its argument, or a line on its input when it has none. It prints one line: a `UrlPreview`
+(`{"title":..,"description":..,"host":..,"imagePath":..,"w":..,"h":..}`, the picture as rows like a preview) with exit 0,
+or `{"error":"code"}` with exit 1. It needs `url_preview.enabled`, `providers.url_preview.enabled` and
+`providers.url_preview.network`. The shelf or the CLI starts it, never the daemon, which may not use the network.
+It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes both with the clip.
 
 ## Rules for the code
 
@@ -81,13 +92,13 @@ Store.memory(why: str) -> Store                     // no key: in-memory, `why` 
 Store.close(move s)
 Store.memory_only(s) -> bool, Store.warning(s) -> Option<str>
 Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fresh: bool }   // dedupe, then retention if fresh
-Store.query(s, query: str, limit: u64, now: i64) -> Vec<Item>        // complete items: actions, icons, prettified code preview
+Store.query(s, query: str, kind: str, limit: u64, now: i64) -> Vec<Item>   // complete items: actions, icons, prettified code preview
 Store.payload(s, id: i64) -> Option<Stored { mime: str, kind: str, bytes: Vec<u8>, created: i64, sensitive: bool }>
 Store.touch(s, id, now)                             // copied again from history: created_at and updated_at = now
 Store.set_favorite(s, id, on, now), Store.rename(s, id, title, now), Store.delete(s, id), Store.clear(s)
 Store.prune(s, cfg, now)
 Store.classify(s, id, digest_of: i64 /*created*/, detector, language, confidence, title) -> bool
-Store.vision_enqueue(s, id, origin: str, now), Store.vision_next(s, now) -> Option<Job>
+Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s, now) -> Option<Job>
 Store.vision_finish(s, r: JobResult, now) -> bool   // false when the clip was copied again meanwhile
 Store.vision_drop_sensitive(s, id), Store.vision_reset(s) // running -> queued, at start
 Store.vision_details(s, id) -> VisionDetails, Store.vision_status(s) -> VisionStatus

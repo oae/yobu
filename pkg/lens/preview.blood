@@ -1,0 +1,199 @@
+/// Cards for the shelf: pictures as raw pixels in the private runtime folder, the rest as a few facts.
+namespace yobu.lens
+
+struct Places { socket: str, dir: str }
+
+const TEXT_SAMPLE: u64 = 262_144
+const EXCERPT: u64 = 1600
+/// Three draw a first screen in about 60 ms; more only means more big pictures in memory at once.
+const WORKERS: u64 = 3
+/// These files are memory: the oldest go once there are more than this.
+const KEPT: u64 = 48
+
+fn preview(places: Places) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Random, yobu.base.Posix, Limits, std.tasks.Tasks } {
+    // One heap for all threads: glibc never gives back the end of any other, which is where big pictures go.
+    let _ = Limits.mallopt(-8, 1)
+    yobu.base.secure_dir(places.dir) catch { yobu.base.Fault { .. } => return 1 }
+    let asked = std.sync.Channel.new<str>(0)
+    let out = std.sync.Mutex.new(())
+    let waiting = std.sync.Atomic.new(0u64)
+    scope {
+        let crew: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..std.num.clamp(std.tasks.Tasks.width(), 1, WORKERS) {
+            let one = fork { worker(asked, out, waiting, places) }
+            crew.push_linear(move one)
+        }
+        let inbox = std.bytes.Bytes.new()
+        loop {
+            let n = std.sys.Stdio.read_in(mut inbox) ?? 0
+            if n == 0 { break }
+            loop {
+                let end = inbox.view_of().find_byte(0, inbox.len(), '\n')
+                if end >= inbox.len() { break }
+                let _ = waiting.fetch_add(1, .AcqRel)
+                let _ = asked.send(std.text.from_utf8_lossy(inbox.view_range(0, end)))
+                inbox.consume(end + 1)
+            }
+        }
+        asked.close()
+        for one in move crew { one.join_ok() }
+    }
+    asked.release()
+    out.into_inner()
+    0
+}
+
+fn worker(asked: std.sync.Channel<str>, out: std.sync.Mutex<()>, waiting: std.sync.Atomic<u64>, places: Places)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Random, yobu.base.Posix }
+{
+    loop {
+        let line = asked.recv() catch { std.sync.ChannelClosed => return }
+        let answer = std.json.encode(answer_line(line, places))
+        answer.push("\n")
+        out.with { mut _ => std.sys.Stdio.write_out(answer) ?? () }
+        // Nothing left to draw: give the pixels back.
+        if waiting.fetch_sub(1, .AcqRel) == 1 {
+            prune(places.dir)
+            let _ = yobu.base.Posix.malloc_trim(0)
+        }
+    }
+}
+
+fn answer_line(line: str, places: Places) -> yobu.base.Preview needs { std.os.Libc, std.sys.Fs, std.sys.Random, yobu.base.Posix } {
+    let ask = std.json.decode<yobu.base.PreviewAsk>(line) catch { std.json.Bad { .. } => return yobu.base.Preview { error: .Some("invalid_request") } }
+    let id = ask.id.clone()
+    let done = try answer(ask, places)
+    match move done {
+        .Ok(p) => { p.id = id; p }
+        .Err(e) => yobu.base.Preview { id, error: .Some(e.code) }
+    }
+}
+
+fn answer(ask: yobu.base.PreviewAsk, places: Places) -> yobu.base.Preview
+    needs { std.os.Libc, std.sys.Fs, std.sys.Random, yobu.base.Posix } fails { Failed }
+{
+    // The id becomes part of a file name.
+    if ask.id.is_empty() || ask.id.len > 19 || !std.slice.all(std.bytes.of_str(ask.id), |b| b >= '0' && b <= '9') { fail Failed { code: "invalid_request" } }
+    if ask.w == 0 || ask.h == 0 || ask.w > 4096 || ask.h > 4096 { fail Failed { code: "invalid_request" } }
+    let (clip, bytes) = fetch(ask.id, places.socket)?
+    if ask.kind == "file" { return file_card(ask, clip, bytes.view_of(), places.dir)? }
+    if !clip.mime.starts_with("image/") { fail Failed { code: "unsupported_source" } }
+    if clip.size > CLIP_CAP { fail Failed { code: "image_too_large" } }
+    picture_card(ask, "${ask.id}-${clip.created}", bytes.view_of(), places.dir)?
+}
+
+fn fetch(id: str, socket: str) -> (yobu.base.Payload, std.bytes.Bytes) needs { std.os.Libc, std.sys.Fs, yobu.base.Posix } fails { Failed } {
+    let gone = Failed { code: "unavailable" }
+    let c = yobu.base.Client.open(socket, 10) catch { _ => fail gone }
+    defer c.close()
+    let data = c.call("payload", .Some(yobu.base.Params { id: .Some(id.clone()) })) catch { _ => fail gone }
+    let clip = std.json.decode<yobu.base.Payload>(data) catch { _ => fail gone }
+    if clip.size > 33_554_432 { fail Failed { code: "image_too_large" } }
+    let bytes = c.bytes(clip.size) catch { _ => fail gone }
+    (clip, bytes)
+}
+
+/// `key` names this very content, so a file that is already there is the answer.
+fn picture_card(ask: yobu.base.PreviewAsk, key: str, bytes: [u8], dir: str) -> yobu.base.Preview
+    needs { std.sys.Fs, std.sys.Random } fails { Failed }
+{
+    let head = inspect(bytes)?
+    let path = "$dir/$key-${ask.w}x${ask.h}.bgra"
+    let size = ask.w.to_u64() * ask.h.to_u64() * 4
+    let there = (try std.sys.Fs.stat(path)).ok()
+    let known = if there is .Some(s) { s.kind is .File && s.len == size } else { false }
+    if known {
+        let now = std.sys.FileTime.Now
+        std.sys.Fs.set_times_nofollow(path, now, now) ?? ()
+    } else {
+        yobu.base.write_private(path, cover(bytes, head, ask.w, ask.h)?) catch { _ => fail Failed { code: "unavailable" } }
+    }
+    yobu.base.Preview {
+        preview_kind: "image"
+        path
+        w: .Some(ask.w)
+        h: .Some(ask.h)
+        width: .Some(head.w)
+        height: .Some(head.h)
+        size: .Some(bytes.len)
+    }
+}
+
+fn file_card(ask: yobu.base.PreviewAsk, clip: yobu.base.Payload, list: [u8], dir: str) -> yobu.base.Preview
+    needs { std.sys.Fs, std.sys.Random } fails { Failed }
+{
+    if clip.mime != "text/uri-list" || list.len > 1_048_576 { fail Failed { code: "unsupported_source" } }
+    let links = uris(list)?
+    if links.len() != 1 { return collection(links) }
+    let file = Local.open(links[0])?
+    defer Local.close(move file)
+    if file.stat.kind is .Dir { return yobu.base.Preview { preview_kind: "directory" } }
+    let size = file.stat.len
+    let head = file.head(TEXT_SAMPLE + 1)?
+    if size <= FILE_CAP && is_picture(head.view_of()) {
+        return picture_card(ask, "${ask.id}-${clip.created}-$size-${file.stat.modified.ns}", file.all()?.view_of(), dir)?
+    }
+    match excerpt(head.view_of()) {
+        .Some(text) => yobu.base.Preview { preview_kind: "text", excerpt: .Some(text), size: .Some(size), name: file.name.clone() }
+        .None => yobu.base.Preview { preview_kind: "none", size: .Some(size) }
+    }
+}
+
+fn collection(links: Vec<str>) -> yobu.base.Preview needs { std.sys.Fs } {
+    let kinds: Vec<str> = []
+    let (dirs, files, others) = (0u64, 0u64, 0u64)
+    for link in links[0..std.num.min(links.len(), 64)] {
+        let kind = "unknown"
+        if (try Local.open(link)) is .Ok(l) {
+            kind = if l.stat.kind is .Dir { "directory" } else { "file" }
+            Local.close(move l)
+        }
+        match kind { "directory" => { dirs += 1 }, "file" => { files += 1 }, _ => { others += 1 } }
+        kinds.push(kind)
+    }
+    yobu.base.Preview {
+        preview_kind: "collection"
+        inspected_count: .Some(kinds.len())
+        entry_kinds: kinds
+        directory_count: .Some(dirs)
+        file_count: .Some(files)
+        unknown_count: .Some(others)
+        total: .Some(links.len())
+    }
+}
+
+/// The start of a text file, or nothing when it is not text or looks like a secret.
+fn excerpt(sample: [u8]) -> Option<str> {
+    let end = std.num.min(sample.len, TEXT_SAMPLE)
+    // Not in the middle of a letter.
+    while end > 0 && end < sample.len && sample[end] & 0xC0 == 0x80 { end -= 1 }
+    let text = std.text.from_utf8_slice(sample[0..end]) catch { std.Malformed { .. } => return .None }
+    if yobu.base.looks_sensitive(sample[0..end]) { return .None }
+    let out = ""
+    let last = ""
+    let n: u64 = 0
+    for ch in text.chars() {
+        if control(ch) && ch != '\n' && ch != '\r' && ch != '\t' { return .None }
+        n += 1
+        if n < EXCERPT { out.push_char(ch) }
+        if n == EXCERPT { last.push_char(ch) }
+        if n == EXCERPT + 1 { last = "…" }
+    }
+    out.push(last)
+    .Some(out)
+}
+
+fn control(c: std.text.Char) -> bool { c < 0x20 || (c >= 0x7f && c < 0xa0) }
+
+fn prune(dir: str) needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    if all.len() <= KEPT { return }
+    let aged: Vec<(i64, str)> = []
+    for e in all {
+        if !e.name.ends_with(".bgra") { continue }
+        if (try std.sys.Fs.stat("$dir/${e.name}")) is .Ok(s) { aged.push((s.modified.ns, e.name.clone())) }
+    }
+    if aged.len() <= KEPT { return }
+    aged.sort_by(|a, b| a.0.cmp(b.0))
+    for old in aged[0..aged.len() - KEPT] { std.sys.Fs.remove("$dir/${old.1}") ?? () }
+}

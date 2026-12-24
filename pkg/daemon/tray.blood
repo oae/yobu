@@ -1,0 +1,81 @@
+/// A StatusNotifierItem served by hand: constant properties, a tooltip and three clicks.
+namespace yobu.daemon
+
+pub const WATCHER: str = "org.kde.StatusNotifierWatcher"
+const PROPS: [str; 12] = [
+    "Category", "Id", "Title", "Status", "IconName", "AttentionIconName", "OverlayIconName", "ItemIsMenu", "Menu"
+    "ToolTip", "IconPixmap", "WindowId"
+]
+const XML: str = r#"<node><interface name="org.kde.StatusNotifierItem"><method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method><method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method><method name="ContextMenu"><arg type="i" direction="in"/><arg type="i" direction="in"/></method><property name="Id" type="s" access="read"/><property name="IconName" type="s" access="read"/><property name="ToolTip" type="(sa(iiay)ss)" access="read"/></interface><interface name="org.freedesktop.DBus.Properties"/></node>"#
+
+/// Appends property `p` as a variant. `false` for a name this item does not have.
+fn put_prop(mut b: std.bytes.Bytes, p: str, count: u64) -> bool {
+    let text: str = match p {
+        "Category" => "ApplicationStatus"
+        "Id" | "IconName" | "AttentionIconName" => "yobu"
+        "Title" => "Yobu"
+        "Status" => "Active"
+        "OverlayIconName" => ""
+        _ => "?"
+    }
+    if text != "?" { put_sig(mut b, "s"); put_str(mut b, text); return true }
+    match p {
+        "ItemIsMenu" => { put_sig(mut b, "b"); put_number(mut b, 0) }
+        "WindowId" => { put_sig(mut b, "i"); put_number(mut b, 0) }
+        "Menu" => { put_sig(mut b, "o"); put_str(mut b, "/") }
+        "IconPixmap" => { put_sig(mut b, "a(iiay)"); let a = begin_array(mut b, 8); end_array(mut b, a) }
+        "ToolTip" => {
+            put_sig(mut b, "(sa(iiay)ss)")
+            pad(mut b, 8)
+            put_str(mut b, "yobu")
+            let a = begin_array(mut b, 8)
+            end_array(mut b, a)
+            put_str(mut b, "Yobu")
+            put_str(mut b, "$count clipboard items · Click to open")
+        }
+        _ => return false
+    }
+    true
+}
+
+fn tray_name() -> str needs { std.sys.Process } { "org.kde.StatusNotifierItem-${std.sys.Process.pid()}-1" }
+
+/// Announces the item. Sent again whenever the watcher's name gets a new owner.
+pub fn tray_register(mut bus: Bus) needs { std.os.FdAtSys, std.sys.Process } fails { yobu.base.Fault } {
+    let b = std.bytes.Bytes.new()
+    put_str(mut b, tray_name())
+    let _ = bus.call(To { dest: WATCHER, path: "/StatusNotifierWatcher", iface: WATCHER }, "RegisterStatusNotifierItem", "s", b.view_of())?
+}
+
+pub fn tray_open(mut bus: Bus) needs { std.os.FdAtSys, std.sys.Process } fails { yobu.base.Fault } {
+    let b = std.bytes.Bytes.new()
+    put_str(mut b, tray_name())
+    put_number(mut b, 4)
+    let _ = bus.call(THE_BUS, "RequestName", "su", b.view_of())?
+    bus.match_signal("type='signal',sender='$DBUS',member='NameOwnerChanged',arg0='$WATCHER'")?
+    tray_register(mut bus)?
+}
+
+/// Answers a call to the item. `true` when it was a click.
+pub fn tray_call(mut bus: Bus, m: Msg, count: u64) -> bool needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    let b = std.bytes.Bytes.new()
+    let r = Rd {}
+    let body = m.body.view_of()
+    match m.member {
+        "Activate" | "SecondaryActivate" | "ContextMenu" => { bus.reply(m, "", "")?; return true }
+        "Get" => {
+            let _ = get_str(mut r, body)?
+            let p = get_str(mut r, body)?
+            if put_prop(mut b, p, count) { bus.reply(m, "v", b.view_of())? } else { bus.refuse(m)? }
+        }
+        "GetAll" => {
+            let a = begin_array(mut b, 8)
+            for p in PROPS { pad(mut b, 8); put_str(mut b, p); let _ = put_prop(mut b, p, count) }
+            end_array(mut b, a)
+            bus.reply(m, "a{sv}", b.view_of())?
+        }
+        "Introspect" => { put_str(mut b, XML); bus.reply(m, "s", b.view_of())? }
+        _ => bus.refuse(m)?
+    }
+    false
+}

@@ -1,0 +1,340 @@
+/// Control clients: the CLI, the shelf and `yobu-lens`. One JSON line per request, answers in order.
+namespace yobu.daemon
+
+pub struct Peer {
+    pub fd: i32
+    pub number: u64
+    pub inbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// What still has to be written, and how much of the first piece already was.
+    pub out: Vec<Vec<u8>> = []
+    pub at: u64 = 0
+    pub shelf: bool = false
+    /// An answer is still being worked on: later requests wait.
+    pub busy: bool = false
+    pub ended: bool = false
+    /// What the loop watches it for: 0 nothing, 1 requests, 2 room to write, 3 both.
+    pub mode: u8 = 1
+    pub work: Option<Work> = .None
+    /// It asked for work, so it is `yobu-lens`.
+    pub worker: bool = false
+}
+
+const MAX_LINE: u64 = 1048576
+const MAX_PEERS: u64 = 64
+
+enum Answer { Data(str), Raw(str, Vec<u8>), Later }
+
+fn App.accept(mut a: App) needs { Sys } {
+    let door = std.os.from_raw(a.door)
+    let got = try std.os.unix_accept(door)
+    let _ = std.os.into_raw(move door)
+    let .Ok(c) = move got else { return }
+    let mine = try { std.os.unix_peer(c)?.uid() == (std.os.current_euid() ?? 0) } catch { std.os.Errno { .. } => false }
+    let fd = std.os.into_raw(move c)
+    if !mine || a.peers.len() >= MAX_PEERS { yobu.wire.shut(fd); return }
+    yobu.wire.nonblock(fd) ?? ()
+    a.peers.push(Peer { fd, number: a.number })
+    a.number += 1
+    a.watch(fd, PEER, false)
+}
+
+fn App.on_peer(mut a: App, fd: i32) needs { Sys } {
+    let i = a.peer_with(fd)
+    if i == a.peers.len() { return }
+    if a.peers[i].mode & 1 != 0 && !a.peers[i].ended { a.peers[i].ended = !fill(mut a.peers[i]) }
+    a.work(i)
+}
+
+/// Reads one piece. `false` once the client has hung up.
+fn fill(mut p: Peer) -> bool needs { std.os.FdAtSys } {
+    let old = p.inbox.len()
+    p.inbox.resize(old + 65536, 0)
+    let got = try std.os.FdAtSys.read(p.fd, mut p.inbox.slice_mut(old, old + 65536))
+    p.inbox.truncate(old + (match got { .Ok(n) => n.to_u64(), .Err(_) => 0 }))
+    match got { .Ok(n) => n > 0, .Err(e) => e.code == std.os.EAGAIN || e.code == std.os.EINTR }
+}
+
+fn App.peer_with(a: App, fd: i32) -> u64 {
+    for i in 0..a.peers.len() { if a.peers[i].fd == fd { return i } }
+    a.peers.len()
+}
+
+/// The next whole request, if one has arrived and the last answer is out.
+fn next_line(mut p: Peer) -> Option<str> {
+    if p.busy || p.out.len() > 0 { return .None }
+    let end = std.bytes.find_byte(p.inbox.view_of(), 0, p.inbox.len(), '\n')
+    if end == p.inbox.len() {
+        if end > MAX_LINE { p.inbox.clear(); p.ended = true; return .Some("") }
+        // `printf '{..}' | socat` sends no line end: the hang-up ends the request.
+        if !p.ended || end == 0 { return .None }
+    }
+    let line = std.text.from_utf8_lossy(p.inbox.view_range(0, end))
+    p.inbox.consume(std.num.min(end + 1, p.inbox.len()))
+    .Some(line)
+}
+
+fn App.work(mut a: App, i: u64) needs { Sys } {
+    while next_line(mut a.peers[i]) is .Some(line) {
+        match try a.dispatch(i, line) {
+            .Ok(.Data(d)) => a.reply(i, d, "")
+            .Ok(.Raw(d, bytes)) => { a.reply(i, d, ""); if !bytes.is_empty() { a.peers[i].out.push(bytes) } }
+            .Ok(.Later) => a.peers[i].busy = true
+            .Err(f) => a.reply(i, "null", f.why)
+        }
+    }
+}
+
+fn App.reply(mut a: App, i: u64, data: str, error: str) needs { std.sys.Clock } {
+    let r = yobu.base.Reply { ok: error == "", data: data.clone(), error: if error == "" { .None } else { .Some(error.clone()) } }
+    a.peers[i].out.push(std.bytes.of_str("${std.json.encode(r)}\n"))
+    if a.peers[i].shelf && a.pending is .Some(ev) {
+        if std.sys.Clock.now() < a.pending_until { a.peers[i].out.push(std.bytes.of_str("${std.json.encode(ev)}\n")) }
+        a.pending = .None
+    }
+}
+
+/// The answer to a request that was put off. An empty `error` means it went well.
+fn App.answer_later(mut a: App, number: u64, data: str, error: str) needs { std.sys.Clock } {
+    for i in 0..a.peers.len() {
+        if a.peers[i].number != number { continue }
+        a.peers[i].busy = false
+        a.reply(i, if error == "" { data } else { "null" }, error)
+    }
+}
+
+/// Sends an event to the shelf that attached last. `false` when there is none.
+fn App.tell(mut a: App, e: yobu.base.Event) -> bool {
+    for back in 0..a.peers.len() {
+        let i = a.peers.len() - 1 - back
+        if !a.peers[i].shelf || a.peers[i].ended { continue }
+        // One that stopped reading does not grow a queue here: it asks again when it wakes.
+        if a.peers[i].out.len() < 32 { a.peers[i].out.push(std.bytes.of_str("${std.json.encode(e)}\n")) }
+        return true
+    }
+    false
+}
+
+/// Writes what clients have room for, takes up what waited for that, and lets the finished ones go.
+fn App.flush_peers(mut a: App) needs { Sys } {
+    let i: u64 = 0
+    while i < a.peers.len() {
+        let gone = false
+        loop {
+            gone = !a.pour_out(i)
+            if gone || a.peers[i].out.len() > 0 { break }
+            a.work(i)
+            if a.peers[i].out.len() == 0 { break }
+        }
+        if gone || (a.peers[i].ended && !a.peers[i].busy && a.peers[i].out.len() == 0) { a.part(i); continue }
+        let want = (if a.peers[i].busy || a.peers[i].out.len() > 0 || a.peers[i].ended { 0u8 } else { 1 }) | (if a.peers[i].out.len() > 0 { 2 } else { 0 })
+        if want != a.peers[i].mode { a.retune(i, want) }
+        i += 1
+    }
+}
+
+fn App.retune(mut a: App, i: u64, want: u8) needs { std.sys.Poll } {
+    let fd = a.peers[i].fd
+    if a.peers[i].mode != 0 { std.sys.Poll.deregister(mut a.poll, fd) ?? () }
+    a.peers[i].mode = want
+    if want != 0 { a.watch(fd, PEER, want == 2) }
+}
+
+/// The first piece is out. There are never more than some thirty.
+fn Peer.written(mut p: Peer) {
+    p.at = 0
+    let _ = p.out.remove(0) ?? []
+}
+
+/// `false` when the client is gone.
+fn App.pour_out(mut a: App, i: u64) -> bool needs { std.os.FdAtSys } {
+    while a.peers[i].out.len() > 0 {
+        let from = a.peers[i].at
+        let at = from
+        let done = pour(a.peers[i].fd, a.peers[i].out[0].view_of(), mut at)
+        a.moved += at - from
+        a.peers[i].at = at
+        if !done { return true }
+        if at < a.peers[i].out[0].len() { return false }
+        a.peers[i].written()
+    }
+    true
+}
+
+fn App.part(mut a: App, i: u64) needs { Sys } {
+    let p = a.peers.swap_remove(i) catch { std.NotFound { .. } => return }
+    if p.mode != 0 { std.sys.Poll.deregister(mut a.poll, p.fd) ?? () }
+    a.timers.set(FD_SLOTS + p.fd.to_u64(), .None)
+    yobu.wire.shut(p.fd)
+    if p.worker { a.lens_left = true }
+    if p.work is .Some(w) { a.job_lost(w) }
+}
+
+fn clip_id(p: yobu.base.Params) -> i64 fails { yobu.base.Fault } {
+    std.num.parse_i64(p.id ?? "") catch { _ => fail yobu.base.Fault { why: "invalid clipboard item ID" } }
+}
+
+fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { yobu.base.Fault } {
+    let r = std.json.decode<yobu.base.Request>(line) catch { _ => fail yobu.base.Fault { why: "invalid request" } }
+    let p = r.params ?? yobu.base.Params {}
+    let now = wall_seconds()
+    let data: str = match r.method {
+        "query" => a.query(p, now)?
+        "action" => return a.action(i, p)?
+        "payload" => {
+            let .Some(st) = a.store.payload(clip_id(p)?)? else { fail yobu.base.Fault { why: "item has no previewable payload" } }
+            let head = std.json.encode(yobu.base.Payload { mime: st.mime, size: st.bytes.len(), created: st.created })
+            return .Raw(head, st.bytes)
+        }
+        "file_preview" => {
+            let .Some(st) = a.store.payload(clip_id(p)?)? else { fail yobu.base.Fault { why: "item has no file reference payload" } }
+            if st.mime != "text/uri-list" || st.bytes.len() > 1048576 { fail yobu.base.Fault { why: "item is not a bounded file reference" } }
+            std.json.encode(file_preview(st.bytes.view_of())?)
+        }
+        "url_source" => {
+            let url = a.link(clip_id(p)?)?
+            if !std.text.eq_ignore_ascii_case(url[0..8], "https://") { fail yobu.base.Fault { why: "only HTTPS URL previews are supported" } }
+            "{\"url\":${std.json.encode(url)}}"
+        }
+        "settings_get" => {
+            let text = yobu.base.config_text()?
+            let status = std.json.encode(a.store.vision_status()?)
+            let now_on_disk = std.json.encode(yobu.base.Config.parse(text)?)
+            "{\"config\":$now_on_disk,\"defaults\":${std.json.encode(yobu.base.Config {})},\"revision\":\"${if text == "" { "" } else { yobu.base.revision_of(text) }}\",\"visionStatus\":$status}"
+        }
+        "settings_update" => {
+            let .Some(config) = p.config else { fail yobu.base.Fault { why: "invalid request" } }
+            let revision = config.save(p.base_revision)?
+            a.config = config
+            a.stamp = config_stamp()
+            a.store.prune(a.config, now)?
+            if !vision_on(a.config) { let _ = a.store.vision_cancel(true)? }
+            a.changed = true
+            "{\"revision\":\"$revision\"}"
+        }
+        "vision_details" => std.json.encode(a.store.vision_details(clip_id(p)?)?)
+        "vision_command" => a.vision_command(p, now)?
+        "vision_activity" => {
+            let on = p.active ?? false
+            a.quiet_until = if on { std.sys.Clock.now() + 2 * SECOND } else { 0 }
+            "{\"active\":$on}"
+        }
+        "status" => {
+            let n = a.store.counts()?
+            let memory_only = a.store.memory_only()
+            let vision = a.store.vision_status()?
+            std.json.encode(yobu.base.Status { items: n.items, bytes: n.bytes, memory_only, warning: a.warning(), vision })
+        }
+        "attach" => {
+            if p.role != "shelf" { fail yobu.base.Fault { why: "unknown role" } }
+            a.peers[i].shelf = true
+            "null"
+        }
+        "show" | "toggle" | "hide" | "settings" => { if a.shelf(r.method, a.peers[i].number)? { "null" } else { return .Later } }
+        "job_next" => return a.next_job(i)?
+        "job_done" => { a.job_done(i, line)?; "null" }
+        _ => fail yobu.base.Fault { why: "unsupported request" }
+    }
+    .Data(data)
+}
+
+fn App.warning(a: App) -> Option<str> {
+    if !a.store.memory_only() { return .None }
+    .Some(if a.why == "" { "Secret Service unavailable; clipboard history is memory-only (waiting for the keyring)" } else { a.why.clone() })
+}
+
+fn App.query(mut a: App, p: yobu.base.Params, now: i64) -> str needs { Sys } fails { yobu.base.Fault } {
+    let from = std.sys.Clock.now()
+    let query = p.query.trim()
+    let items = a.store.query(query, p.kind, p.limit ?? 80, now)?
+    std.json.encode(yobu.base.QueryResponse {
+        items, query, memory_only: a.store.memory_only(), warning: a.warning(), elapsed_micros: (std.sys.Clock.now() - from) / 1000
+    })
+}
+
+/// The web address an item holds.
+fn App.link(a: App, id: i64) -> str needs { Sys } fails { yobu.base.Fault } {
+    let .Some(st) = a.store.payload(id)? else { fail yobu.base.Fault { why: "item has no URL payload" } }
+    if !st.mime.starts_with("text/") || st.bytes.len() > 16384 { fail yobu.base.Fault { why: "item is not a bounded URL" } }
+    let url = (std.text.from_utf8(st.bytes) ?? "").trim()
+    if url_host(url) is .None { fail yobu.base.Fault { why: "item is not a URL" } }
+    url
+}
+
+fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } {
+    let id = clip_id(p)?
+    let now = wall_seconds()
+    let extra = ""
+    match p.action {
+        "copy" => a.take_out(id)?
+        "paste" => {
+            a.take_out(id)?
+            a.refresh()
+            if a.config.direct_paste && a.focus != "" && focus_window(a.focus) {
+                a.pastes.push((a.peers[i].number, id, a.focus.clone()))
+                a.timers.set(AT_PASTE, .Some(std.sys.Clock.now() + 35 * MS))
+                return .Later
+            }
+        }
+        "open" => {
+            let url = a.link(id)?
+            a.take_out(id)?
+            extra = ",\"url\":${std.json.encode(url)}"
+        }
+        "favorite" => a.store.set_favorite(id, true, now)?
+        "unfavorite" => a.store.set_favorite(id, false, now)?
+        "rename" => {
+            let .Some(title) = p.value else { fail yobu.base.Fault { why: "missing title" } }
+            a.store.rename(id, title, now)?
+        }
+        "delete" => {
+            let url = a.link(id) ?? ""
+            a.store.delete(id)?
+            drop_previews("$id-", yobu.base.revision_of(url))
+        }
+        "clear" => { a.store.clear()?; drop_previews("", "") }
+        _ => fail yobu.base.Fault { why: "unsupported clipboard action" }
+    }
+    a.changed = true
+    .Data("{\"action\":\"${p.action}\",\"activated\":$id$extra}")
+}
+
+/// What was made for a clip goes with it. Its pictures start with `clip`, those of the web page with `page`.
+fn drop_previews(clip: str, page: str) needs { Sys } {
+    for (folder, lead) in [("previews", clip.clone()), ("url-previews", page.clone())] {
+        let dir = "${yobu.base.runtime_dir()}/$folder"
+        let list = std.sys.Fs.list(dir) ?? []
+        for e in list { if e.name.starts_with(lead) { std.sys.Fs.remove("$dir/${e.name}") ?? () } }
+    }
+}
+
+/// Passes `method` to the shelf. `false` when it is only starting now and `number` gets its answer later.
+fn App.shelf(mut a: App, method: str, number: u64) -> bool needs { Sys } fails { yobu.base.Fault } {
+    let e = yobu.base.Event { event: method.clone() }
+    if method == "hide" { let _ = a.tell(e); return true }
+    a.focus = (active_window() ?? Win.default()).address
+    e.monitor = focused_monitor()
+    if a.tell(e) { return true }
+    a.pending = .Some(e)
+    a.pending_until = std.sys.Clock.now() + 10 * SECOND
+    a.start_shelf(number) catch { _ => { a.pending = .None; fail yobu.base.Fault { why: NO_SHELF } } }
+    false
+}
+
+const SYSTEMD: To = To { dest: "org.freedesktop.systemd1", path: "/org/freedesktop/systemd1", iface: "org.freedesktop.systemd1.Manager" }
+
+fn App.start_shelf(mut a: App, number: u64) needs { Sys } fails { yobu.base.Fault } {
+    if a.bus.sock < 0 { fail yobu.base.Fault { why: NO_SHELF } }
+    let b = std.bytes.Bytes.new()
+    put_str(mut b, "yobu-ui.service")
+    put_str(mut b, "replace")
+    let serial = a.bus.call(SYSTEMD, "StartUnit", "ss", b.view_of())?
+    a.starts.push((serial, number))
+    a.timers.set(AT_SHELF, .Some(std.sys.Clock.now() + SECOND))
+}
+
+/// A second later nobody attached: the unit was just stopping, so it is asked for once more.
+fn App.shelf_late(mut a: App) needs { Sys } {
+    if a.pending is .None { return }
+    if std.sys.Clock.now() >= a.pending_until { a.pending = .None; return }
+    a.start_shelf(0) ?? ()
+}

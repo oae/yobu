@@ -1,0 +1,161 @@
+/// Plugins: separate programs that speak one line of JSON-RPC inside bubblewrap. They get no network,
+/// no home folder and little memory or time, and nothing they say reaches a log.
+namespace yobu.daemon
+
+@derive(std.Json, Show)
+pub struct Manifest {
+    pub schema: u32
+    pub id: str
+    pub name: str
+    pub version: str
+    pub executable: str
+    pub capabilities: Vec<str> = []
+    pub filesystem: Vec<str> = []
+}
+
+const MAX_REPLY: u64 = 1048576
+const BUDGET_NS: u64 = 2000000000
+
+fn no(why: str) -> yobu.base.Fault { yobu.base.Fault { why: why.clone() } }
+
+/// Every valid plugin with its folder. Anything out of place is skipped.
+pub fn plugins() -> Vec<(str, Manifest)> needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let out: Vec<(str, Manifest)> = []
+    for root in ["${yobu.base.data_dir()}/plugins", "/usr/share/yobu/plugins"] {
+        let list = std.sys.Fs.list(root) ?? []
+        for e in list {
+            let dir = "$root/${e.name}"
+            if (try read_manifest(dir)) is .Ok(m) { out.push((dir, m)) }
+        }
+    }
+    out
+}
+
+/// The mode of `path` when it is ours or root's, writable by nobody else, and not a symlink.
+fn trusted(path: str, kind: u16) -> u16 needs { std.os.Libc } fails { yobu.base.Fault } {
+    let fd = std.os.open(path, std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK, 0) catch { _ => fail no("plugin file is missing") }
+    let got = try fd.fstat()
+    std.os.close(move fd) ?? ()
+    let .Ok(st) = got else { fail no("plugin file is missing") }
+    let mode = std.sys.stat_mode(st)
+    let uid = std.sys.stat_uid(st)
+    if mode & 0o170000 != kind || mode & 0o022 != 0 || !(uid == 0 || uid == (std.os.current_euid() ?? 0)) { fail no("plugin files must be private to their owner") }
+    mode
+}
+
+fn read_manifest(dir: str) -> Manifest needs { std.sys.Fs, std.os.Libc } fails { yobu.base.Fault } {
+    let path = "$dir/manifest.json"
+    let _ = trusted(path, 0o100000)?
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 65536) catch { _ => fail no("plugin manifest is unreadable") }
+    let m = std.json.decode_bytes<Manifest>(raw.view_of()) catch { _ => fail no("plugin manifest is not valid") }
+    if m.schema != 1 || !valid_id(m.id) || std.text.char_count(m.name) > 80 || std.text.char_count(m.version) > 40 { fail no("plugin manifest is not valid") }
+    if m.executable == "" || m.executable.starts_with("/") || m.executable.contains("..") { fail no("plugin manifest is not valid") }
+    for c in m.capabilities {
+        if !yobu.base.one_of(["query", "activate", "theme.read", "clipboard.metadata"], c) { fail no("plugin manifest is not valid") }
+    }
+    m
+}
+
+fn valid_id(id: str) -> bool {
+    if id == "" || id.len() > 128 || !id.contains(".") { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !(std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == '_') { return false }
+    }
+    true
+}
+
+/// `/usr` without the links the loader needs would start nothing, and limits set outside the sandbox
+/// would count every process of the user: so the links are made and `prlimit` runs inside.
+fn sandbox(dir: str, executable: str) -> std.sys.Command {
+    let c = std.sys.command("bwrap")
+    for a in [
+        "--die-with-parent", "--new-session", "--unshare-all", "--clearenv", "--setenv", "PATH", "/usr/bin"
+        "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--symlink", "usr/bin", "/bin"
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind", dir.clone(), "/plugin"
+        "/usr/bin/prlimit", "--as=268435456", "--cpu=2", "--fsize=2097152", "--nofile=64", "--nproc=32", "--core=0", "--"
+        "/plugin/$executable"
+    ] { std.sys.arg(mut c, a) }
+    c.timeout_ns = BUDGET_NS
+    c
+}
+
+/// Calls `method` of plugin `id` and answers its result as compact JSON.
+pub fn plugin_call(id: str, method: str, params: str) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Process, std.sys.Clock } fails { yobu.base.Fault } {
+    let found: Option<(str, Manifest)> = .None
+    let all = plugins()
+    for i in 0..all.len() { if found is .None && all[i].1.id == id { found = .Some(all[i].clone()) } }
+    let .Some(p) = move found else { fail no("plugin not found") }
+    let dir = p.0
+    let m = p.1
+    let needed = match method {
+        "provider.initialize" | "provider.search" => "query"
+        "provider.actions" | "provider.activate" => "activate"
+        _ => fail no("plugin method is not allowed")
+    }
+    if !yobu.base.one_of(m.capabilities, needed) { fail no("plugin did not declare the required capability") }
+    if m.filesystem.len() > 0 { fail no("plugin filesystem grants require an explicit user policy") }
+    let _ = trusted(dir, 0o040000)?
+    if trusted("$dir/${m.executable}", 0o100000)? & 0o111 == 0 { fail no("plugin executable cannot be run") }
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":${compact(params)}}\n"
+    if request.len() > 65536 { fail no("plugin request exceeds 64 KiB") }
+    let out = exchange(sandbox(dir, m.executable), request)?
+    result_of(out.view_of())?
+}
+
+fn exchange(cmd: std.sys.Command, request: str) -> std.bytes.Bytes needs { std.sys.Process, std.sys.Clock } fails { yobu.base.Fault } {
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .Null
+    let end = std.sys.Clock.now() + BUDGET_NS
+    let child = std.sys.spawn_io(cmd, opts) catch { _ => fail no("bubblewrap could not be started") }
+    let out = std.bytes.Bytes.new()
+    let done = try {
+        child.write_all(request)?
+        child.close_stdin()
+        while out.len() <= MAX_REPLY {
+            let now = std.sys.Clock.now()
+            if now >= end { fail std.sys.io(.TimedOut, "") }
+            if child.read_stdout_within(mut out, end - now)? == 0 { break }
+        }
+        let now = std.sys.Clock.now()
+        child.wait_within(if now < end && out.len() <= MAX_REPLY { end - now } else { 1 })?
+    }
+    let bad: str = if out.len() > MAX_REPLY { "plugin response exceeds 1 MiB" } else { match done {
+        .Ok(.Some(.Code(0))) => ""
+        .Ok(.Some(_)) => "plugin exited unsuccessfully"
+        .Ok(.None) => "plugin request timed out"
+        .Err(e) => if e.kind is .TimedOut { "plugin request timed out" } else { "plugin exited unsuccessfully" }
+    } }
+    std.sys.IoChild.abort(move child)
+    if bad != "" { fail no(bad) }
+    out
+}
+
+fn result_of(reply: [u8]) -> str fails { yobu.base.Fault } {
+    let got = try {
+        let c = std.json.Cursor.new(reply)
+        if c.str_or("jsonrpc", "")? != "2.0" || c.i64_or("id", 0)? != 1 { "" }
+        else if c.opt_field("error")? is .Some(_) { "!" }
+        else if c.opt_field("result")? is .Some(r) { compact(std.text.from_utf8_lossy(r.raw()?)) }
+        else { "null" }
+    }
+    let .Ok(text) = move got else { fail no("invalid plugin JSON-RPC response") }
+    if text == "" { fail no("invalid plugin JSON-RPC response") }
+    if text == "!" { fail no("plugin returned an error") }
+    text
+}
+
+/// Valid JSON without the white space between its tokens.
+pub fn compact(json: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(json.len())
+    let inside = false
+    let escaped = false
+    for i in 0..json.len() {
+        let b = json.byte(i)
+        if inside {
+            if escaped { escaped = false } else if b == '\\' { escaped = true } else if b == '"' { inside = false }
+        } else if std.json.is_ws(b) { continue } else if b == '"' { inside = true }
+        out.push_byte(b)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

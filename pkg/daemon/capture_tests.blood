@@ -1,0 +1,59 @@
+namespace yobu.daemon
+
+fn kind_of(text: str) -> str { classify(text, "text/plain").0 }
+fn taken(mime: str, move bytes: Vec<u8>, limit: u64) -> Option<yobu.base.Capture> { capture_of(mime, move bytes, limit, false, yobu.base.Source {}) }
+
+test "capture: kinds as today" {
+    let wrong = ""
+    for (text, kind) in [
+        ("https://example.com/a", "url"), ("HTTP://Example.com:8080/x?y#z", "url"), ("http://[::1]:80/", "url"), ("#aabbcc", "color")
+        ("data:image/png;base64,AAAA", "data-url"), ("😀", "emoji"), ("👨‍👩‍👧‍👦", "emoji"), ("🇹🇷", "emoji"), ("1️⃣", "emoji")
+        ("hello 😀", "text"), ("1", "text"), ("fn main() {}", "code"), ("def greet(name):", "code"), ("let me know", "text")
+        ("a@example.com", "email"), ("+90 555 123 45 67", "phone"), ("{\"a\": [1, 2]}", "code"), ("select a from b", "code")
+    ] { if kind_of(text) != kind { wrong.push("$text is ${kind_of(text)}; ") } }
+    assert wrong == ""
+    assert classify("file:///tmp/a", "text/uri-list").0 == "file"
+    assert classify("https://Example.com/a", "text/plain").1 == "example.com"
+}
+
+test "capture: what today's app gets wrong" {
+    let wrong = ""
+    for (text, kind) in [
+        ("2026-12-25", "text"), ("1735084800", "text"), ("#123", "text"), ("#333", "color"), ("©2024", "text"), ("#", "text"), ("®", "emoji")
+        ("https://a b", "text"), ("https://a.com\nhttps://b.com", "text"), ("https://", "text"), ("https://u:p@", "text"), ("https://a:b/", "text")
+        ("I said fn main( was fine", "text"), ("[not json", "text"), ("a@b", "text"), ("a@b@c.d", "text"), ("we select from\nthe list", "text")
+    ] { if kind_of(text) != kind { wrong.push("$text is ${kind_of(text)}; ") } }
+    assert wrong == ""
+}
+
+test "capture: limits, NUL bytes, bad text and false pictures" {
+    let c = taken(TEXT, std.bytes.of_str("ab\0c"), 4) ?? return assert false
+    assert c.kind == "text" && c.size == 3 && c.payload == .Some(std.bytes.of_str("abc")) && !c.placeholder
+    let big = taken(TEXT, std.bytes.of_str("abcde"), 4) ?? return assert false
+    assert big.placeholder && big.payload is .None && big.kind == "oversize"
+    assert taken(TEXT, [0xff, 0xfe, 0x41], 9) is .None && taken(TEXT, std.bytes.of_str(" \n\t\0"), 9) is .None && taken(TEXT, [], 9) is .None
+    assert taken("image/png", std.bytes.of_str("GIF89a not a png"), 99) is .None
+    let one = taken(TEXT, std.bytes.of_str("x"), 9) ?? return assert false
+    assert one.kind == "text" && one.title == "x"
+}
+
+test "capture: secrets are marked, by a password manager's hint and by their looks" {
+    let hinted = capture_of(TEXT, std.bytes.of_str("correct horse"), 99, true, yobu.base.Source {}) ?? return assert false
+    let key = taken(TEXT, std.bytes.of_str("-----BEGIN OPENSSH PRIVATE KEY-----\nabc"), 99) ?? return assert false
+    let plain = taken(TEXT, std.bytes.of_str("a shopping list"), 99) ?? return assert false
+    assert hinted.sensitive && key.sensitive && !plain.sensitive
+}
+
+test "clip: the ellipsis is inside the limit, and characters stay whole" {
+    assert clip("abcdef", 5) == "abcd…" && clip("abcdef", 6) == "abcdef" && clip("", 0) == ""
+    assert clip("😀😀😀", 2) == "😀…" && clip("öğü", 2) == "ö…"
+}
+
+test "code sample: the first and last kilobyte" {
+    let b: Vec<u8> = []
+    for i in 0..5000u64 { b.push((i / 1024).to_u8()) }
+    let s = edges(b.view_of())
+    assert s.len() == 2048 && s[0] == 0 && s[1023] == 0 && s[2047] == 4
+    assert language_title("cpp") == "C++ code" && language_title("rust") == "Rust code"
+    assert plain_word("objective-c") && !plain_word("") && !plain_word("a b") && !plain_word("é")
+}

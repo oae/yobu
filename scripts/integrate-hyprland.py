@@ -13,8 +13,8 @@ END = "-- END yobu (managed)"
 BLOCK = """-- BEGIN yobu (managed)
 -- Open Yobu's clipboard shelf on the focused monitor.
 hl.bind("SUPER + SHIFT + V", hl.dsp.exec_cmd("yobu toggle"))
--- Blur only Yobu's translucent layer surface.
-hl.layer_rule({ match = { namespace = "^yobu$" }, blur = true, ignore_alpha = 0.14 })
+-- Blur only Yobu's translucent layer surface, and leave its motion to Yobu.
+hl.layer_rule({ match = { namespace = "^yobu$" }, blur = true, ignore_alpha = 0.14, no_anim = true })
 -- Caelestia's stock exec module starts cliphist unconditionally. Retire only
 -- those legacy watchers; the old database remains untouched.
 hl.on("hyprland.start", function()
@@ -30,6 +30,8 @@ def replace_block(source: str, install: bool) -> str:
         raise ValueError("found only one Yobu managed marker")
     if start >= 0:
         end += len(END)
+        if install:
+            return source[:start] + BLOCK + source[end:]
         source = source[:start].rstrip() + "\n" + source[end:].lstrip("\n")
     if install:
         source = source.rstrip() + "\n\n" + BLOCK + "\n"

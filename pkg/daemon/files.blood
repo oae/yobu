@@ -1,0 +1,170 @@
+/// Local files named by a copied URI list: untrusted names, so only regular files and folders on
+/// local filesystems are opened, never through a symlink, and only a bounded head is read.
+namespace yobu.daemon
+
+/// An opened file or folder. The caller shuts `fd`.
+pub struct Local { pub fd: i32, pub folder: bool, pub size: u64, pub name: str }
+
+const HEAD: u64 = 262144
+const REMOTE: [str; 17] = [
+    "9p", "afs", "autofs", "ceph", "cifs", "davfs", "fuse", "gfs", "gfs2", "glusterfs", "lustre", "ncpfs", "nfs", "nfs4"
+    "ocfs2", "smb3", "sshfs"
+]
+
+pub fn uris_of(payload: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let text = std.bytes.to_str(payload) ?? ""
+    for line in std.text.lines_views(text) {
+        let s = line.trim_view()
+        if s != "" && !s.starts_with("#") { out.push(s.to_owned()) }
+    }
+    out
+}
+
+/// The path of a `file:` address without a host, percent escapes decoded. `..` is refused.
+fn uri_path(uri: str) -> Option<str> {
+    if uri.len() < 8 || uri.len() > 32768 || !std.text.eq_ignore_ascii_case(uri[0..std.text.floor_char_boundary(uri, 7)], "file://") { return .None }
+    let rest = uri[7..].clone()
+    if after(rest, "localhost") is .Some(r) { rest = r }
+    if !rest.starts_with("/") { return .None }
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < rest.len() {
+        let b = rest.byte(at)
+        if b == '?' || b == '#' { break }
+        if b == '%' {
+            if at + 3 > rest.len() { return .None }
+            let hi = hex_value(rest.byte(at + 1))
+            let lo = hex_value(rest.byte(at + 2))
+            if hi > 15 || lo > 15 { return .None }
+            b = hi * 16 + lo
+            at += 2
+        }
+        if b == 0 { return .None }
+        out.push_byte(b)
+        at += 1
+    }
+    let path = out.to_str() catch { std.Malformed { .. } => return .None }
+    for part in path.split("/") { if part == ".." { return .None } }
+    .Some(path)
+}
+
+fn hex_value(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { return b - '0' }
+    let l = std.text.ascii_lower(b)
+    if l >= 'a' && l <= 'f' { l - 'a' + 10 } else { 255 }
+}
+
+pub fn mounts() -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/proc/self/mountinfo") ?? "" }
+
+/// Whether the deepest mount that holds `path` is a local filesystem.
+fn is_local(mounts: str, path: str) -> bool {
+    let best = ""
+    let depth: u64 = 0
+    for line in std.text.lines_views(mounts) {
+        let cut = line.find(" - ") ?? 0
+        if cut == 0 { continue }
+        let left = std.text.split(line[0..cut].clone(), " ")
+        if left.len() < 5 { continue }
+        let at = left[4].replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
+        if (at == "/" || path == at || path.starts_with("$at/")) && at.len() >= depth {
+            depth = at.len()
+            best = std.text.split(line[cut + 3..].clone(), " ")[0].clone()
+        }
+    }
+    best != "" && !yobu.base.one_of(REMOTE, best) && !best.starts_with("fuse.")
+}
+
+pub fn open_uri(uri: str, mounts: str) -> Option<Local> needs { std.sys.Fs, std.os.Libc } {
+    let .Some(path) = uri_path(uri) else { return .None }
+    if !is_local(mounts, path) { return .None }
+    let seen = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    let folder = seen.kind is .Dir
+    if !folder && !(seen.kind is .File) { return .None }
+    let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
+    let fd = std.os.open(path, flags, 0) catch { std.os.Errno { .. } => return .None }
+    let got = try fd.fstat()
+    let fd = std.os.into_raw(move fd)
+    let .Ok(st) = got else { yobu.wire.shut(fd); return .None }
+    // A folder on the way may have been a link to a remote disk.
+    let real = std.sys.Fs.read_link("/proc/self/fd/$fd") ?? ""
+    if !is_local(mounts, real) { yobu.wire.shut(fd); return .None }
+    let kind = std.sys.stat_mode(st) & 0o170000
+    if kind != (if folder { 0o040000u16 } else { 0o100000 }) { yobu.wire.shut(fd); return .None }
+    .Some(Local { fd, folder, size: std.num.max(std.sys.stat_size(st), 0).to_u64(), name: path[(path.rfind("/") ?? 0) + 1..].clone() })
+}
+
+/// Reads at most `max` bytes from the start.
+pub fn read_head(fd: i32, max: u64) -> Vec<u8> needs { std.os.FdAtSys } {
+    let out = std.bytes.Bytes.new()
+    while out.len() < max {
+        let old = out.len()
+        let step = std.num.min(max - old, 65536)
+        out.resize(old + step, 0)
+        let n = std.os.FdAtSys.read(fd, mut out.slice_mut(old, old + step)) ?? 0
+        out.truncate(old + n.to_u64())
+        if n <= 0 { break }
+    }
+    out.into_vec()
+}
+
+/// Whether the first name in a list is a file or folder on this machine.
+pub fn names_local(list: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let uris = uris_of(std.bytes.of_str(list).view_of())
+    if uris.is_empty() { return false }
+    let .Some(f) = open_uri(uris[0], mounts()) else { return false }
+    yobu.wire.shut(f.fd)
+    true
+}
+
+/// Whether the one file this list names holds a picture: only then is it worth analysing.
+pub fn names_an_image(payload: [u8]) -> bool needs { std.sys.Fs, std.os.Libc, std.os.FdAtSys } {
+    let uris = uris_of(payload)
+    if uris.len() != 1 { return false }
+    let .Some(f) = open_uri(uris[0], mounts()) else { return false }
+    defer yobu.wire.shut(f.fd)
+    !f.folder && sniff_image(read_head(f.fd, 16).view_of()) != ""
+}
+
+/// The shape of a file item's preview. A picture is only announced: `yobu-lens` draws it.
+pub fn file_preview(payload: [u8]) -> yobu.base.Preview needs { std.sys.Fs, std.os.Libc, std.os.FdAtSys } fails { yobu.base.Fault } {
+    let uris = uris_of(payload)
+    let table = mounts()
+    if uris.len() != 1 {
+        let kinds: Vec<str> = []
+        let tally: [u64; 3] = [0, 0, 0]
+        for i in 0..std.num.min(uris.len(), 64) {
+            let k: u64 = match open_uri(uris[i], table) {
+                .None => 2
+                .Some(f) => { yobu.wire.shut(f.fd); if f.folder { 0 } else { 1 } }
+            }
+            tally[k] += 1
+            kinds.push(["directory", "file", "unknown"][k].clone())
+        }
+        return yobu.base.Preview {
+            preview_kind: "collection", inspected_count: .Some(kinds.len()), entry_kinds: kinds, directory_count: .Some(tally[0])
+            file_count: .Some(tally[1]), unknown_count: .Some(tally[2]), total: .Some(uris.len())
+        }
+    }
+    let .Some(f) = open_uri(uris[0], table) else { fail yobu.base.Fault { why: "file is outside the local preview boundary" } }
+    defer yobu.wire.shut(f.fd)
+    if f.folder { return yobu.base.Preview { preview_kind: "directory" } }
+    let head = read_head(f.fd, HEAD + 4)
+    if f.size <= HEAD && head.len() != f.size { fail yobu.base.Fault { why: "file changed while generating its preview" } }
+    if f.size <= 16777216 && sniff_image(head.view_of()) != "" { return yobu.base.Preview { preview_kind: "image", size: .Some(f.size) } }
+    let end = std.num.min(head.len(), HEAD)
+    while end > 0 && end < head.len() && head[end] & 0xc0 == 0x80 { end -= 1 }
+    let none = yobu.base.Preview { preview_kind: "none", size: .Some(f.size) }
+    let text = std.bytes.to_str(head[0..end]) catch { std.Malformed { .. } => return none }
+    if !is_plain(text) || yobu.base.looks_sensitive(head[0..end]) { return none }
+    yobu.base.Preview { preview_kind: "text", excerpt: .Some(clip(text, 1600)), size: .Some(f.size), name: .Some(f.name) }
+}
+
+/// No control characters other than line breaks and tabs.
+fn is_plain(text: str) -> bool {
+    for ch in std.text.chars(text) {
+        let c: u32 = ch
+        if (c < 32 && c != 9 && c != 10 && c != 13) || (c >= 127 && c < 160) { return false }
+    }
+    true
+}

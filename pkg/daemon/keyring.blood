@@ -1,0 +1,189 @@
+/// The database key in the Secret Service, stored as the `keyring` crate stores it: attributes
+/// `service` and `username`, nothing else. Every answer arrives through the loop, so a locked keyring
+/// or a slow unlock dialog never holds up a copy.
+namespace yobu.daemon
+
+pub const SS: str = "org.freedesktop.secrets"
+const SECRETS: To = To { dest: SS, path: "/org/freedesktop/secrets", iface: "org.freedesktop.Secret.Service" }
+
+@derive(Copy)
+enum Step { Idle, Session, Search, Unlock, Prompted, Secret, Alias, Create }
+
+pub struct Keyring {
+    priv step: Step = .Idle
+    priv serial: u32 = 0
+    priv session: str = ""
+    /// The item to read, or the collection to create one in when `making`.
+    priv target: str = ""
+    priv making: bool = false
+    priv prompt: str = ""
+    priv fresh: Option<Vec<u8>> = .None
+    /// Show the keyring's own dialog when it is locked. Off for the quiet retries.
+    priv ask: bool = false
+}
+
+pub enum Found { Waiting, Asking, Key(Vec<u8>), Failed(str) }
+
+fn attrs(mut b: std.bytes.Bytes) {
+    let a = begin_array(mut b, 8)
+    for p in [("service", "dev.yobu.database"), ("username", "sqlcipher")] {
+        pad(mut b, 8)
+        put_str(mut b, p.0)
+        put_str(mut b, p.1)
+    }
+    end_array(mut b, a)
+}
+
+pub fn Keyring.busy(k: Keyring) -> bool { !(k.step is .Idle) }
+/// The keyring's own dialog is on the screen.
+pub fn Keyring.asking(k: Keyring) -> bool { k.step is .Prompted }
+
+/// Starts a search. `fresh` is the key to store when there is none yet: only given without a database.
+pub fn Keyring.start(mut k: Keyring, mut bus: Bus, ask: bool, move fresh: Option<Vec<u8>>) needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    k = Keyring { ask, fresh, step: .Session }
+    let b = std.bytes.Bytes.new()
+    put_str(mut b, "plain")
+    put_sig(mut b, "s")
+    put_str(mut b, "")
+    k.serial = bus.call(SECRETS, "OpenSession", "sv", b.view_of())?
+}
+
+fn Keyring.stop(mut k: Keyring, why: str) -> Found {
+    k = Keyring {}
+    .Failed(why.clone())
+}
+
+/// Feeds one bus message to the search.
+pub fn Keyring.feed(mut k: Keyring, mut bus: Bus, m: Msg) -> Found needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    let body = m.body.view_of()
+    let r = Rd {}
+    if k.step is .Prompted && m.kind == SIGNAL && m.member == "Completed" && m.path == k.prompt {
+        if get_u32(mut r, body)? != 0 { return k.stop("the keyring was not unlocked") }
+        if k.making && k.target == "" { return k.done() }
+        return k.opened(mut bus)?
+    }
+    if k.step is .Idle || k.serial == 0 || m.reply_to != k.serial { return .Waiting }
+    k.serial = 0
+    if m.kind == ERROR {
+        return k.stop(if m.error == "org.freedesktop.DBus.Error.ServiceUnknown" { "no Secret Service is running" } else { "the Secret Service refused" })
+    }
+    let b = std.bytes.Bytes.new()
+    match k.step {
+        .Session => {
+            let _ = get_sig(mut r, body)?
+            let _ = get_str(mut r, body)?
+            k.session = get_str(mut r, body)?
+            attrs(mut b)
+            k.step = .Search
+            k.serial = bus.call(SECRETS, "SearchItems", "a{ss}", b.view_of())?
+        }
+        .Search => {
+            let open = get_strs(mut r, body)?
+            let locked = get_strs(mut r, body)?
+            if open.len() + locked.len() > 1 { return k.stop("the keyring holds more than one database key") }
+            if open.len() == 1 {
+                k.target = open[0].clone()
+                return k.opened(mut bus)?
+            }
+            if locked.len() == 1 {
+                k.target = locked[0].clone()
+                return k.unlock(mut bus)?
+            }
+            if k.fresh is .None { return k.stop("the database exists but its key is missing") }
+            k.making = true
+            put_str(mut b, "default")
+            k.step = .Alias
+            k.serial = bus.call(SECRETS, "ReadAlias", "s", b.view_of())?
+        }
+        .Alias => {
+            k.target = get_str(mut r, body)?
+            if k.target == "/" { return k.stop("there is no default keyring") }
+            return k.unlock(mut bus)?
+        }
+        .Unlock => {
+            let done = get_strs(mut r, body)?
+            let prompt = get_str(mut r, body)?
+            if prompt != "/" { return k.show(mut bus, prompt)? }
+            if done.len() == 0 { return k.stop("the keyring is locked") }
+            return k.opened(mut bus)?
+        }
+        .Secret => {
+            let _ = get_str(mut r, body)?
+            let _ = get_bytes(mut r, body)?
+            let key = get_bytes(mut r, body)?
+            if key.len() != 32 { return k.stop("the stored database key is malformed") }
+            k = Keyring {}
+            return .Key(key)
+        }
+        .Create => {
+            let _ = get_str(mut r, body)?
+            let prompt = get_str(mut r, body)?
+            if prompt == "/" { return k.done() }
+            k.target = ""
+            return k.show(mut bus, prompt)?
+        }
+        .Prompted | .Idle => k.serial = 0
+    }
+    .Waiting
+}
+
+/// The new key is stored.
+fn Keyring.done(mut k: Keyring) -> Found {
+    let key = std.mem.take(mut k.fresh) ?? []
+    k = Keyring {}
+    .Key(key)
+}
+
+fn Keyring.unlock(mut k: Keyring, mut bus: Bus) -> Found needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    if !k.ask && !k.making { return k.stop("the keyring is locked") }
+    let b = std.bytes.Bytes.new()
+    let a = begin_array(mut b, 4)
+    put_str(mut b, k.target)
+    end_array(mut b, a)
+    k.step = .Unlock
+    k.serial = bus.call(SECRETS, "Unlock", "ao", b.view_of())?
+    .Waiting
+}
+
+/// Shows the keyring's own dialog; `Completed` says how it went.
+fn Keyring.show(mut k: Keyring, mut bus: Bus, prompt: str) -> Found needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    if !k.ask { return k.stop("the keyring is locked") }
+    bus.match_signal("type='signal',interface='org.freedesktop.Secret.Prompt',member='Completed'")?
+    k.prompt = prompt.clone()
+    k.step = .Prompted
+    let b = std.bytes.Bytes.new()
+    put_str(mut b, "")
+    k.serial = bus.call(To { dest: SS, path: prompt.clone(), iface: "org.freedesktop.Secret.Prompt" }, "Prompt", "s", b.view_of())?
+    .Asking
+}
+
+/// The item can be read now, or the collection written.
+fn Keyring.opened(mut k: Keyring, mut bus: Bus) -> Found needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    let b = std.bytes.Bytes.new()
+    if !k.making {
+        put_str(mut b, k.session)
+        k.step = .Secret
+        k.serial = bus.call(To { dest: SS, path: k.target.clone(), iface: "org.freedesktop.Secret.Item" }, "GetSecret", "o", b.view_of())?
+        return .Waiting
+    }
+    let p = begin_array(mut b, 8)
+    pad(mut b, 8)
+    put_str(mut b, "org.freedesktop.Secret.Item.Label")
+    put_sig(mut b, "s")
+    put_str(mut b, "keyring:sqlcipher@dev.yobu.database")
+    pad(mut b, 8)
+    put_str(mut b, "org.freedesktop.Secret.Item.Attributes")
+    put_sig(mut b, "a{ss}")
+    attrs(mut b)
+    end_array(mut b, p)
+    pad(mut b, 8)
+    put_str(mut b, k.session)
+    put_bytes(mut b, "")
+    put_bytes(mut b, (k.fresh ?? []).view_of())
+    put_str(mut b, "application/octet-stream")
+    // Not "replace": an item that appeared meanwhile is never overwritten.
+    put_number(mut b, 0)
+    k.step = .Create
+    k.serial = bus.call(To { dest: SS, path: k.target.clone(), iface: "org.freedesktop.Secret.Collection" }, "CreateItem", "a{sv}(oayays)b", b.view_of())?
+    .Waiting
+}

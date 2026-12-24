@@ -1,9 +1,16 @@
 # Yobu agent handoff
 
 Yobu is a standalone, provider-driven desktop command surface. It deliberately
-does not modify or fork Caelestia Shell. The Rust daemon owns capture, encrypted
-storage, search, provider actions, and plugin isolation; Quickshell owns only
-the presentation layer.
+does not modify or fork Caelestia Shell. It is four Blood programs: the daemon
+`yobu` owns capture, encrypted storage, search, provider actions, and plugin
+isolation; `yobu-shelf` owns only the presentation layer; `yobu-lens` decodes
+images and runs the models; `yobu-link` is the only one that uses the network.
+
+Read `docs/BUILD-CONTRACT.md` before changing code: packages, socket protocol,
+rules for the code, and the compiler bugs to write around. Blood is pre-alpha
+and pinned to 0.0.22: `workspace.blood` has the version, and
+`scripts/ci-setup.sh` and `packaging/aur/PKGBUILD` have its checksums.
+Use only what Yobu needs: Blood's own `std` and `pkg/*`, no community packages.
 
 ## Non-negotiable invariants
 
@@ -42,12 +49,22 @@ the presentation layer.
 Run before committing:
 
 ```bash
-rtk cargo fmt --check
-rtk cargo clippy --all-targets -- -D warnings
-rtk cargo test
+export BLOOD_QUERY_V2_COLD=1 BLOOD_TOOLCHAIN_AUTO=0
+rtk proxy scripts/build-ncnn.sh
+rtk proxy blood check
+rtk proxy blood lint pkg
+rtk proxy blood test --timeout=20
+rtk proxy scripts/build.sh
+rtk proxy scripts/e2e.sh
 rtk bash -n install.sh uninstall.sh scripts/*.sh
 rtk git diff --check
 ```
+
+Keep `BLOOD_QUERY_V2_COLD=1`: without it 0.0.22 can link stale objects. `blood`
+is in `~/.blood/bin`. `scripts/e2e.sh` runs the built programs together in a
+sandbox of their own; `scripts/e2e.sh measure` prints memory, wake-ups and times.
+Tests use made-up data, private sockets and their own runtime folder, never the
+live clipboard, database, keyring or session.
 
 Use Conventional Commits. Never commit generated databases, clipboard
 contents, secrets, runtime sockets, or captured application/session data.

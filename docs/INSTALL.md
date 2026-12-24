@@ -1,23 +1,45 @@
 # Installation and rollback
 
-`./install.sh` builds Yobu, installs symlinks owned by this checkout, creates a
-user config if absent, enables the graphical-session service, disables the
-Caelestia clipboard component, and inserts a marked Hyprland keybinding.
+`./install.sh` builds Yobu and installs it for the current user. It can be run again at any time. Nothing is changed
+until the build has succeeded, and each file is put in place by a rename.
 
-The release build embeds the Magika, PP-OCRv5 Mobile, and YOLOX-Nano models and
-statically links ONNX Runtime, so installed systems do not need Python, model
-downloads, or `libonnxruntime`.
-Tagged release archives are built natively for x86-64 GNU/Linux and ARM64
-GNU/Linux and include the Quickshell app, language icons, and license notices.
-The pinned prebuilt ONNX Runtime currently makes the x86-64 archive require an
-x86-64-v3 CPU; older x86-64 systems should build against a compatible custom
-ONNX Runtime instead.
+It installs:
 
-`./uninstall.sh` removes only paths and marked blocks owned by Yobu. It does not
-delete `~/.local/share/yobu/yobu.db`, its Secret Service key, or cliphist data.
-Pass `--purge` only when you intentionally want Yobu's local database removed;
-the keyring entry must still be removed manually from the system secrets UI.
+- `~/.local/bin/yobu`, and `yobu-shelf`, `yobu-lens` and `yobu-link` in `~/.local/lib/yobu/`
+- `yobu.service` and `yobu-ui.service` in `~/.config/systemd/user/`; only `yobu.service` is enabled, the daemon starts
+  the other one when the shelf is needed
+- the desktop entry and icon in `~/.local/share/`
+- `~/.config/yobu/config.toml`, only if there is none
 
-The live desktop override and Archer snapshot are both managed. If either file
-contains unrelated uncommitted customization, the integration helper preserves
-it and only replaces the `-- yobu:begin`/`-- yobu:end` block.
+It also edits, between marked lines or by one entry:
+
+- `~/.config/caelestia/hypr-user.lua`: the `-- BEGIN yobu (managed)` / `-- END yobu (managed)` block with the
+  `Super+Shift+V` shortcut and the layer rule (blur, and no compositor animation, because the shelf moves itself)
+- `~/.config/caelestia/hypr-vars.lua`, if it exists: Caelestia's own clipboard shortcuts are switched off
+- `~/.local/state/caelestia/dots-state.json`, if it exists: Caelestia's `clipboard` component is switched off
+
+If this machine tracks the two Lua files in `~/code/homelab`, the tracked copies get the same edits. cliphist's
+watchers are stopped; its database is not touched.
+
+## Coming from the Rust and Quickshell version
+
+The same script replaces it: the links to the old checkout, the `~/.config/quickshell/yobu` link and the enabled
+`yobu-ui.service` go away. The settings, the history and its key stay where they are. The old version ran from links
+into its checkout, so run `./install.sh` right after updating that checkout.
+
+## Removing it
+
+`./uninstall.sh` removes only the files and marked blocks above, and switches Caelestia's clipboard back on. It does
+not delete `config.toml`, `~/.local/share/yobu/yobu.db`, its Secret Service key or cliphist data. Pass `--purge` only
+when you intentionally want Yobu's local database removed; the keyring entry must still be removed from the system
+secrets UI.
+
+## Packages and releases
+
+`packaging/aur/PKGBUILD` builds a package, with the compiler as a checksummed source. It installs the programs and
+units only: enable `yobu.service` and add the shortcut and layer rule yourself (copy the block from
+`scripts/integrate-hyprland.py`).
+
+Tagged releases carry the built programs for x86-64 (v3: Haswell and Zen or newer) and ARM64 (Armv8.2). They are
+built on Ubuntu 24.04 (glibc 2.39) and need OpenSSL 3 (`openssl-3` on Arch, whose own programs use OpenSSL 4), Cairo,
+Pango and libxkbcommon.

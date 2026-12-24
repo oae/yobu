@@ -1,0 +1,450 @@
+"""What scripts/e2e.sh runs inside its sandbox. Everything here is made up."""
+import base64, ctypes, http.server, json, os, socket, ssl, statistics, subprocess, sys, threading, time
+
+BIN, HOME, RUN = "/tmp/bin", "/tmp/home", "/tmp/run"
+YOBU, DB = BIN + "/yobu", HOME + "/.local/share/yobu/yobu.db"
+CONFIG, PLUGINS = HOME + "/.config/yobu/config.toml", HOME + "/.local/share/yobu/plugins"
+TEXT = "text/plain;charset=utf-8"
+libc = ctypes.CDLL(None)
+began, checks = time.monotonic(), 0
+
+
+def ok(what, good, seen=""):
+    global checks
+    checks += 1
+    if not good:
+        fail(what, seen)
+
+
+def fail(what, seen=""):
+    print(f"FAILED after {time.monotonic() - began:.1f} s: {what}\n{seen}\n--- daemon log\n{open('/tmp/daemon.log').read()}", file=sys.stderr)
+    sys.exit(1)
+
+
+def until(what, test, seconds=8.0):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        got = test()
+        if got:
+            ok(what, True)
+            return got
+        time.sleep(0.01)
+    ok(what, False, "still not so after %.0f s" % seconds)
+
+
+def cli(*args):
+    r = subprocess.run([YOBU, *args], capture_output=True, text=True)
+    return r.returncode, r.stdout.rstrip("\n"), r.stderr.rstrip("\n")
+
+
+def copy(data, mime=None, *more):
+    subprocess.run(["wl-copy", *(["--type", mime] if mime else []), *more], input=data if isinstance(data, bytes) else data.encode(), check=True)
+
+
+def pasted(mime=None):
+    return subprocess.run(["wl-paste", "-n", *(["--type", mime] if mime else [])], capture_output=True).stdout
+
+
+class Shelf:
+    """The shelf's side of the control socket."""
+
+    def __init__(self, attach=True):
+        self.s = socket.socket(socket.AF_UNIX)
+        self.s.connect(RUN + "/yobu/control.sock")
+        self.s.settimeout(8)
+        self.f, self.events, self.seen = self.s.makefile("rb"), [], set()
+        if attach:
+            self.ask("attach", role="shelf")
+
+    def line(self):
+        got = json.loads(self.f.readline())
+        if "event" in got:
+            self.events.append(got["event"])
+        return got
+
+    def reply(self, method, **params):
+        self.s.sendall(json.dumps({"method": method, "params": params}).encode() + b"\n")
+        while "ok" not in (got := self.line()):
+            pass
+        return got
+
+    def ask(self, method, **params):
+        got = self.reply(method, **params)
+        if not got["ok"]:
+            fail(f"the daemon does {method}", got["error"])
+        return got["data"]
+
+    def refused(self, method, **params):
+        got = self.reply(method, **params)
+        ok(f"the daemon refuses {method}", not got["ok"])
+        return got["error"]
+
+    def act(self, id, action, **more):
+        return self.ask("action", id=str(id), action=action, **more)
+
+    def event(self, name):
+        while name not in self.events:
+            self.line()
+        self.events.clear()
+
+    def items(self, query="", **more):
+        return self.ask("query", query=query, **more)["items"]
+
+    def bytes(self, id):
+        head = self.ask("payload", id=str(id))
+        return head, self.f.read(head["size"])
+
+    def newest(self, test, what):
+        """The newest item, once it is not one of those seen before and `test` holds for it."""
+        item = until(what, lambda: next((i for i in self.items(limit=1) if i["id"] not in self.seen and test(i)), None))
+        self.seen.add(item["id"])
+        return item
+
+
+def written(text):
+    """A picture with `text` in it."""
+    subprocess.run(["pango-view", "--no-display", "--font=Sans 28", "--margin=30", "--text=" + text, "--output=/tmp/text.png"], check=True, stderr=subprocess.DEVNULL)
+    return open("/tmp/text.png", "rb").read()
+
+
+def start_daemon():
+    def like_the_unit():
+        libc.prctl(41, 1, 0, 0, 0)  # MemoryTHP=disable
+    env = dict(os.environ, MALLOC_TRIM_THRESHOLD_="131072", BLOOD_THREADS="2")
+    p = subprocess.Popen([YOBU, "daemon"], stderr=open("/tmp/daemon.log", "a"), env=env, preexec_fn=like_the_unit)
+    until("the daemon answers", lambda: cli("status")[0] == 0)
+    return p
+
+
+def stop(p):
+    p.terminate()
+    ok("the daemon stops cleanly", p.wait(5) == 0 and not os.path.exists(RUN + "/yobu/control.sock"))
+
+
+def background(args, ready, what, **more):
+    log = open("/tmp/helpers.log", "a")
+    p = subprocess.Popen(args, stdout=log, stderr=log, **more)
+    until(what, ready)
+    return p
+
+
+def keyring(action, **more):
+    """`secret-tool` on the item that holds the database key."""
+    return subprocess.run(["secret-tool", action, "service", "dev.yobu.database", "username", "sqlcipher"], capture_output=True, **more).stdout
+
+
+def world():
+    """The bus and the compositor of this sandbox. The bus starts nothing by itself."""
+    os.makedirs(HOME + "/.config/yobu")
+    open("/tmp/bus.conf", "w").write(f"""<busconfig><type>session</type><listen>unix:path={RUN}/bus</listen><auth>EXTERNAL</auth>
+        <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
+    background(["dbus-daemon", "--config-file=/tmp/bus.conf", "--nofork", "--nopidfile"], lambda: os.path.exists(RUN + "/bus"), "the bus is up")
+    background(["/tmp/work/compositor", "w0"], lambda: os.path.exists(RUN + "/w0"), "the compositor is up")
+
+
+def start_keyring():
+    r, w = os.pipe()
+    os.write(w, b"made-up password")
+    os.close(w)
+    subprocess.Popen(["gnome-keyring-daemon", "--unlock", "--foreground", "--components=secrets"], stdin=r, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until("the history moves to the disk", lambda: not json.loads(cli("status")[1])["memoryOnly"])
+
+
+def page():
+    """A web page at a public address, on this sandbox's own network."""
+    picture = written("hi")
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body, kind = (picture, "image/png") if self.path == "/p.png" else (b"<title>x</title><meta property='og:title' content=\"Made up, isn't it\"><meta property='og:image' content='/p.png'>", "text/html")
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("93.184.216.34", 443), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain("/tmp/work/cert.pem", "/tmp/work/key.pem")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+def plugin(name, body):
+    folder = f"{PLUGINS}/{name}"
+    os.makedirs(folder)
+    open(folder + "/run", "w").write(body)
+    os.chmod(folder + "/run", 0o755)
+    json.dump({"schema": 1, "id": "dev.test." + name, "name": "T", "version": "1", "executable": "run", "capabilities": ["query"]}, open(folder + "/manifest.json", "w"))
+
+
+def vision_idle(shelf):
+    v = shelf.ask("vision_command", action="status")
+    return v if v["queued"] + v["running"] == 0 else None
+
+
+def test():
+    # The keyring comes up after the daemon: until then nothing touches the disk, and nothing is lost.
+    daemon = start_daemon()
+    status = json.loads(cli("status")[1])
+    ok("without a keyring the history says that it is in memory", status["memoryOnly"] and "memory-only" in status["warning"] and not os.path.exists(DB), status)
+    copy("copied before the keyring was there")
+    start_keyring()
+    first = Shelf().items("before the keyring")
+    ok("the first clip came along", len(first) == 1 and len(keyring("lookup")) == 32)
+    ok("a second daemon stays out", cli("daemon") == (1, "", "yobu: Yobu daemon is already running"))
+    shelf = Shelf()
+    shelf.seen.add(first[0]["id"])
+
+    # Copies from another application.
+    copy("needle in a haystack")
+    note = shelf.newest(lambda i: i["kind"] == "text", "copied text is in the history")
+    shelf.event("changed")
+    copy("https://page.test/a?b=1")
+    link = shelf.newest(lambda i: i["kind"] == "url", "a copied link is one")
+    copy("hunter2hunter2", None, "--sensitive")
+    secret = shelf.newest(lambda i: i["sensitive"], "a password manager's copy is marked")
+    code = "#include <stdio.h>\nint main(void) {\n  for (int i = 0; i < 10; i++) {\n    printf(\"%d\\n\", i);\n  }\n  return 0;\n}\n"
+    copy(code)
+    program = shelf.newest(lambda i: i["kind"] == "code", "copied code is code")
+    picture = written("An elephant, 42 kg")
+    copy(picture, "image/png")
+    image = shelf.newest(lambda i: i["kind"] == "image", "a copied picture is in the history")
+    os.mkdir("/tmp/files")
+    open("/tmp/files/a.png", "wb").write(written("Seven krill"))
+    copy("file:///tmp/files/a.png\r\n", "text/uri-list")
+    file = shelf.newest(lambda i: i["kind"] == "file", "a copied file is in the history")
+
+    # The lens, started by the daemon.
+    until("the lens has looked at everything", lambda: vision_idle(shelf), 15)
+    names = {i["id"]: i for i in shelf.items()}
+    ok("the model names the language", names[program["id"]]["metadata"]["language"] == "c" and names[program["id"]]["title"] == "C code", names[program["id"]])
+    ok("text in a picture is found", [i["id"] for i in shelf.items("ocr:elephant")] == [image["id"]], shelf.ask("vision_details", id=image["id"]))
+    ok("text in a copied file's picture too", [i["id"] for i in shelf.items("krill")] == [file["id"]], shelf.ask("vision_details", id=file["id"]))
+    shelf.ask("vision_command", action="copy", id=image["id"])
+    ok("the text of a picture can be copied", b"elephant" in pasted().lower(), pasted())
+    shelf.newest(lambda i: i["kind"] == "text" and "elephant" in i["preview"].lower(), "and is in the history")
+    copy(written("my key: AKIA1234MADEUP"), "image/png")
+    seen = shelf.newest(lambda i: i["kind"] == "image" and i["sensitive"], "a picture of a key is marked")
+    ok("and nothing of its text stays", "unavailable" in shelf.refused("vision_details", id=seen["id"]))
+    shelf.ask("vision_activity", active=True)
+    copy(written("tea"), "image/png")
+    time.sleep(0.6)
+    ok("analysis waits while the shelf is open", shelf.ask("vision_command", action="status")["queued"] == 1)
+    shelf.ask("vision_activity", active=False)
+    until("and goes on after", lambda: vision_idle(shelf), 6)
+
+    # The shelf's window comes and goes on request.
+    for name in ["show", "toggle", "settings", "hide"]:
+        ok(f"yobu {name}", cli(name)[0] == 0)
+        shelf.event(name)
+
+    # What a card offers.
+    head, body = shelf.bytes(image["id"])
+    ok("the payload is the copied picture", body == picture and head["mime"] == "image/png")
+    before = [i["id"] for i in shelf.items()]
+    shelf.act(note["id"], "copy")
+    got = pasted()
+    ok("a clip goes back to the clipboard", got == b"needle in a haystack", got)
+    time.sleep(0.2)
+    ok("to the top, and is not captured again", [i["id"] for i in shelf.items()] == [note["id"]] + [i for i in before if i != note["id"]])
+    shelf.act(image["id"], "paste")
+    ok("a picture comes back byte for byte", pasted("image/png") == picture)
+    shelf.act(note["id"], "favorite")
+    shelf.act(note["id"], "rename", value="My needle")
+    ok("favourites come first, renamed", shelf.items(limit=1)[0]["title"] == "My needle")
+    ok("one kind at a time", [i["id"] for i in shelf.items(kind="url")] == [link["id"]] and [i["id"] for i in shelf.items(kind="favorite")] == [note["id"]])
+    ok("opening a link hands over its address", shelf.act(link["id"], "open")["url"] == "https://page.test/a?b=1")
+    code_, out, _ = cli("action", note["id"], "copy")
+    ok("the command line does the same", code_ == 0 and json.loads(out) == {"action": "copy", "activated": int(note["id"])}, out)
+    ok("a bad request says little", shelf.refused("action", id="1", action="sing") == "unsupported clipboard action")
+
+    # Settings, with a second editor in the way.
+    old = shelf.ask("settings_get")
+    old["config"]["retention_days"] = 9
+    shelf.ask("settings_update", config=old["config"], base_revision=old["revision"])
+    shelf.refused("settings_update", config=old["config"], base_revision=old["revision"])
+    ok("settings are on disk", "retention_days = 9" in open(CONFIG).read())
+
+    # Previews, from the helper the shelf starts.
+    lens = subprocess.Popen([BIN + "/yobu-lens", "preview"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    def card(item):
+        print(json.dumps({"id": item["id"], "kind": item["kind"], "w": 340, "h": 278}), file=lens.stdin, flush=True)
+        return json.loads(lens.stdout.readline())
+    for item in (image, file):
+        got = card(item)
+        facts = os.stat(got["path"])
+        ok(f"a preview of the {item['kind']}", facts.st_size == 340 * 278 * 4 and facts.st_mode & 0o777 == 0o600 and got["previewKind"] == "image", got)
+    shelf.act(image["id"], "delete")
+    left = os.listdir(RUN + "/yobu/previews")
+    ok("a deleted picture takes its preview along", len(left) == 1 and left[0].startswith(file["id"] + "-"), left)
+    ok("and has no payload any more", card(image).get("error") == "unavailable")
+    lens.stdin.close()
+    ok("the preview helper leaves with the shelf", lens.wait(3) == 0)
+
+    # Link previews: nothing without permission, then the way the shelf asks, the address on a line of its own.
+    pages = RUN + "/yobu/url-previews"
+    refused = subprocess.run([BIN + "/yobu-link"], input="https://page.test/a?b=1\n", capture_output=True, text=True)
+    ok("no permission, no network", refused.returncode == 1 and json.loads(refused.stdout) == {"error": "disabled"} and not os.path.exists(pages), refused.stdout)
+    ok("the command line says so too", cli("url-preview", link["id"]) == (1, "", "yobu: remote URL previews are disabled"))
+    page()
+    now = shelf.ask("settings_get")
+    now["config"]["providers"]["url_preview"]["network"] = True
+    shelf.ask("settings_update", config=now["config"], base_revision=now["revision"])
+    asked = subprocess.Popen([BIN + "/yobu-link"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    print("https://page.test/a?b=1", file=asked.stdin, flush=True)
+    got = json.loads(asked.stdout.readline())
+    ok("with permission the page's title and picture come", got["title"] == "Made up, isn't it" and os.path.getsize(got["imagePath"]) == got["w"] * got["h"] * 4 > 0, got)
+    ok("yobu url-preview answers the same", json.loads(cli("url-preview", link["id"])[1] or "{}") == got)
+    local = subprocess.run([BIN + "/yobu-link", "https://localhost/"], capture_output=True, text=True)
+    ok("an address in the local network is refused", json.loads(local.stdout) == {"error": "not_public"}, local.stdout)
+    shelf.act(link["id"], "delete")
+    ok("a deleted link takes its page along", os.listdir(pages) == [])
+
+    # Plugins see no network and no home, and do not run for ever.
+    open(HOME + "/private.txt", "w").write("made up")
+    plugin("look", """#!/usr/bin/python3 -I
+import json, os, socket, sys
+def tried(f):
+    try: f(); return True
+    except OSError: return False
+ask = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["params"], "home": os.path.exists("/tmp/home/private.txt"),
+    "net": tried(lambda: socket.create_connection(("93.184.216.34", 443), 1)), "write": tried(lambda: open("/usr/x", "w"))}}))
+""")
+    plugin("sleep", "#!/usr/bin/bash\nexec sleep 30\n")
+    code_, out, err = cli("plugin-call", "dev.test.look", "provider.search", '{"query":"a"}')
+    ok("a plugin answers from its sandbox", code_ == 0 and json.loads(out) == {"got": {"query": "a"}, "home": False, "net": False, "write": False}, out + err)
+    from_ = time.monotonic()
+    ok("one that never answers is stopped", cli("plugin-call", "dev.test.sleep", "provider.search")[0] == 1 and time.monotonic() - from_ < 4)
+
+    # Pausing.
+    cli("pause", "--minutes", "1")
+    copy("while paused")
+    time.sleep(0.2)
+    ok("nothing is captured while paused", not shelf.items("paused"))
+    cli("resume")
+
+    # Stop, and start again. A daemon that starts takes what is on the clipboard, so its own clip goes there first.
+    shelf.act(file["id"], "copy")
+    kept = shelf.items()
+    key = keyring("lookup")
+    stop(daemon)
+    raw = open(DB, "rb").read()
+    ok("the database is private and encrypted", os.stat(DB).st_mode & 0o777 == 0o600 and b"needle" not in raw and b"SQLite format" not in raw)
+    daemon = start_daemon()
+    shelf = Shelf()
+    again = shelf.items()
+    ok("everything is still there", again == kept and shelf.items("needle")[0]["title"] == "My needle", [(a, b) for a, b in zip(kept, again) if a != b] or (len(kept), len(again)))
+    ok("with the same key", keyring("lookup") == key)
+    ok("the text found in pictures as well", [i["id"] for i in shelf.items("ocr:krill")] == [file["id"]] and shelf.bytes(program["id"])[1] == code.encode())
+    ok("previews do not outlive the daemon", not os.path.exists(RUN + "/yobu/previews") and not os.path.exists(pages))
+    shelf.act(0, "clear")
+    ok("clearing leaves the favourites", [i["id"] for i in shelf.items()] == [note["id"]])
+    stop(daemon)
+
+    if "OLD_KEY" in os.environ:
+        old_history()
+    log = open("/tmp/daemon.log").read()
+    log = log.replace("yobu: warning: Secret Service unavailable; clipboard history is memory-only (no Secret Service is running)\n", "", 1)
+    ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files"]))
+    ok("and nothing else went wrong", log == "", log)
+    print(f"{checks} checks passed in {time.monotonic() - began:.1f} s")
+
+
+def old_history():
+    """A copy of a database the older Rust program wrote."""
+    for end in ["", "-wal", "-shm"]:
+        if os.path.exists(DB + end):
+            os.remove(DB + end)
+    open(DB, "wb").write(open("/tmp/old.db", "rb").read())
+    keyring("clear")
+    # `secret-tool` only stores text, so this goes over the bus.
+    from gi.repository import Gio, GLib
+    bus, path = Gio.bus_get_sync(Gio.BusType.SESSION), "/org/freedesktop/secrets"
+    def call(path, method, args):
+        return bus.call_sync("org.freedesktop.secrets", path, *("org.freedesktop.Secret." + method).rsplit(".", 1), args, None, 0, -1).unpack()
+    session = call(path, "Service.OpenSession", GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))))[1]
+    names = GLib.Variant("a{ss}", {"service": "dev.yobu.database", "username": "sqlcipher"})
+    call(path + "/collection/login", "Collection.CreateItem", GLib.Variant("(a{sv}(oayays)b)", (
+        {"org.freedesktop.Secret.Item.Attributes": names}, (session, b"", bytes.fromhex(os.environ["OLD_KEY"]), "text/plain"), True)))
+    daemon = start_daemon()
+    shelf = Shelf()
+    status = shelf.ask("status")
+    ok("the older history opens", not status["memoryOnly"] and status["items"] > 0, status)
+    items = shelf.items(limit=1000)
+    with_bytes = [i for i in items if not i["placeholder"]]
+    for i in with_bytes[:200]:
+        ok("its clips have their bytes", len(shelf.bytes(i["id"])[1]) == i["size"], i["id"])
+    word = next(w for i in items for w in i["title"].split() if w.isalpha() and len(w) > 3)
+    ok("searching it works", len(shelf.items(word)) > 0)
+    copy("added by the new program")
+    new = until("it takes new clips", lambda: shelf.items("added by the new"))[0]
+    stop(daemon)
+    daemon = start_daemon()
+    ok("and keeps them", Shelf().items("added by the new")[0]["id"] == new["id"])
+    stop(daemon)
+    print(f"older history: {status['items']} items, {status['bytes']} bytes")
+
+
+def measure():
+    daemon = start_daemon()
+    start_keyring()
+    shelf = Shelf()
+    for i in range(1000):
+        copy(f"clip {i} with some words of its own: {base64.b32encode(os.urandom(40)).decode().lower()}")
+        shelf.event("changed")
+    until("the lens is done", lambda: vision_idle(shelf), 30)
+    time.sleep(3)
+    ok("1000 clips are there", shelf.ask("status")["items"] == 1000)
+
+    def times(what, n, f):
+        got = []
+        for _ in range(n):
+            t = time.perf_counter()
+            f()
+            got.append((time.perf_counter() - t) * 1000)
+        got.sort()
+        print(f"{what}: median {statistics.median(got):.2f} ms, p95 {got[int(n * 0.95)]:.2f} ms ({n} times)")
+
+    # A connection that is not the shelf's, and answers as bytes: the time is the daemon's, not Python's.
+    plain = Shelf(False)
+    def raw(**params):
+        plain.s.sendall(json.dumps({"method": "query", "params": params}).encode() + b"\n")
+        return plain.f.readline()
+    ok("a full page", raw(query="", limit=100).count(b'"createdAt"') == 100)
+    times("query, 100 items", 200, lambda: raw(query="", limit=100))
+    times("search, 100 items", 200, lambda: raw(query="clip wor", limit=100))
+    times("query, 1000 items", 50, lambda: raw(query="", limit=1000))
+
+    n = [0]
+    def visible():
+        n[0] += 1
+        text = f"fresh {n[0]} {time.time()}"
+        subprocess.Popen(["wl-copy", text])
+        want = f'"title":"{text}"'.encode()
+        while want not in raw(query="", limit=1):
+            pass
+    times("copy to visible in a query, wl-copy's own start included", 50, visible)
+    until("the lens is done", lambda: vision_idle(shelf), 30)
+    time.sleep(3)
+
+    def facts():
+        rollup = dict(l.split()[:2] for l in open(f"/proc/{daemon.pid}/smaps_rollup").readlines()[1:])
+        return "  ".join(f"{k} {int(rollup[k + ':']) / 1024:.1f} MiB" for k in ["Rss", "Pss", "Private_Dirty"])
+    def switches():
+        return sum(int(l.split()[1]) for l in open(f"/proc/{daemon.pid}/status") if "ctxt" in l)
+    from_ = switches()
+    time.sleep(20)
+    print(f"wake-ups in 20 s of doing nothing: {switches() - from_}")
+    print("memory with 1000 clips:", facts())
+    stop(daemon)
+
+
+world()
+# The right to read the daemon's memory use is this script's alone.
+libc.prctl(47, 4, 0, 0, 0)
+{"measure": measure}.get(sys.argv[1] if len(sys.argv) > 1 else "", test)()

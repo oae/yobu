@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# The four built programs together, cut off from this session: a private home, runtime folder, D-Bus, keyring,
+# network and compositor, made-up clips, wl-clipboard as the other application and a script as the shelf.
+#   scripts/build.sh && scripts/e2e.sh        what has to work, about ten seconds
+#   scripts/e2e.sh measure                    memory, wake-ups and times with 1000 clips, about a minute
+# YOBU_BIN: folder with the programs, build/ by default. YOBU_OLD_DB and YOBU_OLD_KEY (hex): also open a copy of
+# a history written by the older Rust program. Needs bubblewrap, dbus, gnome-keyring, libsecret, wl-clipboard,
+# pango, python, curl, openssl, iproute2, and a C compiler with wlroots.
+set -euo pipefail
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+root=$(dirname -- "$here")
+bin=$(realpath -- "${YOBU_BIN:-$root/build}")
+work="$root/build/e2e"
+for tool in bwrap dbus-daemon gnome-keyring-daemon secret-tool wl-copy pango-view python3 curl openssl ip cc pkg-config; do
+  command -v "$tool" >/dev/null || { echo "e2e.sh needs $tool" >&2; exit 1; }
+done
+for program in yobu yobu-lens yobu-link; do
+  [[ -x $bin/$program ]] || { echo "$bin/$program is missing: run scripts/build.sh" >&2; exit 1; }
+done
+
+mkdir -p "$work"
+if [[ ! $work/compositor -nt $here/e2e/compositor.c ]]; then
+  wlroots=$(pkg-config --list-package-names | grep '^wlroots-' | sort -V | tail -1)
+  [[ -n $wlroots ]] || { echo "e2e.sh needs wlroots" >&2; exit 1; }
+  # shellcheck disable=SC2046
+  cc -DWLR_USE_UNSTABLE -o "$work/compositor" "$here/e2e/compositor.c" $(pkg-config --cflags --libs "$wlroots" wayland-server)
+fi
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=made-up \
+  -addext 'subjectAltName=DNS:page.test' -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
+printf '127.0.0.1 localhost\n93.184.216.34 page.test\n' >"$work/hosts"
+printf 'hosts: files\n' >"$work/nsswitch.conf"
+
+old=()
+[[ -z ${YOBU_OLD_DB:-} ]] || old=(--ro-bind "$(realpath -- "$YOBU_OLD_DB")" /tmp/old.db --setenv OLD_KEY "$YOBU_OLD_KEY")
+# A network of its own, where page.test has a public address. The right to look at other programs is for `measure`.
+network='ip link set lo up; ip address add 93.184.216.34/32 dev lo; echo 0 >/proc/sys/net/ipv4/ip_unprivileged_port_start; exec "$@"'
+exec timeout -k 2 180 unshare --map-root-user --net bash -euc "$network" - bwrap --die-with-parent --new-session \
+  --unshare-user --unshare-pid --unshare-ipc --uid 1000 --gid 1000 --cap-add CAP_SYS_PTRACE --ro-bind / / --dev /dev --proc /proc --tmpfs /home --tmpfs /root --tmpfs /run --tmpfs /tmp --tmpfs /var/tmp \
+  --ro-bind "$bin" /tmp/bin --ro-bind "$work" /tmp/work --ro-bind "$here/e2e" /tmp/e2e \
+  --ro-bind "$work/hosts" /etc/hosts --ro-bind "$work/nsswitch.conf" /etc/nsswitch.conf \
+  --ro-bind "$work/cert.pem" "$(readlink -f /etc/ssl/certs/ca-certificates.crt)" \
+  --dir /tmp/run --chmod 0700 /tmp/run --dir /tmp/home --clearenv --setenv PATH /usr/bin --setenv LANG C.UTF-8 \
+  --setenv HOME /tmp/home --setenv XDG_RUNTIME_DIR /tmp/run --setenv WAYLAND_DISPLAY w0 --setenv WLR_BACKENDS headless \
+  --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/tmp/run/bus "${old[@]}" --chdir /tmp python3 -I /tmp/e2e/e2e.py "$@"
