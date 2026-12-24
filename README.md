@@ -4,7 +4,7 @@ Yobu is a fast, secure clipboard shelf for Hyprland. It is written in [Blood](ht
 a pre-alpha language, and builds with exactly version 0.0.22 of its compiler. Expect rough edges there, not in how
 your clipboard is stored: that is SQLCipher.
 
-![Yobu clipboard shelf](assets/mockups/clipboard-provider-surface.png)
+![Yobu clipboard shelf](assets/shelf.png)
 
 ## What it does
 
