@@ -1,0 +1,330 @@
+/// The encrypted history: one owner, one thread. Same file, tables and SQL as before, so a database
+/// moves freely between this program and the older one.
+namespace yobu.store
+
+/// Tables, indexes and triggers of today's database, word for word, plus `clips_list_idx`.
+///
+/// A row keeps its payload before its numbers, so reading `favorite` or `size` from the table walks and
+/// decrypts the whole payload. The list, retention and counting read those from the index instead.
+const SCHEMA: str = """
+    PRAGMA foreign_keys=ON;
+    PRAGMA cipher_memory_security=ON;
+    PRAGMA journal_mode=WAL;
+    PRAGMA synchronous=NORMAL;
+    PRAGMA secure_delete=ON;
+    PRAGMA temp_store=MEMORY;
+    CREATE TABLE IF NOT EXISTS clips (
+      id INTEGER PRIMARY KEY,
+      digest TEXT NOT NULL UNIQUE,
+      mime TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      preview TEXT NOT NULL,
+      payload BLOB,
+      size INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      source_id TEXT NOT NULL,
+      source_name TEXT NOT NULL,
+      source_icon TEXT NOT NULL,
+      source_confidence REAL NOT NULL,
+      favorite INTEGER NOT NULL DEFAULT 0,
+      sensitive INTEGER NOT NULL DEFAULT 0,
+      placeholder INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER,
+      manual_order INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS clips_created_idx ON clips(created_at DESC);
+    CREATE INDEX IF NOT EXISTS clips_kind_idx ON clips(kind, created_at DESC);
+    CREATE TABLE IF NOT EXISTS collections (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      color TEXT NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS clip_collections (
+      clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+      collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (clip_id, collection_id)
+    );
+    CREATE TABLE IF NOT EXISTS tags (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS clip_tags (
+      clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+      tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+      PRIMARY KEY (clip_id, tag_id)
+    );
+    CREATE TABLE IF NOT EXISTS clip_classifications (
+      clip_id INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE,
+      detector TEXT NOT NULL,
+      language TEXT NOT NULL,
+      confidence REAL NOT NULL CHECK(confidence >= 0 AND confidence <= 1)
+    );
+    CREATE TABLE IF NOT EXISTS clip_vision (
+      clip_id INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE,
+      revision INTEGER NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('queued','running','complete','failed')),
+      origin TEXT NOT NULL CHECK(origin IN ('capture','manual','bulk')),
+      ocr_text TEXT NOT NULL DEFAULT '',
+      object_terms TEXT NOT NULL DEFAULT '',
+      ocr_model TEXT NOT NULL DEFAULT '',
+      object_model TEXT NOT NULL DEFAULT '',
+      analyzed_at INTEGER,
+      requested_at INTEGER NOT NULL,
+      error_code TEXT
+    );
+    CREATE INDEX IF NOT EXISTS clip_vision_queue_idx
+      ON clip_vision(state,origin,requested_at);
+    CREATE TABLE IF NOT EXISTS clip_vision_labels (
+      clip_id INTEGER NOT NULL REFERENCES clip_vision(clip_id) ON DELETE CASCADE,
+      label TEXT NOT NULL,
+      confidence REAL NOT NULL CHECK(confidence >= 0 AND confidence <= 1),
+      count INTEGER NOT NULL CHECK(count > 0),
+      PRIMARY KEY (clip_id,label)
+    );
+    CREATE VIRTUAL TABLE IF NOT EXISTS clip_vision_fts USING fts5(
+      ocr_text, object_terms, content='clip_vision', content_rowid='clip_id',
+      tokenize='unicode61 remove_diacritics 2'
+    );
+    CREATE TRIGGER IF NOT EXISTS clip_vision_ai AFTER INSERT ON clip_vision BEGIN
+      INSERT INTO clip_vision_fts(rowid,ocr_text,object_terms)
+      VALUES(new.clip_id,new.ocr_text,new.object_terms);
+    END;
+    CREATE TRIGGER IF NOT EXISTS clip_vision_ad AFTER DELETE ON clip_vision BEGIN
+      INSERT INTO clip_vision_fts(clip_vision_fts,rowid,ocr_text,object_terms)
+      VALUES('delete',old.clip_id,old.ocr_text,old.object_terms);
+    END;
+    CREATE TRIGGER IF NOT EXISTS clip_vision_au AFTER UPDATE ON clip_vision BEGIN
+      INSERT INTO clip_vision_fts(clip_vision_fts,rowid,ocr_text,object_terms)
+      VALUES('delete',old.clip_id,old.ocr_text,old.object_terms);
+      INSERT INTO clip_vision_fts(rowid,ocr_text,object_terms)
+      VALUES(new.clip_id,new.ocr_text,new.object_terms);
+    END;
+    CREATE VIRTUAL TABLE IF NOT EXISTS clips_fts USING fts5(
+      title, preview, source_name, content='clips', content_rowid='id',
+      tokenize='unicode61 remove_diacritics 2'
+    );
+    CREATE TRIGGER IF NOT EXISTS clips_ai AFTER INSERT ON clips BEGIN
+      INSERT INTO clips_fts(rowid,title,preview,source_name)
+      VALUES(new.id,new.title,new.preview,new.source_name);
+    END;
+    CREATE TRIGGER IF NOT EXISTS clips_ad AFTER DELETE ON clips BEGIN
+      INSERT INTO clips_fts(clips_fts,rowid,title,preview,source_name)
+      VALUES('delete',old.id,old.title,old.preview,old.source_name);
+    END;
+    CREATE TRIGGER IF NOT EXISTS clips_au AFTER UPDATE ON clips BEGIN
+      INSERT INTO clips_fts(clips_fts,rowid,title,preview,source_name)
+      VALUES('delete',old.id,old.title,old.preview,old.source_name);
+      INSERT INTO clips_fts(rowid,title,preview,source_name)
+      VALUES(new.id,new.title,new.preview,new.source_name);
+    END;
+    CREATE INDEX IF NOT EXISTS clips_list_idx ON clips(
+      favorite DESC,manual_order DESC,created_at DESC,expires_at,sensitive,placeholder,size,
+      source_id,source_name,source_icon,source_confidence);
+    """
+
+pub linear struct Store {
+    priv db: Db
+    priv memory: bool
+    priv why: Option<str>
+    /// The highest id seen, so the id of a deleted clip is never given to another one while clients still show it.
+    priv top: i64
+}
+
+@derive(Copy, Eq)
+pub struct Inserted { pub id: i64, pub fresh: bool }
+pub struct Stored { pub mime: str, pub kind: str, pub bytes: Vec<u8>, pub created: i64, pub sensitive: bool }
+@derive(Copy, Eq)
+pub struct Counts { pub items: u64, pub bytes: u64 }
+
+/// Clips that retention and `clear` may remove, read without touching any payload.
+const LOOSE: str = "FROM clips INDEXED BY clips_list_idx WHERE favorite=0 AND id NOT IN (SELECT clip_id FROM clip_collections)"
+
+/// Opens or makes the database at `path` with its 32 raw key bytes.
+pub fn Store.open(path: str, key: [u8]) -> Store needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
+    if key.len() != 32 { fail yobu.base.Fault { why: "the history key is not 32 bytes" } }
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow) catch { _ => fail yobu.base.Fault { why: "unable to open the history file" } }
+    let guarded = Sqlite.fchmod(fd.borrow().raw_fd(), 0o600)
+    std.sys.Fs.close_quiet(move fd)
+    if guarded != 0 { fail yobu.base.Fault { why: "unable to protect the history file" } }
+    let db = Db.open(path)?
+    errdefer Db.close(move db)
+    db.unlock(key)?
+    db.exec(SCHEMA)?
+    Store { db, memory: false, why: .None, top: 0 }
+}
+
+/// A history that lives only as long as the process; `why` tells the user.
+pub fn Store.memory(why: str) -> Store needs { Sqlite } fails { yobu.base.Fault } {
+    let db = Db.open(":memory:")?
+    errdefer Db.close(move db)
+    db.exec(SCHEMA)?
+    Store { db, memory: true, why: .Some(why.clone()), top: 0 }
+}
+
+pub fn Store.close(move s: Store) needs { Sqlite } {
+    let Store { db, memory: _, why: _, top: _ } = s
+    Db.close(move db)
+}
+
+pub fn Store.memory_only(s: Store) -> bool { s.memory }
+pub fn Store.warning(s: Store) -> Option<str> { s.why.clone() }
+
+/// Runs `work` as one change: all of it, or on a failure none of it.
+fn Db.whole<T>(d: Db, work: () -> T fails E) -> T needs { Sqlite } fails { yobu.base.Fault, E } {
+    d.exec("BEGIN IMMEDIATE")?
+    errdefer d.exec("ROLLBACK") ?? ()
+    let out = work()?
+    d.exec("COMMIT")?
+    out
+}
+
+/// The same bytes again: their row moves to the top. Its title, favourite, collections and tags stay, and so
+/// do a finished classification and the sensitive mark, because those belong to the bytes.
+const AGAIN: str = """
+    UPDATE clips SET updated_at=?8,created_at=?8,mime=?2,preview=?5,size=?7,source_id=?9,source_name=?10,
+      source_icon=?11,source_confidence=?12,sensitive=max(sensitive,?13),
+      kind=CASE WHEN EXISTS(SELECT 1 FROM clip_classifications WHERE clip_id=clips.id) THEN kind ELSE ?3 END
+    WHERE digest=?1 RETURNING id
+    """
+const FRESH: str = """
+    INSERT INTO clips(id,digest,mime,kind,title,preview,payload,size,created_at,updated_at,source_id,source_name,
+      source_icon,source_confidence,sensitive,placeholder,expires_at)
+    VALUES(1+max(?16,(SELECT coalesce(max(id),0) FROM clips)),?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11,?12,?13,?14,?15) RETURNING id
+    """
+
+/// Runs `AGAIN` or `FRESH`; the row's id, or 0 when no row had these bytes.
+fn Store.put(s: Store, sql: str, digest: str, c: yobu.base.Capture, payload: [u8], expires: i64, now: i64) -> i64 needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.prepare(sql)?
+    defer Stmt.close(move st)
+    st.text(1, digest)
+    st.text(2, c.mime)
+    st.text(3, c.kind)
+    st.text(4, c.title)
+    st.text(5, c.preview)
+    if !c.placeholder { st.blob(6, payload) }
+    st.int(7, c.size.to_i64())
+    st.int(8, now)
+    st.text(9, c.source.id)
+    st.text(10, c.source.name)
+    st.text(11, c.source.icon)
+    st.real(12, c.source.confidence.to_f64())
+    st.int(13, if c.sensitive { 1 } else { 0 })
+    st.int(14, if c.placeholder { 1 } else { 0 })
+    if c.placeholder { st.int(15, expires) }
+    st.int(16, s.top)
+    if !st.step()? { return 0 }
+    let id = st.int_at(0)
+    let _ = st.step()?
+    id
+}
+
+/// Keeps a capture, then makes room if it was new.
+pub fn Store.insert(mut s: Store, c: yobu.base.Capture, config: yobu.base.Config, now: i64) -> Inserted needs { Sqlite } fails { yobu.base.Fault } {
+    match c.payload {
+        .Some(bytes) => s.keep(c, bytes, std.hash.blake3(bytes), config, now)?
+        .None => s.keep(c, [], std.hash.blake3(std.bytes.of_str("${c.mime}:$now:${c.size}")), config, now)?
+    }
+}
+
+fn Store.keep(mut s: Store, c: yobu.base.Capture, payload: [u8], digest: [u8; 32], config: yobu.base.Config, now: i64) -> Inserted needs { Sqlite } fails { yobu.base.Fault } {
+    let name = yobu.base.hex(digest)
+    let expires = now + config.oversize_expiry_hours.to_i64() * 3600
+    let old = s.put(AGAIN, name, c, payload, expires, now)?
+    if old != 0 { return Inserted { id: old, fresh: false } }
+    s.top = s.put(FRESH, name, c, payload, expires, now)?
+    s.prune(config, now)?
+    Inserted { id: s.top, fresh: true }
+}
+
+/// Applies the retention settings: age, then number, then size, from the oldest. Favourites and members of a
+/// collection always stay. A placeholder holds no bytes, so it does not count against the size.
+pub fn Store.prune(s: Store, config: yobu.base.Config, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
+    s.remove("""
+        SELECT id FROM (SELECT id,created_at,placeholder,ifnull(expires_at<=?1,0) AS over,
+          count(*) FILTER (WHERE ifnull(expires_at>?1,1)) OVER newest AS nth,sum(iif(placeholder,0,size)) OVER newest AS upto
+          $LOOSE WINDOW newest AS (ORDER BY created_at DESC,id DESC))
+        WHERE over OR created_at<?2 OR nth>?3 OR (upto>?4 AND NOT placeholder)
+        """, [now, now - config.retention_days.to_i64() * 86400, config.max_unpinned_items.to_i64(), config.soft_budget_mib.to_i64() * 1048576])?
+}
+
+/// Deletes the clips `sql` finds, one at a time: SQLite keeps what one statement changes in memory, and wiped
+/// payloads count as changes, so a single DELETE of a long history would need as much memory as it frees.
+fn Store.remove(s: Store, sql: str, args: [i64]) needs { Sqlite } fails { yobu.base.Fault } {
+    let ids: Vec<i64> = []
+    let st = s.db.with(sql, args)?
+    defer Stmt.close(move st)
+    while st.step()? { ids.push(st.int_at(0)) }
+    for id in ids { s.delete(id)? }
+}
+
+pub fn Store.payload(s: Store, id: i64) -> Option<Stored> needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("SELECT c.mime,c.kind,m.created_at,m.sensitive FROM clips m INDEXED BY clips_list_idx CROSS JOIN clips c ON c.id=m.id WHERE m.id=?1 AND m.placeholder=0 AND c.payload IS NOT NULL", [id])?
+    defer Stmt.close(move st)
+    if !st.step()? { return .None }
+    .Some(Stored { mime: st.text_at(0), kind: st.text_at(1), bytes: s.db.payload(id)?, created: st.int_at(2), sensitive: st.int_at(3) != 0 })
+}
+
+/// Copied again from the history.
+pub fn Store.touch(s: Store, id: i64, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
+    let _ = s.db.run("UPDATE clips SET created_at=?2,updated_at=?2 WHERE id=?1", [id, now])?
+}
+
+/// A favourite placeholder no longer expires; one that stops being a favourite has a day left.
+pub fn Store.set_favorite(s: Store, id: i64, on: bool, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
+    let _ = s.db.run("UPDATE clips SET favorite=?2,updated_at=?3,expires_at=CASE WHEN placeholder AND NOT ?2 THEN ?3+86400 END WHERE id=?1", [id, if on { 1 } else { 0 }, now])?
+}
+
+/// Keeps the first 200 characters.
+pub fn Store.rename(s: Store, id: i64, title: str, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("UPDATE clips SET updated_at=?2,title=?3 WHERE id=?1", [id, now])?
+    defer Stmt.close(move st)
+    st.text(3, first_chars(title, 200))
+    let _ = st.done(s.db)?
+}
+
+pub fn Store.delete(s: Store, id: i64) needs { Sqlite } fails { yobu.base.Fault } {
+    let _ = s.db.run("DELETE FROM clips WHERE id=?1", [id])?
+}
+
+/// Removes everything but favourites and members of a collection.
+pub fn Store.clear(s: Store) needs { Sqlite } fails { yobu.base.Fault } {
+    s.remove("SELECT id $LOOSE", [])?
+}
+
+/// Records what the detector made of a clip. False when the clip is gone, was copied again since `digest_of`,
+/// or is not plain text. A title the user gave stays.
+pub fn Store.classify(s: Store, id: i64, digest_of: i64, detector: str, language: str, confidence: f32, title: str) -> bool needs { Sqlite } fails { yobu.base.Fault } {
+    s.db.whole<bool>() {
+        let up = s.db.with("""
+            UPDATE clips SET kind='code',title=CASE WHEN NOT EXISTS(SELECT 1 FROM clip_classifications WHERE clip_id=?1)
+              AND (title='Code snippet' OR (title!='' AND instr(preview,rtrim(title,'…'))>0)) THEN ?3 ELSE title END
+            WHERE id=?1 AND created_at=?2 AND sensitive=0 AND placeholder=0 AND kind IN ('text','code')
+            """, [id, digest_of])?
+        defer Stmt.close(move up)
+        up.text(3, title)
+        if up.done(s.db)? == 0 { false } else {
+            let st = s.db.with("""
+                INSERT INTO clip_classifications(clip_id,detector,language,confidence) VALUES(?1,?2,?3,?4)
+                ON CONFLICT(clip_id) DO UPDATE SET detector=excluded.detector,language=excluded.language,confidence=excluded.confidence
+                """, [id])?
+            defer Stmt.close(move st)
+            st.text(2, detector)
+            st.text(3, language)
+            st.real(4, if confidence > 0.0 { std.num.min(confidence.to_f64(), 1.0) } else { 0.0 })
+            let _ = st.done(s.db)?
+            true
+        }
+    }?
+}
+
+/// Clips kept, and the bytes they hold.
+pub fn Store.counts(s: Store) -> Counts needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.prepare("SELECT count(*),coalesce(sum(size) FILTER (WHERE placeholder=0),0) FROM clips INDEXED BY clips_list_idx")?
+    defer Stmt.close(move st)
+    let _ = st.step()?
+    Counts { items: st.int_at(0).to_u64(), bytes: st.int_at(1).to_u64() }
+}

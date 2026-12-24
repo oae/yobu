@@ -1,0 +1,339 @@
+namespace yobu.store
+
+fn text(body: str) -> yobu.base.Capture {
+    let bytes = std.slice.to_vec(std.bytes.of_str(body))
+    yobu.base.Capture {
+        mime: "text/plain", kind: "text", title: body.clone(), preview: body.clone(), size: bytes.len(), payload: .Some(bytes)
+        placeholder: false, sensitive: false, source: yobu.base.Source {}
+    }
+}
+fn image(body: str) -> yobu.base.Capture { yobu.base.Capture { mime: "image/png", kind: "image", title: "Image", preview: "", ..text(body) } }
+fn oversize(size: u64) -> yobu.base.Capture {
+    yobu.base.Capture { mime: "video/mp4", kind: "oversize", placeholder: true, payload: .None, size, ..text("Too large") }
+}
+fn add(mut s: Store, c: yobu.base.Capture, now: i64) -> i64 needs { Sqlite } fails { yobu.base.Fault } { s.insert(c, yobu.base.Config {}, now)?.id }
+/// The ids of a search, in order.
+fn ids(s: Store, query: str, now: i64) -> str needs { Sqlite } fails { yobu.base.Fault } {
+    std.text.join([i.id.clone() for i in s.query(query, 200, now)?], " ")
+}
+fn result(id: i64, revision: i64, ocr: str, labels: Vec<yobu.base.Label>) -> yobu.base.JobResult {
+    yobu.base.JobResult { job: "vision", id: "$id", revision, ocr_text: ocr.clone(), labels: labels.clone(), ocr_model: "o", object_model: "m" }
+}
+fn verbs(i: yobu.base.Item) -> str { std.text.join([x.id.clone() for x in i.actions], " ") }
+fn seen(label: str, confidence: f32, count: u32) -> yobu.base.Label { yobu.base.Label { label: label.clone(), confidence, count } }
+
+test "file: encrypted, private, never through a link, never with another key, never plain" {
+    provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("h.db")?
+        let key: Vec<u8> = Vec.filled(32, 7)
+        let id: i64 = 0
+        {
+            let s = Store.open(path, key)?
+            defer Store.close(move s)
+            id = add(mut s, text("needle in the haystack"), 100)?
+            assert std.sys.Fs.lstat(path)?.mode & 0o777 == 0o600 && !s.memory_only() && s.warning() is .None
+            for name in ["h.db", "h.db-wal"] {
+                let raw = std.sys.Fs.read(dir.join(name)?)?
+                assert raw.len() >= 4096 && std.bytes.find(raw, 0, raw.len(), "needle") == raw.len()
+                assert std.bytes.find(raw, 0, raw.len(), "SQLite format 3") == raw.len()
+            }
+        }
+        {
+            let s = Store.open(path, key)?
+            defer Store.close(move s)
+            let .Some(p) = s.payload(id)? else { fail yobu.base.Fault { why: "the clip is gone" } }
+            assert std.bytes.eq(p.bytes, "needle in the haystack") && p.mime == "text/plain" && p.created == 100
+        }
+        let other: Vec<u8> = Vec.filled(32, 8)
+        std.sys.Fs.symlink(path, dir.join("link.db")?)?
+        std.sys.write_text(dir.join("plain.db")?, "SQLite format 3\0${"x".repeat(5000)}")?
+        let refusal = "clipboard history cannot be opened with this key"
+        for (name, k, why) in [("h.db", other, refusal.clone()), ("plain.db", key.clone(), refusal), ("link.db", key.clone(), "unable to open the history file"), ("h.db", [1, 2, 3], "the history key is not 32 bytes")] {
+            match try Store.open(dir.join(name)?, k) {
+                .Ok(open) => { Store.close(move open); assert false }
+                .Err(e) => assert e.why == why
+            }
+        }
+    }
+}
+
+test "without a key the history stays in memory and says why" {
+    provide { Sqlite } {
+        let s = Store.memory("the keyring is locked")?
+        defer Store.close(move s)
+        let _ = add(mut s, text("a"), 1)?
+        assert s.memory_only() && s.warning() == .Some("the keyring is locked") && s.counts()? == Counts { items: 1, bytes: 1 }
+    }
+}
+
+test "the digest is BLAKE3, by its official vectors" {
+    let input: Vec<u8> = [(i % 251).to_u8() for i in 0..1025u64]
+    assert yobu.base.hex(std.hash.blake3([])) == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    assert yobu.base.hex(std.hash.blake3(input[0..1])) == "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213"
+    assert yobu.base.hex(std.hash.blake3(input[0..1024])) == "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7"
+    assert yobu.base.hex(std.hash.blake3(input)) == "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444"
+}
+
+test "the same bytes keep one row with its title, mark and kind; a deleted id is not used again" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let a = add(mut s, text("fn main"), 10)?
+        s.rename(a, "mine", 11)?
+        s.set_favorite(a, true, 11)?
+        assert s.classify(a, 10, "d", "rust", 0.9, "Rust snippet")?
+        let r = s.insert(yobu.base.Capture { sensitive: true, ..text("fn main") }, yobu.base.Config {}, 20)?
+        assert r == Inserted { id: a, fresh: false }
+        let _ = add(mut s, text("fn main"), 30)?
+        let all = s.query("", 9, 30)?
+        assert all.len() == 1 && all[0].title == "mine" && all[0].favorite && all[0].created_at == 30
+        assert all[0].kind == "code" && all[0].sensitive && all[0].metadata.language == .Some("rust")
+        let b = add(mut s, text("b"), 31)?
+        s.delete(b)?
+        assert add(mut s, text("c"), 32)? == b + 1
+        assert s.payload(b)? is .None && s.payload(-1)? is .None && s.payload(a)? is .Some(_)
+    }
+}
+
+test "titles are cut at 200 characters, not bytes" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let a = add(mut s, text("a"), 1)?
+        s.rename(a, "ş".repeat(300), 2)?
+        assert s.query("", 1, 2)?[0].title == "ş".repeat(200)
+        s.rename(a, "'); DROP TABLE clips; --", 3)?
+        assert s.query("drop table", 1, 3)?[0].title == "'); DROP TABLE clips; --"
+    }
+}
+
+test "retention: age, number and size from the oldest; favourites and collections stay" {
+    provide { Sqlite } {
+        let day: i64 = 86400
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        for i in 1..=6i64 { let _ = add(mut s, text("clip $i"), i)? }
+        s.set_favorite(1, true, 7)?
+        s.db.exec("INSERT INTO collections(id,name,color) VALUES(1,'work','red'); INSERT INTO clip_collections VALUES(2,1,0);")?
+        s.prune(yobu.base.Config { max_unpinned_items: 3 }, 10)?
+        assert ids(s, "", 10)? == "1 6 5 4 2"
+        // The whole budget is one MiB: the newest 600 KB clip fits, the next does not.
+        let big = yobu.base.Config { soft_budget_mib: 1 }
+        let _ = s.insert(text("x".repeat(600000)), big, 11)?
+        let _ = s.insert(oversize(9000000000), big, 12)?
+        assert ids(s, "", 12)? == "1 8 7 6 5 4 2"
+        let _ = s.insert(text("y".repeat(600000)), big, 13)?
+        assert ids(s, "", 13)? == "1 9 8 2" && s.counts()? == Counts { items: 4, bytes: 600012 }
+        // The placeholder has a day, and none as a favourite; the rest 30.
+        s.prune(yobu.base.Config {}, 12 + day - 1)?
+        assert ids(s, "", 12 + day - 1)? == "1 9 8 2" && ids(s, "", 12 + day)? == "1 9 2"
+        s.set_favorite(8, true, 14)?
+        s.prune(yobu.base.Config {}, 14 + 30 * day)?
+        assert ids(s, "", 14 + 30 * day)? == "8 1 2"
+        s.set_favorite(8, false, 14 + 30 * day)?
+        s.touch(8, 15 + 30 * day)?
+        assert ids(s, "", 13 + 31 * day)? == "1 8 2" && ids(s, "", 14 + 31 * day)? == "1 2"
+        s.clear()?
+        assert ids(s, "", 14)? == "1 2"
+    }
+}
+
+test "classification: only plain text as it was, and only automatic titles change" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let auto = add(mut s, yobu.base.Capture { title: "let x = …", ..text("let x = 1; let y = 2;") }, 1)?
+        let named = add(mut s, text("print(1)"), 1)?
+        s.rename(named, "My script", 2)?
+        let picture = add(mut s, image("png"), 1)?
+        let secret = add(mut s, yobu.base.Capture { sensitive: true, ..text("k") }, 1)?
+        assert s.classify(auto, 1, "d", "rust", 0.9, "Rust snippet")? && s.classify(named, 1, "d", "python", 7.0, "Python snippet")?
+        assert !s.classify(auto, 9, "d", "c", 0.9, "C")? && !s.classify(picture, 1, "d", "c", 0.9, "C")?
+        assert !s.classify(secret, 1, "d", "c", 0.9, "C")? && !s.classify(99, 1, "d", "c", 0.9, "C")?
+        s.rename(auto, "let x", 2)?
+        assert s.classify(auto, 1, "d", "rust", 0.9, "Rust snippet")?
+        let all = s.query("", 9, 3)?
+        assert all[0].title == "let x" && all[0].metadata.language == .Some("rust") && all[0].icon == "text-x-script"
+        assert all[1].title == "My script" && all[1].kind == "code" && all[2].kind == "image" && all[3].kind == "text"
+    }
+}
+
+test "cards: actions, tags, collections and the three surest labels" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let a = add(mut s, image("one"), 1)?
+        let link = add(mut s, yobu.base.Capture { kind: "url", ..text("https://a.example") }, 2)?
+        let _ = add(mut s, oversize(77), 3)?
+        assert s.vision_enqueue(a, "capture", 4)? && !s.vision_enqueue(link, "capture", 4)?
+        let .Some(job) = s.vision_next(4)? else { fail yobu.base.Fault { why: "no job" } }
+        assert job.id == "$a" && job.revision == 1 && job.mime == "image/png" && job.size == 3
+        let odd: Vec<yobu.base.Label> = [seen("cat", 0.5, 1), seen("dog", 0.9, 2), seen("cat", 0.4, 1), seen("bad", 1.5, 1), seen("none", 0.5, 0), seen("bird", 0.5, 1), seen("ant", 0.1, 1)]
+        assert s.vision_finish(result(a, 1, "Merhaba dünya", odd), 5)?
+        s.db.exec("INSERT INTO tags(id,name) VALUES(1,'z'),(2,'b'); INSERT INTO clip_tags VALUES(1,1),(1,2);INSERT INTO collections(id,name,color) VALUES(1,'late','red'),(2,'early','red'); INSERT INTO clip_collections VALUES(1,1,2),(1,2,1),(2,1,0);")?
+        let all = s.query("", 9, 5)?
+        assert verbs(all[0]) == "favorite delete" && all[0].placeholder && all[0].size == 77 && all[0].metadata.vision is .None
+        assert verbs(all[1]) == "paste copy open favorite delete" && all[1].actions[4].destructive && all[1].collections == ["late"]
+        assert verbs(all[2]) == "paste copy favorite delete" && all[2].tags == ["b", "z"] && all[2].collections == ["early", "late"]
+        assert all[2].metadata.vision == .Some(yobu.base.VisionSummary { state: "complete", has_text: true, labels: [seen("dog", 0.9, 2), seen("bird", 0.5, 1), seen("cat", 0.5, 1)] })
+        let d = s.vision_details(a)?
+        assert d.ocr_text == "Merhaba dünya" && d.labels.len() == 4 && d.analyzed_at == .Some(5) && d.error_code is .None
+        assert try { s.vision_details(link)? } is .Err(_)
+    }
+}
+
+test "vision queue: order, results that came too late, cancelling and secrets" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        for i in 1..=5i64 { let _ = add(mut s, image("image $i"), i)? }
+        let _ = add(mut s, yobu.base.Capture { sensitive: true, ..image("secret") }, 6)?
+        let _ = add(mut s, yobu.base.Capture { kind: "file", mime: "text/uri-list", ..text("file:///a.png") }, 7)?
+        let _ = add(mut s, yobu.base.Capture { kind: "file", ..text("/b.png") }, 8)?
+        assert s.vision_reindex(false, 10)? == 5 && s.vision_reindex(true, 10)? == 6
+        assert s.vision_enqueue(2, "manual", 12)? && s.vision_enqueue(3, "capture", 13)? && !s.vision_enqueue(6, "manual", 13)?
+        let order: Vec<str> = []
+        while s.vision_next(14)? is .Some(j) { order.push(j.id) }
+        assert std.text.join(order, " ") == "3 2 7 5 4 1"
+        // Clip 3 was copied again while it was read: the old result is dropped and it waits once more.
+        s.touch(3, 20)?
+        assert !s.vision_finish(result(3, 3, "old", []), 21)? && s.vision_status()? == yobu.base.VisionStatus { eligible: 6, queued: 1, running: 5, complete: 0, failed: 0 }
+        let .Some(j) = s.vision_next(21)? else { fail yobu.base.Fault { why: "not queued again" } }
+        assert j.id == "3" && j.revision == 20 && s.vision_finish(result(3, 20, "new", []), 22)?
+        assert !s.vision_finish(result(3, 20, "twice", []), 23)? && !s.vision_finish(result(99, 1, "", []), 23)?
+        assert !s.vision_finish(yobu.base.JobResult { id: "x", ..result(1, 1, "", []) }, 23)?
+        assert s.vision_finish(yobu.base.JobResult { error: .Some("e".repeat(99)), ..result(2, 2, "", []) }, 23)?
+        assert s.vision_details(2)?.state == "failed" && s.vision_details(2)?.error_code == .Some("e".repeat(48))
+        s.vision_drop_sensitive(5)?
+        assert try { s.vision_details(5)? } is .Err(_)
+        assert s.vision_status()? == yobu.base.VisionStatus { eligible: 5, queued: 0, running: 3, complete: 1, failed: 1 }
+        s.vision_reset()?
+        let _ = s.vision_enqueue(3, "manual", 30)?
+        // What was analysed before keeps its result, the rest counts as cancelled.
+        assert s.vision_cancel(false)? == 3 && s.vision_cancel(true)? == 1
+        assert s.vision_details(3)?.state == "complete" && s.vision_details(3)?.ocr_text == "new" && s.vision_details(1)?.error_code == .Some("cancelled")
+        assert ids(s, "ocr:new", 30)? == "3" && s.vision_clear(.Some(3))? == 1 && ids(s, "ocr:new", 30)? == "" && s.vision_clear(.None)? == 4
+    }
+}
+
+/// The query of the older program, word for word, on the same rows.
+fn today(s: Store, query: str, limit: i64, now: i64) -> Vec<str> needs { Sqlite } fails { yobu.base.Fault } {
+    let columns = "c.id,c.mime,c.kind,c.title,c.preview,c.size,c.created_at,c.source_id,c.source_name,c.source_icon,c.source_confidence,c.favorite,c.sensitive,c.placeholder,cc.language"
+    let lower = std.text.ascii_lower_str(query)
+    let (terms, matches) = if lower.starts_with("ocr:") { (query[4..].clone(), "SELECT rowid AS id,rank FROM clip_vision_fts WHERE clip_vision_fts MATCH ('ocr_text : (' || ?1 || ')')") }
+        else if lower.starts_with("object:") { (query[7..].clone(), "SELECT rowid AS id,rank FROM clip_vision_fts WHERE clip_vision_fts MATCH ('object_terms : (' || ?1 || ')')") }
+        else { (query.clone(), "SELECT rowid AS id,rank FROM clips_fts WHERE clips_fts MATCH ?1 UNION ALL SELECT rowid AS id,rank FROM clip_vision_fts WHERE clip_vision_fts MATCH ?1") }
+    let fts = std.text.join(["\"${w.replace("\"", "\"\"")}\"*" for w in terms.split(" ") if w != ""], " AND ")
+    let st = s.db.prepare(if query == "" {
+        "SELECT $columns FROM clips c LEFT JOIN clip_classifications cc ON cc.clip_id=c.id WHERE c.expires_at IS NULL OR c.expires_at>?2 ORDER BY c.favorite DESC,c.manual_order DESC,c.created_at DESC LIMIT ?3"
+    } else {
+        "WITH matches AS ($matches), ranked AS (SELECT id,min(rank) AS rank FROM matches GROUP BY id) SELECT $columns FROM ranked r JOIN clips c ON c.id=r.id LEFT JOIN clip_classifications cc ON cc.clip_id=c.id WHERE c.expires_at IS NULL OR c.expires_at>?2 ORDER BY c.favorite DESC,r.rank,c.created_at DESC LIMIT ?3"
+    })?
+    defer Stmt.close(move st)
+    st.text(1, fts)
+    st.int(2, now)
+    st.int(3, limit)
+    let out: Vec<str> = []
+    while st.step()? { out.push(std.text.join([st.text_at(i) for i in 0..15i32], "|")) }
+    out
+}
+
+/// An item in the columns of `today`.
+fn row(i: yobu.base.Item) -> str {
+    let flags = std.text.join([if b { "1" } else { "0" } for b in [i.favorite, i.sensitive, i.placeholder]], "|")
+    let from = if i.source is .Some(x) { "${x.id}|${x.name}|${x.icon}|0.0" } else { "" }
+    let language = if i.metadata.language is .Some(l) { l.clone() } else { "" }
+    "${i.id}|${i.subtitle}|${i.kind}|${i.title}|${i.preview}|${i.size}|${i.created_at}|$from|$flags|$language"
+}
+
+test "every search answers the same rows in the same order as the older program" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let words = ["café", "cafe", "CAFE", "naïve", "İstanbul", "ışık", "it's", "\"quoted\"", "AND", "OR", "NOT", "NEAR(a", "foo*", "title:", "a_b", "x-y", "日本語", "ß", "https://a.example/b?c=1", "ocr:x", "100%", "{\"k\":1}", "a;b", "cat"]
+        let seed: u64 = 7
+        let line = ""
+        for i in 0..400i64 {
+            // Every fifth clip says the same as the one before, so that the rank and the time are equal.
+            if i % 5 != 4 { line = "" }
+            while line.len() < 24 { seed = (seed * 1103515245 + 12345) % 2147483648; line.push(words[(seed / 65536) % words.len()]); line.push(" ") }
+            // Five clips share each second.
+            let now = 1000 + i / 5
+            let c = if i % 11 == 3 { oversize(i.to_u64()) } else if i % 3 == 0 { image("$line$i") } else { text("$line$i") }
+            c.title = line.clone()
+            c.source.name = words[i.to_u64() / 5 % words.len()].clone()
+            let id = add(mut s, c, if i > 300 { now + 90000 } else { now })?
+            if i % 7 == 0 { s.set_favorite(id, true, now)? }
+            if i % 13 == 0 { let _ = s.classify(id, now, "d", "rust", 0.5, "Rust snippet")? }
+            if i % 3 == 0 && s.vision_enqueue(id, "capture", now)? {
+                let .Some(j) = s.vision_next(now)? else { fail yobu.base.Fault { why: "no job" } }
+                let _ = s.vision_finish(result(id, j.revision, "${words[i.to_u64() % 5]} $line", [seen("cat", 0.5, 1), seen("traffic light", 0.4, 1)]), now)?
+            }
+        }
+        s.db.exec("UPDATE clips SET manual_order=id%2 WHERE id%17=0")?
+        let queries = ["", "cafe", "CAFÉ", "naive", "istanbul", "ışık", "it's", "\"quoted\"", "\"", "AND", "or not", "NEAR(a", "foo*", "title: cafe", "a_b x-y", "日本", "ß cat", "https://a.example", "{\"k\":1}", "a;b", "c", "c a", "100%", "ocr:cafe", "OCR: cafe c", "ocr:\"quoted\" and", "object:cat", "Object:traffic li", "object:cafe", "ocr:traffic", "ocr:x", "x' OR 1=1 --1", "zzz"]
+        let ours: Vec<Vec<str>> = []
+        let now: i64 = 1000 + 88000
+        for q in queries { for limit in [200u64, 40, 21, 13, 7, 3, 2, 1] {
+            ours.push([row(i) for i in s.query(q, limit, now)?])
+        } }
+        s.db.exec("DROP INDEX clips_list_idx; DROP INDEX clips_meta_idx;")?
+        let n: u64 = 0
+        let rows: u64 = 0
+        for q in queries { for limit in [200i64, 40, 21, 13, 7, 3, 2, 1] {
+            let old = today(s, q, limit, now)?
+            assert ours[n] == old
+            rows += old.len()
+            n += 1
+        } }
+        assert rows > 2000
+    }
+}
+
+test "listing, retention and counting never read a payload" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        s.db.exec(META_INDEX)?
+        // Only the 200 chosen cards and their relations may touch the table, by id.
+        for sql in [LIST.clone(), search_sql("$IN_CLIPS UNION ALL $IN_IMAGES?1"), "SELECT id $LOOSE"] {
+            let st = s.db.prepare("EXPLAIN QUERY PLAN $sql")?
+            defer Stmt.close(move st)
+            while st.step()? {
+                let step = st.text_at(3)
+                assert !(step.contains(" m ") || step.contains("clips ")) || step.contains("COVERING INDEX") || step.contains("clip_collections")
+            }
+        }
+    }
+}
+
+test "search text cannot break the search" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let a = add(mut s, text("alpha & beta"), 1)?
+        let b = add(mut s, text("gamma \u{e000}"), 2)?
+        // A word without letters or digits is not in the index and does not count.
+        assert ids(s, "alpha & beta", 3)? == "$a" && ids(s, "&&& ...", 3)? == "" && ids(s, "ocr:", 3)? == "" && ids(s, "object: -", 3)? == ""
+        assert ids(s, " \t\u{3000}alpha\0beta\n", 3)? == "$a" && ids(s, "\u{e000}", 3)? == "$b" && ids(s, "   ", 3)? == "$b $a"
+        assert ids(s, "日", 3)? == "" && ids(s, "é", 3)? == "" && ids(s, "ocré", 3)? == ""
+        assert ids(s, "alpha ".repeat(5000), 3)? == "$a" && ids(s, "ş".repeat(100000), 3)? == ""
+        assert ids(s, "al al al al al al al al al al al al zzz", 3)? == "$a" && s.query("", 0, 3)?.len() == 1
+    }
+}
+
+test "code previews: shared indent, tabs, blank runs, JSON and the length limit" {
+    for (from, to) in [
+        ("\r\n\tfn main() {\r\n\t\tlet x = 1;\r\n\r\n\r\n\t}\r\n", "fn main() {\n    let x = 1;\n\n}")
+        ("{\"name\":\"yobu\",\"ok\":true}", "{\n  \"name\": \"yobu\",\n  \"ok\": true\n}")
+        ("{\"name\":", "{\"name\":")
+        ("{\"b\":[1,2.50,{}],\"a\":[],\"b\":1e3}", "{\n  \"a\": [],\n  \"b\": 1e3\n}")
+        ("42", "42"), ("", ""), (" \t \n\n", ""), ("a\tb", "a   b"), ("  ş\n    x  \n", "ş\n  x")
+    ] { assert pretty_code(from) == to }
+    let long = pretty_code("😀".repeat(1300))
+    assert long == "${"😀".repeat(1199)}…"
+    let deep = "[".repeat(5000)
+    assert pretty_code(deep).ends_with("…")
+}

@@ -1,0 +1,207 @@
+/// Listing and searching: complete items, ready for a client.
+namespace yobu.store
+
+/// The columns the list index holds, so choosing the rows never touches a payload.
+const LIGHT: str = "m.size,m.created_at,m.source_id,m.source_name,m.source_icon,m.source_confidence,m.favorite,m.sensitive,m.placeholder"
+
+/// Everything a card shows, for the rows `top` chose. `first` is what comes between favourite and age in the order.
+const CARDS: str = """
+    SELECT t.id,c.mime,c.kind,c.title,c.preview,t.size,t.created_at,t.source_id,t.source_name,t.source_icon,t.source_confidence,
+      t.favorite,t.sensitive,t.placeholder,cc.language,v.state,v.ocr_text!=''
+    FROM top t CROSS JOIN clips c ON c.id=t.id
+    LEFT JOIN clip_classifications cc ON cc.clip_id=t.id LEFT JOIN clip_vision v ON v.clip_id=t.id
+    ORDER BY t.favorite DESC,t.first,t.created_at DESC,t.id
+    """
+
+const LIST: str = """
+    WITH top AS MATERIALIZED (SELECT m.id,-m.manual_order AS first,$LIGHT FROM clips m INDEXED BY clips_list_idx
+      WHERE m.expires_at IS NULL OR m.expires_at>?2
+      ORDER BY m.favorite DESC,m.manual_order DESC,m.created_at DESC,m.id LIMIT ?3)
+    $CARDS
+    """
+
+/// Wide enough to judge a match by its id alone. The first search of a database that lacks it builds it.
+const META_INDEX: str = """
+    CREATE INDEX IF NOT EXISTS clips_meta_idx ON clips(
+      id,favorite,created_at,expires_at,sensitive,placeholder,size,source_id,source_name,source_icon,source_confidence)
+    """
+
+const IN_CLIPS: str = "SELECT rowid AS id,rank FROM clips_fts WHERE clips_fts MATCH ?1"
+const IN_IMAGES: str = "SELECT rowid AS id,rank FROM clip_vision_fts WHERE clip_vision_fts MATCH "
+
+/// The search over `matches`, one of the sources above: a clip counts once, with its best rank.
+fn search_sql(matches: str) -> str {
+    """
+    WITH ranked AS (SELECT id,min(rank) AS first FROM ($matches) GROUP BY id),
+    top AS MATERIALIZED (SELECT m.id,r.first,$LIGHT FROM ranked r CROSS JOIN clips m INDEXED BY clips_meta_idx ON m.id=r.id
+      WHERE m.expires_at IS NULL OR m.expires_at>?2
+      ORDER BY m.favorite DESC,r.first,m.created_at DESC,m.id LIMIT ?3)
+    $CARDS
+    """
+}
+
+/// The history, or what matches `query`: up to 12 words that all have to occur, each as the start of a word.
+/// `ocr:` and `object:` search only the text or the things found in images.
+pub fn Store.query(s: Store, query: str, limit: u64, now: i64) -> Vec<yobu.base.Item> needs { Sqlite } fails { yobu.base.Fault } {
+    // A card holds 1200 characters: longer search text finds nothing more, but would cost much.
+    let words = words_of(query[..query.floor_char_boundary(std.num.min(query.len(), 1024))])
+    let sql = if words.is_empty() { LIST.clone() } else {
+        let source = if take_scope(mut words[0], "ocr:") { "$IN_IMAGES('ocr_text : (' || ?1 || ')')" }
+            else if take_scope(mut words[0], "object:") { "$IN_IMAGES('object_terms : (' || ?1 || ')')" }
+            else { "$IN_CLIPS UNION ALL $IN_IMAGES?1" }
+        search_sql(source)
+    }
+    let terms = std.bytes.Bytes.new()
+    if !words.is_empty() {
+        let used: u64 = 0
+        for w in words {
+            if used == 12 || !searchable(w) { continue }
+            terms.push_str(if used == 0 { "\"" } else { " AND \"" })
+            terms.push_str(w.replace("\"", "\"\""))
+            terms.push_str("\"*")
+            used += 1
+        }
+        if used == 0 { return [] }
+        s.db.exec(META_INDEX)?
+    }
+    let items: Vec<yobu.base.Item> = []
+    let st = s.db.prepare(sql)?
+    defer Stmt.close(move st)
+    st.text(1, terms.to_str() ?? "")
+    st.int(2, now)
+    st.int(3, std.num.clamp(limit, 1, 200).to_i64())
+    while st.step()? { items.push(card(st)) }
+    s.add_relations(mut items)?
+    items
+}
+
+/// Removes `scope` from the start of `word`, in any case. False when it is not there.
+fn take_scope(mut word: str, scope: str) -> bool {
+    let n = scope.len()
+    if word.len() < n || !word.is_char_boundary(n) || !std.text.eq_ignore_ascii_case(word[..n], scope) { return false }
+    word = word[n..].clone()
+    true
+}
+
+/// Splits at white space, and at NUL, which would end the text for SQLite.
+fn words_of(text: str) -> Vec<str> {
+    let all = "$text "
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < all.len() {
+        let d = std.text.decode_char(all, at)
+        if d.c == 0 || std.text.is_whitespace(d.c) {
+            if at > from { out.push(all[from..at].clone()) }
+            from = at + d.len
+        }
+        at += d.len
+    }
+    out
+}
+
+/// Whether the index has anything to compare with `word`: letters, digits and private characters are kept in
+/// it, the rest is not, and one term without them would make the whole search come back empty.
+fn searchable(word: str) -> bool {
+    for c in word.chars() {
+        if std.text.is_alphanumeric(c) || (c >= 0xe000 && c <= 0xf8ff) || c >= 0xf0000 { return true }
+    }
+    false
+}
+
+fn card(st: Stmt) -> yobu.base.Item needs { Sqlite } {
+    let kind = st.text_at(2)
+    let favorite = st.int_at(11) != 0
+    let placeholder = st.int_at(13) != 0
+    let actions: Vec<yobu.base.Action> = []
+    if !placeholder {
+        actions.push(action("paste", "Paste", "edit-paste"))
+        actions.push(action("copy", "Copy", "edit-copy"))
+        if kind == "url" { actions.push(action("open", "Copy and open", "internet-web-browser")) }
+    }
+    actions.push(if favorite { action("unfavorite", "Unfavorite", "starred") } else { action("favorite", "Favorite", "starred") })
+    actions.push(yobu.base.Action { destructive: true, ..action("delete", "Delete", "user-trash") })
+    let vision: Option<yobu.base.VisionSummary> = if st.is_null(15) { .None } else {
+        .Some(yobu.base.VisionSummary { state: st.text_at(15), has_text: st.int_at(16) != 0, labels: [] })
+    }
+    let preview = st.text_at(4)
+    yobu.base.Item {
+        id: "${st.int_at(0)}"
+        title: st.text_at(3)
+        subtitle: st.text_at(1)
+        preview: if kind == "code" { pretty_code(preview) } else { preview }
+        icon: icon_of(kind).clone()
+        kind
+        created_at: st.int_at(6)
+        source: .Some(yobu.base.Source { id: st.text_at(7), name: st.text_at(8), icon: st.text_at(9), confidence: st.real_at(10).to_f32() })
+        favorite
+        sensitive: st.int_at(12) != 0
+        placeholder
+        size: st.int_at(5)
+        tags: []
+        collections: []
+        actions
+        metadata: yobu.base.Metadata { language: st.maybe_text(14), vision }
+    }
+}
+
+fn action(id: str, label: str, icon: str) -> yobu.base.Action {
+    yobu.base.Action { id: id.clone(), label: label.clone(), icon: icon.clone(), destructive: false }
+}
+
+fn icon_of(kind: str) -> str {
+    match kind {
+        "url" => "internet-web-browser"
+        "image" => "image-x-generic"
+        "file" => "text-x-generic"
+        "code" => "text-x-script"
+        "color" => "applications-graphics"
+        "emoji" => "face-smile"
+        "html" => "text-html"
+        "data-url" => "application-octet-stream"
+        "email" => "mail-message-new"
+        "phone" => "call-start"
+        "oversize" => "dialog-warning"
+        _ => "edit-paste"
+    }
+}
+
+/// Tags by name, collections by their order, and the three surest things seen in the image.
+fn Store.add_relations(s: Store, mut items: Vec<yobu.base.Item>) needs { Sqlite } fails { yobu.base.Fault } {
+    if items.is_empty() { return }
+    let tags = s.related(items, "SELECT ct.clip_id,t.name FROM clip_tags ct JOIN tags t ON t.id=ct.tag_id WHERE ct.clip_id", "t.name")?
+    defer Stmt.close(move tags)
+    while tags.step()? { items[place(items, tags)].tags.push(tags.text_at(1)) }
+    let groups = s.related(items, "SELECT cc.clip_id,c.name FROM clip_collections cc JOIN collections c ON c.id=cc.collection_id WHERE cc.clip_id", "cc.position,c.name")?
+    defer Stmt.close(move groups)
+    while groups.step()? { items[place(items, groups)].collections.push(groups.text_at(1)) }
+    let labels = s.related(items, LABELS, LABEL_ORDER)?
+    defer Stmt.close(move labels)
+    while labels.step()? {
+        let i = place(items, labels)
+        if items[i].metadata.vision is .Some(v) && v.labels.len() < 3 {
+            let seen = v.labels.clone()
+            seen.push(label_at(labels))
+            items[i].metadata.vision = .Some(yobu.base.VisionSummary { state: v.state.clone(), has_text: v.has_text, labels: seen })
+        }
+    }
+}
+
+/// `sql`, which ends in a column with clip ids, for the clips of `items`.
+fn Store.related(s: Store, items: Vec<yobu.base.Item>, sql: str, order: str) -> Stmt needs { Sqlite } fails { yobu.base.Fault } {
+    s.db.with("$sql IN (${"?,".repeat(items.len() - 1)}?) ORDER BY $order", [std.num.parse_i64(it.id) ?? 0 for it in items])?
+}
+
+/// The item whose id is the row's first column.
+fn place(items: Vec<yobu.base.Item>, st: Stmt) -> u64 needs { Sqlite } {
+    let id = st.text_at(0)
+    for i in 0..items.len() { if items[i].id == id { return i } }
+    0
+}
+
+const LABELS: str = "SELECT clip_id,label,confidence,count FROM clip_vision_labels WHERE clip_id"
+const LABEL_ORDER: str = "confidence DESC,label"
+
+fn label_at(st: Stmt) -> yobu.base.Label needs { Sqlite } {
+    yobu.base.Label { label: st.text_at(1), confidence: st.real_at(2).to_f32(), count: st.int_at(3).to_u32() }
+}

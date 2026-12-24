@@ -1,0 +1,162 @@
+/// Results of image analysis and the queue of images that wait for it.
+namespace yobu.store
+
+/// Puts eligible clips in the queue, again if they were done before. `requested_at` is in milliseconds.
+const ENQUEUE: str = """
+    INSERT INTO clip_vision(clip_id,revision,state,origin,requested_at)
+    SELECT c.id,m.created_at,'queued',?2,?3*1000 FROM clips m INDEXED BY clips_list_idx CROSS JOIN clips c ON c.id=m.id
+    WHERE m.placeholder=0 AND m.sensitive=0 AND (c.kind='image' OR (?4 AND c.kind='file' AND c.mime='text/uri-list'))
+    """
+const REQUEUE: str = """
+    ON CONFLICT(clip_id) DO UPDATE SET revision=excluded.revision,state='queued',origin=excluded.origin,
+      requested_at=excluded.requested_at,error_code=NULL
+    """
+
+fn Store.enqueue(s: Store, only: str, id: i64, origin: str, files: bool, now: i64) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("$ENQUEUE $only $REQUEUE", [id])?
+    defer Stmt.close(move st)
+    st.text(2, origin)
+    st.int(3, now)
+    st.int(4, if files { 1 } else { 0 })
+    st.done(s.db)?
+}
+
+/// Queues one clip; `origin` is `capture` or `manual`. False when it is not an image or a file, or is sensitive.
+pub fn Store.vision_enqueue(s: Store, id: i64, origin: str, now: i64) -> bool needs { Sqlite } fails { yobu.base.Fault } {
+    s.enqueue("AND m.id=?1", id, origin, true, now)? > 0
+}
+
+/// Queues the whole history, with local files or without.
+pub fn Store.vision_reindex(s: Store, files: bool, now: i64) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
+    s.enqueue("", 0, "bulk", files, now)?
+}
+
+/// Takes the next image: new copies first, then what the user asked for, then the history from its newest end.
+pub fn Store.vision_next(s: Store, _now: i64) -> Option<yobu.base.Job> needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.prepare("""
+        UPDATE clip_vision SET state='running',error_code=NULL,
+          revision=(SELECT created_at FROM clips m INDEXED BY clips_list_idx WHERE m.id=clip_id)
+        WHERE clip_id=(SELECT clip_id FROM clip_vision WHERE state='queued'
+          ORDER BY CASE origin WHEN 'capture' THEN 0 WHEN 'manual' THEN 1 ELSE 2 END,requested_at,clip_id DESC LIMIT 1)
+        RETURNING clip_id,revision,(SELECT mime FROM clips WHERE id=clip_id),(SELECT length(payload) FROM clips WHERE id=clip_id)
+        """)?
+    defer Stmt.close(move st)
+    if !st.step()? { return .None }
+    let job = yobu.base.Job { job: "vision", id: "${st.int_at(0)}", revision: st.int_at(1), mime: st.text_at(2), size: st.int_at(3).to_u64() }
+    let _ = st.step()?
+    .Some(job)
+}
+
+/// Keeps a result if its clip still waits for this one. A clip copied again meanwhile goes back in the queue.
+pub fn Store.vision_finish(s: Store, r: yobu.base.JobResult, now: i64) -> bool needs { Sqlite } fails { yobu.base.Fault } {
+    let id = std.num.parse_i64(r.id) catch { std.Malformed { .. } | std.Overflow { .. } => return false }
+    s.db.whole<bool>() {
+        let st = s.db.with("""
+            UPDATE clip_vision SET state=?4,error_code=?5,
+              ocr_text=iif(?5 IS NULL,?6,ocr_text),object_terms=iif(?5 IS NULL,?7,object_terms),
+              ocr_model=iif(?5 IS NULL,?8,ocr_model),object_model=iif(?5 IS NULL,?9,object_model),
+              analyzed_at=iif(?5 IS NULL,?3,analyzed_at)
+            WHERE clip_id=?1 AND revision=?2 AND state='running'
+              AND EXISTS(SELECT 1 FROM clips INDEXED BY clips_created_idx WHERE created_at=?2 AND id=?1)
+            """, [id, r.revision, now])?
+        defer Stmt.close(move st)
+        st.text(4, if r.error is .None { "complete" } else { "failed" })
+        if r.error is .Some(code) { st.text(5, first_chars(code, 48)) }
+        st.text(6, r.ocr_text)
+        st.text(7, std.text.join([l.label.clone() for l in r.labels], " "))
+        st.text(8, r.ocr_model)
+        st.text(9, r.object_model)
+        if st.done(s.db)? == 0 {
+            let _ = s.db.run("""
+                UPDATE clip_vision SET state='queued',revision=(SELECT created_at FROM clips m INDEXED BY clips_list_idx WHERE m.id=clip_id)
+                WHERE clip_id=?1 AND revision=?2 AND state='running'
+                """, [id, r.revision])?
+            false
+        } else {
+            if r.error is .None { s.keep_labels(id, r.labels)? }
+            true
+        }
+    }?
+}
+
+/// Replaces the labels. One the tables would refuse (no count, a confidence outside 0 to 1, a repeat) is left out.
+fn Store.keep_labels(s: Store, id: i64, labels: Vec<yobu.base.Label>) needs { Sqlite } fails { yobu.base.Fault } {
+    let _ = s.db.run("DELETE FROM clip_vision_labels WHERE clip_id=?1", [id])?
+    let st = s.db.prepare("INSERT OR IGNORE INTO clip_vision_labels(clip_id,label,confidence,count) VALUES(?1,?2,?3,?4)")?
+    defer Stmt.close(move st)
+    for l in labels {
+        st.again(id)
+        st.text(2, l.label)
+        st.real(3, l.confidence.to_f64())
+        st.int(4, l.count.to_i64())
+        let _ = st.done(s.db)?
+    }
+}
+
+/// The text in the image looks like a secret: nothing of the analysis stays, and the clip is marked.
+pub fn Store.vision_drop_sensitive(s: Store, id: i64) needs { Sqlite } fails { yobu.base.Fault } {
+    s.db.whole<()>() {
+        let _ = s.db.run("UPDATE clips SET sensitive=1 WHERE id=?1", [id])?
+        let _ = s.db.run("DELETE FROM clip_vision WHERE clip_id=?1", [id])?
+    }?
+}
+
+/// At start: what the last run was working on waits again.
+pub fn Store.vision_reset(s: Store) needs { Sqlite } fails { yobu.base.Fault } {
+    let _ = s.db.run("UPDATE clip_vision SET state='queued' WHERE state='running'", [])?
+}
+
+pub fn Store.vision_details(s: Store, id: i64) -> yobu.base.VisionDetails needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("SELECT state,ocr_text,ocr_model,object_model,analyzed_at,error_code FROM clip_vision WHERE clip_id=?1", [id])?
+    defer Stmt.close(move st)
+    if !st.step()? { fail yobu.base.Fault { why: "image analysis is unavailable" } }
+    let found = s.db.with("$LABELS=?1 ORDER BY $LABEL_ORDER", [id])?
+    defer Stmt.close(move found)
+    let labels: Vec<yobu.base.Label> = []
+    while found.step()? { labels.push(label_at(found)) }
+    yobu.base.VisionDetails {
+        id: "$id"
+        state: st.text_at(0)
+        ocr_text: st.text_at(1)
+        labels
+        ocr_model: st.text_at(2)
+        object_model: st.text_at(3)
+        analyzed_at: if st.is_null(4) { .None } else { .Some(st.int_at(4)) }
+        error_code: st.maybe_text(5)
+    }
+}
+
+pub fn Store.vision_status(s: Store) -> yobu.base.VisionStatus needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.prepare("""
+        SELECT (SELECT count(*) FROM clips WHERE kind IN ('image','file') AND (kind='image' OR mime='text/uri-list')
+            AND id NOT IN (SELECT id FROM clips INDEXED BY clips_list_idx WHERE sensitive OR placeholder)),
+          count(*) FILTER (WHERE state='queued'),count(*) FILTER (WHERE state='running'),
+          count(*) FILTER (WHERE state='complete'),count(*) FILTER (WHERE state='failed')
+        FROM clip_vision INDEXED BY clip_vision_queue_idx
+        """)?
+    defer Stmt.close(move st)
+    let _ = st.step()?
+    yobu.base.VisionStatus {
+        eligible: st.int_at(0).to_u64()
+        queued: st.int_at(1).to_u64()
+        running: st.int_at(2).to_u64()
+        complete: st.int_at(3).to_u64()
+        failed: st.int_at(4).to_u64()
+    }
+}
+
+/// Empties the queue: all of it, or only what a reindex put there. A clip analysed before keeps that result.
+pub fn Store.vision_cancel(s: Store, all: bool) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
+    s.db.run("""
+        UPDATE clip_vision SET state=iif(analyzed_at IS NULL,'failed','complete'),error_code=iif(analyzed_at IS NULL,'cancelled',NULL)
+        WHERE state='queued' AND (?1 OR origin='bulk')
+        """, [if all { 1 } else { 0 }])?
+}
+
+/// Forgets the analysis of one clip, or of all.
+pub fn Store.vision_clear(s: Store, id: Option<i64>) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
+    match id {
+        .Some(one) => s.db.run("DELETE FROM clip_vision WHERE clip_id=?1", [one])?
+        .None => s.db.run("DELETE FROM clip_vision", [])?
+    }
+}
