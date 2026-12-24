@@ -59,7 +59,7 @@ pub fn Keyring.feed(mut k: Keyring, mut bus: Bus, m: Msg) -> Found needs { std.o
     let r = Rd {}
     if k.step is .Prompted && m.kind == SIGNAL && m.member == "Completed" && m.path == k.prompt {
         if get_u32(mut r, body)? != 0 { return k.stop("the keyring was not unlocked") }
-        if k.making && k.target == "" { return k.done() }
+        if k.making && k.target == "" { return k.read_back(mut bus)? }
         return k.opened(mut bus)?
     }
     if k.step is .Idle || k.serial == 0 || m.reply_to != k.serial { return .Waiting }
@@ -73,9 +73,7 @@ pub fn Keyring.feed(mut k: Keyring, mut bus: Bus, m: Msg) -> Found needs { std.o
             let _ = get_sig(mut r, body)?
             let _ = get_str(mut r, body)?
             k.session = get_str(mut r, body)?
-            attrs(mut b)
-            k.step = .Search
-            k.serial = bus.call(SECRETS, "SearchItems", "a{ss}", b.view_of())?
+            return k.search(mut bus)?
         }
         .Search => {
             let open = get_strs(mut r, body)?
@@ -89,7 +87,7 @@ pub fn Keyring.feed(mut k: Keyring, mut bus: Bus, m: Msg) -> Found needs { std.o
                 k.target = locked[0].clone()
                 return k.unlock(mut bus)?
             }
-            if k.fresh is .None { return k.stop("the database exists but its key is missing") }
+            if k.fresh is .None { return k.stop("the database key is missing") }
             k.making = true
             put_str(mut b, "default")
             k.step = .Alias
@@ -118,7 +116,7 @@ pub fn Keyring.feed(mut k: Keyring, mut bus: Bus, m: Msg) -> Found needs { std.o
         .Create => {
             let _ = get_str(mut r, body)?
             let prompt = get_str(mut r, body)?
-            if prompt == "/" { return k.done() }
+            if prompt == "/" { return k.read_back(mut bus)? }
             k.target = ""
             return k.show(mut bus, prompt)?
         }
@@ -127,11 +125,20 @@ pub fn Keyring.feed(mut k: Keyring, mut bus: Bus, m: Msg) -> Found needs { std.o
     .Waiting
 }
 
-/// The new key is stored.
-fn Keyring.done(mut k: Keyring) -> Found {
-    let key = std.mem.take(mut k.fresh) ?? []
-    k = Keyring {}
-    .Key(key)
+fn Keyring.search(mut k: Keyring, mut bus: Bus) -> Found needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    let b = std.bytes.Bytes.new()
+    attrs(mut b)
+    k.step = .Search
+    k.serial = bus.call(SECRETS, "SearchItems", "a{ss}", b.view_of())?
+    .Waiting
+}
+
+/// The new key should be stored. It is looked up like any other, so nothing is ever encrypted with a key that
+/// the keyring did not keep.
+fn Keyring.read_back(mut k: Keyring, mut bus: Bus) -> Found needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    k.fresh = .None
+    k.making = false
+    k.search(mut bus)?
 }
 
 fn Keyring.unlock(mut k: Keyring, mut bus: Bus) -> Found needs { std.os.FdAtSys } fails { yobu.base.Fault } {

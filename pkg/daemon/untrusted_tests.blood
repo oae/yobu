@@ -109,3 +109,53 @@ test "plugins: identifiers, answers and compact JSON" {
         assert (try result_of(std.bytes.of_str(bad).view_of())) is .Err(_)
     }
 }
+
+test "the clipboard: a late password hint, an offer without an end, and an event of the seat before a descriptor" {
+    provide { std.sys.SystemFs, yobu.wire.Sock, std.Unsafe, std.os.Libc } {
+        let dir: str = std.os.temp_dir("/tmp", "yobu_clip")?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        let door = std.os.unix_listen("$dir/w", 4)?
+        defer std.os.close(move door) ?? ()
+        let c = Clip.open("$dir/w")?
+        // The compositor's side of that connection.
+        let far = yobu.wire.Conn.open("$dir/w")?
+        far.sock = std.os.into_raw(std.os.unix_accept(door)?)
+        assert far.read()?
+        while far.next() is .Some(_) {}
+        c.ready = 0
+        c.seat = 4
+        c.device = 6
+        let offer: u32 = 0xff000000
+        far.begin(6, 0)
+        far.u32(offer)
+        far.end()
+        for i in 0..70 {
+            far.begin(offer, 0)
+            far.text(if i == 69 { SECRET_HINT } else { "made/up$i" })
+            far.end()
+        }
+        far.flush()?
+        assert c.turn()? is .Quiet
+        // It asks whether the compositor still talks to it.
+        assert far.read()?
+        let .Some(e) = far.next() else { return assert false }
+        assert e.obj == yobu.wire.DISPLAY && e.op == 0
+        far.begin(6, 1)
+        far.u32(offer)
+        far.end()
+        far.flush()?
+        match c.turn()? { .Selection(o) => assert is_secret(o.mimes.view_of()), _ => assert false }
+
+        c.owned.push(Owned { id: 7, bytes: [1], live: true })
+        far.begin(4, 0)
+        far.u32(3)
+        far.end()
+        far.begin(7, 0)
+        far.text("text/plain")
+        far.fd(1)
+        far.end()
+        far.flush()?
+        let _ = c.turn()?
+        assert c.pushes.len() == 1 && c.pushes[0].owner == 7
+    }
+}

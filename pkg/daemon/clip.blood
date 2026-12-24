@@ -62,10 +62,12 @@ pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os
             c.conn.freed(id)
         } else if e.obj == c.registry {
             if e.op == 0 { c.global(e) }
+        } else if e.obj == c.seat {
+            // What the seat can do. Not a `send`, whose descriptor may have come along.
         } else if e.obj == c.ready {
             // Its number comes round again for something else.
             c.ready = 0
-            if !c.bind() { return .Blind }
+            if c.device == 0 && !c.bind() { return .Blind }
         } else if e.obj == c.device && c.device != 0 {
             let id = c.conn.arg(e, 0)
             match e.op {
@@ -77,10 +79,13 @@ pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os
         } else if e.obj >= 0xff000000 {
             if e.op == 0 {
                 let mime = c.conn.arg_text(e, 0)
-                for o in mut c.offers { if o.id == e.obj && o.mimes.len() < 64 && mime.len() <= 256 { o.mimes.push(mime.clone()) } }
+                for o in mut c.offers { if o.id == e.obj && o.mimes.len() < 1024 && mime.len() <= 256 { o.mimes.push(mime.clone()) } }
             }
         } else if e.op == 0 { c.serve(e.obj)? } else { c.replaced(e.obj) }
     }
+    // An offer whose end is missing. A compositor whose buffer for us ran over (a clipboard with thousands of types)
+    // sends nothing ever again, and hangs up only when it is asked something.
+    if c.ready == 0 && c.offers.len() > (if newest != 0 { 1 } else { 0 }) { c.ready = c.conn.sync() }
     c.conn.flush()?
     for i in 0..c.offers.len() {
         if c.offers[i].id == newest && newest != 0 { return .Selection(c.offers.swap_remove(i) ?? Offer { id: 0, mimes: [] }) }
@@ -116,7 +121,6 @@ pub fn Clip.drop_offer(mut c: Clip, id: u32) {
 /// A reader asks for the selection: opens a transfer to it.
 fn Clip.serve(mut c: Clip, owner: u32) needs { yobu.wire.Sock, std.os.Libc } fails { std.os.Errno } {
     let .Some(fd) = c.conn.take_fd() else { return }
-    if c.pushes.len() >= PUSHES { yobu.wire.shut(fd); return }
     yobu.wire.nonblock(fd)?
     c.pushes.push(Push { fd, owner, at: 0 })
     c.opened.push(fd)
@@ -135,7 +139,7 @@ fn Clip.sweep(mut c: Clip) {
         let busy = c.owned[i].live
         for p in c.pushes { if p.owner == id { busy = true } }
         if busy { i += 1; continue }
-        let gone = c.owned.swap_remove(i) ?? Owned { id: 0, bytes: [], live: false }
+        let gone = c.owned.remove(i) ?? Owned { id: 0, bytes: [], live: false }
         c.dropped += gone.bytes.len()
     }
 }
@@ -150,6 +154,9 @@ pub fn Clip.own(mut c: Clip, mime: str, move bytes: Vec<u8>) needs { yobu.wire.S
     c.conn.begin(c.device, 0)
     c.conn.u32(id)
     c.conn.end()
+    // Only the one before may still be asked for. Older ones go now: many copies in a row must not pile up.
+    for i in 1..c.owned.len() { if c.owned[i - 1].live { c.owned[i - 1].live = false; c.conn.plain(c.owned[i - 1].id, 1) } }
+    c.sweep()
     c.owned.push(Owned { id, bytes, live: true })
     c.conn.flush() catch { _ => fail yobu.base.Fault { why: "the compositor hung up" } }
 }
@@ -197,6 +204,8 @@ pub fn Clip.receive(mut c: Clip, offer: u32, mime: str, move p: Pull) -> i32 nee
 
 /// The oldest incoming transfer when there are too many.
 pub fn Clip.surplus(c: Clip) -> Option<i32> { if c.pulls.len() > PULLS { .Some(c.pulls[0].fd) } else { .None } }
+/// The same for outgoing ones: readers that never read must not keep the others out.
+pub fn Clip.crowd(c: Clip) -> Option<i32> { if c.pushes.len() > PUSHES { .Some(c.pushes[0].fd) } else { .None } }
 
 /// Moves what an incoming pipe holds. The finished transfer once it ended or passed its limit.
 pub fn Clip.pull(mut c: Clip, fd: i32) -> Option<Pull> needs { std.os.FdAtSys } {
