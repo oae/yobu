@@ -1,0 +1,111 @@
+/// How a piece of code looks on its card. The stored bytes never change.
+namespace yobu.store
+
+/// The most characters a card gets.
+const CARD: u64 = 1200
+
+/// Tabs become spaces; the shared indent, blank edges and repeated blank lines go; a complete JSON object or
+/// list is laid out with sorted keys.
+fn pretty_code(preview: str) -> str {
+    let lines: Vec<str> = []
+    let margin = std.u64.MAX
+    let line = std.bytes.Bytes.new()
+    let column: u64 = 0
+    // Where the line's last visible character ends: 0 for a blank line.
+    let end: u64 = 0
+    for c in "$preview\n".replace("\r\n", "\n").chars() {
+        if c == '\n' || c == '\r' {
+            if end > 0 { margin = std.num.min(margin, spaces(line.view_of())) }
+            if end > 0 || !ends_blank(lines) { lines.push(std.text.from_utf8_lossy(line.view_range(0, end))) }
+            line.clear()
+            column = 0
+            end = 0
+        } else if c == '\t' {
+            let gap = 4 - column % 4
+            for _ in 0..gap { line.push_byte(' ') }
+            column += gap
+        } else {
+            let _ = line.push_scalar(c)
+            column += 1
+            if !std.text.is_whitespace(c) { end = line.len() }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if !l.is_empty() {
+            if out.len() > 0 { out.push_byte('\n') }
+            out.push_str(l[margin..])
+        } else if i + 1 < lines.len() { out.push_byte('\n') }
+    }
+    let plain = std.text.from_utf8_lossy(out.view_of())
+    let value = std.json.decode_value_bytes(plain, 128) catch { std.json.Bad { .. } => return bounded(plain) }
+    if value is .List { .. } | .Object { .. } {
+        out.clear()
+        lay_out(mut out, value, 0)
+        return bounded(std.text.from_utf8_lossy(out.view_of()))
+    }
+    bounded(plain)
+}
+
+/// Whether one more blank line would come first or follow another.
+fn ends_blank(lines: Vec<str>) -> bool { lines.is_empty() || lines[lines.len() - 1].is_empty() }
+
+/// How many spaces `b` starts with.
+fn spaces(b: [u8]) -> u64 {
+    for i in 0..b.len() { if b[i] != ' ' { return i } }
+    b.len()
+}
+
+fn bounded(s: str) -> str {
+    let whole = first_chars(s, CARD)
+    if whole.len() == s.len() { whole } else { "${first_chars(s, CARD - 1)}…" }
+}
+
+/// The first `n` characters of `s`.
+fn first_chars(s: str, n: u64) -> str {
+    let at: u64 = 0
+    for _ in 0..n {
+        if at >= s.len() { break }
+        at += std.text.decode_char(s, at).len
+    }
+    s[0..at].clone()
+}
+
+fn new_line(mut out: std.bytes.Bytes, depth: u64) {
+    out.push_byte('\n')
+    for _ in 0..depth { out.push_str("  ") }
+}
+
+fn lay_out(mut out: std.bytes.Bytes, v: std.json.Value, depth: u64) {
+    match v {
+        .List { items } => {
+            for i in 0..items.len() {
+                out.push_str(if i == 0 { "[" } else { "," })
+                new_line(mut out, depth + 1)
+                lay_out(mut out, items[i], depth + 1)
+            }
+            if items.len() == 0 { out.push_str("[") } else { new_line(mut out, depth) }
+            out.push_str("]")
+        }
+        .Object { keys, values } => {
+            let order: Vec<u64> = [i for i in 0..keys.len()]
+            order.sort_by { a, b => if keys[a] == keys[b] { a.cmp(b) } else { keys[a].cmp(keys[b]) } }
+            let mark = "{"
+            for k in 0..order.len() {
+                let i = order[k]
+                // Of a key written twice the last one counts.
+                if k + 1 < order.len() && keys[order[k + 1]] == keys[i] { continue }
+                out.push_str(mark)
+                mark = ","
+                new_line(mut out, depth + 1)
+                std.json.push_str(mut out, keys[i])
+                out.push_str(": ")
+                lay_out(mut out, values[i], depth + 1)
+            }
+            if keys.len() == 0 { out.push_str("{") } else { new_line(mut out, depth) }
+            out.push_str("}")
+        }
+        other => out.push_str(std.json.encode(other))
+    }
+}
