@@ -1,0 +1,302 @@
+namespace yobu.lens
+
+fn why<T>(move r: Result<T, Failed>) -> str { match move r { .Ok(_) => "", .Err(e) => e.code } }
+
+fn solid(w: u32, h: u32, rgba: [u8]) -> image.Image {
+    let px: Vec<u8> = []
+    for _ in 0..w.to_u64() * h.to_u64() { px.push_bytes(rgba) }
+    image.Image { w, h, pixels: px }
+}
+
+/// A small JPEG whose header claims another size.
+fn lying_jpeg(w: u32, h: u32) -> Vec<u8> fails { image.Error, std.NotFound } {
+    let b = image.jpeg_encode(solid(16, 16, [9, 9, 9, 255]), 80)?
+    let at = std.bytes.find(b, 0, b.len(), b"\xff\xc0")
+    if at == b.len() { fail std.NotFound {} }
+    b[at + 5] = (h / 256).to_u8()
+    b[at + 6] = (h % 256).to_u8()
+    b[at + 7] = (w / 256).to_u8()
+    b[at + 8] = (w % 256).to_u8()
+    b
+}
+
+fn fill(mut p: Vec<f32>, x: u64, y: u64, w: u64, h: u64, v: f32) { for j in y..y + h { for i in x..x + w { p[j * 64 + i] = v } } }
+
+fn at(class: u64, score: f32, x: f32) -> Thing { Thing { class, score, left: x, top: 0.0, right: x + 10.0, bottom: 10.0 } }
+
+fn say(job: str) -> str { "{\"ok\":true,\"data\":$job,\"error\":null}\n" }
+
+/// Answers one client with everything at once, and gives back all it was asked.
+fn daemon(listener: std.os.Fd, replies: [u8]) -> str needs { std.os.Libc, std.sys.Fs } {
+    let got = std.bytes.Bytes.new()
+    let peer = std.os.unix_accept(listener) catch { std.os.Errno { .. } => return "" }
+    std.sys.Fs.write_all(peer, replies) ?? ()
+    while (std.sys.Fs.read_some(peer, mut got) ?? 0) > 0 {}
+    std.sys.Fs.close_quiet(move peer)
+    got.into_str_lossy()
+}
+
+fn all_jobs(socket: str) -> bool needs { std.os.Libc, std.sys.Fs, yobu.base.Posix, Ncnn } {
+    let c = yobu.base.Client.open(socket, 10) catch { yobu.base.Fault { .. } => return false }
+    let done = try jobs(mut c)
+    c.close()
+    done is .Ok(_)
+}
+
+test "pictures: sizes and formats are refused from the header" {
+    assert why(try inspect(lying_jpeg(8192, 2441)?)) == ""
+    assert why(try inspect(lying_jpeg(8193, 8)?)) == "unsafe_dimensions"
+    assert why(try inspect(lying_jpeg(8, 8193)?)) == "unsafe_dimensions"
+    assert why(try inspect(lying_jpeg(8192, 2442)?)) == "unsafe_dimensions"
+    assert why(try inspect("GIF89a\x01\x00\x01\x00\x00\x00\x00;")) == "unsupported_image"
+    assert why(try inspect("just some text")) == "unsupported_image"
+    let png = image.png_encode(solid(40, 40, [1, 2, 3, 255]))?
+    assert why(try decode(png)) == "" && why(try decode(png[0..png.len() - 30])) == "decode_failed"
+}
+
+test "cards: the middle is kept, as premultiplied BGRA of exactly the size asked for" {
+    // Red, green, green, blue: a square cut of 4 x 2 keeps the two greens.
+    let row: [u8; 16] = [255, 0, 0, 255, 0, 200, 0, 128, 0, 200, 0, 128, 0, 0, 255, 255]
+    let px: Vec<u8> = []
+    px.push_bytes(row)
+    px.push_bytes(row)
+    let png = image.png_encode(image.Image { w: 4, h: 2, pixels: px })?
+    let head = inspect(png)?
+    let same = cover(png, head, 2, 2)?
+    assert same.len() == 16 && same[0] == 0 && same[1] == 100 && same[2] == 0 && same[3] == 128 && same[13] == 100
+    let big = cover(png, head, 6, 6)?
+    assert big.len() == 144 && big[17 * 4 + 1] == 100 && big[17 * 4 + 3] == 128
+    let one = cover(png, head, 1, 1)?
+    assert one.len() == 4 && one[3] == 128 && one[1] == 100
+    // Extreme shapes still give every pixel.
+    let line = image.png_encode(solid(900, 1, [10, 20, 30, 255]))?
+    let tall = cover(line, inspect(line)?, 3, 700)?
+    assert tall.len() == 8400 && tall[0] == 30 && tall[8399] == 255
+}
+
+test "cards: a JPEG decoded small looks like one decoded whole" {
+    let pic = solid(640, 400, [0, 0, 0, 255])
+    for i in 0..pic.pixels.len() / 4 { pic.pixels[i * 4] = (i % 640 / 3).to_u8(); pic.pixels[i * 4 + 1] = (i / 640 / 2).to_u8() }
+    let jpg = image.jpeg_encode(pic, 95)?
+    let png = image.png_encode(pic)?
+    let a = cover(jpg, inspect(jpg)?, 64, 48)?
+    let b = cover(png, inspect(png)?, 64, 48)?
+    assert a.len() == b.len()
+    for i in 0..a.len() { assert std.num.max(a[i], b[i]) - std.num.min(a[i], b[i]) <= 6 }
+}
+
+test "links: only plain local paths" {
+    assert std.text.from_utf8(path_of("file:///tmp/a%20b?x#y")?)? == "/tmp/a b"
+    assert std.text.from_utf8(path_of("FILE://localhost/tmp/a")?)? == "/tmp/a"
+    for bad in ["file://server/share/a", "http://x/a", "/tmp/a", "file:", "file:///tmp/../etc/passwd", "file:///tmp/%2e%2e/x", "file:///tmp/..", "file:///a%00b", "file:///%zz", "file:////server/a"] {
+        assert why(try path_of(bad)) == "unsupported_source"
+    }
+    assert uris("# c\r\nfile:///a\r\n\r\n file:///b \n")? == ["file:///a", "file:///b"]
+    assert why(try uris(b"\xff\xfe")) == "invalid_uri_list"
+}
+
+test "links: the deepest and latest mount decides" {
+    let m = "22 1 0:20 / / rw - btrfs /dev/a rw\n23 22 0:21 / /mnt/n\\040s rw shared:1 - nfs4 h:/ rw\n24 22 0:22 / /mnt/n\\040s/disk rw - ext4 /dev/b rw\n25 22 0:23 / /over rw - ext4 /dev/c rw\n26 25 0:24 / /over rw - fuse.sshfs h: rw\nbroken\n"
+    assert is_local(m, "/home/a") && is_local(m, "/mnt/n sx") && is_local(m, "/mnt/n s/disk/a")
+    assert !is_local(m, "/mnt/n s") && !is_local(m, "/mnt/n s/a") && !is_local(m, "/over/a")
+    assert !is_local("", "/home/a")
+}
+
+test "files: one handle, no links or devices, and a change while reading is seen" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let at = dir.path()
+        std.sys.Fs.write("$at/note.txt", std.bytes.of_str("hello"))?
+        std.sys.Fs.symlink("$at/note.txt", "$at/link")?
+        let f = Local.open("file://$at/note.txt")?
+        defer Local.close(move f)
+        assert f.stat.kind is .File && f.name == .Some("note.txt") && f.head(2)?.len() == 2 && f.all()?.len() == 5
+        let same = std.sys.Fs.open("$at/note.txt", .Append)?
+        std.sys.Fs.write_all(same, "!") ?? ()
+        std.sys.Fs.close_quiet(move same)
+        assert why(try f.all()) == "source_changed"
+        for bad in ["file://$at/link", "file://$at/none", "file:///dev/null"] {
+            let r = try Local.open(bad)
+            match move r { .Ok(l) => { Local.close(move l); assert false }, .Err(e) => { assert e.code == "unsupported_source" } }
+        }
+        // A picture file over 16 MiB is refused by its size, before it is read.
+        let big = std.sys.Fs.open("$at/big.png", .CreateNew)?
+        std.sys.Fs.truncate(big, FILE_CAP + 1) ?? ()
+        std.sys.Fs.close_quiet(move big)
+        let b = Local.open("file://$at/big.png")?
+        defer Local.close(move b)
+        assert why(try b.all()) == "image_too_large"
+    }
+}
+
+test "code: Magika's own languages, and no language for prose or a few letters" {
+    let weights = provide { Ncnn } { magika_weights() }
+    let known: [(str, str); 7] = [
+        ("python", "import pathlib\n\ndef collect_files(root: pathlib.Path):\n    results = []\n    for path in root.rglob('*.py'):\n        if path.is_file():\n            results.append(path)\n    return sorted(results)\n")
+        ("rust", "use std::collections::HashMap;\n\n#[derive(Debug, Clone)]\npub struct Registry { entries: HashMap<String, usize> }\nimpl Registry {\n    pub fn insert(&mut self, key: String) { *self.entries.entry(key).or_default() += 1; }\n}\n")
+        ("javascript", "export async function loadUsers(endpoint) {\n  const response = await fetch(endpoint);\n  if (!response.ok) throw new Error('request failed');\n  return response.json();\n}\n")
+        ("typescript", "interface User { id: number; name: string; active: boolean }\nexport function activeNames(users: User[]): string[] {\n  return users.filter((user: User) => user.active).map(user => user.name);\n}\n")
+        ("shell", "#!/bin/sh\nset -eu\nfor file in \"$$@\"; do\n  if [ -f \"$$file\" ]; then\n    printf '%s\\n' \"$$file\"\n  fi\ndone\n")
+        ("json", "{\"name\":\"yobu\",\"features\":[\"clipboard\",\"search\"],\"enabled\":true,\"limits\":{\"text\":2097152}}")
+        ("sql", "CREATE TABLE clips (id INTEGER PRIMARY KEY, title TEXT NOT NULL);\nSELECT id, title FROM clips WHERE title LIKE '%needle%' ORDER BY id DESC;\n")
+    ]
+    for k in known {
+        let .Some((name, sure)) = language(weights, k.1) else { fail Failed { code: "not seen as code" } }
+        assert name == k.0 && sure > 0.5 && sure <= 1.0
+    }
+    for text in ["A quiet afternoon is a good time to organize notes, review tomorrow's schedule, and make tea.", "fn a()", "", " \n\t      \n  "] {
+        assert language(weights, text) is .None
+    }
+}
+
+test "reading: blanks and repeats go, the score is the mean, broken numbers read nothing" {
+    let letters: Vec<str> = ["a", "b"]
+    let (text, sure) = read_line([0.0, 0.9, 0.1, 0.0, 0.8, 0.2, 0.9, 0.05, 0.05, 0.0, 0.1, 0.9], 4, 3, letters)
+    assert text == "ab" && std.f32.abs(sure - 0.9) < 0.0001
+    let (none, zero) = read_line([std.f32.NAN, std.f32.NAN, std.f32.NAN], 1, 3, letters)
+    assert none == "" && zero == 0.0
+    provide { Ncnn } { let all = alphabet(); assert all.len() == 837 && all.contains("İ") && all.contains("ş") && all[836] == " " }
+}
+
+test "reading: boxes grow, stay inside, and come in reading order" {
+    let p: Vec<f32> = Vec.filled(64 * 32, 0.0)
+    fill(mut p, 40, 1, 8, 4, 0.9)
+    fill(mut p, 0, 2, 8, 4, 0.9)
+    fill(mut p, 10, 20, 8, 4, 0.4) // too unsure
+    fill(mut p, 30, 20, 2, 4, 0.9) // too thin
+    let got = boxes(p, 64, 32, 128, 64)
+    assert got == [TextBox { left: 0, top: 2, right: 20, bottom: 14 }, TextBox { left: 76, top: 0, right: 100, bottom: 12 }]
+    let broken: Vec<f32> = Vec.filled(64 * 32, std.f32.NAN)
+    assert boxes(broken, 64, 32, 128, 64).is_empty()
+}
+
+test "objects: overlapping finds of one name count once, others by name, surest first" {
+    let got = labels([at(16, 0.5, 0.0), at(0, 0.6, 0.0), at(16, 0.9, 1.0), at(16, 0.7, 100.0)])
+    assert got.len() == 2 && got[0].label == "dog" && got[0].count == 2 && got[0].confidence == 0.9 && got[1].label == "person"
+    let many: Vec<Thing> = []
+    for i in 0..30u64 { many.push(at(0, 0.5, i.to_f32() * 50.0)) }
+    assert labels(many)[0].count == 20
+}
+
+test "looking: blank and extreme pictures have no text and no objects" {
+    provide { Ncnn } {
+        for size in [(320u32, 180u32), (1u32, 1u32), (1200u32, 1u32), (1u32, 1200u32)] {
+            let img = solid(size.0, size.1, [255, 255, 255, 255])
+            assert read_text(img)? == "" && find_objects(img)?.is_empty()
+        }
+    }
+}
+
+test "text cards: letters stay whole, control characters and secrets are refused" {
+    assert excerpt("a\tb\n") == .Some("a\tb\n") && excerpt("") == .Some("")
+    assert excerpt("a\u{0}b") is .None && excerpt("a\u{85}b") is .None && excerpt(b"\xff") is .None
+    assert excerpt("key ghp_abcdefgh") is .None
+    let exact = "é".repeat(1600)
+    assert excerpt(exact) == .Some(exact.clone())
+    let .Some(cut) = excerpt("é".repeat(1601)) else { fail Failed { code: "no text" } }
+    assert cut == "${"é".repeat(1599)}…"
+    // The sample ends in the middle of a letter.
+    let long = "a${"é".repeat(140_000)}"
+    assert excerpt(std.bytes.of_str(long)[0..TEXT_SAMPLE + 1]) is .Some(_)
+}
+
+test "cards for files: folder, text, collection, picture, and the same picture again" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let at = dir.path()
+        let out = "$at/previews"
+        let clip = yobu.base.Payload { mime: "text/uri-list", size: 0, created: 7 }
+        let ask = yobu.base.PreviewAsk { id: "12", kind: "file", w: 4, h: 3 }
+        provide { yobu.base.Posix } { yobu.base.secure_dir(out)? }
+        std.sys.Fs.write("$at/a b.txt", std.bytes.of_str("hello"))?
+        std.sys.Fs.write("$at/raw.bin", [0, 1])?
+        std.sys.Fs.write("$at/p.png", image.png_encode(solid(40, 20, [255, 0, 0, 255]))?)?
+        assert file_card(ask, clip, "file://$at", out)?.preview_kind == "directory"
+        let text = file_card(ask, clip, "file://$at/a%20b.txt\n", out)?
+        assert text.preview_kind == "text" && text.excerpt == .Some("hello") && text.name == .Some("a b.txt") && text.size == .Some(5)
+        assert file_card(ask, clip, "file://$at/raw.bin", out)?.preview_kind == "none"
+        assert why(try file_card(ask, clip, "file://$at/gone", out)) == "unsupported_source"
+        let list = "file://$at\nfile://$at/p.png\n${"file:///nowhere/x\n".repeat(70)}"
+        let all = file_card(ask, clip, list, out)?
+        assert all.preview_kind == "collection" && all.total == .Some(72) && all.inspected_count == .Some(64) && all.entry_kinds.len() == 64
+        assert all.directory_count == .Some(1) && all.file_count == .Some(1) && all.unknown_count == .Some(62)
+        let one = file_card(ask, clip, "file://$at/p.png", out)?
+        let raw = std.sys.Fs.read(one.path)?
+        assert one.width == .Some(40) && one.height == .Some(20) && raw.len() == 48 && raw[2] == 255 && raw[0] == 0
+        assert std.sys.Fs.stat(one.path)?.mode % 512 == 0o600
+        // The same clip and size is not drawn again; a link put in its place is not followed.
+        let first = std.sys.Fs.stat(one.path)?.inode
+        let _ = file_card(ask, clip, "file://$at/p.png", out)?
+        assert std.sys.Fs.stat(one.path)?.inode == first
+        std.sys.Fs.write("$at/victim", raw)?
+        std.sys.Fs.remove(one.path)?
+        std.sys.Fs.symlink("$at/victim", one.path)?
+        let _ = file_card(ask, clip, "file://$at/p.png", out)?
+        assert std.sys.Fs.stat(one.path)?.kind is .File && std.sys.Fs.read("$at/victim")? == raw
+    }
+}
+
+test "cards: only a plain number is an id, and a clip is asked for by its id" {
+    provide { std.sys.Host, std.os.Libc, yobu.base.Posix, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let at = dir.path()
+        let places = Places { socket: "$at/s", dir: "$at/previews" }
+        yobu.base.secure_dir(places.dir)?
+        for bad in ["../1", "", "1/2", "12345678901234567890", "-1"] {
+            assert why(try answer(yobu.base.PreviewAsk { id: bad.clone(), kind: "image", w: 4, h: 4 }, places)) == "invalid_request"
+        }
+        assert why(try answer(yobu.base.PreviewAsk { id: "1", kind: "image", w: 0, h: 4 }, places)) == "invalid_request"
+        assert why(try answer(yobu.base.PreviewAsk { id: "1", kind: "image", w: 4, h: 4 }, places)) == "unavailable"
+        assert answer_line("nonsense", places).error == .Some("invalid_request")
+        let png = image.png_encode(solid(8, 8, [0, 0, 255, 255]))?
+        let replies = std.bytes.Bytes.new()
+        replies.push_str("{\"ok\":true,\"data\":{\"mime\":\"image/png\",\"size\":${png.len()},\"created\":99},\"error\":null}\n")
+        replies.push_bytes(png)
+        let listener = std.os.unix_listen(places.socket, 4)?
+        defer std.os.close(move listener) ?? ()
+        scope {
+            let served = fork { daemon(listener, replies.view_of()) }
+            let card = answer_line("{\"id\":\"5\",\"kind\":\"image\",\"w\":2,\"h\":2}", places)
+            assert card.error is .None && card.id == "5" && card.path == "$at/previews/5-99-2x2.bgra" && card.size == .Some(png.len())
+            assert served.join_ok() == "{\"method\":\"payload\",\"params\":{\"id\":\"5\"}}\n"
+            assert std.sys.Fs.read(card.path)? == [255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255]
+        }
+    }
+}
+
+test "jobs: each is answered in turn, a bad one does not stop the next, and null ends it" {
+    provide { std.sys.Host, std.os.Libc, yobu.base.Posix, Ncnn, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let socket = "${dir.path()}/s"
+        let listener = std.os.unix_listen(socket, 4)?
+        defer std.os.close(move listener) ?? ()
+        let ok = "{\"ok\":true,\"data\":true,\"error\":null}\n"
+        let code = "#include <stdio.h>\nint main(void) { printf(\"hi\"); return 0; }\n"
+        let replies = std.bytes.Bytes.new()
+        replies.push_str(say("{\"job\":\"vision\",\"id\":\"1\",\"revision\":3,\"mime\":\"image/png\",\"size\":4,\"ocr\":true,\"objects\":true}"))
+        replies.push_str("oops$ok")
+        replies.push_str(say("{\"job\":\"vision\",\"id\":\"2\",\"revision\":4,\"mime\":\"text/plain\",\"size\":0,\"ocr\":true,\"objects\":false}"))
+        replies.push_str(ok)
+        replies.push_str(say("{\"job\":\"code\",\"id\":\"3\",\"size\":${code.len}}"))
+        replies.push_str("$code$ok${say("null")}")
+        scope {
+            let served = fork { daemon(listener, replies.view_of()) }
+            let ended = all_jobs(socket)
+            let asked = served.join_ok()
+            assert ended
+            let sent: Vec<yobu.base.JobResult> = []
+            for line in asked.lines() {
+                let start = "{\"method\":\"job_done\",\"params\":"
+                if line.starts_with(start) { sent.push(std.json.decode<yobu.base.JobResult>(line[start.len..line.len - 1])?) }
+            }
+            assert sent.len() == 3
+            assert sent[0].id == "1" && sent[0].revision == 3 && sent[0].error == .Some("unsupported_image") && sent[0].object_model == yobu.base.OBJECT_MODEL
+            assert sent[1].id == "2" && sent[1].error == .Some("unsupported_source") && sent[1].object_model == ""
+            assert sent[2].id == "3" && sent[2].language == .Some("c") && sent[2].detector == yobu.base.MAGIKA_DETECTOR && sent[2].error is .None
+        }
+    }
+}

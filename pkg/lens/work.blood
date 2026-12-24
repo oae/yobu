@@ -1,0 +1,83 @@
+/// The daemon's jobs, one after the other, in a process that is gone when they are done.
+namespace yobu.lens
+
+/// Twice the address space of the worst picture allowed; a decoder that wants more ends this process only.
+const MEMORY: u64 = 671_088_640
+
+fn work(socket: str) -> u8 needs { std.os.Libc, std.sys.Fs, yobu.base.Posix, Ncnn, Limits } {
+    let _ = Limits.nice(10)
+    let _ = Limits.setrlimit(9, [MEMORY, MEMORY])
+    let c = yobu.base.Client.open(socket, 30) catch { yobu.base.Fault { .. } => return 1 }
+    let done = try jobs(mut c)
+    c.close()
+    if done is .Ok(_) { 0 } else { 1 }
+}
+
+fn jobs(mut c: yobu.base.Client) needs { std.sys.Fs, Ncnn } fails { yobu.base.Fault } {
+    let weights: Vec<f32> = []
+    loop {
+        let next = c.call("job_next", .None)?
+        if next == "null" { return }
+        let job = std.json.decode<yobu.base.Job>(next) catch { _ => fail yobu.base.Fault { why: "Invalid job from the Yobu daemon" } }
+        // The store never holds a clip of more than 32 MiB.
+        if job.size > 33_554_432 { fail yobu.base.Fault { why: "Invalid job from the Yobu daemon" } }
+        let body = c.bytes(job.size)?
+        let answer = if job.job == "code" { code_job(job, body.view_of(), mut weights) } else { vision_job(job, move body) }
+        c.send_json("job_done", std.json.encode(answer))?
+        let _ = c.reply()?
+    }
+}
+
+fn code_job(job: yobu.base.Job, text: [u8], mut weights: Vec<f32>) -> yobu.base.JobResult needs { Ncnn } {
+    if weights.is_empty() { weights = magika_weights() }
+    let out = yobu.base.JobResult { job: "code", id: job.id.clone(), detector: yobu.base.MAGIKA_DETECTOR }
+    if language(weights, text) is .Some((name, sure)) {
+        out.language = .Some(name)
+        out.confidence = sure
+    }
+    out
+}
+
+/// Text that looks like a secret is never sent, only that it was there: `sensitive`.
+fn vision_job(job: yobu.base.Job, move body: std.bytes.Bytes) -> yobu.base.JobResult needs { std.sys.Fs, Ncnn } {
+    let out = yobu.base.JobResult {
+        job: "vision"
+        id: job.id.clone()
+        revision: job.revision
+        ocr_model: if job.ocr { yobu.base.OCR_MODEL } else { "" }
+        object_model: if job.objects { yobu.base.OBJECT_MODEL } else { "" }
+    }
+    let seen = try look(job, move body)
+    match move seen {
+        .Ok((text, labels)) => {
+            out.ocr_text = text
+            out.labels = labels
+        }
+        .Err(e) => { out.error = .Some(e.code) }
+    }
+    out
+}
+
+fn look(job: yobu.base.Job, move body: std.bytes.Bytes) -> (str, Vec<yobu.base.Label>) needs { std.sys.Fs, Ncnn } fails { Failed } {
+    let img = decode_job(job.mime, move body)?
+    let text = if job.ocr { read_text(img)? } else { "" }
+    if yobu.base.looks_sensitive(text) { fail Failed { code: "sensitive" } }
+    (text, if job.objects { find_objects(img)? } else { [] })
+}
+
+/// The clip's own picture, or the one its single file link names, without its transparency.
+fn decode_job(mime: str, move body: std.bytes.Bytes) -> image.Image needs { std.sys.Fs } fails { Failed } {
+    let bytes = move body
+    if mime == "text/uri-list" {
+        let links = uris(bytes.view_of())?
+        if links.len() != 1 { fail Failed { code: "unsupported_source" } }
+        let file = Local.open(links[0])?
+        defer Local.close(move file)
+        if !(file.stat.kind is .File) { fail Failed { code: "unsupported_source" } }
+        bytes = file.all()?
+    } else if !mime.starts_with("image/") { fail Failed { code: "unsupported_source" } }
+    if bytes.len() > CLIP_CAP { fail Failed { code: "image_too_large" } }
+    let img = decode(bytes.view_of())?
+    for i in 0..img.pixels.len() / 4 { img.pixels[i * 4 + 3] = 255 }
+    img
+}

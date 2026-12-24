@@ -1,0 +1,251 @@
+/// Text (PP-OCRv5: find the lines, then read each) and objects (YOLOX-Nano) in one picture.
+namespace yobu.lens
+
+const MAX_BOXES: u64 = 64
+const MAX_TEXT: u64 = 8192
+
+@derive(Copy, Eq, Show)
+struct TextBox { left: u32, top: u32, right: u32, bottom: u32 }
+
+/// `a` when it is not a number is false everywhere, so broken model output finds nothing.
+fn row_best(v: [f32], from: u64, n: u64) -> (u64, f32) {
+    let best: u64 = 0
+    let top = v[from]
+    for i in 1..n { if v[from + i] >= top { best = i; top = v[from + i] } }
+    (best, top)
+}
+
+fn resized(img: view image.Image, w: u32, h: u32) -> image.Image fails { Failed } {
+    image.resample(img, w, h, .Bilinear) catch { _ => fail Failed { code: "inference_failed" } }
+}
+
+/// One side of the detector's input: at most 960 for the longer side, in steps of 32.
+fn det_side(side: u32, scale: f32) -> u32 {
+    (std.num.max(std.f32.round(side.to_f32() * scale).to_u32(), 32) + 31) / 32 * 32
+}
+
+fn find_text(img: view image.Image) -> Vec<TextBox> needs { Ncnn } fails { Failed } {
+    let scale = std.f32.min(960.0 / std.num.max(img.w, img.h).to_f32(), 1.0)
+    let small = resized(img, det_side(img.w, scale), det_side(img.h, scale))?
+    let (w, h) = (small.w.to_u64(), small.h.to_u64())
+    let plane = w * h
+    let x: Vec<f32> = Vec.filled(plane * 3, 0.0)
+    let mean: [f32; 3] = [0.485, 0.456, 0.406]
+    let dev: [f32; 3] = [0.229, 0.224, 0.225]
+    for c in 0..3u64 {
+        for i in 0..plane { x[c * plane + i] = (small.pixels[i * 4 + 2 - c].to_f32() / 255.0 - mean[c]) / dev[c] }
+    }
+    let net = Net.open(DET)?
+    defer Net.close(move net)
+    let out = net.run(Tensor { w, h, c: 3, data: x })?
+    if out.w != w || out.h != h || out.c != 1 { fail Failed { code: "inference_failed" } }
+    boxes(out.data, w, h, img.w, img.h)
+}
+
+/// Blobs of likely text in the detector's map, grown a little, as boxes on the picture in reading order.
+fn boxes(p: [f32], w: u64, h: u64, full_w: u32, full_h: u32) -> Vec<TextBox> {
+    let scale_x = full_w.to_f32() / w.to_f32()
+    let scale_y = full_h.to_f32() / h.to_f32()
+    let seen: Vec<bool> = Vec.filled(w * h, false)
+    let out: Vec<TextBox> = []
+    let queue: Vec<u64> = []
+    for start in 0..w * h {
+        if seen[start] || !(p[start] >= 0.3) { continue }
+        queue.clear()
+        queue.push(start)
+        seen[start] = true
+        let (left, right, top, bottom) = (w, 0u64, h, 0u64)
+        let score: f32 = 0.0
+        let at: u64 = 0
+        while at < queue.len() {
+            let i = queue[at]
+            at += 1
+            let x = i % w
+            let y = i / w
+            left = std.num.min(left, x)
+            right = std.num.max(right, x)
+            top = std.num.min(top, y)
+            bottom = std.num.max(bottom, y)
+            score += p[i]
+            if x > 0 && !seen[i - 1] && p[i - 1] >= 0.3 { seen[i - 1] = true; queue.push(i - 1) }
+            if x + 1 < w && !seen[i + 1] && p[i + 1] >= 0.3 { seen[i + 1] = true; queue.push(i + 1) }
+            if y > 0 && !seen[i - w] && p[i - w] >= 0.3 { seen[i - w] = true; queue.push(i - w) }
+            if y + 1 < h && !seen[i + w] && p[i + w] >= 0.3 { seen[i + w] = true; queue.push(i + w) }
+        }
+        if score / queue.len().to_f32() < 0.6 || right - left < 2 || bottom - top < 2 { continue }
+        let grow_x = std.f32.ceil((right - left + 1).to_f32() * 0.25).to_u64()
+        let grow_y = std.f32.ceil((bottom - top + 1).to_f32() * 0.25).to_u64()
+        let b = TextBox {
+            left: std.f32.floor((left - std.num.min(left, grow_x)).to_f32() * scale_x).to_u32()
+            top: std.f32.floor((top - std.num.min(top, grow_y)).to_f32() * scale_y).to_u32()
+            right: std.num.min(std.f32.ceil(std.num.min(right + grow_x + 1, w).to_f32() * scale_x).to_u32(), full_w)
+            bottom: std.num.min(std.f32.ceil(std.num.min(bottom + grow_y + 1, h).to_f32() * scale_y).to_u32(), full_h)
+        }
+        if b.right > b.left && b.bottom > b.top { out.push(b) }
+    }
+    out.sort_by(|a, b| (a.top / 12).cmp(b.top / 12).then(a.left.cmp(b.left)))
+    out.truncate(MAX_BOXES)
+    out
+}
+
+fn cut(img: view image.Image, b: TextBox) -> image.Image {
+    let px = Vec.with_capacity<u8>((b.right - b.left).to_u64() * (b.bottom - b.top).to_u64() * 4)
+    for y in b.top..b.bottom {
+        let row = y.to_u64() * img.w.to_u64()
+        px.push_bytes(img.pixels[(row + b.left.to_u64()) * 4..(row + b.right.to_u64()) * 4])
+    }
+    image.Image { w: b.right - b.left, h: b.bottom - b.top, pixels: px }
+}
+
+/// How wide a line is once it is 48 pixels high.
+fn line_width(b: TextBox) -> u32 {
+    std.num.clamp(std.f32.ceil(48.0 * (b.right - b.left).to_f32() / (b.bottom - b.top).to_f32()).to_u32(), 1, 3200)
+}
+
+/// One line as the reader wants it: BGR in -1..1, with zeros up to `wide`.
+fn line_input(line: view image.Image, wide: u64) -> Tensor {
+    let (w, plane) = (line.w.to_u64(), wide * 48)
+    let x: Vec<f32> = Vec.filled(plane * 3, 0.0)
+    for c in 0..3u64 {
+        for y in 0..48u64 {
+            for i in 0..w { x[c * plane + y * wide + i] = line.pixels[(y * w + i) * 4 + 2 - c].to_f32() / 127.5 - 1.0 }
+        }
+    }
+    Tensor { w: wide, h: 48, c: 3, data: x }
+}
+
+/// Greedy CTC: the best class of every step, without repeats and blanks; and the mean of their scores.
+fn read_line(v: [f32], steps: u64, classes: u64, letters: [str]) -> (str, f32) {
+    let text = ""
+    let last = classes
+    let sum: f32 = 0.0
+    let n: u64 = 0
+    for s in 0..steps {
+        let (class, score) = row_best(v, s * classes, classes)
+        if class != 0 && class != last && class <= letters.len {
+            text.push(letters[class - 1])
+            sum += score
+            n += 1
+        }
+        last = class
+    }
+    (text, if n == 0 { 0.0 } else { sum / n.to_f32() })
+}
+
+/// The text of the picture, one line for each box that was read with confidence.
+pub fn read_text(img: view image.Image) -> str needs { Ncnn } fails { Failed } {
+    let found = find_text(img)?
+    let text = ""
+    if found.is_empty() { return text }
+    let letters = alphabet()
+    let net = Net.open(REC)?
+    defer Net.close(move net)
+    let chars: u64 = 0
+    let wide: u64 = 0
+    for i in 0..found.len() {
+        let b = found[i]
+        // A group of eight shares the width of its widest line: today's results depend on that padding.
+        if i % 8 == 0 {
+            wide = 0
+            for o in found[i..std.num.min(i + 8, found.len())] { wide = std.num.max(wide, line_width(o).to_u64()) }
+        }
+        let out = net.run(line_input(resized(cut(img, b), line_width(b), 48)?, wide))?
+        if out.c != 1 || out.w != letters.len() + 1 { fail Failed { code: "inference_failed" } }
+        let (line, sure) = read_line(out.data, out.h, out.w, letters)
+        if !(sure >= 0.5) || line.trim().is_empty() { continue }
+        if !text.is_empty() { text.push("\n"); chars += 1 }
+        for ch in line.chars() {
+            if chars >= MAX_TEXT { return text }
+            if !control(ch) { text.push_char(ch); chars += 1 }
+        }
+    }
+    text
+}
+
+@derive(Copy)
+struct Thing { class: u64, score: f32, left: f32, top: f32, right: f32, bottom: f32 }
+
+/// Every other pixel of the letterboxed 416 x 416 picture in its own channel: the net's first step.
+fn focus(img: view image.Image) -> (Tensor, f32) fails { Failed } {
+    let ratio = std.f32.min(416.0 / img.w.to_f32(), 416.0 / img.h.to_f32())
+    let w = (img.w.to_f32() * ratio).to_u32()
+    let h = (img.h.to_f32() * ratio).to_u32()
+    let plane: u64 = 208 * 208
+    let x: Vec<f32> = Vec.filled(plane * 12, 114.0)
+    // A picture 417 times longer than it is wide leaves nothing to look at.
+    if w == 0 || h == 0 { return (Tensor { w: 208, h: 208, c: 12, data: x }, ratio) }
+    let small = resized(img, w, h)?
+    for y in 0..std.num.min(h, 416).to_u64() {
+        for i in 0..std.num.min(w, 416).to_u64() {
+            let at = ((y % 2 + 2 * (i % 2)) * 3) * plane + y / 2 * 208 + i / 2
+            let px = (y * w.to_u64() + i) * 4
+            for c in 0..3u64 { x[at + c * plane] = small.pixels[px + 2 - c].to_f32() }
+        }
+    }
+    (Tensor { w: 208, h: 208, c: 12, data: x }, ratio)
+}
+
+fn things(v: [f32], ratio: f32) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    let row: u64 = 0
+    for stride in [8u64, 16, 32] {
+        let cells = 416 / stride
+        let unit = stride.to_f32() / ratio
+        for i in 0..cells * cells {
+            let at = row * 85
+            row += 1
+            let (class, best) = row_best(v, at + 5, 80)
+            let score = v[at + 4] * best
+            if !(score >= 0.35) { continue }
+            let x = (v[at] + (i % cells).to_f32()) * unit
+            let y = (v[at + 1] + (i / cells).to_f32()) * unit
+            let half_w = std.f32.exp(v[at + 2]) * unit / 2.0
+            let half_h = std.f32.exp(v[at + 3]) * unit / 2.0
+            out.push(Thing { class, score, left: x - half_w, top: y - half_h, right: x + half_w, bottom: y + half_h })
+        }
+    }
+    out
+}
+
+fn overlap(a: Thing, b: Thing) -> f32 {
+    let w = std.f32.max(std.f32.min(a.right, b.right) - std.f32.max(a.left, b.left), 0.0)
+    let h = std.f32.max(std.f32.min(a.bottom, b.bottom) - std.f32.max(a.top, b.top), 0.0)
+    let both = (a.right - a.left) * (a.bottom - a.top) + (b.right - b.left) * (b.bottom - b.top) - w * h
+    w * h / std.f32.max(both, std.f32.EPSILON)
+}
+
+/// The best twenty that do not cover each other, counted by name, surest first.
+fn labels(move found: Vec<Thing>) -> Vec<yobu.base.Label> {
+    found.sort_by(|a, b| b.score.cmp(a.score))
+    let kept: Vec<Thing> = []
+    for t in move found {
+        if kept.len() == 20 { break }
+        if !kept.any(|k| k.class == t.class && overlap(k, t) > 0.45) { kept.push(move t) }
+    }
+    let out: Vec<yobu.base.Label> = []
+    for t in kept {
+        // Surest first already, so the first of a name holds its best score and its place.
+        let known = out.find_index(|l| l.label == COCO[t.class])
+        if known is .Some(i) { out[i].count += 1 } else { out.push(yobu.base.Label { label: COCO[t.class].clone(), confidence: t.score, count: 1 }) }
+    }
+    out
+}
+
+pub fn find_objects(img: view image.Image) -> Vec<yobu.base.Label> needs { Ncnn } fails { Failed } {
+    let (x, ratio) = focus(img)?
+    let net = Net.open(YOLOX)?
+    defer Net.close(move net)
+    let out = net.run(x)?
+    if out.w != 85 || out.h != 3549 { fail Failed { code: "inference_failed" } }
+    labels(things(out.data, ratio))
+}
+
+const COCO: [str; 80] = [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat", "traffic light", "fire hydrant", "stop sign"
+    "parking meter", "bench", "bird", "cat", "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack", "umbrella"
+    "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball", "kite", "baseball bat", "baseball glove", "skateboard", "surfboard"
+    "tennis racket", "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange", "broccoli", "carrot"
+    "hot dog", "pizza", "donut", "cake", "chair", "couch", "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse", "remote"
+    "keyboard", "cell phone", "microwave", "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier"
+    "toothbrush"
+]

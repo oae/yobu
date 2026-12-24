@@ -1,0 +1,117 @@
+/// The embedded models: ncnn's C API for the vision nets, and the raw bytes of the rest.
+namespace yobu.lens
+
+/// A failed job or preview: one of today's fixed codes, never anything about the content.
+@derive(Eq, Show)
+pub struct Failed { pub code: str }
+
+@derive(Copy) @repr(transparent) struct Handle { priv raw: u64 }
+
+pub extern service Ncnn {
+    priv fn model(i: i32, mut len: u64) -> std.ffi.Ptr<u8> = "lens_model"
+    priv fn floats(@ptr mut dst: [f32], src: std.ffi.Ptr<u8>, n: u64) -> std.ffi.Ptr<u8> = "memcpy"
+    priv fn bytes(@ptr mut dst: [u8], src: std.ffi.Ptr<u8>, n: u64) -> std.ffi.Ptr<u8> = "memcpy"
+    priv fn put(dst: std.ffi.Ptr<u8>, @ptr src: [f32], n: u64) -> std.ffi.Ptr<u8> = "memcpy"
+    priv fn net() -> Handle = "ncnn_net_create"
+    priv fn net_free(n: Handle) = "ncnn_net_destroy"
+    priv fn option() -> Handle = "ncnn_option_create"
+    priv fn option_free(o: Handle) = "ncnn_option_destroy"
+    priv fn threads(o: Handle, n: i32) = "ncnn_option_set_num_threads"
+    priv fn pool(o: Handle, on: i32) = "ncnn_option_set_use_local_pool_allocator"
+    priv fn fp16_packed(o: Handle, on: i32) = "ncnn_option_set_use_fp16_packed"
+    priv fn fp16_storage(o: Handle, on: i32) = "ncnn_option_set_use_fp16_storage"
+    priv fn fp16_math(o: Handle, on: i32) = "ncnn_option_set_use_fp16_arithmetic"
+    priv fn set_option(n: Handle, o: Handle) = "ncnn_net_set_option"
+    priv fn load_param(n: Handle, p: std.ffi.Ptr<u8>) -> i32 = "ncnn_net_load_param_memory"
+    priv fn load_model(n: Handle, p: std.ffi.Ptr<u8>) -> u64 = "ncnn_net_load_model_memory"
+    priv fn mat(w: i32, h: i32, c: i32, alloc: Option<std.ffi.Ptr<u8>>) -> Handle = "ncnn_mat_create_3d"
+    priv fn mat_free(m: Handle) = "ncnn_mat_destroy"
+    priv fn channel(m: Handle, c: i32) -> std.ffi.Ptr<u8> = "ncnn_mat_get_channel_data"
+    priv fn w(m: Handle) -> i32 = "ncnn_mat_get_w"
+    priv fn h(m: Handle) -> i32 = "ncnn_mat_get_h"
+    priv fn c(m: Handle) -> i32 = "ncnn_mat_get_c"
+    priv fn extractor(n: Handle) -> Handle = "ncnn_extractor_create"
+    priv fn extractor_free(e: Handle) = "ncnn_extractor_destroy"
+    priv fn input(e: Handle, name: std.ffi.CStr, m: Handle) -> i32 = "ncnn_extractor_input"
+    priv fn extract(e: Handle, name: std.ffi.CStr, mut m: Handle) -> i32 = "ncnn_extractor_extract"
+}
+
+const DET: i32 = 0
+const REC: i32 = 2
+const YOLOX: i32 = 4
+const MAGIKA: i32 = 6
+const LATIN: i32 = 7
+
+/// Magika's weights.
+pub fn magika_weights() -> Vec<f32> needs { Ncnn } {
+    let len: u64 = 0
+    let at = Ncnn.model(MAGIKA, mut len)
+    let out: Vec<f32> = Vec.filled(len / 4, 0.0)
+    let _ = Ncnn.floats(mut out, at, len)
+    out
+}
+
+/// What the recogniser's classes 1.. stand for; the last one is a space.
+fn alphabet() -> Vec<str> needs { Ncnn } {
+    let len: u64 = 0
+    let at = Ncnn.model(LATIN, mut len)
+    let raw: Vec<u8> = Vec.filled(len, 0)
+    let _ = Ncnn.bytes(mut raw, at, len)
+    let out = std.text.from_utf8_lossy(raw).lines()
+    out.push(" ")
+    out
+}
+
+/// Channels of rows, without padding between them.
+pub struct Tensor { pub w: u64, pub h: u64, pub c: u64, pub data: Vec<f32> }
+
+/// One loaded net. Loading takes milliseconds, so each is freed as soon as its step is done.
+linear struct Net { h: Handle }
+
+fn warm_up() needs { Ncnn } { Ncnn.option_free(Ncnn.option()) }
+
+fn Net.open(which: i32) -> Net needs { Ncnn } fails { Failed } {
+    let n = Ncnn.net()
+    let o = Ncnn.option()
+    Ncnn.threads(o, 1)
+    Ncnn.pool(o, 0)
+    Ncnn.fp16_packed(o, 0)
+    Ncnn.fp16_storage(o, 0)
+    Ncnn.fp16_math(o, 0)
+    Ncnn.set_option(n, o)
+    Ncnn.option_free(o)
+    let len: u64 = 0
+    if Ncnn.load_param(n, Ncnn.model(which, mut len)) != 0 || Ncnn.load_model(n, Ncnn.model(which + 1, mut len)) == 0 {
+        Ncnn.net_free(n)
+        fail Failed { code: "inference_failed" }
+    }
+    Net { h: n }
+}
+
+fn Net.close(move n: Net) needs { Ncnn } {
+    let Net { h } = n
+    Ncnn.net_free(h)
+}
+
+/// ncnn owns both matrices; the floats are copied in and out, so no Blood pointer outlives a call.
+fn Net.run(n: Net, x: Tensor) -> Tensor needs { Ncnn } fails { Failed } {
+    let m = Ncnn.mat(x.w.to_i32(), x.h.to_i32(), x.c.to_i32(), .None)
+    defer Ncnn.mat_free(m)
+    let plane = x.w * x.h
+    if m.raw == 0 || Ncnn.channel(m, 0).is_null() || x.data.len() != plane * x.c { fail Failed { code: "inference_failed" } }
+    for k in 0..x.c { let _ = Ncnn.put(Ncnn.channel(m, k.to_i32()), x.data[k * plane..(k + 1) * plane], plane * 4) }
+    let e = Ncnn.extractor(n.h)
+    defer Ncnn.extractor_free(e)
+    if Ncnn.input(e, c"in0", m) != 0 { fail Failed { code: "inference_failed" } }
+    let out = Handle { raw: 0 }
+    let done = Ncnn.extract(e, c"out0", mut out)
+    defer Ncnn.mat_free(out)
+    let (w, h, c) = (Ncnn.w(out).to_u64(), Ncnn.h(out).to_u64(), Ncnn.c(out).to_u64())
+    if done != 0 || w * h * c == 0 { fail Failed { code: "inference_failed" } }
+    let data: Vec<f32> = Vec.filled(w * h * c, 0.0)
+    for k in 0..c {
+        let to = data.slice_mut(k * w * h, (k + 1) * w * h)
+        let _ = Ncnn.floats(mut to, Ncnn.channel(out, k.to_i32()), w * h * 4)
+    }
+    Tensor { w, h, c, data }
+}
