@@ -75,13 +75,17 @@ pub fn Conn.end(mut c: Conn) {
 /// A request without arguments.
 pub fn Conn.plain(mut c: Conn, obj: u32, op: u32) { c.begin(obj, op); c.end() }
 
-/// Sends everything written so far. Descriptors ride with the first block of bytes.
+/// Sends everything written so far. Descriptors ride with the first bytes; more than one message can carry
+/// go ahead of the bytes that name them, a few bytes at a time.
 pub fn Conn.flush(mut c: Conn) needs { Sock, std.Unsafe } fails { std.os.Errno } {
     let sent: u64 = 0
     let total = c.out.len()
     while sent < total {
         let fds = std.mem.take(mut c.out_fds)
-        let n = send(c.block, c.sock, c.out.view_range(sent, total), fds.view_of())?
+        let now = std.num.min(fds.len(), FDS_PER_SEND)
+        let to = if now < fds.len() { std.num.min(sent + 8, total) } else { total }
+        for i in now..fds.len() { c.out_fds.push(fds[i]) }
+        let n = send(c.block, c.sock, c.out.view_range(sent, to), fds.view_of()[0..now])?
         sent += n
     }
     c.out.clear()

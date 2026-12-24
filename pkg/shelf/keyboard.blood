@@ -1,0 +1,101 @@
+/// Keys through the desktop's own xkbcommon: the user's layout, dead keys and compose sequences.
+namespace yobu.shelf
+
+pub shareable extern service Xkb {
+    priv fn context(flags: i32) -> u64 = "xkb_context_new"
+    priv fn keymap(ctx: u64, @ptr text: [u8], len: u64, format: i32, flags: i32) -> u64 = "xkb_keymap_new_from_buffer"
+    priv fn keymap_drop(m: u64) = "xkb_keymap_unref"
+    priv fn state(m: u64) -> u64 = "xkb_state_new"
+    priv fn state_drop(s: u64) = "xkb_state_unref"
+    priv fn update(s: u64, dep: u32, lat: u32, lock: u32, a: u32, b: u32, group: u32) -> i32 = "xkb_state_update_mask"
+    priv fn sym(s: u64, key: u32) -> u32 = "xkb_state_key_get_one_sym"
+    priv fn utf8(s: u64, key: u32, @ptr mut out: [u8], cap: u64) -> i32 = "xkb_state_key_get_utf8"
+    priv fn active(s: u64, name: std.ffi.CStr, part: i32) -> i32 = "xkb_state_mod_name_is_active"
+    priv fn repeats(m: u64, key: u32) -> i32 = "xkb_keymap_key_repeats"
+    priv fn table(ctx: u64, @ptr locale: [u8], flags: i32) -> u64 = "xkb_compose_table_new_from_locale"
+    priv fn compose(table: u64, flags: i32) -> u64 = "xkb_compose_state_new"
+    priv fn feed(c: u64, sym: u32) -> i32 = "xkb_compose_state_feed"
+    priv fn status(c: u64) -> i32 = "xkb_compose_state_get_status"
+    priv fn composed(c: u64, @ptr mut out: [u8], cap: u64) -> i32 = "xkb_compose_state_get_utf8"
+    priv fn reset(c: u64) = "xkb_compose_state_reset"
+}
+
+pub struct Key {
+    pub sym: u32
+    pub text: str = ""
+    pub ctrl: bool = false
+    pub alt: bool = false
+    pub shift: bool = false
+    pub logo: bool = false
+}
+
+pub const ESCAPE: u32 = 0xff1b
+pub const RETURN: u32 = 0xff0d
+pub const ENTER: u32 = 0xff8d
+pub const TAB: u32 = 0xff09
+pub const BACK_TAB: u32 = 0xfe20
+pub const BACKSPACE: u32 = 0xff08
+pub const DELETE: u32 = 0xffff
+pub const HOME: u32 = 0xff50
+pub const LEFT: u32 = 0xff51
+pub const UP: u32 = 0xff52
+pub const RIGHT: u32 = 0xff53
+pub const DOWN: u32 = 0xff54
+pub const PAGE_UP: u32 = 0xff55
+pub const PAGE_DOWN: u32 = 0xff56
+pub const END: u32 = 0xff57
+pub const ALT_L: u32 = 0xffe9
+pub const ALT_R: u32 = 0xffea
+
+@derive(Copy)
+pub struct Board { priv ctx: u64, priv map: u64 = 0, priv state: u64 = 0, priv compose: u64 = 0 }
+
+pub fn Board.open() -> Board needs { Xkb, std.sys.Env } {
+    let ctx = Xkb.context(0)
+    let locale = std.sys.Env.var_non_empty("LC_ALL") ?? std.sys.Env.var_non_empty("LC_CTYPE") ?? std.sys.Env.var_non_empty("LANG") ?? "C"
+    let table = Xkb.table(ctx, std.bytes.of_str("$locale\0").view_of(), 0)
+    Board { ctx, compose: if table == 0 { 0 } else { Xkb.compose(table, 0) } }
+}
+pub fn Board.load(mut b: Board, text: [u8]) needs { Xkb } {
+    let len: u64 = 0
+    while len < text.len() && text[len] != 0 { len += 1 }
+    let map = Xkb.keymap(b.ctx, text[0..len], len, 1, 0)
+    if map == 0 { return }
+    if b.state != 0 { Xkb.state_drop(b.state) }
+    if b.map != 0 { Xkb.keymap_drop(b.map) }
+    b.map = map
+    b.state = Xkb.state(map)
+}
+pub fn Board.mods(b: Board, dep: u32, lat: u32, lock: u32, group: u32) needs { Xkb } {
+    if b.state != 0 { let _ = Xkb.update(b.state, dep, lat, lock, 0, 0, group) }
+}
+pub fn Board.repeats(b: Board, code: u32) -> bool needs { Xkb } { b.map != 0 && Xkb.repeats(b.map, code + 8) == 1 }
+
+/// What a pressed key means now. None while a compose sequence is still open.
+pub fn Board.press(b: Board, code: u32) -> Option<Key> needs { Xkb } {
+    if b.state == 0 { return .None }
+    let sym = Xkb.sym(b.state, code + 8)
+    let k = Key {
+        sym
+        ctrl: Xkb.active(b.state, c"Control", 8) == 1
+        alt: Xkb.active(b.state, c"Mod1", 8) == 1
+        shift: Xkb.active(b.state, c"Shift", 8) == 1
+        logo: Xkb.active(b.state, c"Mod4", 8) == 1
+    }
+    let out: [u8; 64] = [0; 64]
+    let n: i32 = 0
+    if b.compose != 0 && !k.ctrl && !k.alt && Xkb.feed(b.compose, sym) == 1 {
+        let status = Xkb.status(b.compose)
+        if status == 1 { return .None }
+        if status == 2 {
+            n = Xkb.composed(b.compose, mut out, 64)
+            Xkb.reset(b.compose)
+        }
+        if status == 3 { Xkb.reset(b.compose); return .None }
+    }
+    if n <= 0 { n = Xkb.utf8(b.state, code + 8, mut out, 64) }
+    if n > 0 && n < 64 && out[0] >= 32 && out[0] != 127 {
+        k.text = std.text.from_utf8_lossy(out[0..n.to_u64()])
+    }
+    .Some(k)
+}

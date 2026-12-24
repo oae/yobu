@@ -1,0 +1,324 @@
+/// Drawing with the desktop's own cairo and pango. Every handle is a C pointer kept as a number.
+namespace yobu.shelf
+
+pub shareable extern service Cairo {
+    priv fn image(data: u64, format: i32, w: i32, h: i32, stride: i32) -> u64 = "cairo_image_surface_create_for_data"
+    priv fn create(surface: u64) -> u64 = "cairo_create"
+    priv fn destroy(c: u64) = "cairo_destroy"
+    priv fn surface_destroy(s: u64) = "cairo_surface_destroy"
+    priv fn surface_flush(s: u64) = "cairo_surface_flush"
+    priv fn scale(c: u64, x: f64, y: f64) = "cairo_scale"
+    priv fn translate(c: u64, x: f64, y: f64) = "cairo_translate"
+    priv fn rotate(c: u64, by: f64) = "cairo_rotate"
+    priv fn save(c: u64) = "cairo_save"
+    priv fn restore(c: u64) = "cairo_restore"
+    priv fn new_path(c: u64) = "cairo_new_path"
+    priv fn new_sub_path(c: u64) = "cairo_new_sub_path"
+    priv fn close_path(c: u64) = "cairo_close_path"
+    priv fn arc(c: u64, x: f64, y: f64, r: f64, from: f64, to: f64) = "cairo_arc"
+    priv fn move_to(c: u64, x: f64, y: f64) = "cairo_move_to"
+    priv fn line_to(c: u64, x: f64, y: f64) = "cairo_line_to"
+    priv fn curve_to(c: u64, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64) = "cairo_curve_to"
+    priv fn rectangle(c: u64, x: f64, y: f64, w: f64, h: f64) = "cairo_rectangle"
+    priv fn set_rgba(c: u64, r: f64, g: f64, b: f64, a: f64) = "cairo_set_source_rgba"
+    priv fn set_operator(c: u64, op: i32) = "cairo_set_operator"
+    priv fn set_line_width(c: u64, w: f64) = "cairo_set_line_width"
+    priv fn set_line_cap(c: u64, cap: i32) = "cairo_set_line_cap"
+    priv fn set_surface(c: u64, s: u64, x: f64, y: f64) = "cairo_set_source_surface"
+    priv fn set_source(c: u64, pattern: u64) = "cairo_set_source"
+    priv fn fill(c: u64) = "cairo_fill"
+    priv fn stroke(c: u64) = "cairo_stroke"
+    priv fn clip(c: u64) = "cairo_clip"
+    priv fn paint(c: u64) = "cairo_paint"
+    priv fn linear(ax: f64, ay: f64, bx: f64, by: f64) -> u64 = "cairo_pattern_create_linear"
+    priv fn stop(p: u64, at: f64, r: f64, g: f64, b: f64, a: f64) = "cairo_pattern_add_color_stop_rgba"
+    priv fn pattern_destroy(p: u64) = "cairo_pattern_destroy"
+    priv fn font_map() -> u64 = "pango_cairo_font_map_new"
+    priv fn font_context(map: u64) -> u64 = "pango_font_map_create_context"
+    priv fn show_layout(c: u64, layout: u64) = "pango_cairo_show_layout"
+    priv fn layout(ctx: u64) -> u64 = "pango_layout_new"
+    priv fn layout_text(l: u64, @ptr s: [u8], n: i32) = "pango_layout_set_text"
+    priv fn layout_font(l: u64, d: u64) = "pango_layout_set_font_description"
+    priv fn layout_width(l: u64, w: i32) = "pango_layout_set_width"
+    priv fn layout_height(l: u64, h: i32) = "pango_layout_set_height"
+    priv fn layout_wrap(l: u64, mode: i32) = "pango_layout_set_wrap"
+    priv fn layout_ellipsize(l: u64, mode: i32) = "pango_layout_set_ellipsize"
+    priv fn layout_align(l: u64, mode: i32) = "pango_layout_set_alignment"
+    priv fn layout_spacing(l: u64, factor: f32) = "pango_layout_set_line_spacing"
+    priv fn layout_one_line(l: u64, on: i32) = "pango_layout_set_single_paragraph_mode"
+    priv fn layout_attrs(l: u64, list: u64) = "pango_layout_set_attributes"
+    priv fn layout_size(l: u64, @ptr mut w: [i32], @ptr mut h: [i32]) = "pango_layout_get_size"
+    priv fn layout_cursor(l: u64, index: i32, @ptr mut strong: [i32], weak: u64) = "pango_layout_get_cursor_pos"
+    priv fn layout_hit(l: u64, x: i32, y: i32, @ptr mut index: [i32], @ptr mut trailing: [i32]) -> i32 = "pango_layout_xy_to_index"
+    priv fn attrs() -> u64 = "pango_attr_list_new"
+    priv fn attrs_add(list: u64, attr: u64) = "pango_attr_list_insert"
+    priv fn attrs_drop(list: u64) = "pango_attr_list_unref"
+    priv fn ink(r: u16, g: u16, b: u16) -> u64 = "pango_attr_foreground_new"
+    priv fn font() -> u64 = "pango_font_description_new"
+    priv fn font_family(d: u64, name: std.ffi.CStr) = "pango_font_description_set_family_static"
+    priv fn font_size(d: u64, size: f64) = "pango_font_description_set_absolute_size"
+    priv fn font_weight(d: u64, w: i32) = "pango_font_description_set_weight"
+    priv fn font_free(d: u64) = "pango_font_description_free"
+    priv fn unref(o: u64) = "g_object_unref"
+}
+
+const PANGO: f64 = 1024.0
+const PI: f64 = 3.141592653589793
+
+/// 0xRRGGBBAA.
+pub fn alpha(c: u32, a: f64) -> u32 {
+    c & 0xffffff00 | (std.num.clamp(a, 0.0, 1.0) * 255.0).round().to_u32()
+}
+fn channel(c: u32, shift: u32) -> f64 { ((c >> shift) & 255).to_f64() / 255.0 }
+/// `a` with `t` of `b` mixed in; keeps the alpha of `a`.
+pub fn mix(a: u32, b: u32, t: f64) -> u32 {
+    blend(a, b, t, 24) | blend(a, b, t, 16) | blend(a, b, t, 8) | a & 255
+}
+fn blend(a: u32, b: u32, t: f64, shift: u32) -> u32 {
+    ((channel(a, shift) * (1.0 - t) + channel(b, shift) * t) * 255.0).round().to_u32() << shift
+}
+fn wide(c: u32, shift: u32) -> u16 { (((c >> shift) & 255) * 257).to_u16() }
+
+@derive(Copy)
+pub enum Align { Left, Centre, Right }
+
+@derive(Copy)
+pub struct Type {
+    pub px: f64 = 14.0
+    pub weight: i32 = 400
+    pub mono: bool = false
+    pub color: u32 = 0xffffffff
+    /// 0 keeps the text on one unlimited line.
+    pub width: f64 = 0.0
+    pub lines: i32 = 1
+    pub align: Align = .Left
+    pub leading: f64 = 0.0
+    /// Break anywhere a word does not fit, instead of only between words.
+    pub anywhere: bool = false
+    pub middle: bool = false
+}
+
+/// Colour for the bytes `from..to` of a text.
+@derive(Copy)
+pub struct Tint { pub from: u32, pub to: u32, pub color: u32 }
+
+/// Fonts are loaded once per process and shared by every drawing.
+@derive(Copy)
+pub struct Fonts { priv map: u64, priv ctx: u64 }
+pub fn Fonts.open() -> Fonts needs { Cairo } {
+    let map = Cairo.font_map()
+    Fonts { map, ctx: Cairo.font_context(map) }
+}
+
+/// Draws into premultiplied BGRA memory the caller owns, in logical pixels.
+@derive(Copy)
+pub struct Pen { priv c: u64, priv s: u64, priv fonts: Fonts, pub scale: f64 }
+
+/// `at` points to `w * h * 4` zeroed bytes that stay mapped until `done`.
+pub fn Pen.open(fonts: Fonts, at: u64, w: i32, h: i32, scale: f64) -> Pen needs { Cairo } {
+    let s = Cairo.image(at, 0, w, h, w * 4)
+    let c = Cairo.create(s)
+    Cairo.scale(c, scale, scale)
+    Pen { c, s, fonts, scale }
+}
+pub fn Pen.done(p: Pen) needs { Cairo } {
+    Cairo.destroy(p.c)
+    Cairo.surface_flush(p.s)
+    Cairo.surface_destroy(p.s)
+}
+pub fn Pen.save(p: Pen) needs { Cairo } { Cairo.save(p.c) }
+pub fn Pen.restore(p: Pen) needs { Cairo } { Cairo.restore(p.c) }
+pub fn Pen.move_by(p: Pen, x: f64, y: f64) needs { Cairo } { Cairo.translate(p.c, x, y) }
+pub fn Pen.turn(p: Pen, degrees: f64) needs { Cairo } { Cairo.rotate(p.c, degrees * PI / 180.0) }
+
+fn Pen.color(p: Pen, c: u32) needs { Cairo } {
+    Cairo.set_rgba(p.c, channel(c, 24), channel(c, 16), channel(c, 8), channel(c, 0))
+}
+
+/// Corner radii, clockwise from the top left.
+@derive(Copy)
+pub struct Corners { pub tl: f64, pub tr: f64, pub br: f64, pub bl: f64 }
+pub fn round(r: f64) -> Corners { Corners { tl: r, tr: r, br: r, bl: r } }
+pub fn top(r: f64) -> Corners { Corners { tl: r, tr: r, br: 0.0, bl: 0.0 } }
+pub fn bottom(r: f64) -> Corners { Corners { tl: 0.0, tr: 0.0, br: r, bl: r } }
+
+@derive(Copy)
+pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+pub fn Rect.inset(r: Rect, by: f64) -> Rect { rect(r.x + by, r.y + by, r.w - by * 2.0, r.h - by * 2.0) }
+pub fn Rect.has(r: Rect, x: f64, y: f64) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+
+fn Pen.path(p: Pen, r: Rect, k: Corners) needs { Cairo } {
+    let c = p.c
+    let right = r.x + r.w
+    let low = r.y + r.h
+    Cairo.new_sub_path(c)
+    Cairo.arc(c, right - k.tr, r.y + k.tr, k.tr, -PI / 2.0, 0.0)
+    Cairo.arc(c, right - k.br, low - k.br, k.br, 0.0, PI / 2.0)
+    Cairo.arc(c, r.x + k.bl, low - k.bl, k.bl, PI / 2.0, PI)
+    Cairo.arc(c, r.x + k.tl, r.y + k.tl, k.tl, PI, PI * 1.5)
+    Cairo.close_path(c)
+}
+pub fn Pen.fill(p: Pen, r: Rect, k: Corners, color: u32) needs { Cairo } {
+    p.path(r, k)
+    p.color(color)
+    Cairo.fill(p.c)
+}
+/// A line just inside the edge of `r`.
+pub fn Pen.outline(p: Pen, r: Rect, k: f64, color: u32, width: f64) needs { Cairo } {
+    p.path(r.inset(width / 2.0), round(std.num.max(k - width / 2.0, 0.0)))
+    p.color(color)
+    Cairo.set_line_width(p.c, width)
+    Cairo.stroke(p.c)
+}
+/// Replaces what is there, instead of drawing over it.
+pub fn Pen.wipe(p: Pen, r: Rect) needs { Cairo } {
+    Cairo.set_operator(p.c, 0)
+    Cairo.rectangle(p.c, r.x, r.y, r.w, r.h)
+    Cairo.fill(p.c)
+    Cairo.set_operator(p.c, 2)
+}
+pub fn Pen.clip(p: Pen, r: Rect, k: Corners) needs { Cairo } {
+    p.path(r, k)
+    Cairo.clip(p.c)
+}
+/// Top to bottom, from `from` (a share of the height) down, in the colours given as (share, colour).
+pub fn Pen.fade_down(p: Pen, r: Rect, stops: [(f64, u32)]) needs { Cairo } {
+    let g = Cairo.linear(0.0, r.y, 0.0, r.y + r.h)
+    for s in stops { Cairo.stop(g, s.0, channel(s.1, 24), channel(s.1, 16), channel(s.1, 8), channel(s.1, 0)) }
+    Cairo.set_source(p.c, g)
+    Cairo.rectangle(p.c, r.x, r.y, r.w, r.h)
+    Cairo.fill(p.c)
+    Cairo.pattern_destroy(g)
+}
+/// Straight lines through the points, with round ends.
+pub fn Pen.line(p: Pen, points: [(f64, f64)], color: u32, width: f64) needs { Cairo } {
+    Cairo.new_path(p.c)
+    for i in 0..points.len() {
+        let (x, y) = points[i]
+        if i == 0 { Cairo.move_to(p.c, x, y) } else { Cairo.line_to(p.c, x, y) }
+    }
+    p.color(color)
+    Cairo.set_line_width(p.c, width)
+    Cairo.set_line_cap(p.c, 1)
+    Cairo.stroke(p.c)
+}
+pub fn Pen.ring(p: Pen, x: f64, y: f64, r: f64, color: u32, width: f64) needs { Cairo } {
+    Cairo.new_sub_path(p.c)
+    Cairo.arc(p.c, x, y, r, 0.0, PI * 2.0)
+    p.color(color)
+    Cairo.set_line_width(p.c, width)
+    Cairo.stroke(p.c)
+}
+/// The hollow corner between the screen edge and the panel: a square `size` wide at `x`, `y` with its
+/// centre at the corner named by `right`/`low` cut away as a quarter curve.
+pub fn Pen.shoulder(p: Pen, corner: (f64, f64), along: (f64, f64), away: (f64, f64), color: u32) needs { Cairo } {
+    let (cx, cy) = corner
+    let (ax, ay) = along
+    let (bx, by) = away
+    Cairo.new_path(p.c)
+    Cairo.move_to(p.c, cx, cy)
+    Cairo.line_to(p.c, cx + ax, cy + ay)
+    let k = 2.0 / 3.0
+    Cairo.curve_to(p.c, cx + ax * (1.0 - k), cy + ay * (1.0 - k), cx + bx * (1.0 - k), cy + by * (1.0 - k), cx + bx, cy + by)
+    Cairo.close_path(p.c)
+    p.color(color)
+    Cairo.fill(p.c)
+}
+/// Premultiplied BGRA rows, `w * h * 4` bytes, one source pixel per device pixel at logical `x`, `y`.
+pub fn Pen.pixels(p: Pen, at: u64, w: i32, h: i32, x: f64, y: f64) needs { Cairo } { p.stamp(at, w, h, rect(x, y, w.to_f64() / p.scale, h.to_f64() / p.scale)) }
+/// The same, stretched over `r`.
+pub fn Pen.stamp(p: Pen, at: u64, w: i32, h: i32, r: Rect) needs { Cairo } {
+    let s = Cairo.image(at, 0, w, h, w * 4)
+    Cairo.save(p.c)
+    Cairo.translate(p.c, r.x, r.y)
+    Cairo.scale(p.c, r.w / w.to_f64(), r.h / h.to_f64())
+    Cairo.set_surface(p.c, s, 0.0, 0.0)
+    Cairo.paint(p.c)
+    Cairo.restore(p.c)
+    Cairo.surface_destroy(s)
+}
+
+/// A laid-out text. Free it with `drop`.
+@derive(Copy)
+pub struct Text { priv l: u64, pub w: f64, pub h: f64, color: u32 }
+
+pub fn Pen.lay(p: Pen, s: str, t: Type, tints: [Tint]) -> Text needs { Cairo, std.Unsafe } { lay(p.fonts, s, t, tints) }
+
+pub fn lay(fonts: Fonts, s: str, t: Type, tints: [Tint]) -> Text needs { Cairo, std.Unsafe } {
+    let l = Cairo.layout(fonts.ctx)
+    let d = Cairo.font()
+    Cairo.font_family(d, if t.mono { c"monospace" } else { c"sans-serif" })
+    Cairo.font_size(d, t.px * PANGO)
+    Cairo.font_weight(d, t.weight)
+    Cairo.layout_font(l, d)
+    Cairo.font_free(d)
+    let b = std.bytes.of_str(s)
+    Cairo.layout_text(l, b.view_of(), b.len().to_i32())
+    if t.width > 0.0 {
+        Cairo.layout_width(l, (t.width * PANGO).to_i32())
+        Cairo.layout_ellipsize(l, if t.middle { 2 } else { 3 })
+        // A negative height is a number of lines per paragraph; a positive one is a real height.
+        if t.lines > 1 { Cairo.layout_height(l, (t.lines.to_f64() * t.px * (if t.leading > 0.0 { t.leading } else { 1.22 }) * PANGO).to_i32()) }
+        Cairo.layout_wrap(l, if t.anywhere { 1 } else { 2 })
+        Cairo.layout_align(l, match t.align { .Left => 0, .Centre => 1, .Right => 2 })
+    }
+    if t.lines <= 1 { Cairo.layout_one_line(l, 1) }
+    if t.leading > 0.0 { Cairo.layout_spacing(l, t.leading.to_f32()) }
+    if tints.len() > 0 {
+        let list = Cairo.attrs()
+        for x in tints {
+            let a = Cairo.ink(wide(x.color, 24), wide(x.color, 16), wide(x.color, 8))
+            // PangoAttribute: a class pointer, then the first and last byte it covers.
+            std.ffi.MutPtr.from_raw<u32>(a + 8).write(x.from)
+            std.ffi.MutPtr.from_raw<u32>(a + 12).write(x.to)
+            Cairo.attrs_add(list, a)
+        }
+        Cairo.layout_attrs(l, list)
+        Cairo.attrs_drop(list)
+    }
+    let w: [i32; 1] = [0]
+    let h: [i32; 1] = [0]
+    Cairo.layout_size(l, mut w, mut h)
+    Text { l, w: w[0].to_f64() / PANGO, h: h[0].to_f64() / PANGO, color: t.color }
+}
+pub fn Pen.show(p: Pen, t: Text, x: f64, y: f64) needs { Cairo } {
+    Cairo.move_to(p.c, x, y)
+    p.color(t.color)
+    Cairo.show_layout(p.c, t.l)
+}
+pub fn Text.drop(t: Text) needs { Cairo } { Cairo.unref(t.l) }
+/// Where the caret stands before byte `at`: its x from the text's left edge.
+pub fn Text.caret(t: Text, at: u64) -> f64 needs { Cairo } {
+    let r: [i32; 4] = [0; 4]
+    Cairo.layout_cursor(t.l, at.to_i32(), mut r, 0)
+    r[0].to_f64() / PANGO
+}
+/// The byte a click at `x`, `y` lands before, in a text of `s`.
+pub fn Text.hit(t: Text, s: str, x: f64, y: f64) -> u64 needs { Cairo } {
+    let i: [i32; 1] = [0]
+    let after: [i32; 1] = [0]
+    let _ = Cairo.layout_hit(t.l, (x * PANGO).to_i32(), (y * PANGO).to_i32(), mut i, mut after)
+    let at = std.num.min(i[0].to_u64(), s.len())
+    let left = after[0]
+    while left > 0 && at < s.len() {
+        at += 1
+        while at < s.len() && !s.is_char_boundary(at) { at += 1 }
+        left -= 1
+    }
+    at
+}
+
+/// Lays out, draws at `x`, `y` and frees; answers the size.
+pub fn Pen.text(p: Pen, s: str, x: f64, y: f64, t: Type) -> (f64, f64) needs { Cairo, std.Unsafe } {
+    let l = p.lay(s, t, [])
+    p.show(l, x, y)
+    l.drop()
+    (l.w, l.h)
+}
+/// One line, centred in `r`.
+pub fn Pen.label(p: Pen, s: str, r: Rect, t: Type) needs { Cairo, std.Unsafe } {
+    let l = p.lay(s, t, [])
+    p.show(l, r.x + (r.w - l.w) / 2.0, r.y + (r.h - l.h) / 2.0)
+    l.drop()
+}

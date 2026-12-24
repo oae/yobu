@@ -1,0 +1,826 @@
+/// Windows whose parts the compositor moves. Each part ("node") is a surface of its own, drawn once;
+/// moving, cropping, scaling and fading it are small requests that need no drawing here, and one
+/// commit of the window makes a whole frame of them visible together.
+namespace yobu.shelf
+
+pub enum Input {
+    /// The window has a size now, or a new one.
+    Ready { root: u32, w: f64, h: f64 }
+    /// Time to prepare the next frame.
+    Frame { root: u32 }
+    Closed { root: u32 }
+    /// The focus grab ended: a click outside, or another program took the keyboard.
+    Outside
+    Focus { root: u32, on: bool }
+    Press { key: Key }
+    Commit { text: str }
+    Preedit { text: str }
+    Move { root: u32, x: f64, y: f64 }
+    Leave { root: u32 }
+    Down { root: u32, button: u32, x: f64, y: f64 }
+    Up { root: u32, button: u32, x: f64, y: f64 }
+    /// `steps` counts wheel notches; a touchpad has none and gives pixels.
+    Wheel { root: u32, x: f64, y: f64, steps: f64 }
+    /// The fingers left the touchpad.
+    Rest { root: u32 }
+    /// The screens or the scale changed: draw again.
+    Screens
+}
+
+@derive(Copy)
+enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, Buffer, Scale, Grab, WmBase, XdgSurface, Toplevel, Feedback }
+
+pub struct Screen { pub id: u32, priv global: u32, pub name: str = "", pub hz: f64 = 60.0 }
+
+/// Memory shared with the compositor, holding one drawing. `kept` belongs to a node, `lent` is being read.
+@derive(Copy)
+struct Slab { mem: yobu.wire.Shared, pool: u32, buffer: u32 = 0, kept: bool = false, lent: bool = false }
+
+pub enum Edge { Left, Right, Top, Bottom }
+
+/// One window: the surface itself, and the callback that paces it.
+@derive(Copy)
+pub struct Sheet {
+    pub root: u32
+    priv role: u32
+    priv base: u32 = 0
+    priv view: u32 = 0
+    priv fade: u32 = 0
+    priv scaler: u32 = 0
+    priv serial: u32 = 0
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+    pub scale: f64 = 1.0
+    /// A frame callback is on its way.
+    pub waiting: bool = false
+    priv pixels_w: i32 = 0
+    priv pixels_h: i32 = 0
+}
+
+/// The part of a node that shows (`w` by `h`, from `x`, `y`) and the whole size it is scaled to.
+@derive(Copy, Eq)
+struct Cut { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, all_w: i32 = 0, all_h: i32 = 0 }
+
+/// A part of a window. Say where it should be with `place`.
+@derive(Copy)
+pub struct Node {
+    pub surface: u32
+    priv sub: u32
+    priv view: u32
+    priv fade: u32
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+    priv pixels_w: i32 = 0
+    priv pixels_h: i32 = 0
+    priv buffer: u32 = 0
+    priv at_x: i32 = -99999
+    priv at_y: i32 = -99999
+    priv cut: Cut = Cut {}
+    priv shade: u32 = 0xffffffff
+}
+
+/// A drawing in progress: draw with `pen`, then hand it to `Stage.finish` or `Stage.finish_root`.
+@derive(Copy)
+pub struct Sketch { pub pen: Pen, priv slab: u64, priv w: i32, priv h: i32 }
+
+pub struct Stage {
+    pub c: yobu.wire.Conn
+    priv registry: u32 = 0
+    priv kinds: Map<u32, Obj> = Map.new()
+    /// The window an object belongs to.
+    priv owner: Map<u32, u32> = Map.new()
+    priv compositor: u32 = 0
+    priv sub: u32 = 0
+    priv shm: u32 = 0
+    priv layers: u32 = 0
+    priv viewer: u32 = 0
+    priv fader: u32 = 0
+    priv scaling: u32 = 0
+    priv shapes: u32 = 0
+    priv shape: u32 = 0
+    priv grabs: u32 = 0
+    priv grab: u32 = 0
+    priv seat: u32 = 0
+    priv pointer: u32 = 0
+    priv keyboard: u32 = 0
+    priv ime_manager: u32 = 0
+    priv ime: u32 = 0
+    priv ime_serial: u32 = 0
+    priv ime_text: str = ""
+    priv ime_preedit: str = ""
+    priv ime_sent: str = ""
+    priv wm: u32 = 0
+    priv times: u32 = 0
+    pub screens: Vec<Screen> = []
+    pub sheets: Vec<Sheet> = []
+    priv slabs: Vec<Slab> = []
+    priv sizes: Map<u32, (u32, u32)> = Map.new()
+    pub fonts: Fonts
+    priv board: Board
+    priv hover: u32 = 0
+    priv enter: u32 = 0
+    priv cursor: u32 = 0
+    pub focus: u32 = 0
+    pub px: f64 = 0.0
+    pub py: f64 = 0.0
+    priv wheel_x: f64 = 0.0
+    priv wheel_y: f64 = 0.0
+    priv steps: f64 = 0.0
+    priv finger: bool = false
+    priv rest: bool = false
+    /// The key held down, when it repeats, and the time of its next press.
+    priv held: u32 = 0
+    pub repeat_at: Option<u64> = .None
+    priv repeat_delay: u64 = 400000000
+    priv repeat_every: u64 = 33000000
+    /// When frames really reached the screen; only filled while measuring.
+    pub shown: Vec<u64> = []
+    pub measuring: bool = false
+}
+
+pub fn Stage.open(path: str) -> Stage needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, std.sys.Env, std.sys.Clock } fails { std.os.Errno } {
+    let s = Stage { c: yobu.wire.Conn.open(path)?, fonts: Fonts.open(), board: Board.open() }
+    s.registry = s.c.registry()
+    s.kinds.insert(s.registry, .Registry)
+    let early: Vec<Input> = []
+    s.settle(mut early)?
+    s.settle(mut early)?
+    if s.compositor == 0 || s.sub == 0 || s.shm == 0 || s.layers == 0 || s.viewer == 0 { fail std.os.Errno { code: std.os.ENOSYS } }
+    s
+}
+
+/// Sends, then handles everything up to the compositor's answer.
+pub fn Stage.settle(mut s: Stage, mut out: Vec<Input>) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Xkb, std.sys.Clock } fails { std.os.Errno } {
+    let mark = s.c.sync()
+    s.c.flush()?
+    loop {
+        while s.c.next() is .Some(e) {
+            if e.obj == mark { return }
+            s.handle(e, mut out)?
+        }
+        if !s.c.read()? { fail std.os.Errno { code: std.os.EPIPE } }
+    }
+}
+
+/// Reads what the compositor sent and turns it into `out`.
+pub fn Stage.pump(mut s: Stage, mut out: Vec<Input>) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Xkb, std.sys.Clock } fails { std.os.Errno } {
+    if !s.c.read()? { fail std.os.Errno { code: std.os.EPIPE } }
+    while s.c.next() is .Some(e) { s.handle(e, mut out)? }
+}
+
+fn Stage.sheet_at(s: Stage, root: u32) -> Option<u64> {
+    for i in 0..s.sheets.len() { if s.sheets[i].root == root { return .Some(i) } }
+    .None
+}
+pub fn Stage.sheet(s: Stage, root: u32) -> Option<Sheet> {
+    let .Some(i) = s.sheet_at(root) else { return .None }
+    .Some(s.sheets[i])
+}
+
+fn Stage.offer(mut s: Stage, name: u32, iface: str, version: u32) {
+    let r = s.registry
+    if iface == "wl_compositor" { s.compositor = s.c.bind(r, name, iface, std.num.min(version, 6)) }
+    else if iface == "wl_subcompositor" { s.sub = s.c.bind(r, name, iface, 1) }
+    else if iface == "wl_shm" { s.shm = s.c.bind(r, name, iface, 1) }
+    else if iface == "zwlr_layer_shell_v1" { s.layers = s.c.bind(r, name, iface, std.num.min(version, 4)) }
+    else if iface == "wp_viewporter" { s.viewer = s.c.bind(r, name, iface, 1) }
+    else if iface == "wp_alpha_modifier_v1" { s.fader = s.c.bind(r, name, iface, 1) }
+    else if iface == "wp_fractional_scale_manager_v1" { s.scaling = s.c.bind(r, name, iface, 1) }
+    else if iface == "wp_cursor_shape_manager_v1" { s.shapes = s.c.bind(r, name, iface, 1) }
+    else if iface == "hyprland_focus_grab_manager_v1" { s.grabs = s.c.bind(r, name, iface, 1) }
+    else if iface == "zwp_text_input_manager_v3" { s.ime_manager = s.c.bind(r, name, iface, 1) }
+    else if iface == "wp_presentation" { s.times = s.c.bind(r, name, iface, 1) }
+    else if iface == "xdg_wm_base" {
+        s.wm = s.c.bind(r, name, iface, 1)
+        s.kinds.insert(s.wm, .WmBase)
+    } else if iface == "wl_seat" && s.seat == 0 {
+        s.seat = s.c.bind(r, name, iface, std.num.min(version, 8))
+        s.kinds.insert(s.seat, .Seat)
+    } else if iface == "wl_output" {
+        let id = s.c.bind(r, name, iface, std.num.min(version, 4))
+        s.kinds.insert(id, .Output)
+        s.screens.push(Screen { id, global: name })
+    }
+    if s.ime_manager != 0 && s.ime == 0 && s.seat != 0 {
+        s.ime = s.c.id()
+        s.kinds.insert(s.ime, .Ime)
+        s.c.begin(s.ime_manager, 1)
+        s.c.u32(s.ime)
+        s.c.u32(s.seat)
+        s.c.end()
+    }
+}
+
+fn Stage.forget(mut s: Stage, id: u32) {
+    let _ = s.kinds.remove(id)
+    let _ = s.owner.remove(id)
+}
+
+fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Xkb, std.sys.Clock } fails { std.os.Errno } {
+    if e.obj == yobu.wire.DISPLAY {
+        // An error here means a request of ours was wrong; the compositor closes the connection.
+        if e.op == 0 { fail std.os.Errno { code: std.os.EPROTO } }
+        s.c.freed(s.c.arg(e, 0))
+        return
+    }
+    let .Some(kind) = s.kinds.lookup(e.obj) else { return }
+    let root = s.owner.lookup(e.obj) ?? 0
+    match kind {
+        .Registry => {
+            let name = s.c.arg(e, 0)
+            if e.op == 0 {
+                let iface = s.c.arg_text(e, 1)
+                let version = s.c.arg(e, s.c.after_text(e, 1))
+                s.offer(name, iface, version)
+                if iface == "wl_output" { out.push(.Screens) }
+            } else {
+                for i in 0..s.screens.len() {
+                    if s.screens[i].global != name { continue }
+                    let gone = s.screens.remove(i) ?? Screen { id: 0, global: 0 }
+                    s.forget(gone.id)
+                    out.push(.Screens)
+                    break
+                }
+            }
+        }
+        .Output => {
+            for i in 0..s.screens.len() {
+                if s.screens[i].id != e.obj { continue }
+                if e.op == 1 && s.c.arg(e, 0) & 1 == 1 { s.screens[i].hz = std.num.max(s.c.arg_i32(e, 3).to_f64() / 1000.0, 24.0) }
+                if e.op == 4 { s.screens[i].name = s.c.arg_text(e, 0) }
+                if e.op == 2 { out.push(.Screens) }
+            }
+        }
+        .Seat => if e.op == 0 { s.devices(s.c.arg(e, 0)) }
+        .Layer => if e.op == 0 {
+            s.c.begin(e.obj, 6)
+            s.c.u32(s.c.arg(e, 0))
+            s.c.end()
+            s.sized(root, s.c.arg(e, 1).to_f64(), s.c.arg(e, 2).to_f64(), mut out)
+        } else { out.push(.Closed { root }) }
+        .Frame => {
+            s.forget(e.obj)
+            if s.sheet_at(root) is .Some(i) { s.sheets[i].waiting = false; out.push(.Frame { root }) }
+        }
+        .Buffer => {
+            if s.slab_of(e.obj) is .Some(i) { s.slabs[i].lent = false }
+        }
+        .Scale => if s.sheet_at(root) is .Some(i) {
+            let scale = std.num.clamp(s.c.arg(e, 0).to_f64() / 120.0, 0.5, 8.0)
+            if scale != s.sheets[i].scale { s.sheets[i].scale = scale; out.push(.Screens) }
+        }
+        .Grab => {
+            s.release_grab()
+            out.push(.Outside)
+        }
+        .Pointer => s.point(e, mut out)
+        .Keyboard => s.type_key(e, mut out)
+        .Ime => s.compose(e, mut out)
+        .WmBase => {
+            s.c.begin(e.obj, 3)
+            s.c.u32(s.c.arg(e, 0))
+            s.c.end()
+        }
+        .XdgSurface => {
+            s.c.begin(e.obj, 4)
+            s.c.u32(s.c.arg(e, 0))
+            s.c.end()
+            let (w, h) = s.sizes.lookup(root) ?? (0, 0)
+            s.sized(root, w.to_f64(), h.to_f64(), mut out)
+        }
+        .Toplevel => if e.op == 0 {
+            if s.c.arg(e, 0) > 0 { s.sizes.insert(root, (s.c.arg(e, 0), s.c.arg(e, 1))) }
+        } else if e.op == 1 { out.push(.Closed { root }) }
+        .Feedback => {
+            if e.op == 1 { s.shown.push((s.c.arg(e, 1).to_u64()) * 1000000000 + s.c.arg(e, 2).to_u64()) }
+            if e.op != 0 { s.forget(e.obj) }
+        }
+        .Shell => {}
+    }
+}
+
+fn Stage.sized(mut s: Stage, root: u32, w: f64, h: f64, mut out: Vec<Input>) {
+    let .Some(i) = s.sheet_at(root) else { return }
+    if w > 0.0 { s.sheets[i].w = w }
+    if h > 0.0 { s.sheets[i].h = h }
+    out.push(.Ready { root, w: s.sheets[i].w, h: s.sheets[i].h })
+}
+
+fn Stage.devices(mut s: Stage, caps: u32) {
+    if caps & 1 != 0 && s.pointer == 0 {
+        s.pointer = s.c.child(s.seat, 0)
+        s.kinds.insert(s.pointer, .Pointer)
+        if s.shapes != 0 {
+            s.shape = s.c.id()
+            s.c.begin(s.shapes, 1)
+            s.c.u32(s.shape)
+            s.c.u32(s.pointer)
+            s.c.end()
+        }
+    }
+    if caps & 2 != 0 && s.keyboard == 0 {
+        s.keyboard = s.c.child(s.seat, 1)
+        s.kinds.insert(s.keyboard, .Keyboard)
+    }
+}
+
+/// 1 the arrow, 4 the hand, 9 the text bar.
+pub fn Stage.point_with(mut s: Stage, shape: u32) {
+    if s.cursor == shape || s.shape == 0 || s.hover == 0 { return }
+    s.cursor = shape
+    s.c.begin(s.shape, 1)
+    s.c.u32(s.enter)
+    s.c.u32(shape)
+    s.c.end()
+}
+
+fn Stage.point(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) {
+    if e.op == 0 {
+        s.enter = s.c.arg(e, 0)
+        s.hover = s.c.arg(e, 1)
+        s.cursor = 0
+        s.px = s.c.arg_fixed(e, 2)
+        s.py = s.c.arg_fixed(e, 3)
+        s.point_with(1)
+        out.push(.Move { root: s.hover, x: s.px, y: s.py })
+    } else if e.op == 1 {
+        out.push(.Leave { root: s.hover })
+        s.hover = 0
+    } else if e.op == 2 {
+        s.px = s.c.arg_fixed(e, 1)
+        s.py = s.c.arg_fixed(e, 2)
+        out.push(.Move { root: s.hover, x: s.px, y: s.py })
+    } else if e.op == 3 {
+        let button = s.c.arg(e, 2)
+        if s.c.arg(e, 3) == 1 {
+            // Under a focus grab the click that ends it arrives too, outside the window.
+            let .Some(i) = s.sheet_at(s.hover) else { return }
+            if !rect(0.0, 0.0, s.sheets[i].w, s.sheets[i].h).has(s.px, s.py) { return }
+            out.push(.Down { root: s.hover, button, x: s.px, y: s.py })
+        } else { out.push(.Up { root: s.hover, button, x: s.px, y: s.py }) }
+    } else if e.op == 4 {
+        let v = s.c.arg_fixed(e, 2)
+        if s.c.arg(e, 1) == 0 { s.wheel_y += v } else { s.wheel_x += v }
+    } else if e.op == 6 { s.finger = s.c.arg(e, 0) == 1 }
+    else if e.op == 7 { s.rest = true }
+    else if e.op == 8 { s.steps += s.c.arg_i32(e, 1).to_f64() }
+    else if e.op == 9 { s.steps += s.c.arg_i32(e, 1).to_f64() / 120.0 }
+    else if e.op == 5 {
+        let x = s.wheel_x
+        let y = s.wheel_y
+        let steps = s.steps
+        if x != 0.0 || y != 0.0 || steps != 0.0 {
+            // A wheel that reports no notches moves 15 units for each.
+            let main = if x.abs() > y.abs() { x } else { y }
+            let n = if s.finger { 0.0 } else if steps != 0.0 { steps } else { main / 15.0 }
+            out.push(.Wheel { root: s.hover, x, y, steps: n })
+        }
+        if s.rest { out.push(.Rest { root: s.hover }) }
+        s.wheel_x = 0.0
+        s.wheel_y = 0.0
+        s.steps = 0.0
+        s.rest = false
+    }
+}
+
+fn Stage.type_key(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, Xkb, std.sys.Clock } {
+    if e.op == 0 {
+        let .Some(fd) = s.c.take_fd() else { return }
+        let len = std.num.min(s.c.arg(e, 1).to_u64(), 4194304)
+        if s.c.arg(e, 0) != 1 { yobu.wire.shut(fd); return }
+        let text = yobu.wire.read_shared(fd, len)
+        s.board.load(text.view_of())
+    } else if e.op == 1 {
+        s.focus = s.c.arg(e, 1)
+        out.push(.Focus { root: s.focus, on: true })
+    } else if e.op == 2 {
+        s.repeat_at = .None
+        out.push(.Focus { root: s.focus, on: false })
+        s.focus = 0
+    } else if e.op == 3 {
+        let code = s.c.arg(e, 2)
+        if s.c.arg(e, 3) == 0 {
+            if code == s.held { s.repeat_at = .None }
+            return
+        }
+        s.held = code
+        s.repeat_at = if s.repeat_every > 0 && s.board.repeats(code) { .Some(std.sys.Clock.now() + s.repeat_delay) } else { .None }
+        if s.board.press(code) is .Some(key) { out.push(.Press { key }) }
+    } else if e.op == 4 {
+        s.board.mods(s.c.arg(e, 1), s.c.arg(e, 2), s.c.arg(e, 3), s.c.arg(e, 4))
+    } else if e.op == 5 {
+        let rate = s.c.arg_i32(e, 0)
+        s.repeat_every = if rate > 0 { 1000000000 / rate.to_u64() } else { 0 }
+        s.repeat_delay = std.num.max(s.c.arg_i32(e, 1), 1).to_u64() * 1000000
+    }
+}
+
+/// Presses the held key again when its time has come.
+pub fn Stage.repeat(mut s: Stage, now: u64, mut out: Vec<Input>) needs { Xkb } {
+    let .Some(at) = s.repeat_at else { return }
+    if now < at { return }
+    s.repeat_at = .Some(std.num.max(at + s.repeat_every, now))
+    if s.board.press(s.held) is .Some(key) { out.push(.Press { key }) }
+}
+
+fn Stage.compose(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) {
+    if e.op == 2 { s.ime_preedit = if s.c.arg(e, 0) == 0 { "" } else { s.c.arg_text(e, 0) } }
+    else if e.op == 3 { s.ime_text = if s.c.arg(e, 0) == 0 { "" } else { s.c.arg_text(e, 0) } }
+    else if e.op == 5 {
+        let text = std.mem.take(mut s.ime_text)
+        let half = std.mem.take(mut s.ime_preedit)
+        if text != "" { out.push(.Commit { text }) }
+        if half != s.ime_sent {
+            s.ime_sent = half.clone()
+            out.push(.Preedit { text: half })
+        }
+    }
+}
+
+/// Tells the input method that text goes in at `at` of the focused window, or that none does.
+pub fn Stage.typing(mut s: Stage, on: bool, at: Rect) {
+    if s.ime == 0 { return }
+    s.c.plain(s.ime, if on { 1 } else { 2 })
+    if on {
+        s.c.begin(s.ime, 5)
+        s.c.u32(0)
+        s.c.u32(0)
+        s.c.end()
+        s.c.begin(s.ime, 6)
+        s.c.i32(at.x.to_i32())
+        s.c.i32(at.y.to_i32())
+        s.c.i32(at.w.to_i32())
+        s.c.i32(at.h.to_i32())
+        s.c.end()
+    }
+    s.c.plain(s.ime, 7)
+}
+
+fn Stage.accessory(mut s: Stage, manager: u32, op: u32, surface: u32) -> u32 {
+    if manager == 0 { return 0 }
+    let id = s.c.id()
+    s.c.begin(manager, op)
+    s.c.u32(id)
+    s.c.u32(surface)
+    s.c.end()
+    id
+}
+
+/// A window along one edge of a screen, above everything. `thick` is its extent away from the edge.
+pub fn Stage.dock(mut s: Stage, screen: u32, edge: Edge, thick: f64) -> u32 {
+    let root = s.c.child(s.compositor, 0)
+    let role = s.c.id()
+    s.c.begin(s.layers, 0)
+    s.c.u32(role)
+    s.c.u32(root)
+    s.c.u32(screen)
+    s.c.u32(3)
+    s.c.text("yobu")
+    s.c.end()
+    s.kinds.insert(role, .Layer)
+    s.owner.insert(role, root)
+    let across = edge is .Top | .Bottom
+    s.c.begin(role, 0)
+    s.c.u32(if across { 0 } else { thick.to_u32() })
+    s.c.u32(if across { thick.to_u32() } else { 0 })
+    s.c.end()
+    s.c.begin(role, 1)
+    s.c.u32(match edge { .Top => 1 | 4 | 8, .Bottom => 2 | 4 | 8, .Left => 4 | 1 | 2, .Right => 8 | 1 | 2 })
+    s.c.end()
+    s.c.begin(role, 2)
+    s.c.i32(-1)
+    s.c.end()
+    s.c.begin(role, 4)
+    s.c.u32(2)
+    s.c.end()
+    s.adopt(Sheet { root, role })
+    root
+}
+
+/// An ordinary window.
+pub fn Stage.window(mut s: Stage, title: str, w: f64, h: f64, least_w: f64, least_h: f64) -> u32 {
+    let root = s.c.child(s.compositor, 0)
+    let base = s.accessory(s.wm, 2, root)
+    let role = s.c.child(base, 1)
+    s.kinds.insert(base, .XdgSurface)
+    s.kinds.insert(role, .Toplevel)
+    s.owner.insert(base, root)
+    s.owner.insert(role, root)
+    s.sizes.insert(root, (w.to_u32(), h.to_u32()))
+    s.c.begin(role, 3)
+    s.c.text("yobu")
+    s.c.end()
+    s.c.begin(role, 8)
+    s.c.i32(least_w.to_i32())
+    s.c.i32(least_h.to_i32())
+    s.c.end()
+    s.adopt(Sheet { root, role, base })
+    s.retitle(root, title)
+    root
+}
+pub fn Stage.retitle(mut s: Stage, root: u32, title: str) {
+    let .Some(i) = s.sheet_at(root) else { return }
+    s.c.begin(s.sheets[i].role, 2)
+    s.c.text(title)
+    s.c.end()
+}
+
+fn Stage.adopt(mut s: Stage, sheet: Sheet) {
+    let w = sheet
+    w.view = s.accessory(s.viewer, 1, w.root)
+    w.fade = s.accessory(s.fader, 1, w.root)
+    w.scaler = s.accessory(s.scaling, 1, w.root)
+    if w.scaler != 0 {
+        s.kinds.insert(w.scaler, .Scale)
+        s.owner.insert(w.scaler, w.root)
+    }
+    s.c.plain(w.root, 6)
+    s.sheets.push(w)
+}
+
+/// Takes a window off the screen. Its nodes must be dropped first.
+pub fn Stage.close(mut s: Stage, root: u32) needs { yobu.wire.Sock, std.os.Libc } {
+    let .Some(i) = s.sheet_at(root) else { return }
+    let w = s.sheets.remove(i) ?? Sheet { root: 0, role: 0 }
+    s.release_grab()
+    for id in [w.view, w.fade, w.scaler] { if id != 0 { s.c.plain(id, 0); s.forget(id) } }
+    s.c.plain(w.role, if w.base == 0 { 7 } else { 0 })
+    s.forget(w.role)
+    if w.base != 0 { s.c.plain(w.base, 0); s.forget(w.base) }
+    s.c.plain(root, 0)
+    let _ = s.sizes.remove(root)
+    if s.hover == root { s.hover = 0 }
+    if s.focus == root { s.focus = 0; s.repeat_at = .None }
+    s.trim()
+}
+
+fn Stage.slab_of(s: Stage, buffer: u32) -> Option<u64> {
+    for i in 0..s.slabs.len() { if s.slabs[i].buffer == buffer { return .Some(i) } }
+    .None
+}
+/// Gives back the drawing memory neither side needs any more.
+pub fn Stage.trim(mut s: Stage) needs { yobu.wire.Sock, std.os.Libc } {
+    let i: u64 = 0
+    while i < s.slabs.len() {
+        let x = s.slabs[i]
+        if x.kept || x.lent { i += 1; continue }
+        let _ = s.slabs.remove(i) ?? x
+        s.unname(x.buffer)
+        s.c.plain(x.pool, 1)
+        x.mem.close()
+    }
+}
+fn Stage.unname(mut s: Stage, buffer: u32) {
+    if buffer == 0 { return }
+    s.c.plain(buffer, 0)
+    s.forget(buffer)
+}
+fn Stage.let_go(mut s: Stage, buffer: u32) {
+    if buffer == 0 { return }
+    if s.slab_of(buffer) is .Some(i) { s.slabs[i].kept = false }
+}
+
+/// Keyboard and pointer stay with this window; a click elsewhere ends it with `Outside`.
+pub fn Stage.hold(mut s: Stage, root: u32) {
+    if s.grabs == 0 || s.grab != 0 { return }
+    s.grab = s.c.child(s.grabs, 0)
+    s.kinds.insert(s.grab, .Grab)
+    s.c.begin(s.grab, 0)
+    s.c.u32(root)
+    s.c.end()
+    s.c.plain(s.grab, 2)
+}
+pub fn Stage.release_grab(mut s: Stage) {
+    if s.grab == 0 { return }
+    s.c.plain(s.grab, 3)
+    s.forget(s.grab)
+    s.grab = 0
+}
+pub fn Stage.holding(s: Stage) -> bool { s.grab != 0 }
+
+/// The window takes no clicks from now on.
+pub fn Stage.let_through(mut s: Stage, surface: u32) {
+    let empty = s.c.child(s.compositor, 1)
+    s.c.begin(surface, 5)
+    s.c.u32(empty)
+    s.c.end()
+    s.c.plain(empty, 0)
+}
+
+/// Starts a drawing of `w` by `h` logical pixels.
+pub fn Stage.sketch(mut s: Stage, w: f64, h: f64, scale: f64) -> Sketch needs { yobu.wire.Sock, std.os.Libc, Cairo } fails { std.os.Errno } {
+    let pw = std.num.clamp((w * scale).round(), 1.0, 16384.0).to_i32()
+    let ph = std.num.clamp((h * scale).round(), 1.0, 16384.0).to_i32()
+    let need = pw.to_u64() * ph.to_u64() * 4
+    let slab: Option<u64> = .None
+    for i in 0..s.slabs.len() {
+        let len = s.slabs[i].mem.len
+        if !s.slabs[i].kept && !s.slabs[i].lent && len >= need && len <= need * 4 + 65536 { slab = .Some(i); break }
+    }
+    let i = slab ?? s.slabs.len()
+    if slab is .None {
+        let mem = yobu.wire.Shared.open(std.num.max(need, 65536))?
+        let pool = s.c.id()
+        s.c.begin(s.shm, 0)
+        s.c.u32(pool)
+        s.c.u32(mem.len.to_u32())
+        s.c.end()
+        s.c.fd(mem.fd)
+        s.slabs.push(Slab { mem, pool })
+    }
+    let pen = Pen.open(s.fonts, s.slabs[i].mem.at, pw, ph, scale)
+    if slab is .Some(_) { pen.wipe(rect(0.0, 0.0, w + 1.0, h + 1.0)) }
+    // Taken from here on, so that a second drawing does not use the same memory.
+    s.slabs[i].lent = true
+    Sketch { pen, slab: i, w: pw, h: ph }
+}
+
+fn Stage.attach(mut s: Stage, k: Sketch, surface: u32) -> u32 needs { Cairo } {
+    k.pen.done()
+    s.unname(s.slabs[k.slab].buffer)
+    let id = s.c.id()
+    s.c.begin(s.slabs[k.slab].pool, 0)
+    s.c.u32(id)
+    s.c.i32(0)
+    s.c.i32(k.w)
+    s.c.i32(k.h)
+    s.c.i32(k.w * 4)
+    s.c.u32(0)
+    s.c.end()
+    s.kinds.insert(id, .Buffer)
+    s.slabs[k.slab].buffer = id
+    s.show_buffer(id, surface)
+    s.c.begin(surface, 9)
+    s.c.i32(0)
+    s.c.i32(0)
+    s.c.i32(k.w)
+    s.c.i32(k.h)
+    s.c.end()
+    id
+}
+fn Stage.show_buffer(mut s: Stage, buffer: u32, surface: u32) {
+    s.c.begin(surface, 1)
+    s.c.u32(buffer)
+    s.c.i32(0)
+    s.c.i32(0)
+    s.c.end()
+    if s.slab_of(buffer) is .Some(i) { s.slabs[i].lent = true }
+}
+
+/// Puts a drawing on a node. It shows with the window's next frame.
+pub fn Stage.finish(mut s: Stage, k: Sketch, mut n: Node, w: f64, h: f64) needs { Cairo } {
+    let old = n.buffer
+    n.buffer = s.attach(k, n.surface)
+    s.slabs[k.slab].kept = true
+    s.let_go(old)
+    n.w = w
+    n.h = h
+    n.pixels_w = k.w
+    n.pixels_h = k.h
+    n.cut = Cut {}
+    n.shade = 1
+}
+
+/// Puts a drawing on the window itself. It may be larger than the window; `slide` picks the part to show.
+pub fn Stage.finish_root(mut s: Stage, k: Sketch, root: u32) needs { Cairo } {
+    let _ = s.attach(k, root)
+    let .Some(i) = s.sheet_at(root) else { return }
+    s.sheets[i].pixels_w = k.w
+    s.sheets[i].pixels_h = k.h
+}
+/// Shows the window's own drawing from logical `x`, `y`, at `alpha`.
+pub fn Stage.slide(mut s: Stage, root: u32, x: f64, y: f64, alpha: f64) {
+    let .Some(i) = s.sheet_at(root) else { return }
+    let w = s.sheets[i]
+    let most_x = std.num.max(w.pixels_w.to_f64() - w.w * w.scale, 0.0)
+    let most_y = std.num.max(w.pixels_h.to_f64() - w.h * w.scale, 0.0)
+    s.c.begin(w.view, 1)
+    s.c.fixed(std.num.clamp((x * w.scale).round(), 0.0, most_x))
+    s.c.fixed(std.num.clamp((y * w.scale).round(), 0.0, most_y))
+    s.c.fixed(std.num.min(w.w * w.scale, w.pixels_w.to_f64()))
+    s.c.fixed(std.num.min(w.h * w.scale, w.pixels_h.to_f64()))
+    s.c.end()
+    s.c.begin(w.view, 2)
+    s.c.i32(w.w.to_i32())
+    s.c.i32(w.h.to_i32())
+    s.c.end()
+    s.shade(w.fade, share(alpha))
+}
+
+fn share(alpha: f64) -> u32 { (std.num.clamp(alpha, 0.0, 1.0) * 4294967295.0).round().to_u32() }
+fn Stage.shade(mut s: Stage, fade: u32, v: u32) {
+    if fade == 0 { return }
+    s.c.begin(fade, 1)
+    s.c.u32(v)
+    s.c.end()
+}
+
+/// A new part of a window, above the ones made before it. It takes no clicks: the window gets them all.
+pub fn Stage.node(mut s: Stage, root: u32) -> Node {
+    let surface = s.c.child(s.compositor, 0)
+    let sub = s.c.id()
+    s.c.begin(s.sub, 1)
+    s.c.u32(sub)
+    s.c.u32(surface)
+    s.c.u32(root)
+    s.c.end()
+    let view = s.accessory(s.viewer, 1, surface)
+    let fade = s.accessory(s.fader, 1, surface)
+    s.let_through(surface)
+    Node { surface, sub, view, fade }
+}
+pub fn Stage.drop_node(mut s: Stage, n: Node) {
+    if n.surface == 0 { return }
+    if n.fade != 0 { s.c.plain(n.fade, 0) }
+    s.let_go(n.buffer)
+    s.c.plain(n.view, 0)
+    s.c.plain(n.sub, 0)
+    s.c.plain(n.surface, 0)
+}
+/// Moves `n` directly above `other`.
+pub fn Stage.raise(mut s: Stage, n: Node, other: Node) {
+    s.c.begin(n.sub, 2)
+    s.c.u32(other.surface)
+    s.c.end()
+}
+
+/// Where a node is now: its centre stays put while `size` scales it, and nothing shows outside `within`.
+/// Costs nothing when nothing changed.
+pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: f64, within: Rect) {
+    if n.pixels_w == 0 { return }
+    let w = (n.w * size).round()
+    let h = (n.h * size).round()
+    let left = (x + (n.w - w) / 2.0).round()
+    let high = (y + (n.h - h) / 2.0).round()
+    let x0 = std.num.max(left, within.x.round())
+    let y0 = std.num.max(high, within.y.round())
+    let x1 = std.num.min(left + w, (within.x + within.w).round())
+    let y1 = std.num.min(high + h, (within.y + within.h).round())
+    let shade = if x1 <= x0 || y1 <= y0 || w < 1.0 || h < 1.0 { 0 } else { share(alpha) }
+    let changed = false
+    if shade != 0 {
+        if x0.to_i32() != n.at_x || y0.to_i32() != n.at_y {
+            n.at_x = x0.to_i32()
+            n.at_y = y0.to_i32()
+            s.c.begin(n.sub, 1)
+            s.c.i32(n.at_x)
+            s.c.i32(n.at_y)
+            s.c.end()
+        }
+        let cut = Cut { x: (x0 - left).to_i32(), y: (y0 - high).to_i32(), w: (x1 - x0).to_i32(), h: (y1 - y0).to_i32(), all_w: w.to_i32(), all_h: h.to_i32() }
+        if cut != n.cut {
+            // Hyprland works out a surface's size only when a buffer comes with the change. The same
+            // buffer without damage does, and is not copied again.
+            if cut.w != n.cut.w || cut.h != n.cut.h { s.show_buffer(n.buffer, n.surface) }
+            n.cut = cut
+            let kx = n.pixels_w.to_f64() / w
+            let ky = n.pixels_h.to_f64() / h
+            s.c.begin(n.view, 1)
+            s.c.fixed((x0 - left) * kx)
+            s.c.fixed((y0 - high) * ky)
+            s.c.fixed(std.num.min((x1 - x0) * kx, n.pixels_w.to_f64() - (x0 - left) * kx))
+            s.c.fixed(std.num.min((y1 - y0) * ky, n.pixels_h.to_f64() - (y0 - high) * ky))
+            s.c.end()
+            s.c.begin(n.view, 2)
+            s.c.i32(cut.w)
+            s.c.i32(cut.h)
+            s.c.end()
+            changed = true
+        }
+    }
+    if shade != n.shade {
+        n.shade = shade
+        if n.fade != 0 { s.shade(n.fade, shade) } else if shade == 0 {
+            // Without the fading protocol a hidden part waits far outside the window.
+            n.at_x = -20000
+            s.c.begin(n.sub, 1)
+            s.c.i32(n.at_x)
+            s.c.i32(n.at_y)
+            s.c.end()
+        }
+        changed = true
+    }
+    if changed { s.c.plain(n.surface, 6) }
+}
+/// Makes a new drawing on a node part of the next frame even when it did not move.
+pub fn Stage.touch(mut s: Stage, n: Node) { s.c.plain(n.surface, 6) }
+
+/// Shows everything placed and drawn since the last frame, and asks to be told when to prepare another.
+pub fn Stage.present(mut s: Stage, root: u32) {
+    let .Some(i) = s.sheet_at(root) else { return }
+    if !s.sheets[i].waiting {
+        let cb = s.c.child(root, 3)
+        s.kinds.insert(cb, .Frame)
+        s.owner.insert(cb, root)
+        s.sheets[i].waiting = true
+    }
+    if s.measuring && s.times != 0 {
+        let id = s.c.id()
+        s.c.begin(s.times, 1)
+        s.c.u32(root)
+        s.c.u32(id)
+        s.c.end()
+        s.kinds.insert(id, .Feedback)
+    }
+    s.c.plain(root, 6)
+}

@@ -1,0 +1,66 @@
+/// Springs, solved exactly for any time step, so a dropped frame never changes where things end up and
+/// a new target takes over in mid-flight without a jump in speed.
+namespace yobu.shelf
+
+@derive(Copy)
+pub struct Spring {
+    pub at: f64 = 0.0
+    pub to: f64 = 0.0
+    pub speed: f64 = 0.0
+    /// How fast it answers, in radians a second.
+    pub pull: f64 = 26.0
+    /// 1 stops without passing the target; a little less passes it once.
+    pub damp: f64 = 1.0
+    /// Closer than this counts as there.
+    pub near: f64 = 0.3
+}
+
+pub fn Spring.still(s: Spring) -> bool { s.at == s.to && s.speed == 0.0 }
+pub fn Spring.jump(mut s: Spring, to: f64) { s.at = to; s.to = to; s.speed = 0.0 }
+
+pub fn Spring.step(mut s: Spring, dt: f64) {
+    if s.still() { return }
+    let w = s.pull
+    let d = s.at - s.to
+    let fall = (-s.damp * w * dt).exp()
+    if s.damp >= 1.0 {
+        let k = s.speed + w * d
+        s.at = s.to + (d + k * dt) * fall
+        s.speed = (s.speed - w * k * dt) * fall
+    } else {
+        let turn = w * (1.0 - s.damp * s.damp).sqrt()
+        let k = (s.speed + s.damp * w * d) / turn
+        let c = (turn * dt).cos()
+        let n = (turn * dt).sin()
+        s.at = s.to + (d * c + k * n) * fall
+        s.speed = (s.speed * c - (s.damp * w * k + turn * d) * n) * fall
+    }
+    if (s.at - s.to).abs() < s.near && s.speed.abs() < s.near * w { s.jump(s.to) }
+}
+
+/// The time each frame is drawn for: whole refresh periods apart, whatever the jitter of the moment the
+/// compositor asked for it.
+@derive(Copy)
+pub struct Beat { priv at: u64 = 0, priv asked: u64 = 0 }
+pub fn Beat.new() -> Beat { Beat {} }
+
+/// Seconds since the last frame, for a frame asked for at `now` on a screen of `hz`. The first counts as one frame.
+pub fn Beat.tick(mut b: Beat, now: u64, hz: f64) -> f64 {
+    let period = (1000000000.0 / hz).to_u64()
+    if b.asked == 0 || now < b.asked || now - b.asked > 100000000 {
+        b.at = now
+        b.asked = now
+        return 1.0 / hz
+    }
+    let n = std.num.max((now - b.asked + period / 2) / period, 1)
+    b.asked = now
+    let next = b.at + n * period
+    // Over many frames the two clocks drift apart; follow gently instead of jumping.
+    let off = now.to_f64() - next.to_f64()
+    let fix = if off.abs() > 1.5 * period.to_f64() { off } else { off * 0.02 }
+    let to = (next.to_f64() + fix).to_u64()
+    let dt = (to - b.at).to_f64() / 1000000000.0
+    b.at = to
+    dt
+}
+pub fn Beat.rest(mut b: Beat) { b.asked = 0 }

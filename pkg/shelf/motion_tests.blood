@@ -1,0 +1,47 @@
+namespace yobu.shelf
+
+test "the reveal passes its end once, by about one percent, and settles" {
+    let s = Spring { to: 1.0, pull: 25.3, damp: 0.806, near: 0.001 }
+    let most: f64 = 0.0
+    let first: f64 = 0.0
+    let t: f64 = 0.0
+    while !s.still() && t < 2.0 {
+        s.step(1.0 / 165.0)
+        t += 1.0 / 165.0
+        most = std.num.max(most, s.at)
+        if first == 0.0 && s.at >= 1.0 { first = t }
+    }
+    assert most > 1.008 && most < 1.02 && first > 0.14 && first < 0.19 && t < 0.5
+}
+
+test "a late frame lands where the missing frames would have" {
+    let a = Spring { to: 350.0 }
+    let b = Spring { to: 350.0 }
+    for i in 0..6 { a.step(0.006) }
+    b.step(0.036)
+    assert (a.at - b.at).abs() < 0.001 && (a.speed - b.speed).abs() < 0.01
+}
+
+test "a new target keeps the speed" {
+    let s = Spring { to: 350.0 }
+    for i in 0..10 { s.step(0.006) }
+    let v = s.speed
+    s.to = 0.0
+    s.step(0.0001)
+    assert (s.speed - v).abs() < v * 0.1
+}
+
+test "frame times are even when the requests are not" {
+    let b = Beat {}
+    let period: u64 = 6060606
+    let now: u64 = 1000000000
+    let _ = b.tick(now, 165.0)
+    for i in 0..400u64 {
+        let late = (i * 7919) % 1800000
+        let dt = b.tick(now + (i + 1) * period + late, 165.0)
+        assert dt > 0.00595 && dt < 0.00617
+    }
+    // Three periods without a request: one step of three.
+    let dt = b.tick(now + 403 * period, 165.0)
+    assert dt > 0.0177 && dt < 0.0186
+}
