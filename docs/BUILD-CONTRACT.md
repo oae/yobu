@@ -25,10 +25,11 @@ There is room for 64 connections: when they are all taken a new one replaces the
 One that does not take its answer within a minute is let go.
 CLI output stays what it is today (checklist items 3 to 15): the reply's `data` as one compact line.
 
-Same as today, same shapes: `query`, `action`, `file_preview` data shapes, `url_source`, `settings_get`,
+Same as today, same shapes: `query`, `action`, `url_source`, `settings_get`,
 `settings_update`, `vision_details`, `vision_command`, `vision_activity`, `status`.
 `query` also takes `kind`: one of the item kinds, or `favorite`; `limit` may be up to 1000. Of clips copied in the
-same second the newest comes first. `ingest`, `thumbnail` and the hidden CLI commands for them are gone: capture is in the daemon.
+same second the newest comes first. `ingest`, `thumbnail`, `file_preview` and the hidden CLI commands for them are gone:
+capture is in the daemon, previews come from `yobu-lens`.
 
 New:
 
@@ -103,7 +104,7 @@ Store.touch(s, id, now)                             // copied again from history
 Store.set_favorite(s, id, on, now), Store.rename(s, id, title, now), Store.delete(s, id), Store.clear(s)
 Store.prune(s, cfg, now)
 Store.classify(s, id, digest_of: i64 /*created*/, detector, language, confidence, title) -> bool
-Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s, now) -> Option<Job>
+Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s) -> Option<Job>
 Store.vision_finish(s, r: JobResult, now) -> bool   // false when the clip was copied again meanwhile
 Store.vision_drop_sensitive(s, id), Store.vision_reset(s) // running -> queued, at start
 Store.vision_details(s, id) -> VisionDetails, Store.vision_status(s) -> VisionStatus
