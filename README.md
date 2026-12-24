@@ -61,8 +61,9 @@ yobu vision status
 ## Keys
 
 `Super+Shift+V` opens the shelf. Arrows move across cards, typing searches, Enter or a click pastes, Tab switches
-between cards and search, Ctrl+Tab cycles types, Ctrl+S toggles favourite, Alt switches favourites and all, Delete
-removes the item, Ctrl+1 to 9 activates a visible card, Ctrl+Enter or Ctrl+click on a link opens it.
+between cards and search, Ctrl+Tab cycles types, Ctrl+S toggles favourite, Ctrl+H shows or covers a secret, Alt
+switches favourites and all, Delete removes the item, Ctrl+1 to 9 activates a visible card, Ctrl+Enter or Ctrl+click
+on a link opens it.
 
 ## Configuration
 
