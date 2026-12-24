@@ -15,6 +15,8 @@ BLOCK = """-- BEGIN yobu (managed)
 hl.bind("SUPER + SHIFT + V", hl.dsp.exec_cmd("yobu toggle"))
 -- Blur only Yobu's translucent layer surface, and leave its motion to Yobu.
 hl.layer_rule({ match = { namespace = "^yobu$" }, blur = true, ignore_alpha = 0.14, no_anim = true })
+-- The settings are a window of their own, in the middle and not tiled.
+hl.window_rule({ match = { class = "^yobu$" }, float = true, center = true })
 -- Caelestia's stock exec module starts cliphist unconditionally. Retire only
 -- those legacy watchers; the old database remains untouched.
 hl.on("hyprland.start", function()
