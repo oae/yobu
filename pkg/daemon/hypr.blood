@@ -1,0 +1,159 @@
+/// Hyprland's control socket, one request per connection and 250 ms at most, and the desktop entry
+/// that gives the focused window's class a name and an icon.
+namespace yobu.daemon
+
+fn hypr(cmd: str) -> std.bytes.Bytes needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+    let got = std.bytes.Bytes.new()
+    let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return got }
+    let .Some(sign) = std.sys.Env.var_non_empty("HYPRLAND_INSTANCE_SIGNATURE") else { return got }
+    let sock = std.os.unix_connect("$dir/hypr/$sign/.socket.sock") catch { std.os.Errno { .. } => return got }
+    let fd = std.os.into_raw(move sock)
+    defer yobu.wire.shut(fd)
+    let _ = yobu.base.Posix.timeout(fd, 1, 20, [0, 250000], 16)
+    let _ = yobu.base.Posix.timeout(fd, 1, 21, [0, 250000], 16)
+    let sent = std.os.FdAtSys.write(fd, cmd) ?? 0
+    if sent.to_u64() != cmd.len() { return got }
+    while got.len() < 1048576 {
+        let old = got.len()
+        got.resize(old + 4096, 0)
+        let n = std.os.FdAtSys.read(fd, mut got.slice_mut(old, old + 4096)) ?? 0
+        got.truncate(old + n.to_u64())
+        if n <= 0 { break }
+    }
+    got
+}
+
+/// The focused window. Its title is in the answer too, and is never read out of it.
+@derive(std.Default)
+pub struct Win { pub class: str, pub address: str }
+
+fn parse_window(raw: [u8]) -> Option<Win> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(raw)
+    let address = c.str_or("address", "")?
+    let class = c.str_or("class", "")?
+    if class == "" { class = c.str_or("initialClass", "")? }
+    if class == "" && address == "" { return .None }
+    .Some(Win { class, address })
+}
+
+pub fn active_window() -> Option<Win> needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+    parse_window(hypr("j/activewindow").view_of()) ?? .None
+}
+
+fn parse_monitor(raw: [u8]) -> str fails { std.json.Bad } {
+    let list = std.json.Cursor.new(raw)
+    while list.next_elem()? is .Some(m) {
+        if m.bool_or("focused", false)? { return m.str_or("name", "")? }
+    }
+    ""
+}
+
+pub fn focused_monitor() -> str needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+    parse_monitor(hypr("j/monitors").view_of()) ?? ""
+}
+
+/// Hyprland's config language is Lua here, and so is a dispatch: only a plain address goes in.
+fn plain_address(a: str) -> bool {
+    if !a.starts_with("0x") || a.len() < 3 || a.len() > 18 { return false }
+    for b in std.bytes.of_str(a[2..]) { if !std.text.is_ascii_hexdigit(b) { return false } }
+    true
+}
+
+fn said_ok(b: std.bytes.Bytes) -> bool { std.bytes.starts_with(b.view_of(), "ok") }
+
+pub fn focus_window(address: str) -> bool needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+    plain_address(address) && said_ok(hypr("dispatch hl.dsp.focus({ window = \"address:$address\" })"))
+}
+
+/// Ctrl+V as a key press in that window: key code 55 is the V key on every layout.
+pub fn paste_into(address: str) -> bool needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+    plain_address(address) && said_ok(hypr("dispatch hl.dsp.send_shortcut({ mods = \"CTRL\", key = \"code:55\", window = \"address:$address\" })"))
+}
+
+/// Names and icons already looked up, so a copy reads the desktop entries once per application.
+pub struct Apps { priv known: Vec<(str, yobu.base.Source)> = [] }
+
+pub fn Apps.source(mut a: Apps, class: str) -> yobu.base.Source needs { std.sys.Fs, std.sys.Env } {
+    let id = clean_id(class)
+    if id == "" { return yobu.base.Source {} }
+    for k in a.known { if k.0 == id { return k.1.clone() } }
+    let s = yobu.base.Source { id: id.clone(), name: friendly(id), icon: id.lower(), confidence: 0.75 }
+    if desktop_entry(id) is .Some(e) {
+        s.name = clip(e.0, 128)
+        s.icon = if e.1.len() > 256 { "application-x-executable" } else { e.1.clone() }
+    }
+    if a.known.len() >= 32 { a.known.clear() }
+    a.known.push((id, s.clone()))
+    s
+}
+
+fn clean_id(raw: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(raw) {
+        if out.len() < 128 && b < 128 && (std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == '_') { out.push_byte(b) }
+    }
+    out
+}
+
+fn friendly(id: str) -> str {
+    let low = id.lower()
+    match low {
+        "zen" | "zen-browser" => return "Zen Browser"
+        "com.mitchellh.ghostty" => return "Ghostty"
+        "code" | "visual-studio-code" => return "Visual Studio Code"
+        "1password" => return "1Password"
+        _ => {
+            let words: Vec<str> = []
+            for part in low.replace("-", ".").replace("_", ".").split(".") {
+                if part != "" { words.push("${part[0..1].upper()}${part[1..]}") }
+            }
+            std.text.join(words, " ")
+        }
+    }
+}
+
+fn desktop_entry(class: str) -> Option<(str, str)> needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "${std.sys.Env.var_non_empty("HOME") ?? "/nonexistent"}/.local/share"
+    let dirs = "$home:${std.sys.Env.var_non_empty("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share"}"
+    for d in dirs.split(":") {
+        if d == "" { continue }
+        if scan_entries("$d/applications", class, 3) is .Some(e) { return .Some(e) }
+    }
+    .None
+}
+
+fn scan_entries(dir: str, class: str, depth: u64) -> Option<(str, str)> needs { std.sys.Fs } {
+    let list = std.sys.Fs.list(dir) ?? []
+    for e in list {
+        let path = "$dir/${e.name}"
+        if e.name.ends_with(".desktop") {
+            let named = std.text.eq_ignore_ascii_case(e.name[0..e.name.len() - 8], class)
+            let raw = std.sys.Fs.read_regular_bounded(path, 1048576) ?? std.bytes.Bytes.new()
+            if match_entry(std.text.from_utf8_lossy(raw.view_of()), class, named) is .Some(x) { return .Some(x) }
+        } else if e.kind is .Dir && depth > 1 {
+            if scan_entries(path, class, depth - 1) is .Some(x) { return .Some(x) }
+        }
+    }
+    .None
+}
+
+/// `(Name, Icon)` of a desktop entry when it is `named` after the class or names it.
+fn match_entry(text: str, class: str, named: bool) -> Option<(str, str)> {
+    let inside = false
+    let hit = named
+    let name = ""
+    let icon = ""
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line == "[Desktop Entry]" { inside = true; continue }
+        if line.starts_with("[") && inside { break }
+        if !inside { continue }
+        if after(line, "Name=") is .Some(v) { if name == "" { name = v.trim() } }
+        if after(line, "Icon=") is .Some(v) { if icon == "" { icon = v } }
+        for key in ["StartupWMClass=", "X-GNOME-WMClass="] {
+            if after(line, key) is .Some(v) { if std.text.eq_ignore_ascii_case(v, class) { hit = true } }
+        }
+    }
+    if !hit || name == "" { return .None }
+    .Some((name, if icon == "" { "application-x-executable" } else { icon }))
+}

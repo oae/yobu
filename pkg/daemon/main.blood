@@ -1,0 +1,184 @@
+/// `yobu`: the daemon and its command line in one program.
+namespace yobu.daemon
+
+const VERSION: str = "yobu 0.1.0"
+const HELP: str = """
+    Secure clipboard shelf for Wayland
+
+    Usage: yobu <command>
+
+      daemon                               run the clipboard daemon
+      show | toggle | hide | settings      control the shelf
+      query [--query TEXT] [--limit N]     search the history
+      action ID ACTION [--value TEXT]      copy, paste, open, favorite, unfavorite, rename, delete
+      clear                                delete everything that is not kept
+      pause [--minutes N] | resume         stop capturing for a while
+      status | doctor                      what the daemon holds, and what it needs
+      vision status | reindex | cancel     image analysis
+      config | ui-config                   where the settings are, and what they say
+      plugins | plugin-call ID METHOD [PARAMS]
+      file-preview ID | url-preview ID
+    """
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    provide {
+        yobu.wire.Sock, yobu.base.Posix, yobu.store.Sqlite, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.Poll.Live
+        std.sys.Signals.Live
+    } {
+        yobu.base.lock_down()
+        std.sys.Process.ignore_sigpipe()
+        match try command(std.os.args()) {
+            .Ok(code) => code
+            .Err(f) => { say(f.why); 1 }
+        }
+    }
+}
+
+fn fault(why: str) -> yobu.base.Fault { yobu.base.Fault { why: why.clone() } }
+
+fn print(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? () }
+
+/// The value of `--name VALUE` or `--name=VALUE`, taken out of `a`.
+fn option(mut a: Vec<str>, name: str) -> Option<str> {
+    for i in 1..a.len() {
+        if after(a[i], "--$name=") is .Some(v) { let _ = a.remove(i) ?? ""; return .Some(v) }
+        if a[i] == "--$name" && i + 1 < a.len() { let _ = a.remove(i) ?? ""; return .Some(a.remove(i) ?? "") }
+    }
+    .None
+}
+
+fn usage() -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$HELP"); 2 }
+
+/// Asks the daemon and prints its answer as one line.
+fn show(method: str, move p: Option<yobu.base.Params>) -> u8 needs { Sys } fails { yobu.base.Fault } {
+    print(yobu.base.ask(method, move p)?)
+    0
+}
+
+fn command(move a: Vec<str>) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
+    if a.is_empty() { return usage() }
+    let text = option(mut a, "query") ?? ""
+    let limit = option(mut a, "limit")
+    let value = option(mut a, "value")
+    let minutes = option(mut a, "minutes")
+    let name = a[0].clone()
+    let n = a.len()
+    if n == 1 {
+        match name {
+            "daemon" => return run()?
+            "query" => return show("query", .Some(yobu.base.Params { query: text, limit: .Some(number(limit ?? "80")?) }))?
+            "clear" => return show("action", .Some(yobu.base.Params { id: .Some("0"), action: "clear" }))?
+            "status" => return show("status", .None)?
+            "show" | "toggle" | "hide" | "settings" => { let _ = yobu.base.ask(name, .None)?; return 0 }
+            "pause" => { pause(number(minutes ?? "10")?)?; return 0 }
+            "resume" => { std.sys.Fs.remove(pause_file()) ?? (); print("Clipboard capture resumed"); return 0 }
+            "doctor" => return doctor()?
+            "plugins" => { plugins_on()?; list_plugins(); return 0 }
+            "config" => { print(yobu.base.config_path()); return 0 }
+            "ui-config" => { ui_config()?; return 0 }
+            "--version" | "-V" => { print(VERSION); return 0 }
+            "--help" | "-h" | "help" => { print(HELP); return 0 }
+            _ => return usage()
+        }
+    }
+    if name == "vision" && n == 2 && yobu.base.one_of(["status", "reindex", "cancel"], a[1]) {
+        return show("vision_command", .Some(yobu.base.Params { action: a[1].clone() }))?
+    }
+    if name == "action" && n == 3 {
+        let got = yobu.base.ask("action", .Some(yobu.base.Params { id: .Some(a[1].clone()), action: a[2].clone(), value }))?
+        if a[2] == "open" { open_link(got)? }
+        print(got)
+        return 0
+    }
+    if name == "file-preview" && n == 2 { return show("file_preview", .Some(yobu.base.Params { id: .Some(a[1].clone()) }))? }
+    if name == "url-preview" && n == 2 { return url_preview(a[1])? }
+    if name == "plugin-call" && (n == 3 || n == 4) {
+        plugins_on()?
+        let params = if n == 4 { a[3].clone() } else { "{}" }
+        let c = std.json.Cursor.new(params)
+        let whole = try c.skip_value()
+        if whole is .Err(_) || !c.at_end() { fail fault("invalid plugin params JSON") }
+        print(plugin_call(a[1], a[2], params)?)
+        return 0
+    }
+    usage()
+}
+
+fn number(s: str) -> u64 fails { yobu.base.Fault } { std.num.parse_u64(s) catch { _ => fail fault("a whole number is expected") } }
+
+fn field_of(json: str, name: str) -> str fails { yobu.base.Fault } {
+    try { std.json.Cursor.new(json).str_or(name, "")? } catch { std.json.Bad { .. } => fail fault("invalid answer from the Yobu daemon") }
+}
+
+/// The daemon hands the address back: a browser started from its sandbox could not run.
+fn open_link(answer: str) needs { std.sys.Process } fails { yobu.base.Fault } {
+    let c = std.sys.command("xdg-open")
+    std.sys.arg(mut c, field_of(answer, "url")?)
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, detached: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(c, opts) catch { _ => fail fault("unable to open the link with the default browser") }
+    let _ = let_go(move child)
+}
+
+fn network_previews(c: yobu.base.Config) -> bool { c.providers.url_preview.enabled && c.providers.url_preview.network }
+
+/// Turns this process into `yobu-link`, the only program that may use the network.
+fn url_preview(id: str) -> u8 needs { Sys } fails { yobu.base.Fault } {
+    if !network_previews(yobu.base.Config.load()?) { fail fault("remote URL previews are disabled") }
+    let url = field_of(yobu.base.ask("url_source", .Some(yobu.base.Params { id: .Some(id.clone()) }))?, "url")?
+    let c = std.sys.command(yobu.base.sibling("yobu-link"))
+    std.sys.arg(mut c, url)
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(c, opts) catch { _ => fail fault("yobu-link is missing") }
+    let end = std.sys.IoChild.wait(move child) catch { _ => fail fault("yobu-link did not finish") }
+    if end is .Code(0) { 0 } else { 1 }
+}
+
+fn pause_file() -> str needs { std.sys.Env } { "${yobu.base.state_dir()}/pause-until" }
+
+fn pause(asked: u64) needs { Sys } fails { yobu.base.Fault } {
+    let minutes = std.num.min(asked, 1440)
+    yobu.base.secure_dir(yobu.base.state_dir())?
+    yobu.base.write_private(pause_file(), "${wall_seconds() + minutes.to_i64() * 60}")?
+    print("Clipboard capture paused for $minutes minute(s)")
+}
+
+fn ui_config() needs { Sys } fails { yobu.base.Fault } {
+    let c = yobu.base.Config.load()?
+    let text = std.json.encode(c.edge)
+    let u = c.url_preview
+    print("{\"directPaste\":${c.direct_paste},\"edge\":$text,\"followFocusedMonitor\":${c.follow_focused_monitor},\"monitor\":${std.json.encode(c.monitor)},\"paused\":${paused()},\"themeSource\":${std.json.encode(c.theme_source)},\"urlPreview\":{\"enabled\":${u.enabled},\"networkEnabled\":${network_previews(c)},\"showRawUrl\":${u.show_raw_url},\"showSiteBadge\":${u.show_site_badge}},\"vision\":${std.json.encode(c.vision)}}")
+}
+
+fn plugins_on() needs { std.sys.Fs, std.sys.Env } fails { yobu.base.Fault } {
+    if !yobu.base.Config.load()?.plugins.enabled { fail fault("plugins are disabled") }
+}
+
+fn list_plugins() needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio } {
+    let all: Vec<Manifest> = []
+    for p in plugins() { all.push(p.1.clone()) }
+    print(std.json.encode_pretty(all))
+}
+
+/// What is missing on this machine. History questions go to the daemon: opening its database here
+/// would disturb it.
+fn doctor() -> u8 needs { Sys } fails { yobu.base.Fault } {
+    let whole = true
+    for tool in ["bwrap", "prlimit", "curl", "xdg-open"] { if !line(tool, std.sys.which(tool, .BinaryOnly) is .Some(_)) { whole = false } }
+    for part in ["yobu-shelf", "yobu-lens", "yobu-link"] { if !line(part, std.sys.Fs.exists(yobu.base.sibling(part)) ?? false) { whole = false } }
+    let status = yobu.base.ask("status", .None) ?? ""
+    let memory_only = try { std.json.Cursor.new(status).bool_or("memoryOnly", true)? } catch { std.json.Bad { .. } => true }
+    if status == "" { whole = line("daemon", false) } else {
+        print("secret-service ${if memory_only { "unavailable" } else { "ok" }}")
+        print("storage      ${if memory_only { "memory-only" } else { "SQLCipher" }}")
+    }
+    let size: u64 = match try std.sys.Fs.stat(database_path()) { .Ok(st) => st.len, .Err(_) => 0 }
+    print("database     $size bytes")
+    print("plugins      ${plugins().len()} valid manifest(s)")
+    if !whole { fail fault("required dependencies are missing") }
+    0
+}
+
+fn line(name: str, ok: bool) -> bool needs { std.sys.Stdio } {
+    print("$name${" ".repeat(12 - std.num.min(name.len(), 12))} ${if ok { "ok" } else { "missing" }}")
+    ok
+}

@@ -1,0 +1,266 @@
+/// The clipboard over ext-data-control-v1, or wlr's older protocol with the same requests and events.
+/// The daemon owns a copied selection itself: every pipe is non-blocking and moves when it is ready.
+namespace yobu.daemon
+
+/// Offered with a clip copied from history, so it is not captured a second time.
+pub const MARK: str = "application/x-yobu-clip"
+const SECRET_HINT: str = "x-kde-passwordManagerHint"
+const EXT: str = "ext_data_control_manager_v1"
+const WLR: str = "zwlr_data_control_manager_v1"
+
+pub struct Offer { pub id: u32, pub mimes: Vec<str> }
+struct Owned { id: u32, bytes: Vec<u8>, live: bool }
+/// Bytes on their way in from another program.
+pub struct Pull { pub fd: i32, pub mime: str, pub limit: u64, pub data: std.bytes.Bytes, pub started: u64, pub secret: bool, pub from: yobu.base.Source }
+/// Bytes on their way out to one reader.
+@derive(Copy)
+struct Push { fd: i32, owner: u32, at: u64 }
+
+pub struct Clip {
+    pub conn: yobu.wire.Conn
+    priv registry: u32
+    priv ready: u32
+    priv seat: u32 = 0
+    /// The registry names of the two managers, 0 while unseen.
+    priv ext: u32 = 0
+    priv wlr: u32 = 0
+    priv manager: u32 = 0
+    priv device: u32 = 0
+    priv offers: Vec<Offer> = []
+    priv owned: Vec<Owned> = []
+    pub pulls: Vec<Pull> = []
+    priv pushes: Vec<Push> = []
+    /// Pipes that opened during the last `turn`, for the loop to watch for room to write.
+    pub opened: Vec<i32> = []
+    /// Bytes of replaced clipboards let go since the loop last looked.
+    pub dropped: u64 = 0
+}
+
+/// Transfers at once, in and out. A new one past this closes the oldest.
+const PULLS: u64 = 4
+const PUSHES: u64 = 32
+
+pub fn Clip.open(path: str) -> Clip needs { yobu.wire.Sock, std.os.Libc, std.Unsafe } fails { std.os.Errno } {
+    let conn = yobu.wire.Conn.open(path)?
+    let registry = conn.registry()
+    let ready = conn.sync()
+    conn.flush()?
+    Clip { conn, registry, ready }
+}
+
+pub enum Turn { Quiet, Gone, Blind, Selection(Offer) }
+
+/// Handles everything that has arrived. Answers the clipboard's newest owner, if it changed; `Blind` when
+/// the compositor turns out to let nobody at the clipboard.
+pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os.Libc } fails { std.os.Errno } {
+    if !c.conn.read()? { return .Gone }
+    let newest: u32 = 0
+    while c.conn.next() is .Some(e) {
+        if e.obj == yobu.wire.DISPLAY {
+            if e.op == 0 { return .Gone }
+            let id = c.conn.arg(e, 0)
+            c.conn.freed(id)
+        } else if e.obj == c.registry {
+            if e.op == 0 { c.global(e) }
+        } else if e.obj == c.ready {
+            // Its number comes round again for something else.
+            c.ready = 0
+            if !c.bind() { return .Blind }
+        } else if e.obj == c.device && c.device != 0 {
+            let id = c.conn.arg(e, 0)
+            match e.op {
+                0 => c.offers.push(Offer { id, mimes: [] })
+                1 => { if newest != 0 { c.drop_offer(newest) }; newest = id }
+                2 => return .Gone
+                _ => if id != 0 { c.drop_offer(id) }
+            }
+        } else if e.obj >= 0xff000000 {
+            if e.op == 0 {
+                let mime = c.conn.arg_text(e, 0)
+                for o in mut c.offers { if o.id == e.obj && o.mimes.len() < 64 && mime.len() <= 256 { o.mimes.push(mime.clone()) } }
+            }
+        } else if e.op == 0 { c.serve(e.obj)? } else { c.replaced(e.obj) }
+    }
+    c.conn.flush()?
+    for i in 0..c.offers.len() {
+        if c.offers[i].id == newest && newest != 0 { return .Selection(c.offers.swap_remove(i) ?? Offer { id: 0, mimes: [] }) }
+    }
+    .Quiet
+}
+
+fn Clip.global(mut c: Clip, e: yobu.wire.Ev) {
+    let name = c.conn.arg(e, 0)
+    let iface = c.conn.arg_text(e, 1)
+    if iface == EXT { c.ext = name }
+    if iface == WLR { c.wlr = name }
+    if iface == "wl_seat" && c.seat == 0 { c.seat = c.conn.bind(c.registry, name, "wl_seat", 1) }
+}
+
+/// Every global has been announced: takes the best clipboard protocol there is.
+fn Clip.bind(mut c: Clip) -> bool {
+    if c.seat == 0 || (c.ext == 0 && c.wlr == 0) { return false }
+    c.manager = if c.ext != 0 { c.conn.bind(c.registry, c.ext, EXT, 1) } else { c.conn.bind(c.registry, c.wlr, WLR, 1) }
+    c.device = c.conn.id()
+    c.conn.begin(c.manager, 1)
+    c.conn.u32(c.device)
+    c.conn.u32(c.seat)
+    c.conn.end()
+    true
+}
+
+pub fn Clip.drop_offer(mut c: Clip, id: u32) {
+    c.conn.plain(id, 1)
+    c.offers.retain(|o| o.id != id)
+}
+
+/// A reader asks for the selection: opens a transfer to it.
+fn Clip.serve(mut c: Clip, owner: u32) needs { yobu.wire.Sock, std.os.Libc } fails { std.os.Errno } {
+    let .Some(fd) = c.conn.take_fd() else { return }
+    if c.pushes.len() >= PUSHES { yobu.wire.shut(fd); return }
+    yobu.wire.nonblock(fd)?
+    c.pushes.push(Push { fd, owner, at: 0 })
+    c.opened.push(fd)
+}
+
+/// Another program took the clipboard. The bytes stay until their last reader is done.
+fn Clip.replaced(mut c: Clip, owner: u32) {
+    for o in mut c.owned { if o.id == owner && o.live { o.live = false; c.conn.plain(owner, 1) } }
+    c.sweep()
+}
+
+fn Clip.sweep(mut c: Clip) {
+    let i: u64 = 0
+    while i < c.owned.len() {
+        let id = c.owned[i].id
+        let busy = c.owned[i].live
+        for p in c.pushes { if p.owner == id { busy = true } }
+        if busy { i += 1; continue }
+        let gone = c.owned.swap_remove(i) ?? Owned { id: 0, bytes: [], live: false }
+        c.dropped += gone.bytes.len()
+    }
+}
+
+/// Makes `bytes` the clipboard, offered the way wl-copy does: text under every name programs ask for.
+pub fn Clip.own(mut c: Clip, mime: str, move bytes: Vec<u8>) needs { yobu.wire.Sock, std.Unsafe } fails { yobu.base.Fault } {
+    if c.device == 0 { fail yobu.base.Fault { why: "the compositor offers no clipboard control" } }
+    let id = c.conn.child(c.manager, 0)
+    c.name(id, mime)
+    if mime.starts_with("text/") { for m in ["text/plain", TEXT, "TEXT", "STRING", "UTF8_STRING"] { if m != mime { c.name(id, m) } } }
+    c.name(id, MARK)
+    c.conn.begin(c.device, 0)
+    c.conn.u32(id)
+    c.conn.end()
+    c.owned.push(Owned { id, bytes, live: true })
+    c.conn.flush() catch { _ => fail yobu.base.Fault { why: "the compositor hung up" } }
+}
+
+fn Clip.name(mut c: Clip, source: u32, mime: str) {
+    c.conn.begin(source, 0)
+    c.conn.text(mime)
+    c.conn.end()
+}
+
+/// What to read from an offer: a file list, else text; and a picture beside either.
+pub fn wanted(mimes: [str]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let picture = yobu.base.one_of(mimes, "image/png")
+    if yobu.base.one_of(mimes, "text/uri-list") { out.push(("text/uri-list", "text/uri-list")) } else {
+        for m in [TEXT, "text/plain", "UTF8_STRING", "STRING", "TEXT"] {
+            if out.len() == 0 && yobu.base.one_of(mimes, m) { out.push((m.clone(), TEXT)) }
+        }
+        if out.len() == 0 && !picture {
+            for m in mimes { if out.len() == 0 && m.starts_with("text/") { out.push((m.clone(), TEXT)) } }
+        }
+    }
+    if picture { out.push(("image/png", "image/png")) }
+    out
+}
+
+/// Password managers mark what they copy; so does this daemon.
+pub fn is_secret(mimes: [str]) -> bool { yobu.base.one_of(mimes, SECRET_HINT) }
+pub fn is_ours(mimes: [str]) -> bool { yobu.base.one_of(mimes, MARK) }
+
+/// Asks for one type of an offer; answers the pipe its bytes arrive on.
+pub fn Clip.receive(mut c: Clip, offer: u32, mime: str, move p: Pull) -> i32 needs { yobu.wire.Sock, std.Unsafe, std.os.Libc } fails { std.os.Errno } {
+    let ends = yobu.wire.pipe()?
+    yobu.wire.nonblock(ends.0)?
+    c.conn.begin(offer, 0)
+    c.conn.text(mime)
+    c.conn.fd(ends.1)
+    c.conn.end()
+    c.conn.flush()?
+    yobu.wire.shut(ends.1)
+    p.fd = ends.0
+    c.pulls.push(p)
+    ends.0
+}
+
+/// The oldest incoming transfer when there are too many.
+pub fn Clip.surplus(c: Clip) -> Option<i32> { if c.pulls.len() > PULLS { .Some(c.pulls[0].fd) } else { .None } }
+
+/// Moves what an incoming pipe holds. The finished transfer once it ended or passed its limit.
+pub fn Clip.pull(mut c: Clip, fd: i32) -> Option<Pull> needs { std.os.FdAtSys } {
+    for i in 0..c.pulls.len() {
+        if c.pulls[i].fd != fd { continue }
+        if !drain(mut c.pulls[i]) { return .None }
+        return c.take_pull(fd)
+    }
+    .None
+}
+
+pub fn Clip.take_pull(mut c: Clip, fd: i32) -> Option<Pull> {
+    for i in 0..c.pulls.len() { if c.pulls[i].fd == fd { return .Some(c.pulls.remove(i) ?? return .None) } }
+    .None
+}
+
+fn drain(mut p: Pull) -> bool needs { std.os.FdAtSys } {
+    for _ in 0..16 {
+        let old = p.data.len()
+        let step = std.num.min(p.limit + 1 - old, 65536)
+        if step == 0 { return true }
+        p.data.resize(old + step, 0)
+        let got = try std.os.FdAtSys.read(p.fd, mut p.data.slice_mut(old, old + step))
+        match got {
+            .Ok(n) => { p.data.truncate(old + n.to_u64()); if n == 0 { return true } }
+            .Err(e) => { p.data.truncate(old); return e.code != std.os.EAGAIN && e.code != std.os.EINTR }
+        }
+    }
+    false
+}
+
+/// Writes what an outgoing pipe has room for: `(finished, bytes moved)`.
+pub fn Clip.push(mut c: Clip, fd: i32) -> (bool, u64) needs { std.os.FdAtSys } {
+    for i in 0..c.pushes.len() {
+        if c.pushes[i].fd != fd { continue }
+        let owner = c.pushes[i].owner
+        let from = c.pushes[i].at
+        let at = from
+        let done = true
+        for o in c.owned { if o.id == owner { done = pour(fd, o.bytes.view_of(), mut at) } }
+        c.pushes[i].at = at
+        return (done, at - from)
+    }
+    (true, 0)
+}
+
+fn pour(fd: i32, bytes: [u8], mut at: u64) -> bool needs { std.os.FdAtSys } {
+    while at < bytes.len() {
+        let sent = try std.os.FdAtSys.write(fd, bytes[at..std.num.min(at + 1048576, bytes.len())])
+        match sent {
+            .Ok(n) => at += n.to_u64()
+            .Err(e) => return e.code != std.os.EAGAIN && e.code != std.os.EINTR
+        }
+    }
+    true
+}
+
+pub fn Clip.end_push(mut c: Clip, fd: i32) {
+    c.pushes.retain(|p| p.fd != fd)
+    c.sweep()
+}
+/// No pipe is open.
+pub fn Clip.idle(c: Clip) -> bool { c.pulls.is_empty() && c.pushes.is_empty() }
+pub fn Clip.is_push(c: Clip, fd: i32) -> bool {
+    for p in c.pushes { if p.fd == fd { return true } }
+    false
+}

@@ -1,0 +1,246 @@
+/// The part of D-Bus a tray item, the Secret Service and one systemd call need: EXTERNAL sign-in,
+/// little-endian marshalling, calls, replies and signals. After sign-in nothing here waits.
+namespace yobu.daemon
+
+/// `sock` is -1 while there is no bus.
+pub struct Bus { pub sock: i32 = -1, priv inbox: std.bytes.Bytes = std.bytes.Bytes.new(), priv serial: u32 = 0 }
+
+@derive(std.Default)
+pub struct Msg {
+    pub kind: u8
+    pub serial: u32
+    pub reply_to: u32
+    pub path: str
+    pub member: str
+    pub sender: str
+    pub error: str
+    pub body: Vec<u8>
+}
+
+pub const CALL: u8 = 1
+pub const RETURN: u8 = 2
+pub const ERROR: u8 = 3
+pub const SIGNAL: u8 = 4
+const MAX_MSG: u64 = 4194304
+pub const DBUS: str = "org.freedesktop.DBus"
+
+fn pad(mut b: std.bytes.Bytes, n: u64) { while b.len() % n != 0 { b.push_byte(0) } }
+pub fn put_number(mut b: std.bytes.Bytes, v: u32) { pad(mut b, 4); b.push_u32_le(v) }
+pub fn put_str(mut b: std.bytes.Bytes, s: str) {
+    put_number(mut b, s.len().to_u32())
+    b.push_str(s)
+    b.push_byte(0)
+}
+pub fn put_sig(mut b: std.bytes.Bytes, s: str) {
+    b.push_byte(s.len().to_u8())
+    b.push_str(s)
+    b.push_byte(0)
+}
+pub fn put_bytes(mut b: std.bytes.Bytes, v: [u8]) { put_number(mut b, v.len().to_u32()); b.push_bytes(v) }
+/// Starts an array whose elements align to `n`; hand the answer to `end_array`.
+pub fn begin_array(mut b: std.bytes.Bytes, n: u64) -> (u64, u64) {
+    put_number(mut b, 0)
+    let at = b.len() - 4
+    pad(mut b, n)
+    (at, b.len())
+}
+pub fn end_array(mut b: std.bytes.Bytes, a: (u64, u64)) {
+    let size = (b.len() - a.1).to_u32()
+    b.put_u32_le(a.0, size)
+}
+
+/// Reads values out of a message in order. Every read past the end fails.
+@derive(Copy)
+pub struct Rd { pub at: u64 = 0 }
+fn align(mut r: Rd, n: u64) { r.at = (r.at + n - 1) / n * n }
+fn get_span(mut r: Rd, b: [u8], n: u64) -> u64 fails { yobu.base.Fault } {
+    if n > MAX_MSG || r.at + n > b.len() { fail yobu.base.Fault { why: "a D-Bus message is too short" } }
+    r.at += n
+    r.at - n
+}
+pub fn get_u32(mut r: Rd, b: [u8]) -> u32 fails { yobu.base.Fault } {
+    align(mut r, 4)
+    let from = get_span(mut r, b, 4)?
+    std.bytes.load_u32_le(b, from)
+}
+fn get_text(mut r: Rd, b: [u8], n: u64) -> str fails { yobu.base.Fault } {
+    let from = get_span(mut r, b, n + 1)?
+    std.bytes.to_str(b[from..from + n]) ?? ""
+}
+pub fn get_str(mut r: Rd, b: [u8]) -> str fails { yobu.base.Fault } {
+    let n = get_u32(mut r, b)?.to_u64()
+    get_text(mut r, b, n)?
+}
+pub fn get_sig(mut r: Rd, b: [u8]) -> str fails { yobu.base.Fault } {
+    let at = get_span(mut r, b, 1)?
+    get_text(mut r, b, b[at].to_u64())?
+}
+pub fn get_bytes(mut r: Rd, b: [u8]) -> Vec<u8> fails { yobu.base.Fault } {
+    let n = get_u32(mut r, b)?.to_u64()
+    let from = get_span(mut r, b, n)?
+    b[from..from + n].to_vec()
+}
+/// An `as` or `ao`.
+pub fn get_strs(mut r: Rd, b: [u8]) -> Vec<str> fails { yobu.base.Fault } {
+    let n = get_u32(mut r, b)?.to_u64()
+    let end = r.at + n
+    let v: Vec<str> = []
+    while r.at < end { v.push(get_str(mut r, b)?) }
+    v
+}
+
+pub fn after(s: str, prefix: str) -> Option<str> {
+    if s.starts_with(prefix) { .Some(s[prefix.len()..].clone()) } else { .None }
+}
+
+/// `$DBUS_SESSION_BUS_ADDRESS` as a socket path.
+pub fn bus_path() -> str needs { std.sys.Env } {
+    for one in (std.sys.Env.var_non_empty("DBUS_SESSION_BUS_ADDRESS") ?? "").split(";") {
+        if after(one, "unix:path=") is .Some(rest) { return rest.split(",")[0].clone() }
+    }
+    "${std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/nonexistent"}/bus"
+}
+
+fn Bus.write(b: Bus, bytes: [u8]) needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = std.os.FdAtSys.write(b.sock, bytes[at..]) catch { _ => fail yobu.base.Fault { why: "the session bus hung up" } }
+        at += n.to_u64()
+    }
+}
+
+/// Appends what the bus has sent. `false` once it has hung up.
+pub fn Bus.fill(mut b: Bus) -> bool needs { std.os.FdAtSys } {
+    let old = b.inbox.len()
+    b.inbox.resize(old + 16384, 0)
+    let n = std.os.FdAtSys.read(b.sock, mut b.inbox.slice_mut(old, old + 16384)) ?? 0
+    b.inbox.truncate(old + n.to_u64())
+    n > 0
+}
+
+/// Connects and signs in, waiting at most 3 s for each answer.
+pub fn Bus.open(path: str) -> Bus needs { std.os.Libc, std.os.FdAtSys, yobu.base.Posix } fails { yobu.base.Fault } {
+    let fd = std.os.unix_connect(path) catch { _ => fail yobu.base.Fault { why: "no session bus" } }
+    let b = Bus { sock: std.os.into_raw(move fd) }
+    errdefer yobu.wire.shut(b.sock)
+    let _ = yobu.base.Posix.timeout(b.sock, 1, 20, [3, 0], 16)
+    let _ = yobu.base.Posix.timeout(b.sock, 1, 21, [3, 0], 16)
+    let hello = std.bytes.Bytes.new()
+    hello.push_byte(0)
+    hello.push_str("AUTH EXTERNAL ${yobu.base.hex(std.bytes.of_str("${std.os.current_euid() ?? 0}").view_of())}\r\n")
+    b.write(hello.view_of())?
+    while std.bytes.find(b.inbox.view_of(), 0, b.inbox.len(), "\r\n") == b.inbox.len() {
+        if !b.fill() { fail yobu.base.Fault { why: "the session bus did not answer" } }
+    }
+    if !std.bytes.starts_with(b.inbox.view_of(), "OK ") { fail yobu.base.Fault { why: "the session bus refused the sign-in" } }
+    b.inbox.clear()
+    b.write("BEGIN\r\n")?
+    let serial = b.call(THE_BUS, "Hello", "", "")?
+    loop {
+        while b.take()? is .Some(m) {
+            if m.reply_to == serial && m.kind == RETURN { return b }
+        }
+        if !b.fill() { fail yobu.base.Fault { why: "the session bus did not answer" } }
+    }
+}
+
+fn field(mut h: std.bytes.Bytes, code: u8, sig: str, v: str) {
+    if v == "" { return }
+    pad(mut h, 8)
+    h.push_byte(code)
+    put_sig(mut h, sig)
+    if sig == "g" { put_sig(mut h, v) } else { put_str(mut h, v) }
+}
+
+struct Head { kind: u8, reply_to: u32 = 0, dest: str = "", path: str = "", iface: str = "", member: str = "", error: str = "", sig: str = "" }
+
+fn Bus.post(mut b: Bus, x: Head, body: [u8]) -> u32 needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    b.serial += 1
+    let h = std.bytes.Bytes.with_capacity(256 + body.len())
+    h.push_bytes(['l', x.kind, 0, 1])
+    h.push_u32_le(body.len().to_u32())
+    h.push_u32_le(b.serial)
+    let a = begin_array(mut h, 8)
+    field(mut h, 1, "o", x.path)
+    field(mut h, 2, "s", x.iface)
+    field(mut h, 3, "s", x.member)
+    field(mut h, 4, "s", x.error)
+    if x.reply_to != 0 { pad(mut h, 8); h.push_byte(5); put_sig(mut h, "u"); put_number(mut h, x.reply_to) }
+    field(mut h, 6, "s", x.dest)
+    field(mut h, 8, "g", x.sig)
+    end_array(mut h, a)
+    pad(mut h, 8)
+    h.push_bytes(body)
+    b.write(h.view_of())?
+    b.serial
+}
+
+/// Whose object a call is for, and which of its interfaces.
+pub struct To { pub dest: str, pub path: str, pub iface: str }
+pub const THE_BUS: To = To { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS }
+
+/// Sends a method call and answers its serial; the reply arrives later as a message.
+pub fn Bus.call(mut b: Bus, to: To, member: str, sig: str, body: [u8]) -> u32
+    needs { std.os.FdAtSys } fails { yobu.base.Fault }
+{
+    b.post(Head { kind: CALL, dest: to.dest.clone(), path: to.path.clone(), iface: to.iface.clone(), member: member.clone(), sig: sig.clone() }, body)?
+}
+pub fn Bus.reply(mut b: Bus, to: Msg, sig: str, body: [u8]) needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    let _ = b.post(Head { kind: RETURN, reply_to: to.serial, dest: to.sender.clone(), sig: sig.clone() }, body)?
+}
+pub fn Bus.refuse(mut b: Bus, to: Msg) needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    let _ = b.post(Head { kind: ERROR, reply_to: to.serial, dest: to.sender.clone(), error: "org.freedesktop.DBus.Error.UnknownMethod" }, "")?
+}
+pub fn Bus.match_signal(mut b: Bus, rule: str) needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    let body = std.bytes.Bytes.new()
+    put_str(mut body, rule)
+    let _ = b.call(THE_BUS, "AddMatch", "s", body.view_of())?
+}
+
+/// Takes one whole message off the front of the inbox.
+pub fn Bus.take(mut b: Bus) -> Option<Msg> fails { yobu.base.Fault } {
+    let v = b.inbox.view_of()
+    if v.len() < 16 { return .None }
+    if v[0] != 'l' { fail yobu.base.Fault { why: "a D-Bus message has a foreign byte order" } }
+    let blen = std.bytes.load_u32_le(v, 4).to_u64()
+    let hlen = std.bytes.load_u32_le(v, 12).to_u64()
+    if blen > MAX_MSG || hlen > MAX_MSG { fail yobu.base.Fault { why: "a D-Bus message is too large" } }
+    let start = (16 + hlen + 7) / 8 * 8
+    if v.len() < start + blen { return .None }
+    let m = Msg { kind: v[1], serial: std.bytes.load_u32_le(v, 8), body: v[start..start + blen].to_vec(), ..Msg.default() }
+    let head = v[0..16 + hlen]
+    let r = Rd { at: 16 }
+    while r.at < 16 + hlen {
+        align(mut r, 8)
+        let at = get_span(mut r, head, 1)?
+        let sig = get_sig(mut r, head)?
+        if sig == "u" {
+            let n = get_u32(mut r, head)?
+            if head[at] == 5 { m.reply_to = n }
+        } else {
+            let s = if sig == "g" { get_sig(mut r, head)? } else { get_str(mut r, head)? }
+            match head[at] {
+                1 => m.path = s
+                3 => m.member = s
+                4 => m.error = s
+                7 => m.sender = s
+                _ => m.serial += 0
+            }
+        }
+    }
+    b.inbox.consume(start + blen)
+    .Some(m)
+}
+
+/// The well-known name and its new owner, when `m` is the bus saying a name changed hands.
+pub fn new_owner(m: Msg) -> Option<(str, str)> {
+    if m.kind != SIGNAL || m.member != "NameOwnerChanged" || m.sender != DBUS { return .None }
+    let r = Rd {}
+    let v = m.body.view_of()
+    let got = try {
+        let name = get_str(mut r, v)?
+        let _ = get_str(mut r, v)?
+        (name, get_str(mut r, v)?)
+    }
+    match move got { .Ok(p) => .Some(p), .Err(_) => .None }
+}
