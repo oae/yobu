@@ -121,14 +121,19 @@ pub fn App.conf(a: App) -> yobu.base.Config { if a.draft is .Some(d) { d.clone()
 /// Takes over a change of settings or colours, on the open shelf too.
 pub fn App.dress(mut a: App) needs { Sys } fails { std.os.Errno } {
     let c = a.conf()
-    a.look.links = LinkLook { enabled: c.url_preview.enabled, raw: c.url_preview.show_raw_url, badge: c.url_preview.show_site_badge }
-    a.look.theme = Theme.load(c.theme_source)
+    let links = LinkLook { enabled: c.url_preview.enabled, raw: c.url_preview.show_raw_url, badge: c.url_preview.show_site_badge }
+    let theme = Theme.load(c.theme_source)
+    let same = links == a.look.links && theme == a.look.theme
+    a.look.links = links
+    a.look.theme = theme
     if a.root == 0 { return }
     let there = a.target()
     if a.spot.edge != edge_of(c.edge) || there is .Some(i) && a.s.screens[i].name != a.screen {
         if a.open { a.tear_down(); a.build()? }
         return
     }
+    // Other programs keep files next to the colours: a notification is no reason to draw everything again.
+    if same { a.stale.key = true; a.dirty = true; return }
     a.redraw()?
 }
 
@@ -207,6 +212,11 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     }
     a.ready = true
     a.redraw()?
+    // The panel's own drawing is the largest by far. The compositor copies it, unseen, while the cards are drawn here.
+    let (x, y) = a.spot.slide_at(0.0)
+    a.s.slide(root, x, y, 0.0)
+    a.s.c.plain(root, 6)
+    a.s.c.flush()?
 }
 
 /// Draws everything again: the scale, the colours or the layout changed.
