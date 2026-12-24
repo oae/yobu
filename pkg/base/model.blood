@@ -209,11 +209,12 @@ pub struct Fault { pub why: str }
 /// come back, so where the two are hard to tell apart it is covered.
 pub fn looks_sensitive(text: [u8]) -> bool {
     let head = text[0..std.num.min(text.len(), 16384)]
-    for mark in ["PRIVATE KEY-----", "PRIVATE KEY BLOCK-----", "AKIA", "ghp_", "github_pat_", "sk-proj-"] {
+    for mark in ["PRIVATE KEY-----", "PRIVATE KEY BLOCK-----", "AGE-SECRET-KEY-1", "github_pat_"] {
         if std.bytes.find(head, 0, head.len(), mark) < head.len() { return true }
     }
     // These also turn up in names and in encoded data: a key goes on for a while after them.
-    let begins: [(str, u64); 15] = [
+    let begins: [(str, u64); 20] = [
+        ("AKIA", 16), ("ghp_", 30), ("sk-proj-", 16), ("sk-svcacct-", 16), ("sk-or-v1-", 16)
         ("gho_", 30), ("ghs_", 30), ("ghu_", 30), ("glpat-", 16), ("sk-ant-", 16), ("sk_live_", 16), ("rk_live_", 16), ("xoxb-", 16), ("xoxp-", 16)
         ("AIza", 30), ("npm_", 30), ("hf_", 30), ("dckr_pat_", 16), ("ops_eyJ", 30), (".eyJ", 16)
     ]
@@ -250,21 +251,54 @@ fn quote(b: u8) -> bool { b == '"' || b == '\'' || b == '`' }
 /// `DB_PASSWORD=...`, `"token": "..."` or `Wifi password: ...` with something behind it that code would not
 /// have there: no call, no type, no other variable.
 fn gives_secret(line: [u8]) -> bool {
-    let sep: u64 = 0
-    while sep < line.len() && line[sep] != '=' && line[sep] != ':' {
+    // Nothing but a name so far. Behind anything else the value has to look like one by itself: it may be the
+    // third parameter of a function, or the second field of an object on one line.
+    let alone = true
+    for sep in 0..line.len() {
         let b = line[sep]
-        if !(in_name(b) || quote(b) || b == ' ' || b == '\t' || b == '.' || b == '{') { return false }
-        sep += 1
+        if b == '=' || b == ':' {
+            let key = secret_name(line[0..sep])
+            if key != "" && ((alone && gives(line, sep, key)) || spells(line, sep, key)) { return true }
+            alone = false
+        } else if !(in_name(b) || quote(b) || b == ' ' || b == '\t' || b == '.' || b == '{') { alone = false }
     }
-    if sep == line.len() { return false }
+    false
+}
+/// The word for a secret that `s` ends with, or "".
+fn secret_name(s: [u8]) -> str {
+    let end = s.len()
+    while end > 0 && (s[end - 1] == ' ' || s[end - 1] == ':' || quote(s[end - 1])) { end -= 1 }
+    let name = small_letters(s[end - std.num.min(end, 12)..end])
+    for k in ["password", "passwd", "passphrase", "pwd", "secret", "api_key", "api-key", "apikey", "api key", "access_key", "secret_key", "private_key", "token", "ifre", "\u{130}fre", "parola"] {
+        if std.bytes.ends_with(name.view_of(), k) { return k.clone() }
+    }
+    ""
+}
+/// A quoted word, or an unquoted one with a digit, right behind the separator at `sep`.
+fn spells(line: [u8], sep: u64, key: str) -> bool {
+    let from = sep + 1
+    if from < line.len() && line[from] == '>' { from += 1 }
+    while from < line.len() && blank(line[from]) { from += 1 }
+    if from == line.len() { return false }
+    let quoted = quote(line[from])
+    if quoted { from += 1 }
+    let digits: u64 = 0
+    let to = from
+    while to < line.len() {
+        let b = line[to]
+        if quoted && b == line[from - 1] || !quoted && (quote(b) || b == ',' || b == ';' || b == '&' || b == '}' || b == ')') { break }
+        if blank(b) { if quoted { return false }; break }
+        if b == '(' || b == '[' || b == '{' || b == '<' || b == '$' { return false }
+        if digit(b) { digits += 1 }
+        to += 1
+    }
+    if to - from < 6 || quoted && to == line.len() || !quoted && digits == 0 || key == "token" && digits == to - from { return false }
+    let low = small_letters(line[from..to])
+    std.bytes.find(low.view_of(), 0, low.len(), key) == low.len()
+}
+fn gives(line: [u8], sep: u64, key: str) -> bool {
     let end = sep
     while end > 0 && (line[end - 1] == ' ' || quote(line[end - 1])) { end -= 1 }
-    let name = small_letters(line[0..end])
-    let key = ""
-    for k in ["password", "passwd", "passphrase", "pwd", "secret", "api_key", "api-key", "apikey", "api key", "access_key", "secret_key", "private_key", "token", "ifre", "parola"] {
-        if std.bytes.ends_with(name.view_of(), k) { key = k; break }
-    }
-    if key == "" { return false }
     let from = sep + 1
     while from < line.len() && (line[from] == ' ' || line[from] == '\t') { from += 1 }
     let to = line.len()

@@ -52,7 +52,7 @@ pub enum Turn { Quiet, Gone, Blind, Selection(Offer) }
 
 /// Handles everything that has arrived. Answers the clipboard's newest owner, if it changed; `Blind` when
 /// the compositor turns out to let nobody at the clipboard.
-pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os.Libc } fails { std.os.Errno } {
+pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, std.os.FdAtSys } fails { std.os.Errno } {
     if !c.conn.read()? { return .Gone }
     let newest: u32 = 0
     while c.conn.next() is .Some(e) {
@@ -79,7 +79,7 @@ pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os
                 let mime = c.conn.arg_text(e, 0)
                 for o in mut c.offers { if o.id == e.obj && o.mimes.len() < 64 && mime.len() <= 256 { o.mimes.push(mime.clone()) } }
             }
-        } else if e.op == 0 { c.serve(e.obj)? } else { c.replaced(e.obj) }
+        } else if e.op == 0 { c.serve(e.obj, c.conn.arg_text(e, 0))? } else { c.replaced(e.obj) }
     }
     c.conn.flush()?
     for i in 0..c.offers.len() {
@@ -114,8 +114,10 @@ pub fn Clip.drop_offer(mut c: Clip, id: u32) {
 }
 
 /// A reader asks for the selection: opens a transfer to it.
-fn Clip.serve(mut c: Clip, owner: u32) needs { yobu.wire.Sock, std.os.Libc } fails { std.os.Errno } {
+fn Clip.serve(mut c: Clip, owner: u32, mime: str) needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys } fails { std.os.Errno } {
     let .Some(fd) = c.conn.take_fd() else { return }
+    // The mark says only that the rest is a secret.
+    if mime == SECRET_HINT { let _ = std.os.FdAtSys.write(fd, "secret") ?? 0; yobu.wire.shut(fd); return }
     if c.pushes.len() >= PUSHES { yobu.wire.shut(fd); return }
     yobu.wire.nonblock(fd)?
     c.pushes.push(Push { fd, owner, at: 0 })
@@ -141,12 +143,13 @@ fn Clip.sweep(mut c: Clip) {
 }
 
 /// Makes `bytes` the clipboard, offered the way wl-copy does: text under every name programs ask for.
-pub fn Clip.own(mut c: Clip, mime: str, move bytes: Vec<u8>) needs { yobu.wire.Sock, std.Unsafe } fails { yobu.base.Fault } {
+pub fn Clip.own(mut c: Clip, mime: str, move bytes: Vec<u8>, secret: bool) needs { yobu.wire.Sock, std.Unsafe } fails { yobu.base.Fault } {
     if c.device == 0 { fail yobu.base.Fault { why: "the compositor offers no clipboard control" } }
     let id = c.conn.child(c.manager, 0)
     c.name(id, mime)
     if mime.starts_with("text/") { for m in ["text/plain", TEXT, "TEXT", "STRING", "UTF8_STRING"] { if m != mime { c.name(id, m) } } }
     c.name(id, MARK)
+    if secret { c.name(id, SECRET_HINT) }
     c.conn.begin(c.device, 0)
     c.conn.u32(id)
     c.conn.end()

@@ -132,6 +132,8 @@ pub linear struct Store {
     priv why: Option<str>
     /// The highest id seen, so the id of a deleted clip is never given to another one while clients still show it.
     priv top: i64
+    /// The clips retention removed, and their address if they were links: what was made for them has to go too.
+    pub gone: Vec<(i64, str)>
 }
 
 @derive(Copy, Eq)
@@ -154,7 +156,7 @@ pub fn Store.open(path: str, key: [u8]) -> Store needs { Sqlite, std.sys.Fs } fa
     errdefer Db.close(move db)
     db.unlock(key)?
     db.exec(SCHEMA)?
-    Store { db, memory: false, why: .None, top: 0 }
+    Store { db, memory: false, why: .None, top: 0, gone: [] }
 }
 
 /// A history that lives only as long as the process; `why` tells the user.
@@ -162,11 +164,11 @@ pub fn Store.memory(why: str) -> Store needs { Sqlite } fails { yobu.base.Fault 
     let db = Db.open(":memory:")?
     errdefer Db.close(move db)
     db.exec(SCHEMA)?
-    Store { db, memory: true, why: .Some(why.clone()), top: 0 }
+    Store { db, memory: true, why: .Some(why.clone()), top: 0, gone: [] }
 }
 
 pub fn Store.close(move s: Store) needs { Sqlite } {
-    let Store { db, memory: _, why: _, top: _ } = s
+    let Store { db, memory: _, why: _, top: _, gone: _ } = s
     Db.close(move db)
 }
 
@@ -234,6 +236,7 @@ fn Store.keep(mut s: Store, c: yobu.base.Capture, payload: [u8], digest: [u8; 32
     let name = yobu.base.hex(digest)
     let expires = now + config.oversize_expiry_hours.to_i64() * 3600
     let old = s.put(AGAIN, name, c, payload, expires, now)?
+    if old != 0 && c.sensitive { s.vision_drop_sensitive(old)? }
     if old != 0 { return Inserted { id: old, fresh: false } }
     s.top = s.put(FRESH, name, c, payload, expires, now)?
     s.prune(config, now)?
@@ -242,7 +245,7 @@ fn Store.keep(mut s: Store, c: yobu.base.Capture, payload: [u8], digest: [u8; 32
 
 /// Applies the retention settings: age, then number, then size, from the oldest. Favourites and members of a
 /// collection always stay. A placeholder holds no bytes, so it does not count against the size.
-pub fn Store.prune(s: Store, config: yobu.base.Config, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
+pub fn Store.prune(mut s: Store, config: yobu.base.Config, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
     s.remove("""
         SELECT id FROM (SELECT id,created_at,placeholder,ifnull(expires_at<=?1,0) AS over,
           count(*) FILTER (WHERE ifnull(expires_at>?1,1)) OVER newest AS nth,sum(iif(placeholder,0,size)) OVER newest AS upto
@@ -253,12 +256,17 @@ pub fn Store.prune(s: Store, config: yobu.base.Config, now: i64) needs { Sqlite 
 
 /// Deletes the clips `sql` finds, one at a time: SQLite keeps what one statement changes in memory, and wiped
 /// payloads count as changes, so a single DELETE of a long history would need as much memory as it frees.
-fn Store.remove(s: Store, sql: str, args: [i64]) needs { Sqlite } fails { yobu.base.Fault } {
+fn Store.remove(mut s: Store, sql: str, args: [i64]) needs { Sqlite } fails { yobu.base.Fault } {
     let ids: Vec<i64> = []
     let st = s.db.with(sql, args)?
     defer Stmt.close(move st)
     while st.step()? { ids.push(st.int_at(0)) }
-    for id in ids { s.delete(id)? }
+    for id in ids {
+        let was = s.db.with("SELECT iif(kind='url',preview,'') FROM clips WHERE id=?1", [id])?
+        defer Stmt.close(move was)
+        if was.step()? { s.gone.push((id, was.text_at(0))) }
+        s.delete(id)?
+    }
 }
 
 pub fn Store.payload(s: Store, id: i64) -> Option<Stored> needs { Sqlite } fails { yobu.base.Fault } {
@@ -291,7 +299,7 @@ pub fn Store.delete(s: Store, id: i64) needs { Sqlite } fails { yobu.base.Fault 
 }
 
 /// Removes everything but favourites and members of a collection.
-pub fn Store.clear(s: Store) needs { Sqlite } fails { yobu.base.Fault } {
+pub fn Store.clear(mut s: Store) needs { Sqlite } fails { yobu.base.Fault } {
     s.remove("SELECT id $LOOSE", [])?
 }
 

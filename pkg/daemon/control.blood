@@ -192,7 +192,7 @@ fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { y
         }
         "url_source" => {
             let url = a.link(clip_id(p)?)?
-            if !std.text.eq_ignore_ascii_case(url[0..8], "https://") { fail yobu.base.Fault { why: "only HTTPS URL previews are supported" } }
+            if !url[0..std.text.floor_char_boundary(url, 8)].lower().starts_with("https://") { fail yobu.base.Fault { why: "only HTTPS URL previews are supported" } }
             "{\"url\":${std.json.encode(url)}}"
         }
         "settings_get" => {
@@ -269,8 +269,10 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
         "paste" => {
             a.take_out(id)?
             a.refresh()
-            if a.config.direct_paste && a.focus != "" && focus_window(a.focus) {
-                a.pastes.push((a.peers[i].number, id, a.focus.clone()))
+            // The shelf pastes where the user was when it opened; anyone else, where they are now.
+            let to = if a.peers[i].shelf { a.focus.clone() } else { (active_window() ?? Win.default()).address }
+            if a.config.direct_paste && to != "" && focus_window(to) {
+                a.pastes.push((a.peers[i].number, id, to))
                 a.timers.set(AT_PASTE, .Some(std.sys.Clock.now() + 35 * MS))
                 return .Later
             }
@@ -291,7 +293,7 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
             a.store.delete(id)?
             drop_previews("$id-", yobu.base.revision_of(url))
         }
-        "clear" => { a.store.clear()?; drop_previews("", "") }
+        "clear" => { a.store.clear()?; a.store.gone = []; drop_previews("", "") }
         _ => fail yobu.base.Fault { why: "unsupported clipboard action" }
     }
     a.changed = true

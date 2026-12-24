@@ -227,7 +227,7 @@ def test():
     shelf.ask("vision_command", action="copy", id=image["id"])
     ok("the text of a picture can be copied", b"elephant" in pasted().lower(), pasted())
     shelf.newest(lambda i: i["kind"] == "text" and "elephant" in i["preview"].lower(), "and is in the history")
-    copy(written("my key: AKIA1234MADEUP"), "image/png")
+    copy(written("my key: AKIA1234567MADEUP890"), "image/png")
     seen = shelf.newest(lambda i: i["kind"] == "image" and i["sensitive"], "a picture of a key is marked")
     ok("and nothing of its text stays", "unavailable" in shelf.refused("vision_details", id=seen["id"]))
     shelf.ask("vision_activity", active=True)
