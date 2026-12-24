@@ -69,3 +69,33 @@ It gets bytes from the daemon with `payload`. Cache key: clip id + created time,
   don't use it on views of the same vector.
 - Tests use made-up data, `std.r#test.TempDir` and private sockets. Never the live clipboard, database, keyring,
   `$XDG_RUNTIME_DIR/yobu`, or the live Wayland session.
+
+## `yobu.store`: what the daemon calls
+
+One owner, one thread. Every failure is a `yobu.base.Fault` with a fixed sentence. Times are epoch seconds, passed in.
+
+```
+pub linear struct Store
+Store.open(path: str, key: [u8]) -> Store          // 32 raw bytes; refuses without an active cipher
+Store.memory(why: str) -> Store                     // no key: in-memory, `why` becomes the warning
+Store.close(move s)
+Store.memory_only(s) -> bool, Store.warning(s) -> Option<str>
+Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fresh: bool }   // dedupe, then retention if fresh
+Store.query(s, query: str, limit: u64, now: i64) -> Vec<Item>        // complete items: actions, icons, prettified code preview
+Store.payload(s, id: i64) -> Option<Stored { mime: str, kind: str, bytes: Vec<u8>, created: i64, sensitive: bool }>
+Store.touch(s, id, now)                             // copied again from history: created_at and updated_at = now
+Store.set_favorite(s, id, on, now), Store.rename(s, id, title, now), Store.delete(s, id), Store.clear(s)
+Store.prune(s, cfg, now)
+Store.classify(s, id, digest_of: i64 /*created*/, detector, language, confidence, title) -> bool
+Store.vision_enqueue(s, id, origin: str, now), Store.vision_next(s, now) -> Option<Job>
+Store.vision_finish(s, r: JobResult, now) -> bool   // false when the clip was copied again meanwhile
+Store.vision_drop_sensitive(s, id), Store.vision_reset(s) // running -> queued, at start
+Store.vision_details(s, id) -> VisionDetails, Store.vision_status(s) -> VisionStatus
+Store.vision_reindex(s, files: bool, now) -> u64, Store.vision_cancel(s, all: bool) -> u64, Store.vision_clear(s, id: Option<i64>) -> u64
+Store.counts(s) -> Counts { items: u64, bytes: u64 }
+```
+
+## Opening links
+
+The daemon runs in a sandbox, so it never starts a browser. `action open` copies the item and answers
+`{"activated":12,"action":"open","url":"https://.."}`; the client (shelf or CLI) runs `xdg-open` with that URL as one argument.
