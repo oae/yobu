@@ -21,8 +21,8 @@ pub enum Input {
     Up { root: u32, button: u32, x: f64, y: f64 }
     /// `steps` counts wheel notches; a touchpad has none and gives pixels.
     Wheel { root: u32, x: f64, y: f64, steps: f64 }
-    /// The fingers left the touchpad.
-    Rest { root: u32 }
+    /// The fingers left the touchpad, `moving` or after a pause.
+    Rest { root: u32, moving: bool }
     /// The screens or the scale changed: draw again.
     Screens
 }
@@ -131,6 +131,9 @@ pub struct Stage {
     priv steps: f64 = 0.0
     priv finger: bool = false
     priv rest: bool = false
+    /// The compositor's time of the last scrolling, in milliseconds, and whether the fingers left right after.
+    priv wheel_at: u32 = 0
+    priv moving: bool = false
     /// The key held down, when it repeats, and the time of its next press.
     priv held: u32 = 0
     pub repeat_at: Option<u64> = .None
@@ -332,6 +335,13 @@ fn Stage.sized(mut s: Stage, root: u32, w: f64, h: f64, mut out: Vec<Input>) {
 }
 
 fn Stage.devices(mut s: Stage, caps: u32) {
+    // The last keyboard is gone. Its object stays silent, even when another keyboard comes.
+    if caps & 2 == 0 && s.keyboard != 0 {
+        s.c.plain(s.keyboard, 0)
+        s.forget(s.keyboard)
+        s.keyboard = 0
+        s.repeat_at = .None
+    }
     if caps & 1 != 0 && s.pointer == 0 {
         s.pointer = s.c.child(s.seat, 0)
         s.kinds.insert(s.pointer, .Pointer)
@@ -386,9 +396,11 @@ fn Stage.point(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) {
         } else { out.push(.Up { root: s.hover, button, x: s.px, y: s.py }) }
     } else if e.op == 4 {
         let v = s.c.arg_fixed(e, 2)
+        // The end of the scrolling comes as a movement by nothing first.
+        if v != 0.0 { s.wheel_at = s.c.arg(e, 0) }
         if s.c.arg(e, 1) == 0 { s.wheel_y += v } else { s.wheel_x += v }
     } else if e.op == 6 { s.finger = s.c.arg(e, 0) == 1 }
-    else if e.op == 7 { s.rest = true }
+    else if e.op == 7 { s.rest = true; s.moving = s.c.arg(e, 0).wrapping_sub(s.wheel_at) < 60 }
     else if e.op == 8 { s.steps += s.c.arg_i32(e, 1).to_f64() }
     else if e.op == 9 { s.steps += s.c.arg_i32(e, 1).to_f64() / 120.0 }
     else if e.op == 5 {
@@ -401,7 +413,7 @@ fn Stage.point(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) {
             let n = if s.finger { 0.0 } else if steps != 0.0 { steps } else { main / 15.0 }
             out.push(.Wheel { root: s.hover, x, y, steps: n })
         }
-        if s.rest { out.push(.Rest { root: s.hover }) }
+        if s.rest { out.push(.Rest { root: s.hover, moving: s.moving }) }
         s.wheel_x = 0.0
         s.wheel_y = 0.0
         s.steps = 0.0

@@ -58,7 +58,7 @@ fn Roll.let_go(mut r: Roll) {
 fn Roll.step(mut r: Roll, dt: f64, most: f64) {
     if r.moved != 0.0 {
         let to = std.num.clamp(r.way.at + r.moved, 0.0, most)
-        r.drift = r.drift * 0.5 + (to - r.way.at) / dt * 0.5
+        if dt > 0.0 { r.drift = r.drift * 0.5 + (to - r.way.at) / dt * 0.5 }
         r.way.jump(to)
         r.moved = 0.0
         return
@@ -137,11 +137,13 @@ pub struct Prefs {
     priv text_x: f64 = 0.0
     priv text_y: f64 = 0.0
     priv choosing: bool = false
-    priv caret: Rect = rect(0.0, 0.0, 2.0, 16.0)
+    /// Where the input method was told that the caret is.
+    priv caret: Rect = NO_CARET
     priv caret_on: bool = false
     priv blink_at: Option<u64> = .None
 }
 
+const NO_CARET: Rect = Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
 const NO_DAEMON: str = "Unable to connect to the Yobu daemon"
 
 @derive(std.Json)
@@ -196,7 +198,7 @@ fn App.close_prefs(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.prefs.loaded { a.cfg = a.prefs.conf.clone() }
     a.save_prefs()
     a.wear(.None)?
-    if a.open { a.s.listen(a.root, true); a.dirty = true } else { a.leave_at = .Some(std.sys.Clock.now() + LINGER) }
+    if a.open { a.s.listen(a.root, true); a.dirty = true } else if a.root == 0 { a.leave_at = .Some(std.sys.Clock.now() + LINGER) }
     let _ = Posix.trim(0)
 }
 
@@ -232,7 +234,7 @@ fn App.load_prefs(mut a: App) needs { Sys } {
 /// Sends what changed. What would delete a part of the history is asked about first.
 fn App.save_prefs(mut a: App) needs { Sys } {
     a.prefs.save_at = .None
-    if !a.prefs.loaded || a.prefs.saving || a.prefs.asking || a.prefs.conf == a.prefs.saved { return }
+    if !a.prefs.loaded || a.prefs.loading || a.prefs.saving || a.prefs.asking || a.prefs.conf == a.prefs.saved { return }
     if keeps_less(a.prefs.conf, a.prefs.saved) && !a.prefs.agreed { a.ask_about(.Less); return }
     a.prefs.agreed = false
     a.prefs.sent = a.prefs.conf.clone()
@@ -278,9 +280,11 @@ pub fn App.answer_prefs(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys 
             a.prefs.loading = false
             if !r.ok { a.blame(why); return }
             let got = std.json.decode<Loaded>(r.data) catch { _ => { a.blame("Invalid response from the Yobu daemon"); return } }
-            a.drop_field()
+            if a.prefs.typing.piece != SEARCH { a.drop_field() }
             if a.prefs.error == NO_DAEMON { a.blame("") }
             a.prefs.loaded = true
+            // "Restore defaults" works from now on.
+            a.prefs.pieces[RESET].stale = true
             a.prefs.revision = got.revision.clone()
             a.prefs.saved = got.config.clone()
             a.prefs.conf = got.config.clone()
@@ -349,8 +353,10 @@ pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno }
             a.prefs.dirty = true
         }
         .Focus { root, on } => if root == own && a.prefs.typing != NOWHERE {
+            // The input method leaves with the keyboard, and has to be told of the field again.
+            a.prefs.caret = NO_CARET
             a.blink()
-            if !on { a.prefs.caret_on = false; a.prefs.blink_at = .None }
+            if !on { a.s.typing(false, NO_CARET); a.prefs.caret_on = false; a.prefs.blink_at = .None }
         }
         .Press { key } => if a.s.focus == own { a.press_prefs(key)? }
         .Commit { text } => if a.s.focus == own { a.type_prefs(text)? }
@@ -371,7 +377,8 @@ pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno }
             a.prefs.roll.send(y, steps)
             a.prefs.dirty = true
         }
-        .Rest { root } => if root == own {
+        .Rest { root, moving } => if root == own {
+            if !moving { a.prefs.roll.drift = 0.0 }
             a.prefs.roll.let_go()
             a.prefs.dirty = true
         }
@@ -494,6 +501,8 @@ fn App.drop_field(mut a: App) needs { Sys } {
     if a.prefs.typing == NOWHERE { return }
     a.prefs.pieces[a.prefs.typing.piece].stale = true
     a.prefs.typing = NOWHERE
+    a.prefs.choosing = false
+    a.prefs.caret = NO_CARET
     a.prefs.blink_at = .None
     a.prefs.dirty = true
     a.s.typing(false, a.prefs.caret)
@@ -712,8 +721,10 @@ fn App.turn_to(mut a: App, page: u64) needs { Sys } fails { std.os.Errno } {
     a.s.retitle(a.prefs.root, "Yobu Settings — ${PAGES[page].label}")
 }
 /// Puts the pieces of the chosen page in the window, in the same frame that takes the old ones out.
-fn App.build_page(mut a: App, now: u64) {
+fn App.build_page(mut a: App, now: u64) needs { Sys } {
     let page = a.prefs.page
+    // A key may have moved the caret to a line of the old page since the new one was chosen.
+    if a.prefs.typing.piece != SEARCH { a.drop_field() }
     a.cut_pieces(LINES)
     a.prefs.asking = false
     a.prefs.lines = lines_of(page)

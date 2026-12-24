@@ -48,7 +48,7 @@ pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
         .Down { root, button, x, y } => if root == a.root && button == LEFT_BUTTON { a.moved(x, y); a.down() }
         .Up { root, button, x, y } => if root == a.root && button == LEFT_BUTTON { a.moved(x, y); a.up()? }
         .Wheel { root, x, y, steps } => if root == a.root { a.wheel(x, y, steps) }
-        .Rest { root } => if root == a.root { a.let_roll() }
+        .Rest { root, moving } => if root == a.root { if !moving { a.drift = 0.0 }; a.let_roll() }
     }
 }
 
@@ -136,7 +136,8 @@ fn App.down(mut a: App) needs { Sys } {
     if a.scroll.pull < 20.0 && !a.scroll.still() { a.scroll.jump(a.scroll.at) }
     match a.hand.at {
         .Card(i) => if a.slot_at(i) is .Some(s) { a.slots[s].press.to = 0.985; a.dirty = true }
-        .Search => {
+        // The settings window has the keyboard while it is open.
+        .Search => if a.prefs.root == 0 {
             let was = a.typing
             a.type_on(true)
             if was { a.query.go(a.query_hit(a.hand.x), false) }
@@ -322,8 +323,10 @@ fn App.screenful(a: App) -> u64 {
 }
 
 /// Text from the clipboard for the search field.
-pub fn App.pasted(mut a: App, text: str) needs { Sys } {
-    if !a.typing || text == "" { return }
+pub fn App.pasted(mut a: App, text: str) needs { Sys } fails { std.os.Errno } {
+    if text == "" { return }
+    if a.prefs.root != 0 && a.s.focus == a.prefs.root { a.type_prefs(text)?; return }
+    if !a.typing { return }
     a.query.insert(text)
     a.asked_other()
 }
