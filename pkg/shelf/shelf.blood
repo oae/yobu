@@ -16,9 +16,9 @@ const PATIENCE: u64 = 80000000
 const COME: f64 = 59.0
 const LEAVE: f64 = 27.0
 const BEYOND: f64 = -0.3
-/// Fades of about 140 ms, and of about 80.
+/// Fades of about 140 ms, and of 80.
 const FADE: f64 = 34.0
-const QUICK: f64 = 60.0
+const QUICK: f64 = 95.0
 
 /// The parts of the window besides the cards.
 @derive(Copy)
@@ -90,10 +90,12 @@ pub struct App {
     pub note_until: Option<u64> = .None
     pub note_show: Spring = Spring { pull: FADE, near: 0.004 }
     pub empty: str = ""
-    pub empty_show: Spring = Spring { pull: FADE, near: 0.004 }
+    pub empty_show: Spring = Spring { pull: QUICK, near: 0.004 }
 
     pub slots: Vec<Slot> = []
-    pub scroll: Spring = Spring {}
+    /// Other cards take the place of those shown. The next frame waits for them, so that the row is never empty.
+    priv swap: bool = false
+    pub scroll: Spring = Spring { near: 0.5 }
     /// What a touchpad moved the row by since the last frame, and how fast that is.
     pub pulled: f64 = 0.0
     pub drift: f64 = 0.0
@@ -353,8 +355,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     let .Some(w) = a.s.sheet(a.root) else { return }
     if w.waiting {
         // The time until the next frame goes to cards that are not drawn yet, one by one.
-        a.recall()
-        if a.lacks() is .Some(i) { a.paint(i)? }
+        if !a.swap { a.recall(); if a.lacks() is .Some(i) { a.paint(i)? } }
         return
     }
     if !a.filled && now < a.hold_until { return }
@@ -365,6 +366,8 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     // The first cards ever take long. The panel starts to move when they are there; later it does not wait for them.
     if first && !a.quick { a.recall(); while a.lacks() is .Some(i) { a.paint(i)? } }
     a.quick = true
+    if a.swap { a.recall(); while a.lacks() is .Some(i) && !a.slots[i].drawn { a.paint(i)? } }
+    a.swap = false
     if first { a.beat.rest() }
     let dt = a.beat.tick(if first { std.sys.Clock.now() } else { now }, a.hz)
     a.reveal.step(dt)

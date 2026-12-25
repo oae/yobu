@@ -1,6 +1,14 @@
 /// The row of cards: which part of the window shows which item, and how cards come, go and make room.
 namespace yobu.shelf
 
+/// A card comes or goes in 85 ms. Sliding to another place takes it 145, giving way under a click 60.
+const CARD: Spring = Spring { at: 1.0, to: 1.0, pull: 88.0, near: 0.004 }
+/// One card further takes 110 ms. Longer ways, and steps in quick succession, go softer.
+const STEP: f64 = 80.0
+const WAY: f64 = 36.0
+/// Search results are there at once and only brighten a little.
+const DIM: f64 = 0.75
+
 /// A place for one card. Its nodes are used again for the next item that scrolls in.
 pub struct Slot {
     pub card: Node
@@ -10,10 +18,10 @@ pub struct Slot {
     pub id: str = ""
     pub index: u64 = 0
     /// How far it still is from its own place.
-    pub off: Spring = Spring { pull: 24.0 }
-    pub show: Spring = Spring { at: 1.0, to: 1.0, pull: 28.0, near: 0.004 }
-    pub press: Spring = Spring { at: 1.0, to: 1.0, pull: 48.0, near: 0.0008 }
-    pub over_show: Spring = Spring { pull: 26.0, near: 0.004 }
+    pub off: Spring = Spring { pull: 60.0, near: 0.5 }
+    pub show: Spring = CARD
+    pub press: Spring = Spring { at: 1.0, to: 1.0, pull: 80.0, near: 0.0008 }
+    pub over_show: Spring = Spring { pull: 60.0, near: 0.004 }
     /// The card node holds some drawing of this item, and it is the newest.
     pub drawn: bool = false
     pub fresh: bool = false
@@ -43,7 +51,7 @@ fn Slot.free(mut s: Slot) {
     s.card.anew()
     s.over.anew()
     s.off.jump(0.0)
-    s.show = Spring { at: 1.0, to: 1.0, pull: 28.0, near: 0.004 }
+    s.show = CARD
     s.press.jump(1.0)
     s.over_show.jump(0.0)
 }
@@ -66,12 +74,13 @@ pub fn App.slot_at(a: App, index: u64) -> Option<u64> {
 }
 pub fn App.item_at(a: App, index: u64) -> Option<u64> { if index < a.shown.len() { .Some(a.shown[index]) } else { .None } }
 
-/// The places that show or are about to: one more on each side.
+/// The places that show now or will with the next frame, and one more on each side.
 fn App.near(a: App) -> (u64, u64) {
     let n = a.shown.len()
     if n == 0 { return (0, 0) }
-    let from = a.index_at(a.scroll.at)
-    (if from > 0 { from - 1 } else { 0 }, std.num.min(a.index_at(a.scroll.at + a.spot.reach()) + 2, n))
+    let next = a.scroll.at + a.scroll.speed / a.hz
+    let from = a.index_at(std.num.min(a.scroll.at, next))
+    (if from > 0 { from - 1 } else { 0 }, std.num.min(a.index_at(std.num.max(a.scroll.at, next) + a.spot.reach()) + 2, n))
 }
 
 /// Gives every place that shows a slot, and takes back the ones that left.
@@ -126,7 +135,7 @@ fn App.paint(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
     a.draw_card(i)?
     if !new { return }
     // Cards that come in after the panel fade in; the ones it brought are simply there.
-    if a.reveal.at > 0.3 && a.scroll.still() { a.slots[i].show.at = 0.0; a.slots[i].show.to = 1.0 }
+    if a.swap { a.slots[i].show.at = DIM } else if a.reveal.at > 0.3 && a.scroll.still() { a.slots[i].show.at = 0.0 }
     if a.item_at(a.slots[i].index) is .Some(at) { a.want_preview(at) }
 }
 
@@ -172,7 +181,7 @@ fn App.lay_card(mut a: App, i: u64, dx: f64, dy: f64, fade: f64, row: Rect) need
     let y = cy + dy
     let show = std.num.clamp(a.slots[i].show.at, 0.0, 1.0)
     let live = a.slots[i].id != "" && a.slots[i].drawn
-    let size = a.slots[i].press.at * (0.94 + 0.06 * show)
+    let size = a.slots[i].press.at * (0.96 + 0.04 * std.num.min(show / DIM, 1.0))
     let covered = a.slots[i].covered && a.slots[i].over_show.still()
     let card = a.slots[i].card
     if !a.s.place(mut card, x, y, size, if live && !covered { fade * show } else { 0.0 }, row) {
@@ -241,7 +250,7 @@ pub fn App.let_roll(mut a: App) {
     a.dirty = true
 }
 pub fn App.roll_to(mut a: App, to: f64) {
-    a.scroll.pull = 26.0
+    a.scroll.pull = if a.scroll.still() && (to - a.scroll.at).abs() < 1.5 * a.spot.pitch() { STEP } else { WAY }
     a.scroll.to = std.num.clamp(to, 0.0, a.most())
     a.dirty = true
 }
@@ -255,7 +264,7 @@ pub fn App.pick(mut a: App, index: u64, follow: bool) {
         a.ring_was = a.ring
         a.ring = spare
         a.ring.index = a.sel
-        a.ring.show.jump(0.6)
+        a.ring.show.jump(0.7)
         a.ring_was.show.to = 0.0
     }
     a.ring.show.to = 1.0
@@ -285,7 +294,8 @@ pub enum Change {
     Other
 }
 
-/// Puts new items in the row. Cards that stay slide to their new places, others fade.
+/// Puts new items in the row. Cards that stay slide to their new places, others fade. The answer to another question
+/// takes the place of the last one at once.
 pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs { Sys } {
     let old = std.mem.take(mut a.items)
     let old_shown = std.mem.take(mut a.shown)
@@ -311,6 +321,7 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
         a.scroll.at += shift
         a.scroll.to = std.num.clamp(a.scroll.to + shift, 0.0, a.most())
     }
+    a.swap = how == .Other && a.reveal.still()
     let far = a.spot.reach() + 700.0
     for i in 0..a.slots.len() {
         if a.slots[i].id == "" { continue }
@@ -322,8 +333,13 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
             if old[old_shown[was]].created_at != made && a.talk.seen.remove(a.slots[i].id) is .Some(s) { s.created = made; a.talk.seen.insert(a.slots[i].id.clone(), s) }
             a.slots[i].index = now
             a.slots[i].off.at = std.num.clamp(a.slots[i].off.at + a.start(was) - a.start(now) + shift, -far, far)
-        } else {
-            if !a.slots[i].leaving { a.slots[i].leaving = true; a.slots[i].show.to = 0.0; a.slots[i].show.pull = 40.0 }
+            if how == .Other {
+                if a.slots[i].off.at.abs() > 1.0 { a.slots[i].show.at = DIM }
+                a.slots[i].off.jump(0.0)
+            }
+        } else if how == .Other { a.slots[i].free() } else {
+            a.slots[i].leaving = true
+            a.slots[i].show.to = 0.0
             a.slots[i].off.jump(a.slots[i].off.at + shift)
         }
     }
