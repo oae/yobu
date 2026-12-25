@@ -46,7 +46,9 @@ plugins are all plausible.
 - Source metadata is restricted to application ID, friendly name, icon, and a
   confidence value. Window/document titles are forbidden.
 - Password managers and configured sensitive applications are excluded before
-  payload persistence. Secret-looking entries are marked sensitive and never
+  payload persistence, by window class or by application name. A picture from a
+  screenshot tool (swappy, satty) is left out too when the window below the
+  tool belongs to one of them. Secret-looking entries are marked sensitive and never
   exposed to plugins without an explicit capability.
 - The shelf covers a sensitive card, pictures included: a lock and always eight dots, so not even the length is told.
   Only file cards keep their name. No preview is requested for a covered card, and the address of a sensitive link is

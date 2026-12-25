@@ -199,17 +199,30 @@ def hostile(daemon, shelf):
     ok("forgotten connections keep nobody out", cli("status")[0] == 0 and shelf.items(limit=1)[0]["id"] == odd["id"], len(idle))
 
     # An excluded application in front, first as Hyprland says, then while Hyprland says nothing.
+    pictures = len(shelf.items(kind="image"))
     os.makedirs(RUN + "/hypr/made-up")
     hypr = socket.socket(socket.AF_UNIX)
     hypr.bind(RUN + "/hypr/made-up/.socket.sock")
     hypr.listen()
-    copying = threading.Thread(target=copy, args=("vault one",))
-    copying.start()
-    asked = hypr.accept()[0]
-    asked.recv(100)
-    asked.sendall(b'{"address":"0x1","class":"1password"}')
-    asked.close()
-    copying.join()
+
+    def copied_in_front_of(windows, *what):
+        """Copies while Hyprland has these windows, the one in front first."""
+        there = [{"address": f"0x{n + 1}", "class": c, "workspace": {"id": 1, "name": "1"}, "focusHistoryID": n} for n, c in enumerate(windows)]
+        copying = threading.Thread(target=copy, args=what)
+        copying.start()
+        for answer in [there[0], there[::-1]][:1 + (windows[0] == "swappy")]:
+            asked = hypr.accept()[0]
+            asked.recv(100)
+            asked.sendall(json.dumps(answer).encode())
+            asked.close()
+        copying.join()
+    copied_in_front_of(["1password"], "vault one")
+    copied_in_front_of(["com.onepassword.OnePassword"], "vault by its new name")
+    copied_in_front_of(["swappy", "com.onepassword.OnePassword", "some.app"], written("vault in a picture"), "image/png")
+    copied_in_front_of(["swappy", "some.app"], written("A harbour"), "image/png")
+    shot = shelf.newest(lambda i: i["title"] == "Screenshot", "a screenshot is called one, whatever tool copied it")
+    ok("and comes from the application below the tool", shot["source"]["name"] == "Some App" and shot["source"]["id"] == "some.app", shot["source"])
+    ok("none of an excluded application is kept", len(shelf.items(kind="image")) == pictures + 1)
     copy("vault two")
     unanswered = hypr.accept()[0]
     unanswered.recv(100)
@@ -217,7 +230,7 @@ def hostile(daemon, shelf):
     copy("after the safe")
     last = shelf.newest(lambda i: i["title"] == "after the safe", "copies are captured again")
     ok("nothing is kept that may come from an excluded application", not shelf.items("vault"))
-    for i in (odd, last):
+    for i in (odd, shot, last):
         shelf.act(i["id"], "delete")
 
 

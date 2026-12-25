@@ -44,6 +44,30 @@ pub fn active_window() -> Option<Win> needs { std.os.Libc, std.os.FdAtSys, std.s
     parse_window(hypr("j/activewindow").view_of()) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "Hyprland did not say which window has the focus" } }
 }
 
+/// The class of the window that was in front before the screenshot tool, on the same workspace. "" when there is none.
+fn parse_below(raw: [u8]) -> str fails { std.json.Bad } {
+    let seen: Vec<(i64, str, str)> = []
+    let list = std.json.Cursor.new(raw)
+    while list.next_elem()? is .Some(c) {
+        let class = c.str_or("class", "")?
+        if class == "" { class = c.str_or("initialClass", "")? }
+        let place = c.field("workspace")?.str_or("name", "")?
+        let turn = c.i64_or("focusHistoryID", -1)?
+        if class != "" && turn >= 0 { seen.push((turn, place, class)) }
+    }
+    seen.sort_by_key(|w| w.0)
+    let tool: Option<str> = .None
+    for w in seen {
+        if yobu.base.shot_tool(w.2) { if tool is .None { tool = .Some(w.1.clone()) } } else if tool == .Some(w.1.clone()) { return w.2.clone() }
+    }
+    ""
+}
+
+/// Fails like `active_window`, and for the same reason.
+pub fn below_tool() -> str needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } fails { yobu.base.Fault } {
+    parse_below(hypr("j/clients").view_of()) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "Hyprland did not say which window a screenshot is of" } }
+}
+
 fn parse_monitor(raw: [u8]) -> str fails { std.json.Bad } {
     let list = std.json.Cursor.new(raw)
     while list.next_elem()? is .Some(m) {
@@ -105,7 +129,7 @@ fn friendly(id: str) -> str {
         "zen" | "zen-browser" => return "Zen Browser"
         "com.mitchellh.ghostty" => return "Ghostty"
         "code" | "visual-studio-code" => return "Visual Studio Code"
-        "1password" => return "1Password"
+        "1password" | "com.onepassword.onepassword" => return "1Password"
         _ => {
             let words: Vec<str> = []
             for part in low.replace("-", ".").replace("_", ".").split(".") {

@@ -246,6 +246,12 @@ pub fn paused() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     false
 }
 
+/// By its class or by its name: 1Password changed the former.
+fn App.excluded(a: App, from: yobu.base.Source) -> bool {
+    for app in a.config.capture.excluded_apps { if std.text.eq_ignore_ascii_case(app, from.id) || std.text.eq_ignore_ascii_case(app, from.name) { return true } }
+    false
+}
+
 /// Someone copied something: decides from the types and the focused application alone what to read.
 fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
     if is_ours(o.mimes.view_of()) { return }
@@ -254,11 +260,18 @@ fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
     a.refresh()
     let win = active_window() catch { yobu.base.Fault { why } => { say("$why; a copy was left out"); return } }
     let from = a.apps.source((win ?? Win.default()).class)
-    for app in a.config.capture.excluded_apps { if std.text.eq_ignore_ascii_case(app, from.id) { return } }
+    if a.excluded(from) { return }
+    // A screenshot tool only hands on a picture of the application below it, and what is excluded there stays out too.
+    let shot = yobu.base.shot_tool(from.id)
+    if shot {
+        let below = below_tool() catch { yobu.base.Fault { why } => { say("$why; it was left out"); return } }
+        if below == "" { from.name = yobu.base.SCREENSHOT.clone() } else { from = a.apps.source(below); from.confidence = 0.5 }
+        if a.excluded(from) { return }
+    }
     let now = std.sys.Clock.now()
     for w in ways {
         let .Some(limit) = a.config.mime_limit(w.1) else { continue }
-        let p = Pull { fd: -1, mime: w.1.clone(), limit, data: std.bytes.Bytes.new(), started: now, secret: is_secret(o.mimes.view_of()), from: from.clone() }
+        let p = Pull { fd: -1, mime: w.1.clone(), limit, data: std.bytes.Bytes.new(), started: now, secret: is_secret(o.mimes.view_of()), from: from.clone(), shot }
         let fd = a.clip.receive(o.id, w.0, move p) ?? -1
         if fd < 0 { continue }
         a.watch(fd, PIPE, false)
@@ -278,9 +291,10 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
     if a.clip.pull(fd) is .Some(p) {
         a.forget(fd)
         a.moved += p.data.len()
-        let Pull { data, mime, limit, secret, from, .. } = p
+        let Pull { data, mime, limit, secret, from, shot, .. } = p
         if capture_of(mime, data.into_vec(), limit, secret, from) is .Some(c) {
             if c.kind == "file" && names_local(c.preview) { c.title = "Local file" }
+            if c.kind == "image" && shot { c.title = yobu.base.SCREENSHOT.clone() }
             let _ = a.keep(c, wall_seconds()) catch { yobu.base.Fault { why } => { say(why); 0i64 } }
         }
         return

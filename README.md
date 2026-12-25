@@ -19,7 +19,8 @@ These are screenshots of the program itself in Hyprland, with made-up clips.
 - Searches everything, including text and objects found inside images. `ocr:query` and `object:query` search only those.
 - Copies, pastes straight into the window you came from, opens links, and keeps favourites for good.
 - Recognises code languages, reads text in images and finds objects offline, with models inside the program.
-- Shows which application a copy came from, never a window or document title.
+- Shows which application a copy came from, never a window or document title. A screenshot that comes through swappy
+  or satty is called one and carries the application below that tool.
 - Skips password managers, and turns anything too large into a placeholder that expires after 24 hours.
 - Without a key from the Secret Service it keeps history in memory only and says so. It never writes a plain database.
 
