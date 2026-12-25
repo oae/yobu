@@ -11,6 +11,11 @@ pub const SECOND: u64 = 1000000000
 const LINGER: u64 = 60 * SECOND
 /// How long the panel waits for the first answer before it comes in without cards.
 const PATIENCE: u64 = 80000000
+/// The panel is in after 145 ms and comes to rest softly. It is out after 105: from rest and ever faster, towards a
+/// place past the edge that it never reaches.
+const COME: f64 = 59.0
+const LEAVE: f64 = 27.0
+const BEYOND: f64 = -0.3
 /// Fades of about 140 ms, and of about 80.
 const FADE: f64 = 34.0
 const QUICK: f64 = 60.0
@@ -61,7 +66,7 @@ pub struct App {
     pub leave_at: Option<u64> = .None
     pub dirty: bool = false
     pub beat: Beat = Beat.new()
-    pub reveal: Spring = Spring { pull: 34.0, near: 0.001 }
+    pub reveal: Spring = Spring { near: 0.002 }
     /// The frames made since it opened.
     priv frames: u64 = 0
     /// Cards have been drawn before: the fonts are there, and one takes half a millisecond.
@@ -179,6 +184,7 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     // Without a screen there is nothing to show.
     if a.root == 0 { return }
     a.reveal.to = 1.0
+    a.reveal.pull = COME
     a.talk.beat_at = .Some(now)
     a.ask()
 }
@@ -284,7 +290,8 @@ pub fn App.hide(mut a: App) needs { Sys } fails { std.os.Errno } {
     if !a.ready || a.frames == 0 { a.tear_down(); a.forget(); return }
     a.s.let_through(a.root)
     a.s.listen(a.root, false)
-    a.reveal.to = 0.0
+    a.reveal.to = BEYOND
+    a.reveal.pull = LEAVE
     a.dirty = true
 }
 
@@ -351,11 +358,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
         return
     }
     if !a.filled && now < a.hold_until { return }
-    if !a.dirty && a.still() {
-        a.beat.rest()
-        if !a.open { a.tear_down(); a.forget() }
-        return
-    }
+    if !a.dirty && a.still() { a.beat.rest(); return }
     let first = a.frames == 0
     a.frames += 1
     a.dirty = false
@@ -365,6 +368,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     if first { a.beat.rest() }
     let dt = a.beat.tick(if first { std.sys.Clock.now() } else { now }, a.hz)
     a.reveal.step(dt)
+    if !a.open && a.reveal.at <= 0.0 { a.tear_down(); a.forget(); return }
     a.roll(dt)
     a.ring.show.step(dt)
     a.ring_was.show.step(dt)
