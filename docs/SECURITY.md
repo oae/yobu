@@ -15,7 +15,8 @@ plugins are all plausible.
   public DNS answers, revalidates redirects, bypasses proxies, and bounds time,
   response bytes, formats, dimensions, and redirect count. One private,
   link-local, documentation, NAT64, 6to4 or otherwise special address among a
-  host's answers refuses the host.
+  host's answers refuses the host. A YouTube, X or Reddit link is looked up at
+  that site's own oEmbed address, an X post by its number alone.
 - SQLCipher is mandatory for persistent mode. Secret Service failure triggers
   memory-only mode and a visible warning.
 - Capture uses streaming limits and never auto-decodes `data:` URLs. Unknown

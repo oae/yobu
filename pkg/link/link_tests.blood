@@ -111,6 +111,30 @@ test "page: comments, scripts and broken markup" {
     assert Head.of(long.view_of()).title.len() < 9000
 }
 
+test "page: a plain description is there for pages without another one" {
+    assert Head.of(html_page("<meta name=description content='For searches'><meta property=og:description content=Better>")).description == "Better"
+    assert Head.of(html_page("<title>T</title><meta name='Description' content='For &amp; searches'>")).description == "For & searches"
+}
+
+test "a title that only names the site says nothing" {
+    for (title, host) in [("X", "x.com"), ("Reddit", "reddit.com"), (" reddit ", "old.reddit.com"), ("", "a.test"), ("a.test", "a.test")] { assert only_name(title, host) }
+    for (title, host) in [("X marks it", "x.com"), ("Hacker News", "news.ycombinator.com"), ("com", "x.com")] { assert !only_name(title, host) }
+}
+
+fn asks(url: str) -> str fails { yobu.base.Fault } { embed_of(allowed(url)?) }
+test "posts: the address to ask is the site's own, and only for a post" {
+    assert asks("https://x.com/some_one/status/20?s=46")? == "https://publish.x.com/oembed?omit_script=1&dnt=1&url=https%3A%2F%2Fx.com%2Fi%2Fstatus%2F20"
+    for u in ["https://twitter.com/a/status/20", "https://www.x.com/a/status/20/photo/1", "https://mobile.twitter.com/a/status/20", "https://x.com/i/web/status/20"] { assert asks(u)?.ends_with("&url=https%3A%2F%2Fx.com%2Fi%2Fstatus%2F20") }
+    for u in ["https://www.reddit.com/r/a/comments/b1/c_d/", "https://old.reddit.com/r/a/comments/b1/", "https://reddit.com/user/a/comments/b1/c/?share_id=x"] { assert asks(u)?.starts_with("https://www.reddit.com/oembed?url=https%3A%2F%2Fwww.reddit.com%2F") && !asks(u)?.contains("share") }
+    for u in ["https://youtu.be/a", "https://www.youtube.com/watch?v=a", "https://m.youtube.com/shorts/a"] { assert asks(u)?.starts_with("https://www.youtube.com/oembed?") }
+    for u in ["https://x.com/someone", "https://x.com/", "https://x.com/a/status/", "https://x.com/a/status/b2", "https://reddit.com/r/a/", "https://www.reddit.com/comments/b1", "https://notx.com/a/status/20", "https://x.com.a.test/a/status/20", "https://a.test/status/20/comments/"] { assert asks(u)? == "" }
+}
+
+test "posts: the words of one, without its markup and its shortened links" {
+    assert post_words("<blockquote class=\"twitter-tweet\"><p lang=\"en\" dir=\"ltr\">Idea -&gt; done &amp;amp; <a href=\"https://x.com/b\">@b</a><br><br>It&#39;s <b>up</b> to you <a href=\"https://t.co/Xy\">https://t.co/Xy</a> <a href=\"https://t.co/Zz\">pic.x.com/Zz</a></p>&mdash; Someone (@some_one) <a href=\"x\">May 1, 2026</a></blockquote>") == "Idea -> done &amp; @b  It's up to you  "
+    for odd in ["", "<p", "<p>", "<p>a", "<p>a<", "<p>a<a href=x", "<p>a</p", "no markup at all", "<pre>a</pre>", "<p>a<a>b"] { assert post_words(odd).len() < 3 }
+}
+
 test "references: names, numbers and what is neither" {
     assert unescape("&lt;b&gt; &hellip;&#39;&#x1F600;&#146;&amp;lt; &nbsp;|") == "<b> …'😀’&lt; \u{a0}|"
     for same in ["&", "&;", "&nope;", "&#;", "&#x;", "&#0;", "&#x110000;", "&#99999999999999999999999;", "&a b;", "AT&T", "&amp", "&CounterClockwiseContourIntegralX;"] { assert unescape(same) == same }
@@ -173,10 +197,27 @@ test "a preview is private, is read back without the network, and a planted link
     let answers: Vec<Answer> = [
         Answer { url: "https://www.a.test/x", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>T</title><meta property=og:image content='/i.png'>") }
         Answer { url: "https://www.a.test/i.png", pin: "1.1.1.1", meta: "200\nimage/png\n\n", body: png.clone() }
-        Answer { url: "https://b.test/", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>B</title><meta property=og:image content='https://inside.test/i.png'>") }
-        Answer { url: "https://pdf.test/", pin: "1.1.1.1", meta: "200\napplication/pdf\n\n", body: png }
+        Answer { url: "https://b.test/", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>Bee</title><meta property=og:image content='https://inside.test/i.png'>") }
+        Answer { url: "https://pdf.test/", pin: "1.1.1.1", meta: "200\napplication/pdf\n\n", body: png.clone() }
         Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fyoutu.be%2Fabc%3Ft%3D1%26x%3D2", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
             body: html_page(r#"{"title":"Clip","author_name":"Someone","thumbnail_url":"https://www.a.test/i.png","height":113}"#) }
+        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2F%40someone", pin: "1.1.1.1", meta: "404\ntext/plain\n\n", done: false }
+        Answer { url: "https://www.youtube.com/@someone", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>YouTube</title><meta property=og:description content='What they do'>") }
+        Answer { url: "https://publish.x.com/oembed?omit_script=1&dnt=1&url=https%3A%2F%2Fx.com%2Fi%2Fstatus%2F20", pin: "1.1.1.1", meta: "200\napplication/json; charset=utf-8\n\n"
+            body: html_page(r#"{"url":"https:\/\/x.com\/some_one\/status\/20","author_name":"Some One","html":"\u003Cblockquote\u003E\u003Cp dir=\"ltr\"\u003EJust setting &amp; up\u003Cbr\u003Ehere \u003C\/p\u003E&mdash; Some One\u003C\/blockquote\u003E","height":null}"#) }
+        Answer { url: "https://short.test/a", pin: "1.1.1.1", meta: "301\n\nhttps://x.com/some_one/status/20\n" }
+        Answer { url: "https://x.com/some_one/status/20", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>X</title>") }
+        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fyoutu.be%2Fold", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
+            body: html_page(r#"{"title":"Old","author_name":"Someone","thumbnail_url":"https://www.a.test/old/hqdefault.jpg"}"#) }
+        Answer { url: "https://www.a.test/old/hq720.jpg", pin: "1.1.1.1", meta: "404\nimage/jpeg\n\n", done: false }
+        Answer { url: "https://www.a.test/old/hqdefault.jpg", pin: "1.1.1.1", meta: "200\nimage/png\n\n", body: png.clone() }
+        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fyoutu.be%2Fnew", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
+            body: html_page(r#"{"title":"New","author_name":"Someone","thumbnail_url":"https://www.a.test/new/hqdefault.jpg"}"#) }
+        Answer { url: "https://www.a.test/new/hq720.jpg", pin: "1.1.1.1", meta: "200\nimage/png\n\n", body: png.clone() }
+        Answer { url: "https://mute.test/", pin: "1.1.1.1", meta: "200\n\n\n", body: html_page("<title>Says nothing about itself</title>") }
+        Answer { url: "https://x.com/some_one", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>X</title>") }
+        Answer { url: "https://www.reddit.com/oembed?url=https%3A%2F%2Fwww.reddit.com%2Fr%2Fmade_up%2Fcomments%2Fb1%2Fc_d%2F", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
+            body: html_page(r#"{"author_name":"someone","html":"\u003cblockquote\u003e","title":"A made-up post","height":500}"#) }
     ]
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Dns.Memory, yobu.base.Posix } {
         let _ = yobu.base.Posix.umask(0o077)
@@ -185,7 +226,7 @@ test "a preview is private, is read back without the network, and a planted link
         defer std.r#test.TempDir.close_quiet(move t)
         std.sys.Fs.make_dir_all("$dir/config/yobu")?
         std.sys.write_text("$dir/config/yobu/config.toml", ON)?
-        for h in ["www.a.test", "b.test", "pdf.test", "www.youtube.com"] { std.sys.DnsTable.set(h, ["1.1.1.1"]) }
+        for h in ["www.a.test", "b.test", "pdf.test", "www.youtube.com", "publish.x.com", "x.com", "short.test", "www.reddit.com", "mute.test"] { std.sys.DnsTable.set(h, ["1.1.1.1"]) }
         std.sys.DnsTable.set("inside.test", ["10.0.0.1"])
         let base = "$dir/run/yobu/url-previews/${yobu.base.revision_of("https://www.a.test/x")}"
         provide { std.sys.Env.Fixed(env(dir)?), Canned(answers) } {
@@ -195,10 +236,18 @@ test "a preview is private, is read back without the network, and a planted link
             for f in ["$base.bgra", "$base.json"] { assert std.sys.Fs.stat(f)?.mode & 0o777 == 0o600 }
             assert std.sys.Fs.stat("$dir/run/yobu/url-previews")?.mode & 0o777 == 0o700
             // A picture on a private address leaves the text; anything but a page is refused.
-            assert preview("https://b.test/")? == yobu.base.UrlPreview { title: "B", description: "", host: "b.test", image_path: "" }
+            assert preview("https://b.test/")? == yobu.base.UrlPreview { title: "Bee", description: "", host: "b.test", image_path: "" }
             assert (try preview("https://pdf.test/")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
             let y = preview("https://youtu.be/abc?t=1&x=2")?
             assert y.title == "Clip" && y.description == "Video by Someone" && y.host == "youtube.com" && y.w == 1
+            // The wide picture, or the one with bars where that is missing.
+            for (u, title) in [("https://youtu.be/old", "Old"), ("https://youtu.be/new", "New")] { let v = preview(u)?; assert v.title == title && v.w == 1 }
+            // No video: the page itself is asked, and its bare name is no title.
+            assert preview("https://www.youtube.com/@someone")? == yobu.base.UrlPreview { title: "", description: "What they do", host: "youtube.com", image_path: "" }
+            for u in ["https://x.com/some_one/status/20", "https://short.test/a"] { assert preview(u)? == yobu.base.UrlPreview { title: "Some One", description: "Just setting & up here", host: "x.com", image_path: "" } }
+            assert preview("https://mute.test/")?.title == "Says nothing about itself"
+            assert (try preview("https://x.com/some_one")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
+            assert preview("https://old.reddit.com/r/made_up/comments/b1/c_d/")? == yobu.base.UrlPreview { title: "A made-up post", description: "r/made_up · u/someone", host: "reddit.com", image_path: "" }
         }
         let none: Vec<Answer> = []
         provide { std.sys.Env.Fixed(env(dir)?), Canned(none) } {

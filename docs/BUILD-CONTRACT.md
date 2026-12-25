@@ -76,6 +76,8 @@ The URL is its argument, or a line on its input when it has none. It prints one 
 (`{"title":..,"description":..,"host":..,"imagePath":..,"w":..,"h":..}`, the picture as rows like a preview) with exit 0,
 or `{"error":"code"}` with exit 1. It needs `url_preview.enabled`, `providers.url_preview.enabled` and
 `providers.url_preview.network`. The shelf or the CLI starts it, never the daemon, which may not use the network.
+The shelf runs up to three at a time. YouTube, X and Reddit are asked at their oEmbed addresses (`embed_of`), everything
+else by its own page. A page that says no more than its site's name counts as none.
 It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes both with the clip.
 
 ## Rules for the code

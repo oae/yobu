@@ -50,23 +50,70 @@ fn cached(path: str) -> Option<yobu.base.UrlPreview> needs { std.sys.Fs } {
     (try std.json.decode_bytes<yobu.base.UrlPreview>(raw.view_of())).ok()
 }
 
-/// YouTube's own pages say nothing without scripts, so it is asked through its oEmbed address.
+/// Every field is optional: no two sites answer with the same ones.
 @derive(std.Json)
-struct OEmbed { title: str, author_name: str, thumbnail_url: str }
+struct OEmbed { title: str = "", author_name: str = "", thumbnail_url: str = "", html: str = "" }
+
+const X_HOSTS: [str; 4] = ["x.com", "twitter.com", "mobile.x.com", "mobile.twitter.com"]
+
+/// Some sites say nothing on their own pages without scripts, but tell about one video or post at their oEmbed
+/// address. Empty for everything else.
+fn embed_of(page: std.url.Url) -> str {
+    let host = site(page.host)
+    let ask = ""
+    let of = page.text.clone()
+    if yobu.base.one_of(["youtube.com", "m.youtube.com", "youtu.be"], host) { ask = "https://www.youtube.com/oembed?format=json&url=" }
+    else if yobu.base.one_of(X_HOSTS, host) {
+        // The number is all it needs, and the only form of the address it always takes.
+        let at = page.path.find("/status/") ?? return ""
+        let rest = page.path[at + 8..page.path.len()].clone()
+        let end: u64 = 0
+        while end < rest.len() && rest.byte(end) >= '0' && rest.byte(end) <= '9' { end += 1 }
+        if end == 0 { return "" }
+        ask = "https://publish.x.com/oembed?omit_script=1&dnt=1&url="
+        of = "https://x.com/i/status/${rest[0..end]}"
+    }
+    else if (host == "reddit.com" || host.ends_with(".reddit.com")) && (page.path.find("/comments/") ?? 0) > 0 {
+        ask = "https://www.reddit.com/oembed?url="
+        of = "https://www.reddit.com${page.path}"
+    }
+    else { return ask }
+    std.url.encode_component(mut ask, of)
+    ask
+}
+
+fn embedded(page: std.url.Url, ask: str, picture_path: str) -> yobu.base.UrlPreview needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } fails { yobu.base.Fault } {
+    let got = fetch(ask, 131072, "application/json", 1)?
+    let o = std.json.decode_bytes<OEmbed>(got.body) catch { _ => fail yobu.base.Fault { why: "not_a_page" } }
+    let (title, about, host) = if ask.starts_with("https://publish.x.com/") { (o.author_name.clone(), post_words(o.html), "x.com") }
+        else if ask.starts_with("https://www.reddit.com/") { (o.title.clone(), "${place_of(page.path)}u/${o.author_name}", "reddit.com") }
+        else { (o.title.clone(), "Video by ${o.author_name}", "youtube.com") }
+    if title.trim() == "" { fail yobu.base.Fault { why: "not_a_page" } }
+    // YouTube names a picture with black bars; most videos have one without them as well.
+    let wide = o.thumbnail_url.replace("/hqdefault.jpg", "/hq720.jpg")
+    let p = finish(title, about, host, got.url, wide, picture_path)
+    if p.image_path == "" && wide != o.thumbnail_url { finish(title, about, host, got.url, o.thumbnail_url, picture_path) } else { p }
+}
+/// "r/name · " of a post in a community.
+fn place_of(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() > 2 && parts[1] == "r" { "r/${parts[2]} · " } else { "" }
+}
 
 pub fn look(page: std.url.Url, picture_path: str) -> yobu.base.UrlPreview needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } fails { yobu.base.Fault } {
-    let host = site(page.host)
-    if host == "youtube.com" || host == "youtu.be" {
-        let ask = "https://www.youtube.com/oembed?format=json&url="
-        std.url.encode_component(mut ask, page.text)
-        let got = fetch(ask, 131072, "application/json", 1)?
-        let o = std.json.decode_bytes<OEmbed>(got.body) catch { _ => fail yobu.base.Fault { why: "not_a_page" } }
-        return finish(o.title, "Video by ${o.author_name}", "youtube.com", got.url, o.thumbnail_url, picture_path)
-    }
+    let ask = embed_of(page)
+    if ask != "" { if (try embedded(page, ask, picture_path)) is .Ok(p) { return p } }
     let got = fetch(page.text, PAGE_LIMIT, "text/html,application/xhtml+xml", 2)?
-    if got.kind != "text/html" && got.kind != "application/xhtml+xml" { fail yobu.base.Fault { why: "not_a_page" } }
+    // A shortened address led to one of them.
+    let then = embed_of(got.url)
+    if then != "" && then != ask { if (try embedded(got.url, then, picture_path)) is .Ok(p) { return p } }
+    // Some forget to say what it is.
+    if !yobu.base.one_of(["text/html", "application/xhtml+xml", ""], got.kind) { fail yobu.base.Fault { why: "not_a_page" } }
     let h = Head.of(got.body)
-    finish(h.title, h.description, site(got.url.host), got.url, h.image, picture_path)
+    let host = site(got.url.host)
+    if only_name(h.title, host) { h.title = "" }
+    if h.title == "" && h.description.trim() == "" && h.image.trim() == "" { fail yobu.base.Fault { why: "not_a_page" } }
+    finish(h.title, h.description, host, got.url, h.image, picture_path)
 }
 
 fn site(host: str) -> str { if host.starts_with("www.") { host[4..host.len()].clone() } else { host.clone() } }

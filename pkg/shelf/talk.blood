@@ -10,6 +10,9 @@ enum Stand { Asked, Ready, Failed }
 /// What is known of one item's preview. The picture stays in its file until a card is drawn.
 struct Seen { created: i64, stand: Stand = .Asked, preview: yobu.base.Preview = yobu.base.Preview {}, link: Option<yobu.base.UrlPreview> = .None }
 
+/// A program that asks a site about one link, so a slow site holds up nothing but itself.
+pub struct Lookup { pub pipe: Pipe = Pipe {}, priv id: str = "", pub end: Option<u64> = .None }
+
 pub struct Talk {
     pub daemon: Pipe = Pipe {}
     pub wants: Vec<Want> = []
@@ -30,9 +33,8 @@ pub struct Talk {
     pub lens: Pipe = Pipe {}
     pub lens_owes: u64 = 0
     pub lens_end: Option<u64> = .None
-    pub link: Pipe = Pipe {}
-    pub link_id: str = ""
-    pub link_end: Option<u64> = .None
+    pub lookups: Vec<Lookup> = [Lookup {}, Lookup {}, Lookup {}]
+    /// Links that wait for one of them.
     pub links: Vec<str> = []
     /// A deleted item that can still be brought back, and its place.
     pub undo: Option<(yobu.base.Item, u64)> = .None
@@ -233,7 +235,7 @@ pub fn App.want_preview(mut a: App, at: u64) needs { Sys } {
         for s in a.slots { if old.remove(s.id) is .Some(x) { a.talk.seen.insert(s.id.clone(), x) } }
     }
     a.talk.seen.insert(id.clone(), Seen { created })
-    if kind == "url" { a.talk.links.push(id); a.next_link(); return }
+    if kind == "url" { a.talk.links.push(id); return }
     if !a.talk.lens.open() { reap(); a.talk.lens = Pipe.start([yobu.base.sibling("yobu-lens"), "preview"], true); a.talk.lens_owes = 0 }
     let box = picture_box(a.items[at], a.spot.card_w, a.spot.card_h) ?? rect(0.0, 0.0, a.spot.card_w, a.spot.card_h)
     let w = (box.w * a.scale).round().to_u32()
@@ -248,33 +250,48 @@ fn App.settle_preview(mut a: App, id: str, stand: Stand, move preview: yobu.base
     a.dirty = true
 }
 
-/// One link at a time, each in a program of its own.
-fn App.next_link(mut a: App) needs { Sys } {
-    while !a.talk.link.open() && a.talk.links.len() > 0 {
-        let id = a.talk.links.remove(0) ?? ""
-        let url = ""
-        for x in a.items { if x.id == id { url = x.preview.trim().clone(); break } }
-        if url == "" || url.contains("\n") || url.ends_with("…") { a.settle_preview(id, .Failed, yobu.base.Preview {}, .None); continue }
-        reap()
-        a.talk.link = Pipe.start([yobu.base.sibling("yobu-link")], true)
-        a.talk.link_id = id
-        a.talk.link_end = .Some(std.sys.Clock.now() + 20 * SECOND)
-        if !a.talk.link.say(url) { a.end_link(.None) }
+/// Of the links that wait, the one whose card stands first in the row.
+fn App.first_waiting(a: App) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least: u64 = 0xffffffffffffffff
+    for s in a.slots {
+        if s.id == "" || s.leaving || s.index >= least { continue }
+        for n in 0..a.talk.links.len() { if a.talk.links[n] == s.id { least = s.index; best = .Some(n); break } }
+    }
+    best
+}
+/// Looks up the links that wait, once the cards in view are drawn.
+pub fn App.next_links(mut a: App) needs { Sys } {
+    if a.talk.links.len() == 0 { return }
+    if a.lacks() is .Some(i) { if !a.slots[i].drawn { return } }
+    for i in 0..a.talk.lookups.len() {
+        while !a.talk.lookups[i].pipe.open() && a.talk.links.len() > 0 {
+            let .Some(n) = a.first_waiting() else {
+                // All of them have left the row: they are asked for again when they come back.
+                for id in std.mem.take(mut a.talk.links) { let _ = a.talk.seen.remove(id) }
+                return
+            }
+            let id = a.talk.links.remove(n) ?? ""
+            let url = ""
+            for x in a.items { if x.id == id { url = x.preview.trim().clone(); break } }
+            if url == "" || url.contains("\n") || url.ends_with("…") { a.settle_preview(id, .Failed, yobu.base.Preview {}, .None); continue }
+            reap()
+            a.talk.lookups[i] = Lookup { pipe: Pipe.start([yobu.base.sibling("yobu-link")], true), id, end: .Some(std.sys.Clock.now() + 20 * SECOND) }
+            if !a.talk.lookups[i].pipe.say(url) { a.end_link(i, .None) }
+        }
     }
 }
-fn App.end_link(mut a: App, move got: Option<yobu.base.UrlPreview>) needs { Sys } {
-    a.talk.link.close(true)
-    a.talk.link_end = .None
-    let id = std.mem.take(mut a.talk.link_id)
+fn App.end_link(mut a: App, i: u64, move got: Option<yobu.base.UrlPreview>) needs { Sys } {
+    let was = std.mem.replace(mut a.talk.lookups[i], Lookup {})
+    was.pipe.close(true)
     let stand: Stand = if got is .Some(_) { .Ready } else { .Failed }
-    a.settle_preview(id, stand, yobu.base.Preview {}, got)
+    a.settle_preview(was.id, stand, yobu.base.Preview {}, got)
 }
-pub fn App.hear_link(mut a: App) needs { Sys } {
-    let alive = a.talk.link.fill()
-    if a.talk.link.line() is .Some(line) { a.end_link((try std.json.decode<yobu.base.UrlPreview>(line)).ok()) } else if alive { return } else { a.end_link(.None) }
-    a.next_link()
+pub fn App.hear_link(mut a: App, i: u64) needs { Sys } {
+    let alive = a.talk.lookups[i].pipe.fill()
+    if a.talk.lookups[i].pipe.line() is .Some(line) { a.end_link(i, (try std.json.decode<yobu.base.UrlPreview>(line)).ok()) } else if !alive { a.end_link(i, .None) }
 }
-pub fn App.late_link(mut a: App) needs { Sys } { a.end_link(.None); a.next_link() }
+pub fn App.late_link(mut a: App, i: u64) needs { Sys } { a.end_link(i, .None) }
 
 pub fn App.hear_lens(mut a: App) needs { Sys } {
     let alive = a.talk.lens.fill()
@@ -321,9 +338,10 @@ pub fn Talk.drop_previews(mut t: Talk) needs { Posix, std.os.Libc } {
     t.lens.close(t.lens_owes > 0)
     t.lens_owes = 0
     t.lens_end = .None
-    t.link.close(true)
-    t.link_id = ""
-    t.link_end = .None
+    for i in 0..t.lookups.len() {
+        t.lookups[i].pipe.close(true)
+        t.lookups[i] = Lookup {}
+    }
 }
 
 /// The preview of an item is known, or known not to come.

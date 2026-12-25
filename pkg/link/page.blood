@@ -7,10 +7,12 @@ const VALUE_CAP: u64 = 8192
 @derive(Eq, Show)
 pub struct Head { pub title: str = "", pub description: str = "", pub image: str = "" }
 
-/// One pass over the page: the first Open Graph or Twitter value of each kind wins, `<title>` comes last.
+/// One pass over the page: the first Open Graph or Twitter value of each kind wins; `<title>` and the plain
+/// description stand in where there is none.
 pub fn Head.of(page: [u8]) -> Head {
     let h = Head {}
     let title = ""
+    let about = ""
     let n = page.len()
     let at: u64 = 0
     while at < n {
@@ -24,6 +26,7 @@ pub fn Head.of(page: [u8]) -> Head {
             if m.is(["og:title", "twitter:title"]) { keep(mut h.title, m.content) }
             else if m.is(["og:description", "twitter:description"]) { keep(mut h.description, m.content) }
             else if m.is(["og:image", "twitter:image", "twitter:image:src"]) { keep(mut h.image, m.content) }
+            else if m.is(["description"]) { keep(mut about, m.content) }
         } else if is_tag(page, at, "<title") {
             let from = Meta.read(mut Meta {}, page, at + 6)
             at = closing(page, from, "</title")
@@ -37,7 +40,48 @@ pub fn Head.of(page: [u8]) -> Head {
         }
     }
     if h.title == "" { h.title = title }
+    if h.description == "" { h.description = about }
     h
+}
+
+/// "X" on x.com: a page that wants scripts, or a person, before it says anything.
+pub fn only_name(title: str, host: str) -> bool {
+    let t = std.text.ascii_lower_str(title.trim())
+    if t == "" || t == host { return true }
+    let parts = host.split(".")
+    for i in 1..parts.len() { if parts[i - 1] == t { return true } }
+    false
+}
+
+/// The first paragraph of an embedded post: its words, without the markup and without the shortened links, that
+/// say nothing.
+pub fn post_words(html: str) -> str {
+    let s = std.bytes.of_str(html)
+    let n = s.len()
+    let at: u64 = 0
+    while at < n && !is_tag(s, at, "<p") { at += 1 }
+    at = std.bytes.find_byte(s, at, n, '>')
+    if at >= n { return "" }
+    at += 1
+    let end = closing(s, at, "</p")
+    let out = ""
+    let link: Option<u64> = .None
+    while at < end {
+        let to = std.bytes.find_byte(s, at, end, '<')
+        out.push(std.text.from_utf8_lossy(s[at..to]))
+        if to >= end { break }
+        if is_tag(s, to, "<br") { out.push(" ") }
+        else if is_tag(s, to, "<a") { link = .Some(out.len()) }
+        else if is_tag(s, to, "</a") {
+            if link is .Some(from) {
+                let shown = out[from..out.len()].clone()
+                for short in ["https://t.co/", "pic.twitter.com/", "pic.x.com/"] { if shown.starts_with(short) { out = out[0..from].clone(); break } }
+            }
+            link = .None
+        }
+        at = std.num.min(std.bytes.find_byte(s, to, end, '>') + 1, end)
+    }
+    unescape(out)
 }
 
 fn keep(mut slot: str, value: str) { if slot == "" { slot = unescape(value) } }

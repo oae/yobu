@@ -110,7 +110,8 @@ network = true
 ```
 
 They use HTTPS only, refuse private addresses and keep what they fetch until the daemon restarts. The daemon itself
-cannot open a network connection.
+cannot open a network connection. A site that turns programs away shows as its name and address; X gives a post's
+words, not its pictures.
 
 ## Development
 

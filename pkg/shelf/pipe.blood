@@ -3,6 +3,7 @@ namespace yobu.shelf
 
 pub shareable extern service Posix {
     priv fn pair(domain: i32, kind: i32, proto: i32, @ptr mut ends: [i32]) -> i32 = "socketpair"
+    priv fn recv(fd: i32, @ptr mut into: [u8], n: u64, flags: i32) -> i64 fails { std.os.Errno } = "recv"
     priv fn acts(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_init"
     priv fn acts_dup(@ptr mut a: [u64], fd: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2"
     priv fn acts_null(@ptr mut a: [u64], fd: i32, path: std.ffi.CStr, flags: i32, mode: u32) -> i32 = "posix_spawn_file_actions_addopen"
@@ -121,10 +122,10 @@ pub fn Pipe.say(p: Pipe, line: str) -> bool needs { std.os.Libc } {
     true
 }
 
-/// Reads what is waiting. False when the other side is gone.
-pub fn Pipe.fill(mut p: Pipe) -> bool needs { std.os.Libc } {
+/// Reads what is there, and never waits for more. False when the other side is gone.
+pub fn Pipe.fill(mut p: Pipe) -> bool needs { Posix } {
     let part: [u8; 65536] = [0; 65536]
-    let n = std.os.Libc.read(p.fd, mut part) catch { std.os.Errno { code } => return code == std.os.EINTR || code == std.os.EAGAIN }
+    let n = Posix.recv(p.fd, mut part, 65536, 0x40) catch { std.os.Errno { code } => return code == std.os.EINTR || code == std.os.EAGAIN }
     if n <= 0 || p.inbox.len() > LINE_CAP { return false }
     p.inbox.push_bytes(part[0..n.to_u64()])
     true
