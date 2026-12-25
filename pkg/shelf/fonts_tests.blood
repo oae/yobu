@@ -12,7 +12,7 @@ fn sizes(f: Fonts) -> Vec<(f64, f64)> needs { Cairo, std.Unsafe } {
 }
 
 test "fonts: kept answers give the same text, and count only while nothing changed" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, Cairo, std.Unsafe } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Cairo, Posix, std.Unsafe } {
         let t = std.r#test.TempDir.with_prefix("yobu-fonts")?
         defer t.close_quiet()
         let dir = t.path()
@@ -23,6 +23,13 @@ test "fonts: kept answers give the same text, and count only while nothing chang
             whole.keep()
             let kept = Fonts.open()
             assert kept.few && sizes(kept) == was
+            // The same with fonts another thread has loaded.
+            Cairo.use_whole_map(0)
+            for s in TEXTS[0..2] { assert !kept.await(s, Type {}) }
+            assert kept.loader == 0
+            for s in TEXTS[2..5] { assert kept.await(s, Type {}) }
+            while !kept.came() {}
+            assert !kept.await(TEXTS[2], Type {}) && !kept.came() && sizes(kept) == was
             let good = std.sys.Fs.read_text(kept_path())?
             for bad in ["$good\n\n", "$good\nx"] {
                 std.sys.Fs.write_atomic(kept_path(), std.bytes.of_str(bad).view_of())?

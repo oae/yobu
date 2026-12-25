@@ -31,12 +31,14 @@ pub struct Slot {
     pub whole: bool = false
     /// The item is gone; the card fades out.
     pub leaving: bool = false
+    /// The item has letters whose fonts are still being loaded.
+    pub waits: bool = false
 }
 fn Slot.still(s: Slot) -> bool { s.id == "" || s.off.still() && s.show.still() && s.press.still() && s.over_show.still() }
 fn Slot.step(mut s: Slot, dt: f64) {
     if s.id == "" { return }
     s.off.step(dt)
-    s.show.step(dt)
+    if s.drawn || !s.waits { s.show.step(dt) }
     s.press.step(dt)
     s.over_show.step(dt)
     if s.leaving && s.show.still() { s.free() }
@@ -48,6 +50,7 @@ fn Slot.free(mut s: Slot) {
     s.covered = false
     s.whole = false
     s.leaving = false
+    s.waits = false
     s.card.anew()
     s.over.anew()
     s.off.jump(0.0)
@@ -115,20 +118,36 @@ pub fn App.peek_at(mut a: App, id: str) {
 }
 
 /// The slot to draw next: a card that is missing before a preview, and the nearest to the middle first.
-fn App.lacks(a: App) -> Option<u64> {
+fn App.lacks(a: App) -> Option<u64> needs { Cairo } {
     let best: Option<u64> = .None
     let rank: f64 = 1000000000.0
     let middle = a.scroll.at + a.spot.reach() / 2.0
     for i in 0..a.slots.len() {
         let s = a.slots[i]
-        if s.id == "" || s.leaving { continue }
+        if s.id == "" || s.leaving || s.waits && !a.s.fonts.whole() { continue }
         let cost = (a.start(s.index) + a.spot.pitch() / 2.0 - middle).abs() + if !s.drawn { 0.0 } else if !s.fresh { 100000.0 } else if !s.covered && !s.whole && a.preview_ready(s.index) { 200000.0 } else { continue }
         if cost < rank { rank = cost; best = .Some(i) }
     }
     best
 }
+/// Whether the card of an item has to wait for fonts.
+fn App.awaits(mut a: App, at: u64) -> bool needs { Cairo, Posix } { a.s.fonts.await(a.words_of(at), Type { mono: a.items[at].kind == "code" }) }
+/// Has the fonts for other scripts loaded a moment before the first card that needs them comes into view.
+fn App.scout(mut a: App) needs { Cairo, Posix } {
+    if a.s.fonts.came() { a.dirty = true }
+    let to = std.num.min(a.index_at(std.num.max(a.scroll.at, a.scroll.to) + a.spot.reach()) + AHEAD, a.shown.len())
+    while a.scouted < to { let _ = a.awaits(a.shown[a.scouted]); a.scouted += 1 }
+}
+/// The row passes this many cards in the time the fonts take, also when it is thrown.
+const AHEAD: u64 = 5
+
 /// Draws what a slot lacks.
 fn App.paint(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
+    if a.item_at(a.slots[i].index) is .Some(at) {
+        a.slots[i].waits = a.awaits(at)
+        // Nothing of it shows before it is drawn, and then it fades in.
+        if a.slots[i].waits { if !a.slots[i].drawn { a.slots[i].show.at = 0.0 }; return }
+    }
     a.dirty = true
     if a.slots[i].drawn && a.slots[i].fresh { a.draw_over(i)?; return }
     let new = !a.slots[i].drawn
@@ -351,6 +370,7 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
         a.scroll.to = std.num.clamp(a.scroll.to + shift, 0.0, a.most())
     }
     a.swap = how == .Other && a.reveal.still()
+    a.scouted = a.near().0
     let far = a.spot.reach() + 700.0
     for i in 0..a.slots.len() {
         if a.slots[i].id == "" { continue }
