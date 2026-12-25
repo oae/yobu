@@ -21,7 +21,8 @@ python3 "$PROJECT_ROOT/scripts/disable-caelestia-clipboard.py" enable
 
 rm -f "$HOME/.local/bin/yobu" "$LIB_HOME/yobu-shelf" "$LIB_HOME/yobu-lens" "$LIB_HOME/yobu-link" \
     "$CONFIG_HOME/systemd/user/yobu.service" "$CONFIG_HOME/systemd/user/yobu-ui.service" \
-    "$DATA_HOME/applications/yobu.desktop" "$DATA_HOME/icons/hicolor/scalable/apps/yobu.svg" "$CACHE_HOME/yobu/fonts"
+    "$DATA_HOME/applications/yobu.desktop" "$DATA_HOME/icons/hicolor/scalable/apps/yobu.svg" \
+    "$DATA_HOME/icons/hicolor/scalable/apps/yobu-tray.svg" "$CACHE_HOME/yobu/fonts"
 [ ! -d "$LIB_HOME" ] || rmdir --ignore-fail-on-non-empty "$LIB_HOME"
 [ ! -L "$CONFIG_HOME/quickshell/yobu" ] || rm "$CONFIG_HOME/quickshell/yobu"
 

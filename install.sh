@@ -47,6 +47,7 @@ put 644 systemd/yobu.service "$UNIT_DIR/yobu.service"
 put 644 systemd/yobu-ui.service "$UNIT_DIR/yobu-ui.service"
 put 644 assets/yobu.desktop "$DATA_HOME/applications/yobu.desktop"
 put 644 assets/yobu.svg "$DATA_HOME/icons/hicolor/scalable/apps/yobu.svg"
+put 644 assets/yobu-tray.svg "$DATA_HOME/icons/hicolor/scalable/apps/yobu-tray.svg"
 
 mkdir -p "$CONFIG_HOME/yobu" "$DATA_HOME/yobu" "$STATE_HOME/yobu"
 chmod 700 "$CONFIG_HOME/yobu" "$DATA_HOME/yobu" "$STATE_HOME/yobu"
