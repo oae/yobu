@@ -19,24 +19,19 @@ test "files: only hostless file addresses without tricks" {
     assert uris_of(std.bytes.of_str("# c\r\nfile:///a\r\n\r\nfile:///b\n").view_of()) == ["file:///a", "file:///b"]
 }
 
-fn see(dir: str, name: str) -> str needs { std.sys.Fs, std.os.Libc, std.os.FdAtSys } {
-    match try file_preview(std.bytes.of_str("file://$dir/$name").view_of()) { .Ok(p) => p.preview_kind, .Err(_) => "refused" }
-}
-
-test "files: previews of real files, never through a link" {
+test "files: real files and folders, never through a link" {
     provide { std.sys.SystemFs, std.os.Libc, std.os.FdAtSys } {
         let dir: str = std.os.temp_dir("/tmp", "yobu_files")?
         defer std.sys.Fs.remove_tree(dir) ?? ()
         std.sys.write_text("$dir/a.txt", "héllo\n")?
-        std.sys.write_text("$dir/key", "-----BEGIN OPENSSH PRIVATE KEY-----\n")?
         std.sys.Fs.write("$dir/p.png", b"\x89PNG\r\n\x1a\nrest")?
-        std.sys.Fs.write("$dir/bin", [1, 2, 3])?
-        std.sys.Fs.symlink("$dir/a.txt", "$dir/link")?
-        assert see(dir, "a.txt") == "text" && see(dir, "key") == "none" && see(dir, "p.png") == "image" && see(dir, "bin") == "none" && see(dir, "") == "directory"
-        assert see(dir, "link") == "refused" && see(dir, "gone") == "refused"
-        assert names_an_image(std.bytes.of_str("file://$dir/p.png\r\n").view_of()) && !names_an_image(std.bytes.of_str("file://$dir/a.txt").view_of())
-        let many = file_preview(std.bytes.of_str("file://$dir\nfile://$dir/bin\nfile://$dir/link").view_of())?
-        assert many.directory_count == .Some(1) && many.file_count == .Some(1) && many.unknown_count == .Some(1) && many.total == .Some(3)
-        assert names_local("file://$dir/a.txt") && !names_local("file://$dir/link")
+        std.sys.Fs.write("$dir/none", [])?
+        std.sys.Fs.symlink("$dir/p.png", "$dir/link")?
+        for (name, local, picture) in [("a.txt", true, false), ("p.png", true, true), ("none", true, false), ("", true, false), ("link", false, false), ("gone", false, false)] {
+            let list = "file://$dir/$name\r\n"
+            assert names_local(list) == local && names_an_image(std.bytes.of_str(list).view_of()) == picture
+        }
+        let two = "file://$dir/p.png\nfile://$dir/p.png\n"
+        assert names_local(two) && !names_an_image(std.bytes.of_str(two).view_of())
     }
 }

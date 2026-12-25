@@ -104,7 +104,8 @@ class Shelf:
 def written(text):
     """A picture with `text` in it."""
     subprocess.run(["pango-view", "--no-display", "--font=Sans 28", "--margin=30", "--text=" + text, "--output=/tmp/text.png"], check=True, stderr=subprocess.DEVNULL)
-    return open("/tmp/text.png", "rb").read()
+    # Some programs leave a few bytes behind the end of a picture.
+    return open("/tmp/text.png", "rb").read() + b"\n"
 
 
 def start_daemon():
@@ -300,6 +301,7 @@ def test():
 
     # Settings, with a second editor in the way.
     old = shelf.ask("settings_get")
+    ok("without a file the revision is that of an empty one", not os.path.exists(CONFIG) and old["revision"].startswith("af1349b9f5f9a1a6a0404dea36dcc949"), old["revision"])
     old["config"]["retention_days"] = 9
     shelf.ask("settings_update", config=old["config"], base_revision=old["revision"])
     shelf.refused("settings_update", config=old["config"], base_revision=old["revision"])
