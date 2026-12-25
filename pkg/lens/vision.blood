@@ -161,6 +161,14 @@ fn read_line(v: [f32], steps: u64, classes: u64, letters: [str]) -> (str, f32) {
     (text, if n == 0 { 0.0 } else { sum / n.to_f32() })
 }
 
+/// Whether a piece can be nothing but text. In pictures without any, the reader sees a letter alone here and there, in a
+/// lens or a tree, and is less sure of it.
+fn convincing(piece: str, sure: f32) -> bool {
+    let n: u64 = 0
+    for c in piece.chars() { if std.text.is_alphanumeric(c) { n += 1 } }
+    n > 0 && sure >= if n == 1 { 0.85 } else { 0.6 }
+}
+
 /// The text of the picture, line by line; what was not read with confidence is left out.
 pub fn read_text(img: view image.Image) -> str needs { Ncnn } fails { Failed } {
     let found = find_text(img)?
@@ -173,6 +181,7 @@ pub fn read_text(img: view image.Image) -> str needs { Ncnn } fails { Failed } {
     defer Net.close(move net)
     let chars: u64 = 0
     let boxes: u64 = 0
+    let real = false
     for row in lines(found) {
         // Where the last piece of this line ended.
         let end: Option<u32> = .None
@@ -186,6 +195,7 @@ pub fn read_text(img: view image.Image) -> str needs { Ncnn } fails { Failed } {
             if out.c != 1 || out.w != letters.len() + 1 { fail Failed { code: "inference_failed" } }
             let (piece, sure) = read_line(out.data, out.h, out.w, letters)
             if !(sure >= 0.5) || piece.trim().is_empty() { continue }
+            if convincing(piece, sure) { real = true }
             // Far apart are columns, not words.
             let near = if end is .Some(x) { b.left < x + (b.bottom - b.top) * GAP } else { false }
             if !text.is_empty() { text.push(if near { " " } else { "\n" }); chars += 1 }
@@ -196,7 +206,7 @@ pub fn read_text(img: view image.Image) -> str needs { Ncnn } fails { Failed } {
             end = .Some(b.right)
         }
     }
-    text
+    if real { text } else { "" }
 }
 
 @derive(Copy)
