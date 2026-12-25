@@ -21,6 +21,7 @@ const AT_PASTE: u64 = 0
 const AT_KEY: u64 = 1
 const AT_LENS: u64 = 2
 const AT_SHELF: u64 = 3
+const AT_REST: u64 = 4
 const FD_SLOTS: u64 = 16
 
 const MS: u64 = 1000000
@@ -28,6 +29,8 @@ const SECOND: u64 = 1000000000
 /// A clipboard pipe may stay silent for this long, and an incoming one may take this long in all.
 const IDLE: u64 = 10000000000
 const WHOLE: u64 = 60000000000
+/// After this long without an event the store hands its memory back.
+const LULL: u64 = 10000000000
 
 pub linear struct App {
     store: yobu.store.Store
@@ -69,6 +72,8 @@ pub linear struct App {
     changed: bool = false
     /// Bytes moved since memory was last handed back.
     moved: u64 = 0
+    /// Nothing happened but `AT_REST`.
+    rested: bool = false
     out: Option<u8> = .None
 }
 
@@ -158,6 +163,7 @@ fn App.serve(mut a: App) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.
 
 /// What follows from a round of events: answers go out, the shelf hears of changes, helpers start.
 fn App.settle(mut a: App) needs { Sys } {
+    if a.rested { a.rested = false } else { a.timers.set(AT_REST, .Some(std.sys.Clock.now() + LULL)) }
     if a.changed {
         a.changed = false
         for x in std.mem.replace(mut a.store.gone, []) { drop_previews("${x.0}-", yobu.base.revision_of(x.1.trim())) }
@@ -177,6 +183,11 @@ fn App.deadline(mut a: App, slot: u64) needs { Sys } {
     if slot == AT_PASTE { a.paste_now() }
     else if slot == AT_KEY { a.key_late() }
     else if slot == AT_SHELF { a.shelf_late() }
+    else if slot == AT_REST {
+        a.rested = true
+        a.store.rest()
+        let _ = yobu.base.Posix.malloc_trim(0)
+    }
     else if slot >= FD_SLOTS {
         let fd = (slot - FD_SLOTS).to_i32()
         if a.clip.is_push(fd) { a.forget(fd); a.clip.end_push(fd) }
