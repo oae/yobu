@@ -1,7 +1,9 @@
 /// Text (PP-OCRv5: find the lines, then read each) and objects (YOLOX-Nano) in one picture.
 namespace yobu.lens
 
-const MAX_BOXES: u64 = 64
+const MAX_BOXES: u64 = 256
+/// Pieces of one line with less than this many heights between them are joined with a space.
+const GAP: u32 = 2
 const MAX_TEXT: u64 = 8192
 
 @derive(Copy, Eq, Show)
@@ -49,7 +51,7 @@ fn find_text(img: view image.Image) -> Vec<TextBox> needs { Ncnn } fails { Faile
     boxes(out.data, w, h, img.w, img.h)
 }
 
-/// Blobs of likely text in the detector's map, grown a little, as boxes on the picture in reading order.
+/// Blobs of likely text in the detector's map, grown a little, as boxes on the picture.
 fn boxes(p: [f32], w: u64, h: u64, full_w: u32, full_h: u32) -> Vec<TextBox> {
     let scale_x = full_w.to_f32() / w.to_f32()
     let scale_y = full_h.to_f32() / h.to_f32()
@@ -92,8 +94,26 @@ fn boxes(p: [f32], w: u64, h: u64, full_w: u32, full_h: u32) -> Vec<TextBox> {
         }
         if b.right > b.left && b.bottom > b.top { out.push(b) }
     }
-    out.sort_by(|a, b| (a.top / 12).cmp(b.top / 12).then(a.left.cmp(b.left)))
-    out.truncate(MAX_BOXES)
+    out
+}
+
+/// Boxes as lines from top to bottom, each from left to right. Two are on one line when each holds the other's middle:
+/// so small lines next to a large word stay lines of their own.
+fn lines(move all: Vec<TextBox>) -> Vec<Vec<TextBox>> {
+    all.sort_by(|a, b| a.top.cmp(b.top))
+    let out: Vec<Vec<TextBox>> = []
+    for b in all {
+        let mid = (b.top + b.bottom) / 2
+        let at = out.len()
+        for i in 0..out.len() {
+            let a = out[i][0]
+            let its = (a.top + a.bottom) / 2
+            if mid >= a.top && mid < a.bottom && its >= b.top && its < b.bottom { at = i; break }
+        }
+        if at == out.len() { out.push([]) }
+        out[at].push(b)
+    }
+    for i in 0..out.len() { out[i].sort_by(|a, b| a.left.cmp(b.left)) }
     out
 }
 
@@ -141,7 +161,7 @@ fn read_line(v: [f32], steps: u64, classes: u64, letters: [str]) -> (str, f32) {
     (text, if n == 0 { 0.0 } else { sum / n.to_f32() })
 }
 
-/// The text of the picture, one line for each box that was read with confidence.
+/// The text of the picture, line by line; what was not read with confidence is left out.
 pub fn read_text(img: view image.Image) -> str needs { Ncnn } fails { Failed } {
     let found = find_text(img)?
     let text = ""
@@ -152,18 +172,28 @@ pub fn read_text(img: view image.Image) -> str needs { Ncnn } fails { Failed } {
     let net = Net.open(REC)?
     defer Net.close(move net)
     let chars: u64 = 0
-    for b in found {
-        let w = line_width(b)
-        // The reader needs empty room after the line, but not too much: a quarter and 32 pixels read best.
-        let wide = (w.to_u64() * 5 / 4 + 63) / 32 * 32
-        let out = net.run(line_input(resized(cut(img, b), w, 48)?, wide))?
-        if out.c != 1 || out.w != letters.len() + 1 { fail Failed { code: "inference_failed" } }
-        let (line, sure) = read_line(out.data, out.h, out.w, letters)
-        if !(sure >= 0.5) || line.trim().is_empty() { continue }
-        if !text.is_empty() { text.push("\n"); chars += 1 }
-        for ch in line.chars() {
-            if chars >= MAX_TEXT { return text }
-            if !control(ch) { text.push_char(ch); chars += 1 }
+    let boxes: u64 = 0
+    for row in lines(found) {
+        // Where the last piece of this line ended.
+        let end: Option<u32> = .None
+        for b in row {
+            if boxes >= MAX_BOXES { return text }
+            boxes += 1
+            let w = line_width(b)
+            // The reader needs empty room after the line, but not too much: a quarter and 32 pixels read best.
+            let wide = (w.to_u64() * 5 / 4 + 63) / 32 * 32
+            let out = net.run(line_input(resized(cut(img, b), w, 48)?, wide))?
+            if out.c != 1 || out.w != letters.len() + 1 { fail Failed { code: "inference_failed" } }
+            let (piece, sure) = read_line(out.data, out.h, out.w, letters)
+            if !(sure >= 0.5) || piece.trim().is_empty() { continue }
+            // Far apart are columns, not words.
+            let near = if end is .Some(x) { b.left < x + (b.bottom - b.top) * GAP } else { false }
+            if !text.is_empty() { text.push(if near { " " } else { "\n" }); chars += 1 }
+            for ch in piece.trim().chars() {
+                if chars >= MAX_TEXT { return text }
+                if !control(ch) { text.push_char(ch); chars += 1 }
+            }
+            end = .Some(b.right)
         }
     }
     text
