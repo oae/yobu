@@ -15,6 +15,7 @@
 
 `../package.blood` compiles it with SQLCipher's own OpenSSL provider against the system libcrypto
 (build: OpenSSL headers; run: the same major version of `libcrypto` as at the build). The `SQLITE_OMIT_*` flags there are only
-those that do not touch the generated parser, so the amalgamation needs no rebuild for them.
+those that do not touch the generated parser, so the amalgamation needs no rebuild for them. `OMIT_MEMLOCK` leaves out an
+mlock and a munlock for every allocation; `systemd/yobu.service` keeps the daemon out of swap as a whole.
 
 Licences: SQLCipher is BSD style (`LICENSE.txt`), SQLite is in the public domain.

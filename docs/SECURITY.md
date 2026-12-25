@@ -79,7 +79,8 @@ plugins are all plausible.
   separately permissioned URL-preview helper and is kept in the private session
   cache.
 - No program leaves a core dump or lets another process of the user attach to
-  it.
+  it. The daemon's unit keeps all of its memory out of swap, and SQLCipher wipes
+  what it frees.
 
 ## Huge and deceptive items
 
