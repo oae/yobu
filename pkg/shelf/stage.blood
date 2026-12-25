@@ -32,9 +32,11 @@ enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, 
 
 pub struct Screen { pub id: u32, priv global: u32, pub name: str = "", pub hz: f64 = 60.0, pub w: f64 = 1920.0, pub h: f64 = 1080.0 }
 
-/// Memory shared with the compositor, holding one drawing. `kept` belongs to a node, `lent` is being read.
+/// A piece of the memory shared with the compositor, holding one drawing. `kept` belongs to a node, `lent` is being read.
 @derive(Copy)
-struct Slab { mem: yobu.wire.Shared, pool: u32, buffer: u32 = 0, kept: bool = false, lent: bool = false }
+struct Slab { at: u64, len: u64, buffer: u32 = 0, kept: bool = false, lent: bool = false }
+/// Far more than all drawings of a moment need. Only what was drawn on takes memory.
+const ROOM: u64 = 1073741824
 
 @derive(Copy, Eq)
 pub enum Edge { Left, Right, Top, Bottom }
@@ -120,6 +122,9 @@ pub struct Stage {
     priv times: u32 = 0
     pub screens: Vec<Screen> = []
     pub sheets: Vec<Sheet> = []
+    priv mem: yobu.wire.Shared = yobu.wire.Shared {}
+    priv pool: u32 = 0
+    /// As they lie in `mem`.
     priv slabs: Vec<Slab> = []
     priv sizes: Map<u32, (u32, u32)> = Map.new()
     pub fonts: Fonts
@@ -157,6 +162,13 @@ pub fn Stage.open(path: str) -> Stage needs { std.sys.Stdio, yobu.wire.Sock, std
     s.settle(mut early)?
     s.settle(mut early)?
     if s.compositor == 0 || s.sub == 0 || s.shm == 0 || s.layers == 0 || s.viewer == 0 { fail std.os.Errno { code: std.os.ENOSYS } }
+    s.mem = yobu.wire.Shared.open(ROOM)?
+    s.pool = s.c.id()
+    s.c.begin(s.shm, 0)
+    s.c.u32(s.pool)
+    s.c.u32(ROOM.to_u32())
+    s.c.end()
+    s.c.fd(s.mem.fd)
     s
 }
 
@@ -295,6 +307,8 @@ fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu
         }
         .Buffer => {
             if s.slab_of(e.obj) is .Some(i) { s.slabs[i].lent = false }
+            // The last ones come back after the window is gone.
+            if s.sheets.len() == 0 { s.trim() }
         }
         .Scale => if s.sheet_at(root) is .Some(i) {
             let scale = std.num.clamp(s.c.arg(e, 0).to_f64() / 120.0, 0.5, 8.0)
@@ -610,16 +624,36 @@ fn Stage.slab_of(s: Stage, buffer: u32) -> Option<u64> {
     .None
 }
 /// Gives back the drawing memory neither side needs any more.
-pub fn Stage.trim(mut s: Stage) needs { yobu.wire.Sock, std.os.Libc } {
+pub fn Stage.trim(mut s: Stage) needs { yobu.wire.Sock } {
     let i: u64 = 0
+    let before = s.slabs.len()
     while i < s.slabs.len() {
         let x = s.slabs[i]
         if x.kept || x.lent { i += 1; continue }
         let _ = s.slabs.remove(i) ?? x
         s.unname(x.buffer)
-        s.c.plain(x.pool, 1)
-        x.mem.close()
     }
+    if s.slabs.len() == before { return }
+    // All between two that stay in one piece: the kernel may keep a large page of which it gets only parts.
+    let from: u64 = 0
+    for x in s.slabs { s.mem.clear(from, x.at); from = x.at + x.len }
+    s.mem.clear(from, ROOM)
+}
+/// The first place where `len` bytes are free: before which slab, and where.
+fn room_for(slabs: Vec<Slab>, len: u64) -> (u64, u64) {
+    let at: u64 = 0
+    for i in 0..slabs.len() {
+        if slabs[i].at - at >= len { return (i, at) }
+        at = slabs[i].at + slabs[i].len
+    }
+    (slabs.len(), at)
+}
+fn Stage.add_slab(mut s: Stage, len: u64) -> u64 needs { yobu.wire.Sock } fails { std.os.Errno } {
+    if room_for(s.slabs, len).1 + len > ROOM { s.trim() }
+    let (i, at) = room_for(s.slabs, len)
+    if at + len > ROOM { fail std.os.Errno { code: std.os.ENOMEM } }
+    s.slabs.insert(i, Slab { at, len }) ?? ()
+    i
 }
 fn Stage.unname(mut s: Stage, buffer: u32) {
     if buffer == 0 { return }
@@ -676,30 +710,19 @@ pub fn Stage.let_through(mut s: Stage, surface: u32) {
     s.c.plain(empty, 0)
 }
 
-/// Starts a drawing of `w` by `h` logical pixels.
+/// Starts a drawing of `w` by `h` logical pixels. Finish it before the next one.
 pub fn Stage.sketch(mut s: Stage, w: f64, h: f64, scale: f64) -> Sketch needs { yobu.wire.Sock, std.os.Libc, Cairo } fails { std.os.Errno } {
     let pw = std.num.clamp((w * scale).round(), 1.0, 16384.0).to_i32()
     let ph = std.num.clamp((h * scale).round(), 1.0, 16384.0).to_i32()
     let need = pw.to_u64() * ph.to_u64() * 4
     let slab: Option<u64> = .None
     for i in 0..s.slabs.len() {
-        let len = s.slabs[i].mem.len
+        let len = s.slabs[i].len
         if !s.slabs[i].kept && !s.slabs[i].lent && len >= need && len <= need * 4 + 65536 { slab = .Some(i); break }
     }
-    let i = slab ?? s.slabs.len()
-    if slab is .None {
-        let mem = yobu.wire.Shared.open(std.num.max(need, 65536))?
-        let pool = s.c.id()
-        s.c.begin(s.shm, 0)
-        s.c.u32(pool)
-        s.c.u32(mem.len.to_u32())
-        s.c.end()
-        s.c.fd(mem.fd)
-        s.slabs.push(Slab { mem, pool })
-    }
-    let pen = Pen.open(s.fonts, s.slabs[i].mem.at, pw, ph, scale)
+    let i = match slab { .Some(i) => i, .None => s.add_slab((need + 65535) / 65536 * 65536)? }
+    let pen = Pen.open(s.fonts, s.mem.at + s.slabs[i].at, pw, ph, scale)
     if slab is .Some(_) { pen.wipe(rect(0.0, 0.0, w + 1.0, h + 1.0)) }
-    // Taken from here on, so that a second drawing does not use the same memory.
     s.slabs[i].lent = true
     Sketch { pen, slab: i, w: pw, h: ph }
 }
@@ -708,9 +731,9 @@ fn Stage.attach(mut s: Stage, k: Sketch, surface: u32) -> u32 needs { Cairo } {
     k.pen.done()
     s.unname(s.slabs[k.slab].buffer)
     let id = s.c.id()
-    s.c.begin(s.slabs[k.slab].pool, 0)
+    s.c.begin(s.pool, 0)
     s.c.u32(id)
-    s.c.i32(0)
+    s.c.i32(s.slabs[k.slab].at.to_i32())
     s.c.i32(k.w)
     s.c.i32(k.h)
     s.c.i32(k.w * 4)

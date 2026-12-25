@@ -14,6 +14,7 @@ pub shareable extern service Sock {
     priv fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate"
     priv fn mmap(at: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap"
     priv fn munmap(at: u64, len: u64) -> i32 = "munmap"
+    priv fn madvise(at: u64, len: u64, advice: i32) -> i32 = "madvise"
 }
 
 const BUF: u64 = 65536
@@ -23,6 +24,8 @@ const CTL_LEN: u64 = 128
 const DATA_AT: u64 = 200
 const MSG_CMSG_CLOEXEC: i32 = 0x40000000
 const MSG_NOSIGNAL: i32 = 0x4000
+const MADV_REMOVE: i32 = 9
+const MADV_HUGEPAGE: i32 = 14
 /// Descriptors the control space of one message holds.
 pub const FDS_PER_SEND: u64 = 28
 
@@ -100,9 +103,9 @@ pub fn pipe() -> (i32, i32) needs { Sock } fails { std.os.Errno } {
     (ends[0], ends[1])
 }
 
-/// Memory shared with the compositor: `fd` to hand over, `at` to draw into.
+/// Memory shared with the compositor: `fd` to hand over, `at` to draw into. Only what was written to takes room.
 @derive(Copy)
-pub struct Shared { pub fd: i32, pub at: u64, pub len: u64 }
+pub struct Shared { pub fd: i32 = -1, pub at: u64 = 0, pub len: u64 = 0 }
 
 pub fn Shared.open(len: u64) -> Shared needs { Sock, std.os.Libc } fails { std.os.Errno } {
     let fd = Sock.memfd(c"yobu", 1)?
@@ -110,13 +113,13 @@ pub fn Shared.open(len: u64) -> Shared needs { Sock, std.os.Libc } fails { std.o
     let _ = Sock.ftruncate(fd, len.to_i64())?
     let at = Sock.mmap(0, len, 3, 1, fd, 0)
     if at == -1 { fail std.os.Errno { code: std.os.ENOMEM } }
+    // Large pages where the system has them: most of the time a large drawing takes goes to getting its memory.
+    let _ = Sock.madvise(at.to_u64(), len, MADV_HUGEPAGE)
     Shared { fd, at: at.to_u64(), len }
 }
 
-pub fn Shared.close(s: Shared) needs { Sock, std.os.Libc } {
-    let _ = Sock.munmap(s.at, s.len)
-    shut(s.fd)
-}
+/// Gives the bytes `from..to` back, both on whole pages. They are zeros from now on.
+pub fn Shared.clear(s: Shared, from: u64, to: u64) needs { Sock } { let _ = Sock.madvise(s.at + from, to - from, MADV_REMOVE) }
 
 /// Copies `len` bytes of a file the compositor sent (the keyboard map), then closes it.
 pub fn read_shared(fd: i32, len: u64) -> Vec<u8> needs { Sock, std.Unsafe, std.os.Libc } {
