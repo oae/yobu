@@ -1,0 +1,35 @@
+namespace yobu.shelf
+
+const LOOKS: [(bool, i32); 4] = [(false, 400), (false, 600), (true, 400), (true, 700)]
+const TEXTS: [str; 5] = ["Plain words, “quotes” and 123 numbers…", "Pijamalı hasta yağız şoföre çabucak güvendi ₺", "日本語とかな", "العربية देवनागरी", "a 👩‍💻🚀 b"]
+
+fn sizes(f: Fonts) -> Vec<(f64, f64)> needs { Cairo, std.Unsafe } {
+    let out: Vec<(f64, f64)> = []
+    for s in TEXTS {
+        for (mono, weight) in LOOKS { let l = lay(f, s, Type { px: 14.0, weight, mono }, []); out.push((l.w, l.h)); l.drop() }
+    }
+    out
+}
+
+test "fonts: kept answers give the same text, and count only while nothing changed" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Cairo, std.Unsafe } {
+        let t = std.r#test.TempDir.with_prefix("yobu-fonts")?
+        defer t.close_quiet()
+        let dir = t.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", dir.clone())])?) } {
+            let whole = Fonts.open()
+            let was = sizes(whole)
+            assert !whole.few && !std.sys.Fs.exists(kept_path())?
+            whole.keep()
+            let kept = Fonts.open()
+            assert kept.few && sizes(kept) == was
+            assert kept.known(TEXTS[0], Type {}) && kept.known(TEXTS[1], Type {}) && !kept.known(TEXTS[0], Type { weight: 300 })
+            for s in TEXTS[2..5] { assert !kept.known(s, Type {}) }
+
+            std.sys.Fs.make_dir_all("$dir/.config/fontconfig")?
+            assert read_kept() is .None
+            std.sys.Fs.write_atomic(kept_path(), std.bytes.of_str("made up\n").view_of())?
+            assert read_kept() is .None
+        }
+    }
+}

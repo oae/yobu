@@ -64,5 +64,7 @@ explicit, cancelable settings action. There is no download path.
 - No payload decode, OCR, desktop-file scan or payload-scanning migration on open.
 - Previews are made only for visible cards, by a separate process, at the size they are painted, and live in the
   private runtime folder until the daemon starts again.
+- The shelf keeps which installed fonts its styles are drawn with, and nothing else, in `~/.cache/yobu/fonts`. A change
+  to the desktop's fonts, font settings or language makes the next start ask the font library again.
 - The shelf's surface is bounded to the visible shelf. Closed, it is a masked 1x1 surface or gone; no full-monitor
   dimmer is ever drawn.
