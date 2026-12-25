@@ -1,0 +1,168 @@
+/// The desktop's fonts. The font library needs some 30 ms to find the few the shelf draws with among everything
+/// installed, so its answers are kept for the next start. It is asked again only for text they may not cover.
+namespace yobu.shelf
+
+/// The styles whose answers are kept: monospace or not, and the weight. Any other is looked for every time.
+const STYLES: [(bool, i32); 7] = [(false, 400), (false, 500), (false, 550), (false, 600), (false, 700), (true, 400), (true, 600)]
+/// Pango's number for the Latin script.
+const LATIN: i32 = 25
+
+/// Fonts are loaded once per process and shared by every drawing.
+@derive(Copy)
+pub struct Fonts {
+    priv ctx: u64
+    /// `ctx` knows nothing but the kept answers. These are the letters each of them has.
+    priv few: bool
+    priv letters: [u64; 7]
+    priv saved: bool = false
+}
+
+pub fn Fonts.open() -> Fonts needs { Cairo, std.sys.Fs, std.sys.Env } {
+    let letters: [u64; 7] = [0; 7]
+    let kept = read_kept()
+    if kept is .Some(lines) {
+        // In use before Pango asks: otherwise it has every installed font looked up.
+        let _ = Cairo.fc_use(library(lines.view_of(), mut letters))
+    }
+    Fonts { ctx: context(Cairo.font_map()), few: kept is .Some(_), letters }
+}
+fn context(map: u64) -> u64 needs { Cairo } {
+    let ctx = Cairo.font_context(map)
+    Cairo.exact_places(ctx, 0)
+    ctx
+}
+
+fn describe(mono: bool, weight: i32) -> u64 needs { Cairo } {
+    let d = Cairo.font()
+    Cairo.font_family(d, if mono { c"monospace" } else { c"sans-serif" })
+    Cairo.font_size(d, BASE * PANGO)
+    Cairo.font_weight(d, weight)
+    d
+}
+
+/// Latin letters and what is written among them. For these the library's first font is the one that draws, as long
+/// as it has them; other scripts and emoji have rules of their own.
+fn latin(c: u32) -> bool {
+    match c {
+        9 | 10 | 13 | 0x2122 => true
+        _ => c >= 32 && c < 127 || c >= 0xa0 && c < 0x250 && c != 0xad || c >= 0x2010 && c < 0x2028 || c >= 0x20a0 && c < 0x20c1 || c >= 0x2190 && c < 0x2194
+    }
+}
+fn Fonts.known(f: Fonts, s: str, t: Type) -> bool needs { Cairo } {
+    for i in 0..STYLES.len() {
+        if STYLES[i] != (t.mono, t.weight) { continue }
+        for c in s.chars() { if !latin(c) || c >= 32 && Cairo.fc_has(f.letters[i], c) == 0 { return false } }
+        return true
+    }
+    false
+}
+
+/// An empty layout for `s`, with every installed font behind it unless the kept ones are sure to do.
+fn Fonts.layout(f: Fonts, s: str, t: Type) -> u64 needs { Cairo } {
+    if !f.few || f.known(s, t) { return Cairo.layout(f.ctx) }
+    let map = Cairo.whole_map()
+    if Cairo.map_fc(map) == 0 { Cairo.map_use(map, Cairo.fc_whole()) }
+    let ctx = context(map)
+    defer Cairo.unref(ctx)
+    Cairo.layout(ctx)
+}
+
+/// A font library that knows only these answers, and the letters each of them has.
+fn library(answers: [str], mut letters: [u64]) -> u64 needs { Cairo } {
+    let fc = Cairo.fc_empty()
+    let _ = Cairo.fc_build(fc)
+    provide { std.mem.Arena } {
+        for i in 0..answers.len() {
+            let .Ok(s) = (try std.ffi.CStr.from_str(answers[i])) else { continue }
+            let a = Cairo.fc_read(s)
+            if a == 0 { continue }
+            let _ = Cairo.fc_letters(a, c"charset", 0, mut letters[i..i + 1])
+            let _ = Cairo.fc_add(Cairo.fc_fonts(fc, 0), a)
+        }
+    }
+    fc
+}
+
+/// Which font each style gets, and how it is to be drawn, in the library's own words.
+fn answers(ctx: u64) -> Option<Vec<str>> needs { Cairo } {
+    let out: Vec<str> = []
+    for (mono, weight) in STYLES {
+        let d = describe(mono, weight)
+        let font = Cairo.load_font(ctx, d)
+        Cairo.font_free(d)
+        if font == 0 { return .None }
+        defer Cairo.unref(font)
+        let s = Cairo.fc_write(Cairo.font_answer(font))?
+        defer Cairo.fc_free(s)
+        let a = (try s.to_str()).ok()?
+        // The kept library has no rules that say which font "sans-serif" is.
+        let asked = if mono { "monospace," } else { "sans\\-serif," }
+        out.push(if a.starts_with(asked) { a } else { "$asked$a" })
+    }
+    .Some(out)
+}
+
+/// Keeps the answers for the next start, unless this one had them already.
+pub fn Fonts.keep(mut f: Fonts) needs { Cairo, std.sys.Fs, std.sys.Env } {
+    if f.few || f.saved { return }
+    f.saved = true
+    let .Some(out) = answers(f.ctx) else { return }
+    // They have to come out the same from the kept ones alone, and for Latin text on a desktop in another script.
+    let letters: [u64; 7] = [0; 7]
+    let few = library(out.view_of(), mut letters)
+    let map = Cairo.font_map()
+    Cairo.map_use(map, few)
+    let ctx = context(map)
+    let same = answers(ctx) == .Some(out.clone())
+    let own = Cairo.language(f.ctx)
+    for c in [ctx, f.ctx] {
+        Cairo.speak(c, Cairo.sample_language(LATIN))
+        if answers(c) != .Some(out.clone()) { same = false }
+    }
+    Cairo.speak(f.ctx, own)
+    Cairo.unref(ctx)
+    Cairo.unref(map)
+    Cairo.fc_drop(few)
+    if !same { return }
+
+    out.push(surroundings())
+    let whole = Cairo.fc_now()
+    let from: Vec<str> = [std.path.join(std.path.parent(yobu.base.config_dir()) ?? "/", "fontconfig"), "/proc/self/exe"]
+    for list in [Cairo.fc_files(whole), Cairo.fc_dirs(whole)] {
+        while Cairo.fc_next(list) is .Some(p) { if (try p.to_str()) is .Ok(path) { from.push(path) } }
+        Cairo.fc_end(list)
+    }
+    for path in from { out.push("${changed(path)} $path") }
+    // Something changed since the library looked: its answers are old.
+    if Cairo.fc_fresh(whole) == 0 { return }
+    std.sys.Fs.make_dir_all(yobu.base.cache_dir()) ?? ()
+    std.sys.Fs.write_atomic(kept_path(), std.bytes.of_str(std.text.join(out, "\n")).view_of()) ?? ()
+}
+
+fn kept_path() -> str needs { std.sys.Env } { "${yobu.base.cache_dir()}/fonts" }
+/// What else the answers depend on.
+fn surroundings() -> str needs { Cairo, std.sys.Env } {
+    let out = "fontconfig ${Cairo.fc_version()} pango ${Cairo.version()}"
+    for name in ["LC_ALL", "LC_CTYPE", "LANG", "LANGUAGE", "PANGO_LANGUAGE", "FC_LANG", "XDG_CURRENT_DESKTOP", "FONTCONFIG_FILE", "FONTCONFIG_PATH"] { out.push(" ${std.sys.Env.var_non_empty(name) ?? "-"}") }
+    out
+}
+/// When a file or folder was changed; 0 when there is none.
+fn changed(path: str) -> i64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return 0 }
+    st.modified.ns
+}
+
+/// The kept answers, if nothing they came from has changed. The file has one for each style, then the
+/// surroundings, then the time and path of every file and folder the library looked at.
+fn read_kept() -> Option<Vec<str>> needs { Cairo, std.sys.Fs, std.sys.Env } {
+    let text = std.sys.Fs.read_text(kept_path()) catch { std.sys.IoError { .. } => return .None, std.Malformed { .. } => return .None }
+    let lines = text.lines()
+    let n = STYLES.len()
+    if lines.len() < n + 2 || lines[n] != surroundings() { return .None }
+    for l in lines[n + 1..lines.len()] {
+        let .Ok(cut) = (try l.find(" ")) else { return .None }
+        if l[0..cut] != "${changed(l[cut + 1..l.len()].clone())}" { return .None }
+    }
+    lines.truncate(n)
+    .Some(lines)
+}

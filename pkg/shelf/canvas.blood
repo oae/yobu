@@ -35,7 +35,35 @@ pub shareable extern service Cairo {
     priv fn stop(p: u64, at: f64, r: f64, g: f64, b: f64, a: f64) = "cairo_pattern_add_color_stop_rgba"
     priv fn pattern_destroy(p: u64) = "cairo_pattern_destroy"
     priv fn font_map() -> u64 = "pango_cairo_font_map_new"
+    priv fn whole_map() -> u64 = "pango_cairo_font_map_get_default"
+    priv fn map_fc(map: u64) -> u64 = "pango_fc_font_map_get_config"
+    priv fn map_use(map: u64, fc: u64) = "pango_fc_font_map_set_config"
     priv fn font_context(map: u64) -> u64 = "pango_font_map_create_context"
+    priv fn version() -> i32 = "pango_version"
+    priv fn language(ctx: u64) -> u64 = "pango_context_get_language"
+    priv fn speak(ctx: u64, lang: u64) = "pango_context_set_language"
+    priv fn sample_language(script: i32) -> u64 = "pango_script_get_sample_language"
+    priv fn load_font(ctx: u64, d: u64) -> u64 = "pango_context_load_font"
+    priv fn font_answer(font: u64) -> u64 = "pango_fc_font_get_pattern"
+    priv fn fc_version() -> i32 = "FcGetVersion"
+    priv fn fc_empty() -> u64 = "FcConfigCreate"
+    priv fn fc_whole() -> u64 = "FcInitLoadConfigAndFonts"
+    priv fn fc_build(fc: u64) -> i32 = "FcConfigBuildFonts"
+    priv fn fc_now() -> u64 = "FcConfigGetCurrent"
+    priv fn fc_use(fc: u64) -> i32 = "FcConfigSetCurrent"
+    priv fn fc_fresh(fc: u64) -> i32 = "FcConfigUptoDate"
+    priv fn fc_drop(fc: u64) = "FcConfigDestroy"
+    priv fn fc_files(fc: u64) -> u64 = "FcConfigGetConfigFiles"
+    priv fn fc_dirs(fc: u64) -> u64 = "FcConfigGetFontDirs"
+    priv fn fc_next(list: u64) -> Option<std.ffi.CStr> = "FcStrListNext"
+    priv fn fc_end(list: u64) = "FcStrListDone"
+    priv fn fc_fonts(fc: u64, set: i32) -> u64 = "FcConfigGetFonts"
+    priv fn fc_add(set: u64, answer: u64) -> i32 = "FcFontSetAdd"
+    priv fn fc_read(s: std.ffi.CStr) -> u64 = "FcNameParse"
+    priv fn fc_write(answer: u64) -> Option<std.ffi.CStr> = "FcNameUnparse"
+    priv fn fc_free(s: std.ffi.CStr) = "FcStrFree"
+    priv fn fc_letters(answer: u64, name: std.ffi.CStr, n: i32, @ptr mut set: [u64]) -> i32 = "FcPatternGetCharSet"
+    priv fn fc_has(set: u64, c: u32) -> i32 = "FcCharSetHasChar"
     priv fn exact_places(ctx: u64, on: i32) = "pango_context_set_round_glyph_positions"
     priv fn show_line(c: u64, line: u64) = "pango_cairo_show_layout_line"
     priv fn lines(l: u64) -> u64 = "pango_layout_get_iter"
@@ -117,16 +145,6 @@ pub struct Type {
 /// Colour for the bytes `from..to` of a text. With a `ground` they are marked: that behind them and a line below.
 @derive(Copy)
 pub struct Tint { pub from: u32, pub to: u32, pub color: u32, pub ground: u32 = 0 }
-
-/// Fonts are loaded once per process and shared by every drawing.
-@derive(Copy)
-pub struct Fonts { priv map: u64, priv ctx: u64 }
-pub fn Fonts.open() -> Fonts needs { Cairo } {
-    let map = Cairo.font_map()
-    let ctx = Cairo.font_context(map)
-    Cairo.exact_places(ctx, 0)
-    Fonts { map, ctx }
-}
 
 /// Draws into premultiplied BGRA memory the caller owns, in logical pixels.
 @derive(Copy)
@@ -301,12 +319,9 @@ pub struct Text { priv l: u64, pub w: f64, pub h: f64, color: u32, k: f64 }
 pub fn Pen.lay(p: Pen, s: str, t: Type, tints: [Tint]) -> Text needs { Cairo, std.Unsafe } { lay(p.fonts, s, t, tints) }
 
 pub fn lay(fonts: Fonts, s: str, t: Type, tints: [Tint]) -> Text needs { Cairo, std.Unsafe } {
-    let l = Cairo.layout(fonts.ctx)
+    let l = fonts.layout(s, t)
     let k = t.px / BASE
-    let d = Cairo.font()
-    Cairo.font_family(d, if t.mono { c"monospace" } else { c"sans-serif" })
-    Cairo.font_size(d, BASE * PANGO)
-    Cairo.font_weight(d, t.weight)
+    let d = describe(t.mono, t.weight)
     Cairo.layout_font(l, d)
     Cairo.font_free(d)
     let b = std.bytes.of_str(s)

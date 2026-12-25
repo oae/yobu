@@ -1,6 +1,6 @@
 /// Windows whose parts the compositor moves. Each part ("node") is a surface of its own, drawn once;
-/// moving, cropping, scaling and fading it are small requests that need no drawing here, and one
-/// commit of the window makes a whole frame of them visible together.
+/// moving, cropping, scaling and fading it are small requests that need no drawing here. All those of a
+/// frame are sent at once, the window's own last.
 namespace yobu.shelf
 
 pub enum Input {
@@ -32,9 +32,11 @@ enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, 
 
 pub struct Screen { pub id: u32, priv global: u32, pub name: str = "", pub hz: f64 = 60.0, pub w: f64 = 1920.0, pub h: f64 = 1080.0 }
 
-/// Memory shared with the compositor, holding one drawing. `kept` belongs to a node, `lent` is being read.
+/// A piece of the memory shared with the compositor, holding one drawing. `kept` belongs to a node, `lent` is being read.
 @derive(Copy)
-struct Slab { mem: yobu.wire.Shared, pool: u32, buffer: u32 = 0, kept: bool = false, lent: bool = false }
+struct Slab { at: u64, len: u64, buffer: u32 = 0, kept: bool = false, lent: bool = false }
+/// Far more than all drawings of a moment need. Only what was drawn on takes memory.
+const ROOM: u64 = 1073741824
 
 @derive(Copy, Eq)
 pub enum Edge { Left, Right, Top, Bottom }
@@ -46,26 +48,30 @@ pub struct Sheet {
     priv role: u32
     priv base: u32 = 0
     priv view: u32 = 0
-    priv fade: u32 = 0
     priv scaler: u32 = 0
     priv serial: u32 = 0
+    /// What of it lies on the screen.
     pub w: f64 = 0.0
     pub h: f64 = 0.0
+    /// How far it reaches over the screen's right and lower end.
+    priv past_x: f64 = 0.0
+    priv past_y: f64 = 0.0
     pub scale: f64 = 1.0
     /// How often the screen it is on shows a frame.
     pub hz: f64 = 60.0
     /// A frame callback is on its way.
     pub waiting: bool = false
-    priv pixels_w: i32 = 0
-    priv pixels_h: i32 = 0
     /// Its drawing, while that was not in a frame yet.
     priv unseen: u32 = 0
+    /// When the compositor sent the last one, by its own word: hearing of it can take a while.
+    pub asked: u64 = 0
 }
 
 /// The part of a node that shows (`w` by `h`, from `x`, `y`) and the whole size it is scaled to.
 @derive(Copy, Eq)
 struct Cut { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, all_w: i32 = 0, all_h: i32 = 0 }
 
+const UNPLACED: i32 = -99999
 /// A part of a window. Say where it should be with `place`.
 @derive(Copy)
 pub struct Node {
@@ -78,15 +84,13 @@ pub struct Node {
     priv pixels_w: i32 = 0
     priv pixels_h: i32 = 0
     priv buffer: u32 = 0
-    priv at_x: i32 = -99999
-    priv at_y: i32 = -99999
+    priv at_x: i32 = UNPLACED
+    priv at_y: i32 = UNPLACED
     priv cut: Cut = Cut {}
     priv shade: u32 = 0xffffffff
-    /// Its drawing was not in a frame yet.
-    priv unseen: bool = false
 }
 
-/// A drawing in progress: draw with `pen`, then hand it to `Stage.finish` or `Stage.finish_root`.
+/// A drawing in progress: draw with `pen`, then hand it to `Stage.finish`.
 @derive(Copy)
 pub struct Sketch { pub pen: Pen, priv slab: u64, priv w: i32, priv h: i32 }
 
@@ -120,6 +124,9 @@ pub struct Stage {
     priv times: u32 = 0
     pub screens: Vec<Screen> = []
     pub sheets: Vec<Sheet> = []
+    priv mem: yobu.wire.Shared = yobu.wire.Shared {}
+    priv pool: u32 = 0
+    /// As they lie in `mem`.
     priv slabs: Vec<Slab> = []
     priv sizes: Map<u32, (u32, u32)> = Map.new()
     pub fonts: Fonts
@@ -149,7 +156,7 @@ pub struct Stage {
     pub clips: Clips = Clips {}
 }
 
-pub fn Stage.open(path: str) -> Stage needs { std.sys.Stdio, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, std.sys.Env, std.sys.Clock } fails { std.os.Errno } {
+pub fn Stage.open(path: str) -> Stage needs { std.sys.Stdio, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { std.os.Errno } {
     let s = Stage { c: yobu.wire.Conn.open(path)?, fonts: Fonts.open(), board: Board.open() }
     s.registry = s.c.registry()
     s.kinds.insert(s.registry, .Registry)
@@ -157,6 +164,13 @@ pub fn Stage.open(path: str) -> Stage needs { std.sys.Stdio, yobu.wire.Sock, std
     s.settle(mut early)?
     s.settle(mut early)?
     if s.compositor == 0 || s.sub == 0 || s.shm == 0 || s.layers == 0 || s.viewer == 0 { fail std.os.Errno { code: std.os.ENOSYS } }
+    s.mem = yobu.wire.Shared.open(ROOM)?
+    s.pool = s.c.id()
+    s.c.begin(s.shm, 0)
+    s.c.u32(s.pool)
+    s.c.u32(ROOM.to_u32())
+    s.c.end()
+    s.c.fd(s.mem.fd)
     s
 }
 
@@ -291,10 +305,14 @@ fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu
         } else { out.push(.Closed { root }) }
         .Frame => {
             s.forget(e.obj)
-            if s.sheet_at(root) is .Some(i) { s.sheets[i].waiting = false; out.push(.Frame { root }) }
+            let now = std.sys.Clock.now() / 1000000
+            let age = now.to_u32().wrapping_sub(s.c.arg(e, 0)).to_u64()
+            if s.sheet_at(root) is .Some(i) { s.sheets[i].waiting = false; s.sheets[i].asked = (if age < 100 { now - age } else { now }) * 1000000; out.push(.Frame { root }) }
         }
         .Buffer => {
             if s.slab_of(e.obj) is .Some(i) { s.slabs[i].lent = false }
+            // The last ones come back after the window is gone.
+            if s.sheets.len() == 0 { s.trim() }
         }
         .Scale => if s.sheet_at(root) is .Some(i) {
             let scale = std.num.clamp(s.c.arg(e, 0).to_f64() / 120.0, 0.5, 8.0)
@@ -333,8 +351,8 @@ fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu
 
 fn Stage.sized(mut s: Stage, root: u32, w: f64, h: f64, mut out: Vec<Input>) {
     let .Some(i) = s.sheet_at(root) else { return }
-    if w > 0.0 { s.sheets[i].w = w }
-    if h > 0.0 { s.sheets[i].h = h }
+    if w > 0.0 { s.sheets[i].w = w - s.sheets[i].past_x }
+    if h > 0.0 { s.sheets[i].h = h - s.sheets[i].past_y }
     out.push(.Ready { root, w: s.sheets[i].w, h: s.sheets[i].h })
 }
 
@@ -509,7 +527,9 @@ fn Stage.accessory(mut s: Stage, manager: u32, op: u32, surface: u32) -> u32 {
     id
 }
 
-/// A window along one edge of a screen, above everything. `thick` is its extent away from the edge.
+/// A window along one edge of a screen, above everything. `thick` is its extent away from the edge. At the right and
+/// the lower edge it reaches as far over it: Hyprland squeezes what goes past a window's end, so that parts on their
+/// way in or out would have to be cut there with every frame.
 pub fn Stage.dock(mut s: Stage, screen: u32, edge: Edge, thick: f64) -> u32 {
     let root = s.c.child(s.compositor, 0)
     let role = s.c.id()
@@ -523,9 +543,15 @@ pub fn Stage.dock(mut s: Stage, screen: u32, edge: Edge, thick: f64) -> u32 {
     s.kinds.insert(role, .Layer)
     s.owner.insert(role, root)
     let across = edge is .Top | .Bottom
+    let past_x = if edge is .Right { thick } else { 0.0 }
+    let past_y = if edge is .Bottom { thick } else { 0.0 }
     s.c.begin(role, 0)
-    s.c.u32(if across { 0 } else { thick.to_u32() })
-    s.c.u32(if across { thick.to_u32() } else { 0 })
+    s.c.u32(if across { 0 } else { (thick + past_x).to_u32() })
+    s.c.u32(if across { (thick + past_y).to_u32() } else { 0 })
+    s.c.end()
+    s.c.begin(role, 3)
+    let margins: [f64; 4] = [0.0, -past_x, -past_y, 0.0]
+    for m in margins { s.c.i32(m.to_i32()) }
     s.c.end()
     s.c.begin(role, 1)
     s.c.u32(match edge { .Top => 1 | 4 | 8, .Bottom => 2 | 4 | 8, .Left => 4 | 1 | 2, .Right => 8 | 1 | 2 })
@@ -536,7 +562,7 @@ pub fn Stage.dock(mut s: Stage, screen: u32, edge: Edge, thick: f64) -> u32 {
     s.c.begin(role, 4)
     s.c.u32(2)
     s.c.end()
-    s.adopt(Sheet { root, role })
+    s.adopt(Sheet { root, role, past_x, past_y })
     root
 }
 
@@ -571,7 +597,6 @@ pub fn Stage.retitle(mut s: Stage, root: u32, title: str) {
 fn Stage.adopt(mut s: Stage, sheet: Sheet) {
     let w = sheet
     w.view = s.accessory(s.viewer, 1, w.root)
-    w.fade = s.accessory(s.fader, 1, w.root)
     w.scaler = s.accessory(s.scaling, 1, w.root)
     if w.scaler != 0 {
         s.kinds.insert(w.scaler, .Scale)
@@ -587,7 +612,7 @@ pub fn Stage.close(mut s: Stage, root: u32) needs { yobu.wire.Sock, std.os.Libc 
     let w = s.sheets.remove(i) ?? Sheet { root: 0, role: 0 }
     s.take_back(w.unseen)
     s.release_grab()
-    for id in [w.view, w.fade, w.scaler] { if id != 0 { s.c.plain(id, 0); s.forget(id) } }
+    for id in [w.view, w.scaler] { if id != 0 { s.c.plain(id, 0); s.forget(id) } }
     s.c.plain(w.role, if w.base == 0 { 7 } else { 0 })
     s.forget(w.role)
     if w.base != 0 { s.c.plain(w.base, 0); s.forget(w.base) }
@@ -603,16 +628,36 @@ fn Stage.slab_of(s: Stage, buffer: u32) -> Option<u64> {
     .None
 }
 /// Gives back the drawing memory neither side needs any more.
-pub fn Stage.trim(mut s: Stage) needs { yobu.wire.Sock, std.os.Libc } {
+pub fn Stage.trim(mut s: Stage) needs { yobu.wire.Sock } {
     let i: u64 = 0
+    let before = s.slabs.len()
     while i < s.slabs.len() {
         let x = s.slabs[i]
         if x.kept || x.lent { i += 1; continue }
         let _ = s.slabs.remove(i) ?? x
         s.unname(x.buffer)
-        s.c.plain(x.pool, 1)
-        x.mem.close()
     }
+    if s.slabs.len() == before { return }
+    // All between two that stay in one piece: the kernel may keep a large page of which it gets only parts.
+    let from: u64 = 0
+    for x in s.slabs { s.mem.clear(from, x.at); from = x.at + x.len }
+    s.mem.clear(from, ROOM)
+}
+/// The first place where `len` bytes are free: before which slab, and where.
+fn room_for(slabs: Vec<Slab>, len: u64) -> (u64, u64) {
+    let at: u64 = 0
+    for i in 0..slabs.len() {
+        if slabs[i].at - at >= len { return (i, at) }
+        at = slabs[i].at + slabs[i].len
+    }
+    (slabs.len(), at)
+}
+fn Stage.add_slab(mut s: Stage, len: u64) -> u64 needs { yobu.wire.Sock } fails { std.os.Errno } {
+    if room_for(s.slabs, len).1 + len > ROOM { s.trim() }
+    let (i, at) = room_for(s.slabs, len)
+    if at + len > ROOM { fail std.os.Errno { code: std.os.ENOMEM } }
+    s.slabs.insert(i, Slab { at, len }) ?? ()
+    i
 }
 fn Stage.unname(mut s: Stage, buffer: u32) {
     if buffer == 0 { return }
@@ -669,30 +714,19 @@ pub fn Stage.let_through(mut s: Stage, surface: u32) {
     s.c.plain(empty, 0)
 }
 
-/// Starts a drawing of `w` by `h` logical pixels.
+/// Starts a drawing of `w` by `h` logical pixels. Finish it before the next one.
 pub fn Stage.sketch(mut s: Stage, w: f64, h: f64, scale: f64) -> Sketch needs { yobu.wire.Sock, std.os.Libc, Cairo } fails { std.os.Errno } {
     let pw = std.num.clamp((w * scale).round(), 1.0, 16384.0).to_i32()
     let ph = std.num.clamp((h * scale).round(), 1.0, 16384.0).to_i32()
     let need = pw.to_u64() * ph.to_u64() * 4
     let slab: Option<u64> = .None
     for i in 0..s.slabs.len() {
-        let len = s.slabs[i].mem.len
+        let len = s.slabs[i].len
         if !s.slabs[i].kept && !s.slabs[i].lent && len >= need && len <= need * 4 + 65536 { slab = .Some(i); break }
     }
-    let i = slab ?? s.slabs.len()
-    if slab is .None {
-        let mem = yobu.wire.Shared.open(std.num.max(need, 65536))?
-        let pool = s.c.id()
-        s.c.begin(s.shm, 0)
-        s.c.u32(pool)
-        s.c.u32(mem.len.to_u32())
-        s.c.end()
-        s.c.fd(mem.fd)
-        s.slabs.push(Slab { mem, pool })
-    }
-    let pen = Pen.open(s.fonts, s.slabs[i].mem.at, pw, ph, scale)
+    let i = match slab { .Some(i) => i, .None => s.add_slab((need + 65535) / 65536 * 65536)? }
+    let pen = Pen.open(s.fonts, s.mem.at + s.slabs[i].at, pw, ph, scale)
     if slab is .Some(_) { pen.wipe(rect(0.0, 0.0, w + 1.0, h + 1.0)) }
-    // Taken from here on, so that a second drawing does not use the same memory.
     s.slabs[i].lent = true
     Sketch { pen, slab: i, w: pw, h: ph }
 }
@@ -701,9 +735,9 @@ fn Stage.attach(mut s: Stage, k: Sketch, surface: u32) -> u32 needs { Cairo } {
     k.pen.done()
     s.unname(s.slabs[k.slab].buffer)
     let id = s.c.id()
-    s.c.begin(s.slabs[k.slab].pool, 0)
+    s.c.begin(s.pool, 0)
     s.c.u32(id)
-    s.c.i32(0)
+    s.c.i32(s.slabs[k.slab].at.to_i32())
     s.c.i32(k.w)
     s.c.i32(k.h)
     s.c.i32(k.w * 4)
@@ -712,13 +746,16 @@ fn Stage.attach(mut s: Stage, k: Sketch, surface: u32) -> u32 needs { Cairo } {
     s.kinds.insert(id, .Buffer)
     s.slabs[k.slab].buffer = id
     s.show_buffer(id, surface)
+    s.damage(surface, k.w, k.h)
+    id
+}
+fn Stage.damage(mut s: Stage, surface: u32, w: i32, h: i32) {
     s.c.begin(surface, 9)
     s.c.i32(0)
     s.c.i32(0)
-    s.c.i32(k.w)
-    s.c.i32(k.h)
+    s.c.i32(w)
+    s.c.i32(h)
     s.c.end()
-    id
 }
 fn Stage.show_buffer(mut s: Stage, buffer: u32, surface: u32) {
     s.c.begin(surface, 1)
@@ -736,59 +773,66 @@ pub fn span(from: f64, long: f64, end: f64) -> (f64, f64) {
     (a, std.num.clamp((long * 256.0).floor() / 256.0, 1.0 / 256.0, end - a))
 }
 
-/// Puts a drawing on a node. It shows with the window's next frame.
+/// Puts a drawing on a node: where the old one shows, or nowhere until the node is placed. The compositor takes
+/// its copy at once, so that it need not take them all with one frame, and the memory is free for the next one.
 pub fn Stage.finish(mut s: Stage, k: Sketch, mut n: Node, w: f64, h: f64) needs { Cairo } {
     let old = n.buffer
-    if n.unseen { s.take_back(old) }
-    n.unseen = true
     n.buffer = s.attach(k, n.surface)
     s.slabs[k.slab].kept = true
     s.let_go(old)
-    n.w = w
-    n.h = h
-    n.pixels_w = k.w
-    n.pixels_h = k.h
-    if n.cut != (Cut {}) {
-        // The part that showed of the old drawing may lie outside this one. The compositor ends the connection
-        // over that, and `place` says nothing of a part that is hidden.
+    if w != n.w || h != n.h || k.w != n.pixels_w || k.h != n.pixels_h {
+        // The part that showed of the old drawing may lie outside this one: the compositor ends the connection over that.
         s.c.begin(n.view, 1)
         for _ in 0..4 { s.c.fixed(-1.0) }
         s.c.end()
         s.c.begin(n.view, 2)
-        s.c.i32(w.ceil().to_i32())
-        s.c.i32(h.ceil().to_i32())
+        s.c.i32(w.round().to_i32())
+        s.c.i32(h.round().to_i32())
         s.c.end()
+        n.cut = Cut { w: w.round().to_i32(), h: h.round().to_i32(), all_w: w.round().to_i32(), all_h: h.round().to_i32() }
     }
-    n.cut = Cut {}
-    n.shade = 1
+    n.w = w
+    n.h = h
+    n.pixels_w = k.w
+    n.pixels_h = k.h
+    if n.at_x == UNPLACED { s.dim(mut n, 0) }
+    s.c.plain(n.surface, 6)
+}
+/// Shows a node at `shade`, with its next commit.
+fn Stage.dim(mut s: Stage, mut n: Node, shade: u32) {
+    n.shade = shade
+    if n.fade != 0 { s.shade(n.fade, shade); return }
+    // Without the fading protocol a hidden part waits far outside the window.
+    if shade == 0 { s.put_at(mut n, -20000, 0) }
+}
+fn Stage.put_at(mut s: Stage, mut n: Node, x: i32, y: i32) {
+    n.at_x = x
+    n.at_y = y
+    s.c.begin(n.sub, 1)
+    s.c.i32(x)
+    s.c.i32(y)
+    s.c.end()
 }
 
-/// Puts a drawing on the window itself. It may be larger than the window; `slide` picks the part to show.
-pub fn Stage.finish_root(mut s: Stage, k: Sketch, root: u32) needs { Cairo } {
-    let id = s.attach(k, root)
-    let .Some(i) = s.sheet_at(root) else { return }
-    s.take_back(s.sheets[i].unseen)
-    s.sheets[i].unseen = id
-    s.sheets[i].pixels_w = k.w
-    s.sheets[i].pixels_h = k.h
-}
-/// Shows the window's own drawing from logical `x`, `y`, at `alpha`.
-pub fn Stage.slide(mut s: Stage, root: u32, x: f64, y: f64, alpha: f64) {
+/// One colour over the whole window. It shows with `present`.
+pub fn Stage.ground(mut s: Stage, root: u32, color: u32) needs { yobu.wire.Sock, std.os.Libc, Cairo } fails { std.os.Errno } {
     let .Some(i) = s.sheet_at(root) else { return }
     let w = s.sheets[i]
-    let most_x = std.num.max(w.pixels_w.to_f64() - w.w * w.scale, 0.0)
-    let most_y = std.num.max(w.pixels_h.to_f64() - w.h * w.scale, 0.0)
-    s.c.begin(w.view, 1)
-    s.c.fixed(std.num.clamp((x * w.scale).round(), 0.0, most_x))
-    s.c.fixed(std.num.clamp((y * w.scale).round(), 0.0, most_y))
-    s.c.fixed(std.num.min(w.w * w.scale, w.pixels_w.to_f64()))
-    s.c.fixed(std.num.min(w.h * w.scale, w.pixels_h.to_f64()))
-    s.c.end()
+    let k = s.sketch(1.0, 1.0, 1.0)?
+    k.pen.fill(rect(0.0, 0.0, 1.0, 1.0), round(0.0), color)
+    s.take_back(w.unseen)
+    let id = s.attach(k, root)
+    s.sheets[i].unseen = id
     s.c.begin(w.view, 2)
-    s.c.i32(w.w.to_i32())
-    s.c.i32(w.h.to_i32())
+    s.c.i32((w.w + w.past_x).to_i32())
+    s.c.i32((w.h + w.past_y).to_i32())
     s.c.end()
-    s.shade(w.fade, share(alpha))
+}
+/// Puts a node behind the window's own drawing. Hyprland blurs what is behind the lowest part, and only that.
+pub fn Stage.lower(mut s: Stage, n: Node, root: u32) {
+    s.c.begin(n.sub, 3)
+    s.c.u32(root)
+    s.c.end()
 }
 
 fn share(alpha: f64) -> u32 { (std.num.clamp(alpha, 0.0, 1.0) * 4294967295.0).round().to_u32() }
@@ -802,21 +846,38 @@ fn Stage.shade(mut s: Stage, fade: u32, v: u32) {
 /// A new part of a window, above the ones made before it. It takes no clicks: the window gets them all.
 pub fn Stage.node(mut s: Stage, root: u32) -> Node {
     let surface = s.c.child(s.compositor, 0)
-    let sub = s.c.id()
-    s.c.begin(s.sub, 1)
-    s.c.u32(sub)
-    s.c.u32(surface)
-    s.c.u32(root)
-    s.c.end()
     let view = s.accessory(s.viewer, 1, surface)
     let fade = s.accessory(s.fader, 1, surface)
     s.let_through(surface)
-    Node { surface, sub, view, fade }
+    let n = Node { surface, sub: 0, view, fade }
+    s.join(mut n, root)
+    n
 }
+/// Makes a node that has left its window a part of another one.
+pub fn Stage.join(mut s: Stage, mut n: Node, root: u32) {
+    n.sub = s.c.id()
+    s.c.begin(s.sub, 1)
+    s.c.u32(n.sub)
+    s.c.u32(n.surface)
+    s.c.u32(root)
+    s.c.end()
+    // Not in step with the window: for a part that waits for it, Hyprland copies the drawing again with every change
+    // and never gives it back, and goes through all of them with every frame.
+    s.c.plain(n.sub, 5)
+}
+/// Takes a node out of its window. The compositor keeps its copy of the drawing, and it can `join` the next window.
+pub fn Stage.leave(mut s: Stage, mut n: Node) {
+    s.let_go(n.buffer)
+    n.buffer = 0
+    s.c.plain(n.sub, 0)
+    n.sub = 0
+    n.at_x = UNPLACED
+}
+/// The next drawing is of something else: it shows only when it is placed.
+pub fn Node.anew(mut n: Node) { n.at_x = UNPLACED }
 pub fn Stage.drop_node(mut s: Stage, n: Node) {
     if n.surface == 0 { return }
     if n.fade != 0 { s.c.plain(n.fade, 0) }
-    if n.unseen { s.take_back(n.buffer) }
     s.let_go(n.buffer)
     s.c.plain(n.view, 0)
     s.c.plain(n.sub, 0)
@@ -842,18 +903,11 @@ pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: 
     let cut = Cut { x: (x0 - left).to_i32(), y: (y0 - high).to_i32(), w: (x1 - x0).to_i32(), h: (y1 - y0).to_i32(), all_w: w.to_i32(), all_h: h.to_i32() }
     if shade != 0 && n.buffer == 0 && (cut.w != n.cut.w || cut.h != n.cut.h) { return false }
     if shade != 0 {
-        if x0.to_i32() != n.at_x || y0.to_i32() != n.at_y {
-            n.at_x = x0.to_i32()
-            n.at_y = y0.to_i32()
-            s.c.begin(n.sub, 1)
-            s.c.i32(n.at_x)
-            s.c.i32(n.at_y)
-            s.c.end()
-        }
+        if x0.to_i32() != n.at_x || y0.to_i32() != n.at_y { s.put_at(mut n, x0.to_i32(), y0.to_i32()) }
         if cut != n.cut {
-            // Hyprland works out a surface's size only when a buffer comes with the change. The same
-            // buffer without damage does, and is not copied again.
-            if cut.w != n.cut.w || cut.h != n.cut.h { s.show_buffer(n.buffer, n.surface) }
+            // Hyprland works out a surface's size only when a buffer comes with the change. The same one does; that it
+            // is not copied again as a whole, one pixel is said to be new.
+            if cut.w != n.cut.w || cut.h != n.cut.h { s.show_buffer(n.buffer, n.surface); s.damage(n.surface, 1, 1) }
             n.cut = cut
             let kx = n.pixels_w.to_f64() / w
             let ky = n.pixels_h.to_f64() / h
@@ -872,21 +926,10 @@ pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: 
             changed = true
         }
     }
-    if shade != n.shade {
-        n.shade = shade
-        if n.fade != 0 { s.shade(n.fade, shade) } else if shade == 0 {
-            // Without the fading protocol a hidden part waits far outside the window.
-            n.at_x = -20000
-            s.c.begin(n.sub, 1)
-            s.c.i32(n.at_x)
-            s.c.i32(n.at_y)
-            s.c.end()
-        }
-        changed = true
-    }
-    if changed { s.c.plain(n.surface, 6); n.unseen = false }
-    // Whole again: the compositor has its copy, so ours can go. Small ones cost less to keep than to draw.
-    if n.buffer != 0 && n.w * n.h > SMALL_DRAWING && shade != 0 && cut.w == cut.all_w && cut.h == cut.all_h && size == 1.0 {
+    if shade != n.shade { s.dim(mut n, shade); changed = true }
+    if changed { s.c.plain(n.surface, 6) }
+    // Whole: the compositor has its copy, so ours can go. Small ones cost less to keep than to draw.
+    if n.buffer != 0 && n.w * n.h > SMALL_DRAWING && cut == n.cut && cut.w == cut.all_w && cut.h == cut.all_h && size == 1.0 {
         s.let_go(n.buffer)
         n.buffer = 0
     }
@@ -910,10 +953,6 @@ pub fn Stage.present(mut s: Stage, root: u32) {
         s.c.end()
         s.kinds.insert(id, .Feedback)
     }
-    s.send_off(root)
-}
-/// Hands the window's own drawing to the compositor.
-pub fn Stage.send_off(mut s: Stage, root: u32) {
-    if s.sheet_at(root) is .Some(i) { s.sheets[i].unseen = 0 }
+    s.sheets[i].unseen = 0
     s.c.plain(root, 6)
 }

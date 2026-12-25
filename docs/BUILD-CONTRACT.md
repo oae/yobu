@@ -2,7 +2,7 @@
 
 The rule for every part: only what Yobu uses, nothing more. No community Blood packages. Blood's own
 `std` and `pkg/*` are fine. C libraries: SQLCipher (`store`), ncnn (`lens`), and the desktop's own
-cairo/pango/xkbcommon (`shelf`). Nothing else.
+cairo/pango/fontconfig/xkbcommon (`shelf`). Nothing else.
 
 ## Programs
 
