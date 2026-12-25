@@ -7,8 +7,9 @@
 
 The results are committed, so nobody needs this to build. It downloads the same ONNX files as the
 Rust app used, converts the three vision models with ncnn's pnnx (x86-64 Linux) in fp32, cuts
-YOLOX's focus step (ncnn cannot run it; pkg/lens does it), and writes Magika's weights as one flat
-f32 file with its first dense layer precomputed for each byte value.
+YOLOX's focus step (ncnn cannot run it; pkg/lens does it), folds single numbers into the weights beside
+them, and writes Magika's weights as one array with its first dense layer precomputed for each byte value.
+The weights are stored in 16 bits.
 """
 import hashlib, io, json, os, pathlib, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
 
@@ -57,6 +58,99 @@ def without_focus(param):
     return "\n".join(head + lines[end + 2:]) + "\n"
 
 
+def folded(param, weights):
+    """The same net with each single multiplication, addition and HardSwish inside the convolution beside it.
+
+    PaddleOCR trains one number to multiply with and one to add around every activation: 250 steps over
+    the whole picture that the weights can do. A padded convolution then pads with what those numbers
+    would turn into zero. The weights come back as the arrays ncnn reads, each with its mark."""
+    head, _, *lines = param.splitlines()
+    layers, at = [], 0
+    for line in lines:
+        kind, name, i, o, *rest = line.split()
+        i, o = int(i), int(o)
+        arg = dict(a.split("=", 1) for a in rest[i + o:])
+        x = {"kind": kind, "name": name, "in": rest[:i], "out": rest[i:i + o], "arg": arg, "data": []}
+        n = lambda k: int(arg.get(k, 0))
+        sizes = []  # what ncnn marks with four zeros in front, and what it does not
+        match kind:
+            case "Convolution" | "ConvolutionDepthWise" | "Deconvolution":
+                sizes = [(n("6"), 1)] + [(n("0"), 0)] * n("5")
+            case "InnerProduct":
+                sizes = [(n("2"), 1)] + [(n("0"), 0)] * n("1")
+            case "Gemm":
+                sizes = [(n("8") * n("9"), 1), (n("8"), 1)]
+            case "MultiHeadAttention":
+                sizes = [(n("2"), 1), (n("0"), 0)] * 4
+            case "LayerNorm":
+                sizes = [(n("0"), 0)] * 2
+        for count, marked in sizes:
+            assert not marked or weights[at:at + 4] == bytes(4)
+            x["data"].append((marked, np.frombuffer(weights, "<f4", count, at + 4 * marked).astype("f8")))
+            at += 4 * marked + 4 * count
+        layers.append(x)
+    assert at == len(weights)
+
+    def users(blob):
+        return [x for x in layers if blob in x["in"]]
+
+    def number(x):
+        return x["kind"] == "BinaryOp" and x["arg"].get("1") == "1" and x["arg"]["0"] in "02"
+
+    def drop(x):
+        for u in users(x["out"][0]):
+            u["in"] = [x["in"][0] if b == x["out"][0] else b for b in u["in"]]
+        layers.remove(x)
+
+    for x in list(layers):
+        if x["kind"] not in ("Convolution", "ConvolutionDepthWise") or len(x["data"]) < 2:
+            continue
+        w, b = x["data"][0][1], x["data"][1][1]
+        while len(after := users(x["out"][0])) == 1 and number(after[0]):
+            v = float(after[0]["arg"]["2"])
+            if after[0]["arg"]["0"] == "2":
+                w *= v
+                b *= v
+            else:
+                b += v
+            drop(after[0])
+        if len(after) == 1 and after[0]["kind"] == "HardSwish":
+            x["arg"] |= {"9": "6", "-23310": f'2,{after[0]["arg"]["0"]},{after[0]["arg"]["1"]}'}
+            drop(after[0])
+        # Its input is scale * y + shift.
+        scale, shift, y, before = 1.0, 0.0, x["in"][0], []
+        while (p := next(p for p in layers if y in p["out"])) and number(p) and len(users(y)) == 1:
+            v = float(p["arg"]["2"])
+            scale, shift = (scale * v, shift) if p["arg"]["0"] == "2" else (scale, shift + scale * v)
+            y = p["in"][0]
+            before.append(p)
+        b += shift * w.reshape(len(b), -1).sum(1)
+        w *= scale
+        if shift and int(x["arg"]["4"]):
+            x["arg"]["18"] = repr(float(np.float32(-shift / scale)))
+        for p in before:
+            drop(p)
+    text = [head, f'{len(layers)} {sum(len(x["out"]) for x in layers)}']
+    for x in layers:
+        if x["kind"] == "Convolution" and x["arg"]["11"] == "3" and x["arg"]["3"] == "1":
+            x["arg"]["31"] = "96"  # no Winograd and no sgemm for these six: 10 ms slower for a whole picture, 55 MB less
+        numbers = (f"{k}={v}" for k, v in x["arg"].items())
+        text.append(" ".join([x["kind"], x["name"], str(len(x["in"])), str(len(x["out"])), *x["in"], *x["out"], *numbers]))
+    return "\n".join(text) + "\n", [a for x in layers for a in x["data"]]
+
+
+def packed(values):
+    """Weights as models.c reads them: 256 and more as 16 bit steps, with their f32 size before every 32."""
+    v = np.ravel(values).astype("<f4")
+    if len(v) < 256:
+        return v.tobytes()
+    v = np.pad(v, (0, -len(v) % 32)).reshape(-1, 32)
+    out = np.empty(len(v), [("step", "<f4"), ("v", "<i2", 32)])
+    out["step"] = abs(v).max(1) / np.float32(32767)
+    out["v"] = np.round(v / np.where(out["step"] > 0, out["step"], np.float32(1))[:, None])
+    return out.tobytes()
+
+
 def characters(yml):
     """The recogniser's classes 1.., one per line. Its last class, a space, is added by the reader."""
     listed = yml.split("character_dict:\n", 1)[1].splitlines()
@@ -91,7 +185,7 @@ def magika(crate):
              find("const_fold_opt__209", [1, 512, 1]),
              find("LayerNorm_1/Reshape_2:0", [1, 512]), find("LayerNorm_1/Reshape_3:0", [1, 512]),
              find("Const_24:0", [512, 214]), find("Dense_1/Reshape:0", [1, 214])]
-    return np.concatenate([p.ravel() for p in parts]).astype("<f4").tobytes()
+    return packed(np.concatenate([p.ravel() for p in parts]))
 
 
 def main():
@@ -105,8 +199,9 @@ def main():
             (tmp / f"{name}.onnx").write_bytes(fetch(f"{name}.onnx"))
             subprocess.run([pnnx, f"{name}.onnx", *shapes, "fp16=0"], cwd=tmp, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             param = (tmp / f"{name}.ncnn.param").read_text()
-            (OUT / f"{name}.param").write_text(without_focus(param) if name == "yolox" else param)
-            (OUT / f"{name}.bin").write_bytes((tmp / f"{name}.ncnn.bin").read_bytes())
+            param, weights = folded(without_focus(param) if name == "yolox" else param, (tmp / f"{name}.ncnn.bin").read_bytes())
+            (OUT / f"{name}.param").write_text(param)
+            (OUT / f"{name}.bin").write_bytes(b"".join(bytes(4 * m) + packed(d) for m, d in weights))
     (OUT / "latin.txt").write_text(characters(fetch("rec.yml").decode()), encoding="utf-8")
     (OUT / "magika.bin").write_bytes(magika(fetch("magika.crate")))
     done = subprocess.run(["sha256sum", "--check", "--quiet", "SHA256SUMS"], cwd=OUT)

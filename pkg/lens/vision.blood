@@ -24,7 +24,8 @@ fn det_side(side: u32, scale: f32) -> u32 {
     (std.num.max(std.f32.round(side.to_f32() * scale).to_u32(), 32) + 31) / 32 * 32
 }
 
-fn find_text(img: view image.Image) -> Vec<TextBox> needs { Ncnn } fails { Failed } {
+/// The whole picture as the detector wants it: BGR around zero.
+fn det_input(img: view image.Image) -> Tensor fails { Failed } {
     let scale = std.f32.min(960.0 / std.num.max(img.w, img.h).to_f32(), 1.0)
     let small = resized(img, det_side(img.w, scale), det_side(img.h, scale))?
     let (w, h) = (small.w.to_u64(), small.h.to_u64())
@@ -35,9 +36,15 @@ fn find_text(img: view image.Image) -> Vec<TextBox> needs { Ncnn } fails { Faile
     for c in 0..3u64 {
         for i in 0..plane { x[c * plane + i] = (small.pixels[i * 4 + 2 - c].to_f32() / 255.0 - mean[c]) / dev[c] }
     }
+    Tensor { w, h, c: 3, data: x }
+}
+
+fn find_text(img: view image.Image) -> Vec<TextBox> needs { Ncnn } fails { Failed } {
+    let x = det_input(img)?
+    let (w, h) = (x.w, x.h)
     let net = Net.open(DET)?
     defer Net.close(move net)
-    let out = net.run(Tensor { w, h, c: 3, data: x })?
+    let out = net.run(move x)?
     if out.w != w || out.h != h || out.c != 1 { fail Failed { code: "inference_failed" } }
     boxes(out.data, w, h, img.w, img.h)
 }
@@ -73,8 +80,10 @@ fn boxes(p: [f32], w: u64, h: u64, full_w: u32, full_h: u32) -> Vec<TextBox> {
             if y + 1 < h && !seen[i + w] && p[i + w] >= 0.3 { seen[i + w] = true; queue.push(i + w) }
         }
         if score / queue.len().to_f32() < 0.6 || right - left < 2 || bottom - top < 2 { continue }
-        let grow_x = std.f32.ceil((right - left + 1).to_f32() * 0.25).to_u64()
-        let grow_y = std.f32.ceil((bottom - top + 1).to_f32() * 0.25).to_u64()
+        // The map marks the middle of the line. Its height says how much is missing on every side, however long it is.
+        let tall = (bottom - top + 1).to_f32()
+        let grow_x = std.f32.ceil(tall * 0.5).to_u64()
+        let grow_y = std.f32.ceil(tall * 0.35).to_u64()
         let b = TextBox {
             left: std.f32.floor((left - std.num.min(left, grow_x)).to_f32() * scale_x).to_u32()
             top: std.f32.floor((top - std.num.min(top, grow_y)).to_f32() * scale_y).to_u32()
@@ -137,19 +146,17 @@ pub fn read_text(img: view image.Image) -> str needs { Ncnn } fails { Failed } {
     let found = find_text(img)?
     let text = ""
     if found.is_empty() { return text }
+    // What the detector worked with would stay around for as long as the lines are read.
+    let _ = Ncnn.trim(0)
     let letters = alphabet()
     let net = Net.open(REC)?
     defer Net.close(move net)
     let chars: u64 = 0
-    let wide: u64 = 0
-    for i in 0..found.len() {
-        let b = found[i]
-        // A group of eight shares the width of its widest line: today's results depend on that padding.
-        if i % 8 == 0 {
-            wide = 0
-            for o in found[i..std.num.min(i + 8, found.len())] { wide = std.num.max(wide, line_width(o).to_u64()) }
-        }
-        let out = net.run(line_input(resized(cut(img, b), line_width(b), 48)?, wide))?
+    for b in found {
+        let w = line_width(b)
+        // The reader needs empty room after the line, but not too much: a quarter and 32 pixels read best.
+        let wide = (w.to_u64() * 5 / 4 + 63) / 32 * 32
+        let out = net.run(line_input(resized(cut(img, b), w, 48)?, wide))?
         if out.c != 1 || out.w != letters.len() + 1 { fail Failed { code: "inference_failed" } }
         let (line, sure) = read_line(out.data, out.h, out.w, letters)
         if !(sure >= 0.5) || line.trim().is_empty() { continue }
@@ -235,7 +242,7 @@ pub fn find_objects(img: view image.Image) -> Vec<yobu.base.Label> needs { Ncnn 
     let (x, ratio) = focus(img)?
     let net = Net.open(YOLOX)?
     defer Net.close(move net)
-    let out = net.run(x)?
+    let out = net.run(move x)?
     if out.w != 85 || out.h != 3549 { fail Failed { code: "inference_failed" } }
     labels(things(out.data, ratio))
 }

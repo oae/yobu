@@ -8,10 +8,13 @@ pub struct Failed { pub code: str }
 @derive(Copy) @repr(transparent) struct Handle { priv raw: u64 }
 
 pub extern service Ncnn {
-    priv fn model(i: i32, mut len: u64) -> std.ffi.Ptr<u8> = "lens_model"
+    priv fn text(i: i32, mut len: u64) -> std.ffi.Ptr<u8> = "lens_text"
+    priv fn load_model(n: Handle, i: i32) -> i32 = "lens_load"
+    priv fn magika(@ptr mut dst: [f32], n: u64) = "lens_magika"
     priv fn floats(@ptr mut dst: [f32], src: std.ffi.Ptr<u8>, n: u64) -> std.ffi.Ptr<u8> = "memcpy"
     priv fn bytes(@ptr mut dst: [u8], src: std.ffi.Ptr<u8>, n: u64) -> std.ffi.Ptr<u8> = "memcpy"
     priv fn put(dst: std.ffi.Ptr<u8>, @ptr src: [f32], n: u64) -> std.ffi.Ptr<u8> = "memcpy"
+    priv fn trim(keep: u64) -> i32 = "malloc_trim"
     priv fn net() -> Handle = "ncnn_net_create"
     priv fn net_free(n: Handle) = "ncnn_net_destroy"
     priv fn option() -> Handle = "ncnn_option_create"
@@ -23,7 +26,6 @@ pub extern service Ncnn {
     priv fn fp16_math(o: Handle, on: i32) = "ncnn_option_set_use_fp16_arithmetic"
     priv fn set_option(n: Handle, o: Handle) = "ncnn_net_set_option"
     priv fn load_param(n: Handle, p: std.ffi.Ptr<u8>) -> i32 = "ncnn_net_load_param_memory"
-    priv fn load_model(n: Handle, p: std.ffi.Ptr<u8>) -> u64 = "ncnn_net_load_model_memory"
     priv fn mat(w: i32, h: i32, c: i32, alloc: Option<std.ffi.Ptr<u8>>) -> Handle = "ncnn_mat_create_3d"
     priv fn mat_free(m: Handle) = "ncnn_mat_destroy"
     priv fn channel(m: Handle, c: i32) -> std.ffi.Ptr<u8> = "ncnn_mat_get_channel_data"
@@ -37,24 +39,22 @@ pub extern service Ncnn {
 }
 
 const DET: i32 = 0
-const REC: i32 = 2
-const YOLOX: i32 = 4
-const MAGIKA: i32 = 6
-const LATIN: i32 = 7
+const REC: i32 = 1
+const YOLOX: i32 = 2
+const LATIN: i32 = 3
 
 /// Magika's weights.
 pub fn magika_weights() -> Vec<f32> needs { Ncnn } {
-    let len: u64 = 0
-    let at = Ncnn.model(MAGIKA, mut len)
-    let out: Vec<f32> = Vec.filled(len / 4, 0.0)
-    let _ = Ncnn.floats(mut out, at, len)
+    let n = BIAS2 + LABELS
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    Ncnn.magika(mut out, n)
     out
 }
 
 /// What the recogniser's classes 1.. stand for; the last one is a space.
 fn alphabet() -> Vec<str> needs { Ncnn } {
     let len: u64 = 0
-    let at = Ncnn.model(LATIN, mut len)
+    let at = Ncnn.text(LATIN, mut len)
     let raw: Vec<u8> = Vec.filled(len, 0)
     let _ = Ncnn.bytes(mut raw, at, len)
     let out = std.text.from_utf8_lossy(raw).lines()
@@ -81,7 +81,7 @@ fn Net.open(which: i32) -> Net needs { Ncnn } fails { Failed } {
     Ncnn.set_option(n, o)
     Ncnn.option_free(o)
     let len: u64 = 0
-    if Ncnn.load_param(n, Ncnn.model(which, mut len)) != 0 || Ncnn.load_model(n, Ncnn.model(which + 1, mut len)) == 0 {
+    if Ncnn.load_param(n, Ncnn.text(which, mut len)) != 0 || Ncnn.load_model(n, which) != 0 {
         Ncnn.net_free(n)
         fail Failed { code: "inference_failed" }
     }
@@ -93,16 +93,21 @@ fn Net.close(move n: Net) needs { Ncnn } {
     Ncnn.net_free(h)
 }
 
-/// ncnn owns both matrices; the floats are copied in and out, so no Blood pointer outlives a call.
-fn Net.run(n: Net, x: Tensor) -> Tensor needs { Ncnn } fails { Failed } {
+/// Copies the floats into ncnn's own matrix and gives that to the extractor, which frees it after the first layer.
+fn feed(e: Handle, move x: Tensor) needs { Ncnn } fails { Failed } {
     let m = Ncnn.mat(x.w.to_i32(), x.h.to_i32(), x.c.to_i32(), .None)
     defer Ncnn.mat_free(m)
     let plane = x.w * x.h
     if m.raw == 0 || Ncnn.channel(m, 0).is_null() || x.data.len() != plane * x.c { fail Failed { code: "inference_failed" } }
     for k in 0..x.c { let _ = Ncnn.put(Ncnn.channel(m, k.to_i32()), x.data[k * plane..(k + 1) * plane], plane * 4) }
+    if Ncnn.input(e, c"in0", m) != 0 { fail Failed { code: "inference_failed" } }
+}
+
+/// ncnn owns both matrices; the floats are copied in and out, so no Blood pointer outlives a call.
+fn Net.run(n: Net, move x: Tensor) -> Tensor needs { Ncnn } fails { Failed } {
     let e = Ncnn.extractor(n.h)
     defer Ncnn.extractor_free(e)
-    if Ncnn.input(e, c"in0", m) != 0 { fail Failed { code: "inference_failed" } }
+    feed(e, move x)?
     let out = Handle { raw: 0 }
     let done = Ncnn.extract(e, c"out0", mut out)
     defer Ncnn.mat_free(out)
