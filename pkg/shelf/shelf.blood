@@ -20,10 +20,13 @@ const BEYOND: f64 = -0.3
 const FADE: f64 = 34.0
 const QUICK: f64 = 95.0
 
+/// What the panel's drawing depends on.
+@derive(Copy, Eq)
+struct Ground { edge: Edge, w: i32, h: i32, scale: i32, color: u32 }
+
 /// The parts of the window besides the cards.
 @derive(Copy)
 pub struct Parts {
-    pub panel: Node = Node {}
     pub key: Node = Node {}
     pub bar: Node = Node {}
     pub search: Node = Node {}
@@ -72,6 +75,10 @@ pub struct App {
     /// Cards have been drawn before: the fonts are there, and one takes half a millisecond.
     priv quick: bool = false
     pub parts: Parts = Parts {}
+    /// The panel itself, and what it is drawn for. It holds nothing of the clipboard: while the shelf is closed the
+    /// compositor keeps the drawing, the largest by far, and the next opening need not wait for it.
+    priv panel: Node = Node {}
+    priv panel_of: Option<Ground> = .None
     pub stale: Stale = Stale {}
 
     pub items: Vec<yobu.base.Item> = []
@@ -217,7 +224,9 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     a.spot = Spot.new(a.spot.edge, w, h, a.warning != "")
     let root = a.root
     // Made first: Hyprland sorts the parts when one goes behind the window, and mixes up those already there.
-    let panel = a.s.node(root)
+    let panel = a.panel
+    if panel.surface == 0 { panel = a.s.node(root) } else { a.s.join(mut panel, root) }
+    a.panel = panel
     a.s.lower(panel, root)
     let n = std.num.min((a.spot.reach() / a.spot.pitch()).ceil().to_u64() + 6, 40)
     for _ in 0..n {
@@ -229,13 +238,13 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     a.ring_was.node = a.s.node(root)
     a.ring.node = a.s.node(root)
     a.parts = Parts {
-        panel, key: a.s.node(root), bar: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
+        key: a.s.node(root), bar: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
         buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), empty: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
     }
     a.s.ground(root, 0)?
     a.ready = true
     a.redraw()?
-    // The panel's own drawing is the largest by far. The compositor copies it, unseen, while the cards are drawn here.
+    // The compositor copies the panel, unseen, while the cards are drawn here.
     a.s.c.flush()?
 }
 
@@ -257,12 +266,16 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
             for at in 0..a.items.len() { if a.items[at].id == a.slots[i].id { a.want_preview(at); break } }
         }
     }
-    let all = a.spot.sheet()
-    let k = a.s.sketch(all.w, all.h, a.scale)?
-    k.pen.panel(a.spot, a.look.theme.background)
-    let panel = a.parts.panel
-    a.s.finish(k, mut panel, all.w, all.h)
-    a.parts.panel = panel
+    let of = Ground { edge: a.spot.edge, w: w.w.to_i32(), h: w.h.to_i32(), scale: (w.scale * 120.0).to_i32(), color: a.look.theme.background }
+    if a.panel_of != .Some(of) {
+        let all = a.spot.sheet()
+        let k = a.s.sketch(all.w, all.h, a.scale)?
+        k.pen.panel(a.spot, a.look.theme.background)
+        let panel = a.panel
+        a.s.finish(k, mut panel, all.w, all.h)
+        a.panel = panel
+        a.panel_of = .Some(of)
+    }
     for x in mut a.slots { x.fresh = false; x.covered = false }
     // Drawn again when they are next placed: the size does not fit any more.
     a.ring.node.w = 0.0
@@ -301,7 +314,10 @@ fn App.drop_parts(mut a: App) {
     for x in a.slots { a.s.drop_node(x.card); a.s.drop_node(x.over) }
     let p = a.parts
     a.parts = Parts {}
-    for n in [p.panel, p.key, p.bar, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.empty, p.note, p.report] { a.s.drop_node(n) }
+    let panel = a.panel
+    if panel.sub != 0 { a.s.leave(mut panel) }
+    a.panel = panel
+    for n in [p.key, p.bar, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.empty, p.note, p.report] { a.s.drop_node(n) }
     a.slots = []
     a.tab_at.clear()
     for n in [a.ring.node, a.ring_was.node, a.edge] { a.s.drop_node(n) }
@@ -400,9 +416,9 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     let fade = std.num.clamp(open, 0.0, 1.0)
     let (dx, dy) = p.away(open)
     let all = p.sheet()
-    let panel = a.parts.panel
+    let panel = a.panel
     let _ = a.put(mut panel, all.x + dx, all.y + dy, fade)
-    a.parts.panel = panel
+    a.panel = panel
     // Cards run on to the panel's own end.
     let row = if p.side { rect(EVERYWHERE.x, p.list.y + dy, EVERYWHERE.w, p.body.y + p.body.h - p.list.y - 2.0) } else { rect(p.body.x + dx, EVERYWHERE.y, p.body.w, EVERYWHERE.h) }
     // The row steps back while a sheet lies over it.
