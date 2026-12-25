@@ -18,6 +18,7 @@ const QUICK: f64 = 60.0
 /// The parts of the window besides the cards.
 @derive(Copy)
 pub struct Parts {
+    pub panel: Node = Node {}
     pub key: Node = Node {}
     pub bar: Node = Node {}
     pub search: Node = Node {}
@@ -61,7 +62,8 @@ pub struct App {
     pub dirty: bool = false
     pub beat: Beat = Beat.new()
     pub reveal: Spring = Spring { pull: 34.0, near: 0.001 }
-    priv slid: f64 = -1.0
+    /// The frames made since it opened.
+    priv frames: u64 = 0
     pub parts: Parts = Parts {}
     pub stale: Stale = Stale {}
 
@@ -194,7 +196,7 @@ fn App.build(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.prefs.root != 0 { a.s.listen(a.root, false) }
     a.reveal.jump(0.0)
     a.reveal.to = 1.0
-    a.slid = -1.0
+    a.frames = 0
     a.s.c.flush()?
 }
 
@@ -203,26 +205,27 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     if a.ready && w == a.spot.w && h == a.spot.h { return }
     a.drop_parts()
     a.spot = Spot.new(a.spot.edge, w, h, a.warning != "")
+    let root = a.root
+    // Made first: Hyprland sorts the parts when one goes behind the window, and mixes up those already there.
+    let panel = a.s.node(root)
+    a.s.lower(panel, root)
     let n = std.num.min((a.spot.reach() / a.spot.pitch()).ceil().to_u64() + 6, 40)
     for _ in 0..n {
-        let card = a.s.node(a.root)
-        let over = a.s.node(a.root)
+        let card = a.s.node(root)
+        let over = a.s.node(root)
         a.slots.push(Slot { card, over })
     }
-    let root = a.root
     a.edge = a.s.node(root)
     a.ring_was.node = a.s.node(root)
     a.ring.node = a.s.node(root)
     a.parts = Parts {
-        key: a.s.node(root), bar: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
+        panel, key: a.s.node(root), bar: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
         buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), empty: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
     }
+    a.s.ground(root, 0)?
     a.ready = true
     a.redraw()?
     // The panel's own drawing is the largest by far. The compositor copies it, unseen, while the cards are drawn here.
-    let (x, y) = a.spot.slide_at(0.0)
-    a.s.slide(root, x, y, 0.0)
-    a.s.send_off(root)
     a.s.c.flush()?
 }
 
@@ -244,11 +247,12 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
             for at in 0..a.items.len() { if a.items[at].id == a.slots[i].id { a.want_preview(at); break } }
         }
     }
-    let (sw, sh) = a.spot.sheet()
-    let k = a.s.sketch(sw, sh, a.scale)?
+    let all = a.spot.sheet()
+    let k = a.s.sketch(all.w, all.h, a.scale)?
     k.pen.panel(a.spot, a.look.theme.background)
-    a.s.finish_root(k, a.root)
-    a.slid = -1.0
+    let panel = a.parts.panel
+    a.s.finish(k, mut panel, all.w, all.h)
+    a.parts.panel = panel
     for x in mut a.slots { x.fresh = false; x.covered = false }
     // Drawn again when they are next placed: the size does not fit any more.
     a.ring.node.w = 0.0
@@ -275,10 +279,9 @@ pub fn App.hide(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.root == 0 { return }
     if a.prefs.root == 0 { a.s.typing(false, a.caret_at) }
     a.s.release_grab()
-    if !a.ready || a.slid < 0.0 { a.tear_down(); a.forget(); return }
+    if !a.ready || a.frames == 0 { a.tear_down(); a.forget(); return }
     a.s.let_through(a.root)
     a.s.listen(a.root, false)
-    a.redraw_shown()?
     a.reveal.to = 0.0
     a.dirty = true
 }
@@ -287,7 +290,7 @@ fn App.drop_parts(mut a: App) {
     for x in a.slots { a.s.drop_node(x.card); a.s.drop_node(x.over) }
     let p = a.parts
     a.parts = Parts {}
-    for n in [p.key, p.bar, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.empty, p.note, p.report] { a.s.drop_node(n) }
+    for n in [p.panel, p.key, p.bar, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.empty, p.note, p.report] { a.s.drop_node(n) }
     a.slots = []
     a.tab_at.clear()
     for n in [a.ring.node, a.ring_was.node, a.edge] { a.s.drop_node(n) }
@@ -345,7 +348,8 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
         if !a.open { a.tear_down(); a.forget() }
         return
     }
-    let first = a.slid < 0.0 && a.reveal.at == 0.0
+    let first = a.frames == 0
+    a.frames += 1
     a.dirty = false
     // The panel starts to move when its cards are there, however long they took.
     if first { a.recall(); a.paint(now + SECOND)?; a.beat.rest() }
@@ -361,7 +365,8 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.glow_y.step(dt)
     a.report.show.step(dt)
     for x in mut a.slots { x.step(dt) }
-    if a.open && a.prefs.root == 0 && !first && !a.s.holding() { a.s.hold(a.root) }
+    // Not before the third: Hyprland gives a window that has only just come the wrong place of the pointer.
+    if a.open && a.prefs.root == 0 && a.frames > 2 && !a.s.holding() { a.s.hold(a.root) }
     if !a.scroll.still() || a.scroll.at != a.rolled { a.rolled = a.scroll.at; a.look_under() }
     a.recall()
     a.ask_more()
@@ -372,9 +377,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.paint(now + (0.45 * SECOND.to_f64() / a.hz).to_u64())?
 }
 
-const FAR: f64 = 100000.0
-/// Where parts may show: up to the window's right and lower end. Hyprland squeezes what goes past those.
-fn Spot.pane(s: Spot) -> Rect { rect(-FAR, -FAR, FAR + s.w, FAR + s.h) }
+const EVERYWHERE: Rect = Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 }
 
 /// Puts every part where it belongs now.
 fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
@@ -382,14 +385,12 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     let open = a.reveal.at
     let fade = std.num.clamp(open, 0.0, 1.0)
     let (dx, dy) = p.away(open)
-    if open != a.slid {
-        let (x, y) = p.slide_at(open)
-        a.s.slide(a.root, x, y, fade)
-        a.slid = open
-    }
-    let pane = p.pane()
+    let all = p.sheet()
+    let panel = a.parts.panel
+    let _ = a.put(mut panel, all.x + dx, all.y + dy, fade)
+    a.parts.panel = panel
     // Cards run on to the panel's own end.
-    let row = if p.side { rect(pane.x, p.list.y + dy, pane.w, p.body.y + p.body.h - p.list.y - 2.0) } else { rect(p.body.x + dx, pane.y, p.body.w, pane.h) }
+    let row = if p.side { rect(EVERYWHERE.x, p.list.y + dy, EVERYWHERE.w, p.body.y + p.body.h - p.list.y - 2.0) } else { rect(p.body.x + dx, EVERYWHERE.y, p.body.w, EVERYWHERE.h) }
     // The row steps back while a sheet lies over it.
     let part = fade
     let fade = fade * (1.0 - 0.6 * a.report.show.at)
@@ -425,4 +426,4 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.lay_rest(dx, dy, part)?
 }
 /// Places a part that stands still on the panel. False: draw it again first, see `Stage.place`.
-pub fn App.put(mut a: App, mut n: Node, x: f64, y: f64, alpha: f64) -> bool { a.s.place(mut n, x, y, 1.0, alpha, a.spot.pane()) }
+pub fn App.put(mut a: App, mut n: Node, x: f64, y: f64, alpha: f64) -> bool { a.s.place(mut n, x, y, 1.0, alpha, EVERYWHERE) }
