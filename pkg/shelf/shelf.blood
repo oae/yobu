@@ -103,9 +103,12 @@ pub struct App {
     /// Other cards take the place of those shown. The next frame waits for them, so that the row is never empty.
     priv swap: bool = false
     pub scroll: Spring = Spring { near: 0.5 }
-    /// What a touchpad moved the row by since the last frame, and how fast that is.
-    pub pulled: f64 = 0.0
+    /// How fast the fingers move the row, and when they last did.
     pub drift: f64 = 0.0
+    pub pulled_at: u64 = 0
+    /// When the row was last moved for a frame, and how far it has run on since, in seconds.
+    pub stepped_at: u64 = 0
+    pub ahead: f64 = 0.0
     priv rolled: f64 = 0.0
     /// The chosen card, by its place in `shown`.
     pub sel: u64 = 0
@@ -362,7 +365,7 @@ fn App.forget(mut a: App) needs { Sys } {
 fn App.still(a: App) -> bool {
     for s in [a.reveal, a.scroll, a.ring.show, a.ring_was.show, a.hot_show, a.note_show, a.empty_show, a.glow_x, a.glow_y, a.report.show] { if !s.still() { return false } }
     for s in a.slots { if !s.still() { return false } }
-    a.pulled == 0.0
+    true
 }
 
 /// Prepares one frame, when the compositor is ready for one and something moves.
@@ -388,7 +391,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     let dt = a.beat.tick(w.asked, if first { std.sys.Clock.now() } else { now }, a.hz)
     a.reveal.step(dt)
     if !a.open && a.reveal.at <= 0.0 { a.tear_down(); a.forget(); return }
-    a.roll(dt)
+    a.roll(now, dt)
     a.ring.show.step(dt)
     a.ring_was.show.step(dt)
     a.hot_show.step(dt)

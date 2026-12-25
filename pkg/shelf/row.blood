@@ -229,23 +229,42 @@ fn App.lay_around(mut a: App, mut n: Node, index: u64, seen: f64, out: f64, widt
     let _ = a.s.place(mut n, x, y, size, shade, row)
 }
 
-/// Moves the row on by one frame.
-fn App.roll(mut a: App, dt: f64) {
-    let most = a.most()
-    if a.pulled != 0.0 {
-        let to = std.num.clamp(a.scroll.at + a.pulled, 0.0, most)
-        if dt > 0.0 { a.drift = a.drift * 0.5 + (to - a.scroll.at) / dt * 0.5 }
-        a.scroll.jump(to)
-        a.pulled = 0.0
-    } else { a.scroll.step(dt) }
+/// The hand on the row. It moves in fewer and larger steps than there are frames, 125 a second or so. The row follows
+/// it about 7 ms behind, and that makes them even.
+const GRIP: f64 = 300.0
+
+/// The fingers, or the mouse holding a card, move the row by `by`.
+pub fn App.pull(mut a: App, by: f64) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    // The row runs on to this moment first: for the spring the steps are then as far apart as they are for the hand.
+    if !a.scroll.still() {
+        let ahead = std.num.max((now - a.stepped_at).to_f64() / SECOND.to_f64(), a.ahead)
+        a.scroll.step(ahead - a.ahead)
+        a.ahead = ahead
+    }
+    if a.scroll.pull != GRIP { a.roll_to(a.scroll.at); a.scroll.pull = GRIP; a.drift = 0.0 }
+    let to = std.num.clamp(a.scroll.to + by, 0.0, a.most())
+    let gap = (now - a.pulled_at).to_f64() / SECOND.to_f64()
+    // The mean speed of the last 20 ms or so, however the steps arrive.
+    a.drift = a.drift * std.num.max(1.0 - gap / 0.02, 0.0) + (to - a.scroll.to) / std.num.max(gap, 0.02)
+    a.pulled_at = now
+    a.scroll.to = to
+    a.dirty = true
 }
-/// The fingers left: the row rolls on and comes to rest by itself.
-pub fn App.let_roll(mut a: App) {
+/// Moves the row on by one frame, less what `pull` did before.
+fn App.roll(mut a: App, now: u64, dt: f64) {
+    a.scroll.step(std.num.max(dt - a.ahead, 0.0))
+    a.ahead = std.num.clamp(a.ahead - dt, 0.0, 0.002)
+    a.stepped_at = now
+}
+/// The fingers left: unless they rested before that, the row rolls on and comes to rest by itself.
+pub fn App.let_roll(mut a: App) needs { std.sys.Clock } {
     let v = a.drift
     a.drift = 0.0
-    if v.abs() < 60.0 { return }
+    a.roll_to(a.scroll.to)
+    if v.abs() < 60.0 || std.sys.Clock.now() - a.pulled_at > 60000000 { return }
     a.scroll.pull = 9.0
-    a.scroll.to = std.num.clamp(a.scroll.at + v / 6.0, 0.0, a.most())
+    a.scroll.to = std.num.clamp(a.scroll.to + v / 6.0, 0.0, a.most())
     a.scroll.speed = v
     a.dirty = true
 }
