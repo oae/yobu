@@ -64,6 +64,8 @@ pub struct App {
     pub reveal: Spring = Spring { pull: 34.0, near: 0.001 }
     /// The frames made since it opened.
     priv frames: u64 = 0
+    /// Cards have been drawn before: the fonts are there, and one takes half a millisecond.
+    priv quick: bool = false
     pub parts: Parts = Parts {}
     pub stale: Stale = Stale {}
 
@@ -162,7 +164,7 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     a.peek_at("")
     a.scroll.jump(0.0)
     a.stale = Stale {}
-    a.hold_until = now + PATIENCE
+    a.hold_until = if a.quick { now } else { now + PATIENCE }
     a.talk.many = PAGE
     a.look.now = std.sys.Clock.wall().ns / 1000000000
     if a.root == 0 { a.filled = false; a.build()? } else {
@@ -342,7 +344,13 @@ fn App.still(a: App) -> bool {
 pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     if a.root == 0 || !a.ready { return }
     let .Some(w) = a.s.sheet(a.root) else { return }
-    if w.waiting || !a.filled && now < a.hold_until { return }
+    if w.waiting {
+        // The time until the next frame goes to cards that are not drawn yet, one by one.
+        a.recall()
+        if a.lacks() is .Some(i) { a.paint(i)? }
+        return
+    }
+    if !a.filled && now < a.hold_until { return }
     if !a.dirty && a.still() {
         a.beat.rest()
         if !a.open { a.tear_down(); a.forget() }
@@ -351,8 +359,10 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     let first = a.frames == 0
     a.frames += 1
     a.dirty = false
-    // The panel starts to move when its cards are there, however long they took.
-    if first { a.recall(); a.paint(now + SECOND)?; a.beat.rest() }
+    // The first cards ever take long. The panel starts to move when they are there; later it does not wait for them.
+    if first && !a.quick { a.recall(); while a.lacks() is .Some(i) { a.paint(i)? } }
+    a.quick = true
+    if first { a.beat.rest() }
     let dt = a.beat.tick(if first { std.sys.Clock.now() } else { now }, a.hz)
     a.reveal.step(dt)
     a.roll(dt)
@@ -372,9 +382,6 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.ask_more()
     a.lay()?
     a.s.present(a.root)
-    a.s.c.flush()?
-    // The rest of the frame's time goes to cards that are not drawn yet.
-    a.paint(now + (0.45 * SECOND.to_f64() / a.hz).to_u64())?
 }
 
 const EVERYWHERE: Rect = Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 }

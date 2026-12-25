@@ -40,6 +40,8 @@ fn Slot.free(mut s: Slot) {
     s.covered = false
     s.whole = false
     s.leaving = false
+    s.card.anew()
+    s.over.anew()
     s.off.jump(0.0)
     s.show = Spring { at: 1.0, to: 1.0, pull: 28.0, near: 0.004 }
     s.press.jump(1.0)
@@ -73,7 +75,7 @@ fn App.near(a: App) -> (u64, u64) {
 }
 
 /// Gives every place that shows a slot, and takes back the ones that left.
-fn App.recall(mut a: App) needs { Sys } {
+fn App.recall(mut a: App) {
     let (from, to) = a.near()
     for i in 0..a.slots.len() {
         let s = a.slots[i]
@@ -91,7 +93,6 @@ fn App.recall(mut a: App) needs { Sys } {
         a.slots[i].free()
         a.slots[i].id = id
         a.slots[i].index = index
-        a.want_preview(a.shown[index])
     }
 }
 
@@ -104,28 +105,29 @@ pub fn App.peek_at(mut a: App, id: str) {
     }
 }
 
-/// Draws cards and previews that are missing until `end`, at least one.
-fn App.paint(mut a: App, end: u64) needs { Sys } fails { std.os.Errno } {
-    loop {
-        let best: Option<u64> = .None
-        let rank: f64 = 1000000000.0
-        let middle = a.scroll.at + a.spot.reach() / 2.0
-        for i in 0..a.slots.len() {
-            let s = a.slots[i]
-            if s.id == "" || s.leaving { continue }
-            let cost = (a.start(s.index) + a.spot.pitch() / 2.0 - middle).abs() + if !s.drawn { 0.0 } else if !s.fresh { 100000.0 } else if !s.covered && !s.whole && a.preview_ready(s.index) { 200000.0 } else { continue }
-            if cost < rank { rank = cost; best = .Some(i) }
-        }
-        let .Some(i) = best else { return }
-        if a.slots[i].drawn && a.slots[i].fresh { a.draw_over(i)? } else {
-            let new = !a.slots[i].drawn
-            a.draw_card(i)?
-            // Cards that come in after the panel fade in; the ones it brought are simply there.
-            if new && a.reveal.at > 0.3 && a.scroll.still() { a.slots[i].show.at = 0.0; a.slots[i].show.to = 1.0 }
-        }
-        a.dirty = true
-        if std.sys.Clock.now() > end { return }
+/// The slot to draw next: a card that is missing before a preview, and the nearest to the middle first.
+fn App.lacks(a: App) -> Option<u64> {
+    let best: Option<u64> = .None
+    let rank: f64 = 1000000000.0
+    let middle = a.scroll.at + a.spot.reach() / 2.0
+    for i in 0..a.slots.len() {
+        let s = a.slots[i]
+        if s.id == "" || s.leaving { continue }
+        let cost = (a.start(s.index) + a.spot.pitch() / 2.0 - middle).abs() + if !s.drawn { 0.0 } else if !s.fresh { 100000.0 } else if !s.covered && !s.whole && a.preview_ready(s.index) { 200000.0 } else { continue }
+        if cost < rank { rank = cost; best = .Some(i) }
     }
+    best
+}
+/// Draws what a slot lacks.
+fn App.paint(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
+    a.dirty = true
+    if a.slots[i].drawn && a.slots[i].fresh { a.draw_over(i)?; return }
+    let new = !a.slots[i].drawn
+    a.draw_card(i)?
+    if !new { return }
+    // Cards that come in after the panel fade in; the ones it brought are simply there.
+    if a.reveal.at > 0.3 && a.scroll.still() { a.slots[i].show.at = 0.0; a.slots[i].show.to = 1.0 }
+    if a.item_at(a.slots[i].index) is .Some(at) { a.want_preview(at) }
 }
 
 /// Draws what a slot shows on `n`; true when the preview is part of it.
