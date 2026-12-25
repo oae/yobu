@@ -29,6 +29,9 @@ The same script replaces it: the links to the old checkout, the `~/.config/quick
 `yobu-ui.service` go away. The settings, the history and its key stay where they are. The old version ran from links
 into its checkout, so run `./install.sh` right after updating that checkout.
 
+The first start builds a search index once, which takes a moment longer. Images that the old version has read keep the
+text it found; `yobu vision reindex` reads them again, with far fewer mistakes.
+
 ## Removing it
 
 `./uninstall.sh` removes only the files and marked blocks above, and switches Caelestia's clipboard back on. It does

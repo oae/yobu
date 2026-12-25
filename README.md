@@ -28,6 +28,28 @@ your clipboard is stored: that is SQLCipher.
 
 See [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md) and the [plugin SDK](docs/PLUGIN-SDK.md).
 
+## Compared with the first version
+
+Yobu began as a Rust daemon with a Quickshell interface. Medians of both versions in the same test setup (Ryzen
+desktop, nested Hyprland at 5120x2160 and 165 Hz, made-up history of 1000 clips unless noted):
+
+| | Rust and Quickshell | Blood |
+|---|---|---|
+| Opening, first movement | 61 ms | about 5 ms |
+| Opening, finished | 432 ms | 144 ms |
+| Closing, finished | 191 ms | 101 ms |
+| Search, results in place | 241 ms | 91 ms |
+| Memory while waiting | 183 MB | 8.5 MB |
+| Memory with the shelf open | 310 MB | 25 MB |
+| Memory after use, closed for a minute | 352 MB | 8.6 MB |
+| One letter searched in 4,258 clips | 477 ms | 7.4 ms |
+| Reading the text in a 4K screenshot | 7.2 s | 2.7 s |
+| Wrong characters in that text (36 pictures) | 20.9 % | 0.6 % |
+| 5 MB picture back to the clipboard | 22 ms | 32 ms |
+
+The last row is the one where the first version is still ahead. When the shelf program is not running yet, which is
+the case a minute after the last use, the first movement takes about 29 ms.
+
 ## Install
 
 Arch Linux packages, for building and for running:
@@ -60,10 +82,11 @@ yobu vision status
 
 ## Keys
 
-`Super+Shift+V` opens the shelf. Arrows move across cards, typing searches, Enter or a click pastes, Tab switches
-between cards and search, Ctrl+Tab cycles types, Ctrl+S toggles favourite, Ctrl+H shows or covers a secret, Alt
-switches favourites and all, Delete removes the item, Ctrl+1 to 9 activates a visible card, Ctrl+Enter or Ctrl+click
-on a link opens it.
+`Super+Shift+V` opens the shelf; it is Hyprland's global shortcut `yobu:toggle`, so any other key can be bound to
+it, and `yobu toggle` does the same from a script. Arrows move across cards, typing searches, Enter or a click
+pastes, Tab switches between cards and search, Ctrl+Tab cycles types, Ctrl+S toggles favourite, Ctrl+H shows or
+covers a secret, Alt switches favourites and all, Delete removes the item, Ctrl+1 to 9 activates a visible card,
+Ctrl+Enter or Ctrl+click on a link opens it.
 
 ## Configuration
 
@@ -89,6 +112,7 @@ blood check
 blood lint pkg
 blood test --timeout=20
 scripts/build.sh             # the four programs, in build/
+scripts/e2e.sh               # runs the built programs together in a sandbox
 ```
 
 [The build contract](docs/BUILD-CONTRACT.md) has the packages, the socket protocol and the rules for the code.
