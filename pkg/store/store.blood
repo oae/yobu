@@ -148,6 +148,12 @@ pub struct Counts { pub items: u64, pub bytes: u64 }
 /// Clips that retention and `clear` may remove, read without touching any payload.
 const LOOSE: str = "FROM clips INDEXED BY clips_list_idx WHERE favorite=0 AND id NOT IN (SELECT clip_id FROM clip_collections)"
 
+/// Those clips again, the oldest first, for as many as are asked for.
+const OLDEST: str = """
+    SELECT m.id,m.size,m.placeholder FROM clips o INDEXED BY clips_created_idx CROSS JOIN clips m INDEXED BY clips_meta_idx ON m.id=o.id
+    WHERE m.favorite=0 AND m.id NOT IN (SELECT clip_id FROM clip_collections) ORDER BY o.created_at,o.id
+    """
+
 /// Opens or makes the database at `path` with its 32 raw key bytes.
 pub fn Store.open(path: str, key: [u8]) -> Store needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
     if key.len() != 32 { fail yobu.base.Fault { why: "the history key is not 32 bytes" } }
@@ -249,12 +255,28 @@ fn Store.keep(mut s: Store, c: yobu.base.Capture, payload: [u8], digest: [u8; 32
 /// Applies the retention settings: age, then number, then size, from the oldest. Favourites and members of a
 /// collection always stay. A placeholder holds no bytes, so it does not count against the size.
 pub fn Store.prune(mut s: Store, config: yobu.base.Config, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
-    s.remove("""
-        SELECT id,size FROM (SELECT id,size,created_at,placeholder,ifnull(expires_at<=?1,0) AS over,
-          count(*) FILTER (WHERE ifnull(expires_at>?1,1)) OVER newest AS nth,sum(iif(placeholder,0,size)) OVER newest AS upto
-          $LOOSE WINDOW newest AS (ORDER BY created_at DESC,id DESC))
-        WHERE over OR created_at<?2 OR nth>?3 OR (upto>?4 AND NOT placeholder)
-        """, [now, now - config.retention_days.to_i64() * 86400, config.max_unpinned_items.to_i64(), config.soft_budget_mib.to_i64() * 1048576])?
+    s.remove("SELECT id,size $LOOSE AND (expires_at<=?1 OR created_at<?2)", [now, now - config.retention_days.to_i64() * 86400])?
+    s.drop(s.surplus(config)?)?
+}
+
+/// The clips past the number or the size to keep.
+fn Store.surplus(s: Store, config: yobu.base.Config) -> Vec<(i64, i64)> needs { Sqlite } fails { yobu.base.Fault } {
+    let doomed: Vec<(i64, i64)> = []
+    let st = s.db.prepare("SELECT count(*),ifnull(sum(iif(placeholder,0,size)),0) $LOOSE")?
+    defer Stmt.close(move st)
+    let _ = st.step()?
+    let clips = st.int_at(0) - config.max_unpinned_items.to_i64()
+    let bytes = st.int_at(1) - config.soft_budget_mib.to_i64() * 1048576
+    if clips <= 0 && bytes <= 0 { return doomed }
+    let old = s.db.prepare(OLDEST)?
+    defer Stmt.close(move old)
+    while (clips > 0 || bytes > 0) && old.step()? {
+        let placeholder = old.int_at(2) != 0
+        if clips > 0 || !placeholder { doomed.push((old.int_at(0), old.int_at(1))) }
+        clips -= 1
+        if !placeholder { bytes -= old.int_at(1) }
+    }
+    doomed
 }
 
 /// Deletes the clips whose id and size `sql` finds.

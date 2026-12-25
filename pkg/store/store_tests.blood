@@ -140,6 +140,45 @@ test "retention: age, number and size from the oldest; favourites and collection
     }
 }
 
+/// Retention as the older program writes it: one look at every clip from the newest.
+const KEPT: str = """
+    SELECT group_concat(id,' ') FROM (SELECT id,favorite,created_at,placeholder,ifnull(expires_at<=?1,0) AS over,
+      count(*) FILTER (WHERE ifnull(expires_at>?1,1)) OVER newest AS nth,sum(iif(placeholder,0,size)) OVER newest AS upto
+      FROM clips WHERE favorite=0 AND id NOT IN (SELECT clip_id FROM clip_collections) WINDOW newest AS (ORDER BY created_at DESC,id DESC))
+    WHERE NOT (over OR created_at<?2 OR nth>?3 OR (upto>?4 AND NOT placeholder))
+    """
+
+test "retention keeps the same clips as the older program" {
+    provide { Sqlite } {
+        let seed: u64 = 11
+        let removed: u64 = 0
+        for (most, days, mib) in [(1000u64, 1u64, 64u64), (40, 30, 64), (1000, 30, 1), (30, 30, 1), (10, 1, 2)] {
+            let s = Store.memory("")?
+            defer Store.close(move s)
+            s.db.exec("INSERT INTO collections(id,name,color) VALUES(1,'a','red')")?
+            for i in 1..=120i64 {
+                seed = (seed * 1103515245 + 12345) % 2147483648
+                let c = if i % 7 == 0 { oversize(i.to_u64()) } else { text("$i ".repeat(seed / 65536 % 20000)) }
+                // Out of order, and often in the same second.
+                let id = add(mut s, c, 100000 + (seed / 1024 % 60).to_i64() * 1000)?
+                if i % 11 == 0 { s.set_favorite(id, true, 1)? }
+                if i % 13 == 0 { s.db.exec("INSERT INTO clip_collections VALUES($id,1,0)")? }
+            }
+            let now: i64 = 100000 + 86400 + 20000
+            let st = s.db.with(KEPT, [now, now - days.to_i64() * 86400, most.to_i64(), mib.to_i64() * 1048576])?
+            defer Stmt.close(move st)
+            let _ = st.step()?
+            let before = s.counts()?.items
+            s.prune(yobu.base.Config { max_unpinned_items: most, retention_days: days, soft_budget_mib: mib }, now)?
+            removed += before - s.counts()?.items
+            let left = s.db.prepare("SELECT group_concat(id,' ') FROM (SELECT id $LOOSE ORDER BY created_at DESC,id DESC)")?
+            defer Stmt.close(move left)
+            assert left.step()? && left.text_at(0) == st.text_at(0)
+        }
+        assert removed > 200
+    }
+}
+
 test "classification: only plain text as it was, and only automatic titles change" {
     provide { Sqlite } {
         let s = Store.memory("")?
@@ -307,7 +346,7 @@ test "listing, retention and counting never read a payload" {
         let s = Store.memory("")?
         defer Store.close(move s)
         // Only the 200 chosen cards and their relations may touch the table, by id.
-        for sql in [list_sql(""), list_sql(only_sql("url")), search_sql("$IN_CLIPS UNION ALL $IN_IMAGES?1", ""), search_sql(IN_CLIPS, only_sql("url")), "SELECT id,size $LOOSE"] {
+        for sql in [list_sql(""), list_sql(only_sql("url")), search_sql("$IN_CLIPS UNION ALL $IN_IMAGES?1", ""), search_sql(IN_CLIPS, only_sql("url")), "SELECT id,size $LOOSE", OLDEST] {
             let st = s.db.prepare("EXPLAIN QUERY PLAN $sql")?
             defer Stmt.close(move st)
             while st.step()? {
