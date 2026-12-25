@@ -204,21 +204,24 @@ def hostile(daemon, shelf):
     hypr = socket.socket(socket.AF_UNIX)
     hypr.bind(RUN + "/hypr/made-up/.socket.sock")
     hypr.listen()
+    hypr.settimeout(8)
 
     def copied_in_front_of(windows, *what):
         """Copies while Hyprland has these windows, the one in front first."""
-        there = [{"address": f"0x{n + 1}", "class": c, "workspace": {"id": 1, "name": "1"}, "focusHistoryID": n} for n, c in enumerate(windows)]
+        there = [{"address": f"0x{n + 1}", "class": c, "title": "caf\xe9", "workspace": {"id": 1, "name": "1"}, "focusHistoryID": n} for n, c in enumerate(windows)]
         copying = threading.Thread(target=copy, args=what)
         copying.start()
         for answer in [there[0], there[::-1]][:1 + (windows[0] == "swappy")]:
             asked = hypr.accept()[0]
             asked.recv(100)
-            asked.sendall(json.dumps(answer).encode())
+            # A title comes as the window set it, here not in UTF-8.
+            asked.sendall(json.dumps(answer, ensure_ascii=False).encode("latin-1"))
             asked.close()
         copying.join()
     copied_in_front_of(["1password"], "vault one")
     copied_in_front_of(["com.onepassword.OnePassword"], "vault by its new name")
     copied_in_front_of(["swappy", "com.onepassword.OnePassword", "some.app"], written("vault in a picture"), "image/png")
+    copied_in_front_of(["swappy", "some.app", "com.onepassword.OnePassword"], written("vault beside the application"), "image/png")
     copied_in_front_of(["swappy", "some.app"], written("A harbour"), "image/png")
     shot = shelf.newest(lambda i: i["title"] == "Screenshot", "a screenshot is called one, whatever tool copied it")
     ok("and comes from the application below the tool", shot["source"]["name"] == "Some App" and shot["source"]["id"] == "some.app", shot["source"])
@@ -383,8 +386,10 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     ok("nothing is captured while paused", not shelf.items("paused"))
     cli("resume")
 
-    # Stop, and start again. A daemon that starts takes what is on the clipboard, so its own clip goes there first.
-    shelf.act(file["id"], "copy")
+    # Stop, and start again. What was copied before a daemon came is not taken: it may be of an excluded application.
+    cli("pause")
+    copy("vault copied while nobody looked")
+    cli("resume")
     kept = shelf.items()
     key = keyring("lookup")
     stop(daemon)

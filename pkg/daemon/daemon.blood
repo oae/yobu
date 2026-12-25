@@ -259,14 +259,17 @@ fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
     if ways.is_empty() || paused() { return }
     a.refresh()
     let win = active_window() catch { yobu.base.Fault { why } => { say("$why; a copy was left out"); return } }
-    let from = a.apps.source((win ?? Win.default()).class)
+    let front = win ?? Win.default()
+    // A screenshot tool only hands on a picture of what is below it. That is left out if it may show an excluded one.
+    let shot = yobu.base.shot_tool(front.class) && ways.any(|w| w.1 == "image/png")
+    let below = Below {}
+    if shot { below = below_tool(front.place) catch { yobu.base.Fault { why } => { say("$why; it was left out"); return } } }
+    let from = a.apps.source(front.class)
     if a.excluded(from) { return }
-    // A screenshot tool only hands on a picture of the application below it, and what is excluded there stays out too.
-    let shot = yobu.base.shot_tool(from.id)
     if shot {
-        let below = below_tool() catch { yobu.base.Fault { why } => { say("$why; it was left out"); return } }
-        if below == "" { from.name = yobu.base.SCREENSHOT.clone() } else { from = a.apps.source(below); from.confidence = 0.5 }
-        if a.excluded(from) { return }
+        if a.excluded(a.apps.source(below.last)) { return }
+        for class in below.here { if a.excluded(a.apps.source(class)) { return } }
+        if below.here.is_empty() { from.name = yobu.base.SCREENSHOT.clone() } else { from = a.apps.source(below.here[0]); from.confidence = 0.5 }
     }
     let now = std.sys.Clock.now()
     for w in ways {
@@ -492,6 +495,7 @@ fn App.carry(mut a: App, mut old: yobu.store.Store) needs { Sys } fails { yobu.b
     for x in unload(mut old)? {
         let from = x.0.source ?? yobu.base.Source {}
         let .Some(c) = capture_of(x.1.mime, x.1.bytes.clone(), x.1.bytes.len(), x.1.sensitive, from) else { continue }
+        if x.0.title == yobu.base.SCREENSHOT { c.title = yobu.base.SCREENSHOT.clone() }
         let id = a.keep(c, x.0.created_at)?
         if x.0.title != c.title { a.store.rename(id, x.0.title, x.0.created_at)? }
         if x.0.favorite { a.store.set_favorite(id, true, x.0.created_at)? }

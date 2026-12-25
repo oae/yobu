@@ -27,6 +27,8 @@ pub struct Clip {
     priv wlr: u32 = 0
     priv manager: u32 = 0
     priv device: u32 = 0
+    /// What was copied before this daemon came has gone by. Nobody can tell which application that is from.
+    priv caught_up: bool = false
     /// Hyprland's shortcut `yobu:toggle`, 0 on compositors without such a thing.
     priv toggle: u32 = 0
     /// Its key was pressed since the loop last looked.
@@ -72,11 +74,12 @@ pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os
         } else if e.obj == c.ready {
             // Its number comes round again for something else.
             c.ready = 0
-            if c.device == 0 && !c.bind() { return .Blind }
+            if c.device != 0 { c.caught_up = true } else if c.bind() { c.ready = c.conn.sync() } else { return .Blind }
         } else if e.obj == c.device && c.device != 0 {
             let id = c.conn.arg(e, 0)
             match e.op {
                 0 => c.offers.push(Offer { id, mimes: [] })
+                1 if !c.caught_up => if id != 0 { c.drop_offer(id) }
                 1 => { if newest != 0 { c.drop_offer(newest) }; newest = id }
                 2 => return .Gone
                 _ => if id != 0 { c.drop_offer(id) }

@@ -2,8 +2,16 @@
 /// that gives the focused window's class a name and an icon.
 namespace yobu.daemon
 
-/// `{}` when there is no Hyprland to ask, nothing when it is there and does not answer.
+/// `{}` when there is no Hyprland to ask, nothing when it is there and does not answer. It passes on titles as they
+/// are, so one window whose title is not UTF-8 would otherwise make the whole answer unreadable.
 fn hypr(cmd: str) -> std.bytes.Bytes needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+    let got = answer_to(cmd)
+    let out = std.bytes.Bytes.new()
+    out.push_str(std.text.from_utf8_lossy(got.view_of()))
+    out
+}
+
+fn answer_to(cmd: str) -> std.bytes.Bytes needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
     let got = std.bytes.Bytes.new()
     got.push_str("{}")
     let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return got }
@@ -26,17 +34,25 @@ fn hypr(cmd: str) -> std.bytes.Bytes needs { std.os.Libc, std.os.FdAtSys, std.sy
     got
 }
 
-/// The focused window. Its title is in the answer too, and is never read out of it.
+/// The focused window, and the name of its workspace. Its title is in the answer too, and is never read out of it.
 @derive(std.Default)
-pub struct Win { pub class: str, pub address: str }
+pub struct Win { pub class: str, pub address: str, pub place: str }
+
+fn class_of(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    let class = c.str_or("class", "")?
+    if class == "" { c.str_or("initialClass", "")? } else { class }
+}
+
+fn place_of(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    if c.opt_field("workspace")? is .Some(w) { w.str_or("name", "")? } else { "" }
+}
 
 fn parse_window(raw: [u8]) -> Option<Win> fails { std.json.Bad } {
     let c = std.json.Cursor.new(raw)
     let address = c.str_or("address", "")?
-    let class = c.str_or("class", "")?
-    if class == "" { class = c.str_or("initialClass", "")? }
+    let class = class_of(c)?
     if class == "" && address == "" { return .None }
-    .Some(Win { class, address })
+    .Some(Win { class, address, place: place_of(c)? })
 }
 
 /// Fails when Hyprland does not say: then the window may be one of an excluded application.
@@ -44,28 +60,29 @@ pub fn active_window() -> Option<Win> needs { std.os.Libc, std.os.FdAtSys, std.s
     parse_window(hypr("j/activewindow").view_of()) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "Hyprland did not say which window has the focus" } }
 }
 
-/// The class of the window that was in front before the screenshot tool, on the same workspace. "" when there is none.
-fn parse_below(raw: [u8]) -> str fails { std.json.Bad } {
+/// What a screenshot may show, by class: the windows on the workspace of the tool, the one used last first, and the one
+/// used last of all. The tool itself may have closed by now.
+pub struct Below { pub here: Vec<str> = [], pub last: str = "" }
+
+fn parse_below(raw: [u8], place: str) -> Below fails { std.json.Bad } {
     let seen: Vec<(i64, str, str)> = []
     let list = std.json.Cursor.new(raw)
     while list.next_elem()? is .Some(c) {
-        let class = c.str_or("class", "")?
-        if class == "" { class = c.str_or("initialClass", "")? }
-        let place = c.field("workspace")?.str_or("name", "")?
-        let turn = c.i64_or("focusHistoryID", -1)?
-        if class != "" && turn >= 0 { seen.push((turn, place, class)) }
+        let class = class_of(c)?
+        if class != "" && !yobu.base.shot_tool(class) { seen.push((c.i64_or("focusHistoryID", 9999)?, place_of(c)?, class)) }
     }
     seen.sort_by_key(|w| w.0)
-    let tool: Option<str> = .None
+    let out = Below {}
     for w in seen {
-        if yobu.base.shot_tool(w.2) { if tool is .None { tool = .Some(w.1.clone()) } } else if tool == .Some(w.1.clone()) { return w.2.clone() }
+        if out.last == "" { out.last = w.2.clone() }
+        if w.1 == place { out.here.push(w.2.clone()) }
     }
-    ""
+    out
 }
 
 /// Fails like `active_window`, and for the same reason.
-pub fn below_tool() -> str needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } fails { yobu.base.Fault } {
-    parse_below(hypr("j/clients").view_of()) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "Hyprland did not say which window a screenshot is of" } }
+pub fn below_tool(place: str) -> Below needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } fails { yobu.base.Fault } {
+    parse_below(hypr("j/clients").view_of(), place) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "Hyprland did not say what a screenshot may show" } }
 }
 
 fn parse_monitor(raw: [u8]) -> str fails { std.json.Bad } {

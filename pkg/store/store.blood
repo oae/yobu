@@ -157,6 +157,17 @@ const OLDEST: str = """
     WHERE m.favorite=0 AND m.id NOT IN (SELECT clip_id FROM clip_collections) ORDER BY o.created_at,o.id
     """
 
+/// Pictures of a screenshot tool were once stored under its own name. One pass over an index when there are none.
+fn Db.name_screenshots(d: Db) needs { Sqlite } fails { yobu.base.Fault } {
+    let tools = "''"
+    for id in yobu.base.SHOT_TOOLS { tools.push(",'$id'") }
+    let name = yobu.base.SCREENSHOT
+    d.exec("""
+        UPDATE clips SET source_name='$name',title=iif(title='Image','$name',title) WHERE kind='image' AND id IN
+          (SELECT id FROM clips INDEXED BY clips_meta_idx WHERE source_id IN ($tools) AND source_name<>'$name')
+        """)?
+}
+
 /// Opens or makes the database at `path` with its 32 raw key bytes.
 pub fn Store.open(path: str, key: [u8]) -> Store needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
     if key.len() != 32 { fail yobu.base.Fault { why: "the history key is not 32 bytes" } }
@@ -168,6 +179,8 @@ pub fn Store.open(path: str, key: [u8]) -> Store needs { Sqlite, std.sys.Fs } fa
     errdefer Db.close(move db)
     db.unlock(key)?
     db.exec(SCHEMA)?
+    // Only a name: if there is no room for it now, there may be next time.
+    db.name_screenshots() ?? ()
     Store { db, memory: false, why: .None, top: 0, gone: [], wide: false }
 }
 

@@ -54,8 +54,10 @@ most once per 2 s. A job whose worker dies is failed with `inference_failed`, ne
 
 A copy is left out when Hyprland runs but does not say within a second which window has the focus: it may be one of an
 excluded application. Without Hyprland the source is `unknown` and the copy is kept.
-When that window is a screenshot tool (`shot_tool`), a second question, `j/clients`, finds the window used before it on the
-same workspace: the picture gets that application as its source, and the title `Screenshot`.
+When that window is a screenshot tool (`shot_tool`), a second question, `j/clients`, finds the other windows: a picture gets
+the application used last on the tool's workspace as its source, and the title `Screenshot`. It is left out when any window
+there, or the one used last anywhere, is of an excluded application. The selection that a compositor announces right after
+the daemon binds the clipboard is dropped.
 
 ## Previews: `yobu-lens preview`, started by the shelf
 

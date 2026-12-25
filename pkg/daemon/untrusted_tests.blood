@@ -93,7 +93,7 @@ test "requests: split, joined, without a line end, and too long" {
 
 test "windows: only a plain address reaches Hyprland" {
     let w = parse_window(std.bytes.of_str("{\"address\":\"0x55aa\",\"class\":\"\",\"initialClass\":\"a.B\",\"title\":\"t\"}").view_of())? ?? return assert false
-    assert w.class == "a.B" && w.address == "0x55aa"
+    assert w.class == "a.B" && w.address == "0x55aa" && w.place == ""
     assert parse_window(std.bytes.of_str("{}").view_of())? is .None && (try parse_window([])) is .Err(_)
     assert parse_monitor(std.bytes.of_str("[{\"name\":\"a\",\"focused\":false},{\"focused\":true,\"name\":\"b\"}]").view_of())? == "b"
     assert plain_address("0x55aA") && !plain_address("0x") && !plain_address("55aa") && !plain_address("0x1\" })os.exit()")
@@ -102,15 +102,18 @@ test "windows: only a plain address reaches Hyprland" {
     assert match_entry(entry, "x", false) == .Some(("Real", "i")) && match_entry(entry, "y", false) is .None
 }
 
-fn below(windows: Vec<str>) -> str fails { std.json.Bad } { parse_below(std.bytes.of_str("[${std.text.join(windows, ",")}]").view_of())? }
+fn below(windows: Vec<str>) -> str fails { std.json.Bad } {
+    let b = parse_below(std.bytes.of_str("[${std.text.join(windows, ",")}]").view_of(), "2")?
+    "${std.text.join(b.here, " ")}|${b.last}"
+}
 fn a_window(turn: i64, place: str, class: str) -> str { "{\"class\":\"$class\",\"workspace\":{\"id\":1,\"name\":\"$place\"},\"focusHistoryID\":$turn}" }
 
-test "screenshots: the window used before the tool on its workspace" {
-    assert below([a_window(3, "2", "old"), a_window(2, "2", "app"), a_window(0, "2", "swappy"), a_window(1, "3", "elsewhere")])? == "app"
-    assert below([a_window(0, "2", "swappy"), a_window(1, "2", "com.gabm.satty"), a_window(2, "2", "app")])? == "app"
-    // Never focused, on another workspace, or in front of the tool: none of these is what was photographed.
-    assert below([a_window(1, "2", "swappy"), a_window(-1, "2", "a"), a_window(2, "3", "b"), a_window(0, "2", "c")])? == ""
-    assert below([])? == "" && (try below(["{\"class\":\"swappy\""])) is .Err(_)
+test "screenshots: the windows on the tool's workspace, and the one used last anywhere" {
+    assert below([a_window(3, "2", "old"), a_window(2, "2", "app"), a_window(0, "2", "swappy"), a_window(1, "3", "elsewhere")])? == "app old|elsewhere"
+    assert below([a_window(0, "2", "swappy"), a_window(1, "2", "com.gabm.satty"), a_window(2, "2", "app")])? == "app|app"
+    // The tool may be gone already.
+    assert below([a_window(1, "3", "b"), a_window(0, "2", "app")])? == "app|app"
+    assert below([])? == "|" && below(["{\"class\":\"a\"}"])? == "|a" && (try below(["{\"class\":\"swappy\""])) is .Err(_)
 }
 
 test "plugins: identifiers, answers and compact JSON" {
@@ -137,6 +140,21 @@ test "the clipboard: a late password hint, an offer without an end, and an event
         c.seat = 4
         c.device = 6
         let offer: u32 = 0xff000000
+        // What was copied before the daemon came goes by, until the compositor has answered.
+        c.ready = 9
+        far.begin(6, 0)
+        far.u32(offer)
+        far.end()
+        far.begin(6, 1)
+        far.u32(offer)
+        far.end()
+        far.begin(9, 0)
+        far.u32(0)
+        far.end()
+        far.flush()?
+        assert c.turn()? is .Quiet && c.caught_up && c.offers.is_empty()
+        assert far.read()?
+        while far.next() is .Some(_) {}
         far.begin(6, 0)
         far.u32(offer)
         far.end()
