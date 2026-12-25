@@ -66,5 +66,6 @@ explicit, cancelable settings action. There is no download path.
   private runtime folder until the daemon starts again.
 - The shelf keeps which installed fonts its styles are drawn with, and nothing else, in `~/.cache/yobu/fonts`. A change
   to the desktop's fonts, font settings or language makes the next start ask the font library again.
-- The shelf's surface is bounded to the visible shelf. Closed, it is a masked 1x1 surface or gone; no full-monitor
-  dimmer is ever drawn.
+- The shelf's surface is bounded to the visible shelf; at the right and lower edge it also reaches past the screen, as
+  far as it is thick, so that sliding cuts nothing. Closed, it is a masked 1x1 surface or gone; no full-monitor dimmer
+  is ever drawn.
