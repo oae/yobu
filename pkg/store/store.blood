@@ -250,25 +250,40 @@ fn Store.keep(mut s: Store, c: yobu.base.Capture, payload: [u8], digest: [u8; 32
 /// collection always stay. A placeholder holds no bytes, so it does not count against the size.
 pub fn Store.prune(mut s: Store, config: yobu.base.Config, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
     s.remove("""
-        SELECT id FROM (SELECT id,created_at,placeholder,ifnull(expires_at<=?1,0) AS over,
+        SELECT id,size FROM (SELECT id,size,created_at,placeholder,ifnull(expires_at<=?1,0) AS over,
           count(*) FILTER (WHERE ifnull(expires_at>?1,1)) OVER newest AS nth,sum(iif(placeholder,0,size)) OVER newest AS upto
           $LOOSE WINDOW newest AS (ORDER BY created_at DESC,id DESC))
         WHERE over OR created_at<?2 OR nth>?3 OR (upto>?4 AND NOT placeholder)
         """, [now, now - config.retention_days.to_i64() * 86400, config.max_unpinned_items.to_i64(), config.soft_budget_mib.to_i64() * 1048576])?
 }
 
-/// Deletes the clips `sql` finds, one at a time: SQLite keeps what one statement changes in memory, and wiped
-/// payloads count as changes, so a single DELETE of a long history would need as much memory as it frees.
+/// Deletes the clips whose id and size `sql` finds.
 fn Store.remove(mut s: Store, sql: str, args: [i64]) needs { Sqlite } fails { yobu.base.Fault } {
-    let ids: Vec<i64> = []
+    let doomed: Vec<(i64, i64)> = []
     let st = s.db.with(sql, args)?
     defer Stmt.close(move st)
-    while st.step()? { ids.push(st.int_at(0)) }
-    for id in ids {
-        let was = s.db.with("SELECT iif(kind='url',preview,'') FROM clips WHERE id=?1", [id])?
+    while st.step()? { doomed.push((st.int_at(0), st.int_at(1))) }
+    s.drop(doomed)?
+}
+
+/// Deletes clips, given with their sizes, about a MiB of them at a time. SQLite keeps what one statement changes in
+/// memory, and wiped payloads count as changes, so a single DELETE of a long history would need as much memory as it
+/// frees; and a statement for each clip would write the search index anew each time.
+fn Store.drop(mut s: Store, doomed: Vec<(i64, i64)>) needs { Sqlite } fails { yobu.base.Fault } {
+    let at: u64 = 0
+    while at < doomed.len() {
+        let ids: Vec<i64> = []
+        let bytes: i64 = 0
+        while at < doomed.len() && ids.len() < 1000 && bytes < 1048576 {
+            ids.push(doomed[at].0)
+            bytes += doomed[at].1
+            at += 1
+        }
+        let these = "FROM clips WHERE id IN (${"?,".repeat(ids.len() - 1)}?)"
+        let was = s.db.with("SELECT id,iif(kind='url',preview,'') $these", ids)?
         defer Stmt.close(move was)
-        if was.step()? { s.gone.push((id, was.text_at(0))) }
-        s.delete(id)?
+        while was.step()? { s.gone.push((was.int_at(0), was.text_at(1))) }
+        let _ = s.db.run("DELETE $these", ids)?
     }
 }
 
@@ -303,7 +318,7 @@ pub fn Store.delete(s: Store, id: i64) needs { Sqlite } fails { yobu.base.Fault 
 
 /// Removes everything but favourites and members of a collection.
 pub fn Store.clear(mut s: Store) needs { Sqlite } fails { yobu.base.Fault } {
-    s.remove("SELECT id $LOOSE", [])?
+    s.remove("SELECT id,size $LOOSE", [])?
 }
 
 /// Records what the detector made of a clip. False when the clip is gone, was copied again since `digest_of`,
