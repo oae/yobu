@@ -111,14 +111,27 @@ test "page: comments, scripts and broken markup" {
     assert Head.of(long.view_of()).title.len() < 9000
 }
 
-test "page: a plain description is there for pages without another one" {
-    assert Head.of(html_page("<meta name=description content='For searches'><meta property=og:description content=Better>")).description == "Better"
-    assert Head.of(html_page("<title>T</title><meta name='Description' content='For &amp; searches'>")).description == "For & searches"
+test "page: the plain description is kept apart" {
+    let h = Head.of(html_page("<meta name='Description' content='For &amp; searches'><meta property=og:description content=Better><title>T</title>"))
+    assert h == Head { title: "T", description: "Better", about: "For & searches" }
+}
+
+test "a packed page is unpacked once, and never beyond the limit" {
+    let page = html_page("<title>Packed</title>")
+    let packed = std.compress.gzip.compress(page)
+    assert unpacked(packed.clone(), 100)? == page && unpacked(page.clone(), 5)? == page
+    assert unpacked(std.compress.gzip.compress(packed), 1000)? == packed
+    assert (try unpacked(packed.clone(), 20)).err() == .Some(yobu.base.Fault { why: "too_large" })
+    packed.truncate(packed.len() - 12)
+    assert (try unpacked(packed, 100)) is .Err(_)
+    let bomb = std.compress.gzip.compress(Vec.filled(50000000, 0u8))
+    assert bomb.len() < 100000 && (try unpacked(bomb, 2097152)) is .Err(_)
+    assert (try unpacked([0x1f, 0x8b], 100)) is .Err(_)
 }
 
 test "a title that only names the site says nothing" {
-    for (title, host) in [("X", "x.com"), ("Reddit", "reddit.com"), (" reddit ", "old.reddit.com"), ("", "a.test"), ("a.test", "a.test")] { assert only_name(title, host) }
-    for (title, host) in [("X marks it", "x.com"), ("Hacker News", "news.ycombinator.com"), ("com", "x.com")] { assert !only_name(title, host) }
+    for (title, host) in [("X", "x.com"), ("Reddit", "reddit.com"), (" reddit ", "old.reddit.com"), ("", "a.test"), ("a.test", "a.test"), ("- YouTube", "youtube.com"), (" | ", "a.test")] { assert only_name(title, host) }
+    for (title, host) in [("X marks it", "x.com"), ("Hacker News", "news.ycombinator.com"), ("com", "x.com"), ("Radiohead", "radiohead.bandcamp.com"), ("Songs - YouTube", "youtube.com")] { assert !only_name(title, host) }
 }
 
 fn asks(url: str) -> str fails { yobu.base.Fault } { embed_of(allowed(url)?) }
@@ -214,6 +227,11 @@ test "a preview is private, is read back without the network, and a planted link
         Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fyoutu.be%2Fnew", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
             body: html_page(r#"{"title":"New","author_name":"Someone","thumbnail_url":"https://www.a.test/new/hqdefault.jpg"}"#) }
         Answer { url: "https://www.a.test/new/hq720.jpg", pin: "1.1.1.1", meta: "200\nimage/png\n\n", body: png.clone() }
+        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fyoutu.be%2Fgone", pin: "1.1.1.1", meta: "400\n\n\n", done: false }
+        Answer { url: "https://youtu.be/gone", pin: "1.1.1.1", meta: "303\n\nhttps://www.youtube.com/watch?v=gone\n" }
+        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dgone", pin: "1.1.1.1", meta: "400\n\n\n", done: false }
+        Answer { url: "https://www.youtube.com/watch?v=gone", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: std.compress.gzip.compress(html_page("<title> - YouTube</title><meta name=description content='Enjoy the videos'>")) }
+        Answer { url: "https://plain.a.test/", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: std.compress.gzip.compress(html_page("<title>Plain</title><meta name=description content='What it is about'>")) }
         Answer { url: "https://mute.test/", pin: "1.1.1.1", meta: "200\n\n\n", body: html_page("<title>Says nothing about itself</title>") }
         Answer { url: "https://x.com/some_one", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>X</title>") }
         Answer { url: "https://www.reddit.com/oembed?url=https%3A%2F%2Fwww.reddit.com%2Fr%2Fmade_up%2Fcomments%2Fb1%2Fc_d%2F", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
@@ -226,7 +244,7 @@ test "a preview is private, is read back without the network, and a planted link
         defer std.r#test.TempDir.close_quiet(move t)
         std.sys.Fs.make_dir_all("$dir/config/yobu")?
         std.sys.write_text("$dir/config/yobu/config.toml", ON)?
-        for h in ["www.a.test", "b.test", "pdf.test", "www.youtube.com", "publish.x.com", "x.com", "short.test", "www.reddit.com", "mute.test"] { std.sys.DnsTable.set(h, ["1.1.1.1"]) }
+        for h in ["www.a.test", "b.test", "pdf.test", "www.youtube.com", "publish.x.com", "x.com", "short.test", "www.reddit.com", "mute.test", "youtu.be", "plain.a.test"] { std.sys.DnsTable.set(h, ["1.1.1.1"]) }
         std.sys.DnsTable.set("inside.test", ["10.0.0.1"])
         let base = "$dir/run/yobu/url-previews/${yobu.base.revision_of("https://www.a.test/x")}"
         provide { std.sys.Env.Fixed(env(dir)?), Canned(answers) } {
@@ -246,6 +264,8 @@ test "a preview is private, is read back without the network, and a planted link
             assert preview("https://www.youtube.com/@someone")? == yobu.base.UrlPreview { title: "", description: "What they do", host: "youtube.com", image_path: "" }
             for u in ["https://x.com/some_one/status/20", "https://short.test/a"] { assert preview(u)? == yobu.base.UrlPreview { title: "Some One", description: "Just setting & up here", host: "x.com", image_path: "" } }
             assert preview("https://mute.test/")?.title == "Says nothing about itself"
+            assert preview("https://plain.a.test/")?.description == "What it is about"
+            assert (try preview("https://youtu.be/gone")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
             assert (try preview("https://x.com/some_one")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
             assert preview("https://old.reddit.com/r/made_up/comments/b1/c_d/")? == yobu.base.UrlPreview { title: "A made-up post", description: "r/made_up · u/someone", host: "reddit.com", image_path: "" }
         }

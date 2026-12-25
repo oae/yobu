@@ -84,11 +84,10 @@ fn pin(host: str) -> str needs { std.sys.Dns } fails { yobu.base.Fault } {
 pub fn fetch(url: str, limit: u64, accept: str, redirects: u64) -> Page needs { std.sys.Dns, Curl } fails { yobu.base.Fault } {
     let at = allowed(url)?
     for _ in 0..=redirects {
-        let args: [str; 30] = [
-            // Some sites answer only who takes a compressed page. What it unpacks to is bounded as well, by `run`.
-            "--disable", "--globoff", "--silent", "--fail-with-body", "--compressed", "--noproxy", "*", "--proto", "=https", "--proto-redir", "=https"
+        let args: [str; 31] = [
+            "--disable", "--globoff", "--silent", "--fail-with-body", "--noproxy", "*", "--proto", "=https", "--proto-redir", "=https"
             "--connect-timeout", "2", "--max-time", "6", "--max-redirs", "0", "--max-filesize", "$limit"
-            "--header", "Accept: $accept", "--header", "Accept-Language: en", "--user-agent", "Yobu URL Preview/0.1", "--resolve", "${at.host}:443:${pin(at.host)?}"
+            "--header", "Accept: $accept", "--header", "Accept-Encoding: gzip", "--header", "Accept-Language: en", "--user-agent", "Yobu URL Preview/0.1", "--resolve", "${at.host}:443:${pin(at.host)?}"
             "--write-out", "%{stderr}%{http_code}\n%{content_type}\n%{redirect_url}\n", at.text.clone()
         ]
         let hop = Curl.run(args, limit)?
@@ -101,7 +100,14 @@ pub fn fetch(url: str, limit: u64, accept: str, redirects: u64) -> Page needs { 
         }
         if !hop.done || status < 200 || status > 299 { fail yobu.base.Fault { why: "fetch_failed" } }
         let kind = (meta.get_cloned(1) ?? "").split(";")
-        return Page { kind: std.text.ascii_lower_str((kind.get_cloned(0) ?? "").trim()), url: move at, body: move hop.body }
+        return Page { kind: std.text.ascii_lower_str((kind.get_cloned(0) ?? "").trim()), url: move at, body: unpacked(move hop.body, limit)? }
     }
     fail yobu.base.Fault { why: "too_many_redirects" }
+}
+
+/// Some sites answer only who takes a packed page, and some pack without being asked. `curl` would unpack layer in
+/// layer, with a window of 128 MB for each: this is one layer, and never more than `limit`.
+fn unpacked(move body: Vec<u8>, limit: u64) -> Vec<u8> fails { yobu.base.Fault } {
+    if body.len() < 2 || body[0] != 0x1f || body[1] != 0x8b { return body }
+    std.compress.gzip.decompress(body, limit) catch { _ => fail yobu.base.Fault { why: "too_large" } }
 }
