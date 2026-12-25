@@ -13,13 +13,33 @@ pub struct Spring {
     pub damp: f64 = 1.0
     /// Closer than this counts as there.
     pub near: f64 = 0.3
+    /// For so many seconds more it goes at an even pace.
+    priv even: f64 = 0.0
+    priv pace: f64 = 0.0
 }
 
 pub fn Spring.still(s: Spring) -> bool { s.at == s.to && s.speed == 0.0 }
-pub fn Spring.jump(mut s: Spring, to: f64) { s.at = to; s.to = to; s.speed = 0.0 }
+pub fn Spring.jump(mut s: Spring, to: f64) { s.at = to; s.to = to; s.speed = 0.0; s.even = 0.0 }
+/// Goes to `to`, for `time` seconds at an even pace. What is left after that is the way it needs to come to rest.
+pub fn Spring.glide(mut s: Spring, to: f64, time: f64) {
+    s.to = to
+    s.even = time
+    s.pace = (to - s.at - s.speed / s.pull) / (time + 1.0 / s.pull)
+}
 
 pub fn Spring.step(mut s: Spring, dt: f64) {
     if s.still() { return }
+    let t = std.num.min(s.even, dt)
+    if t > 0.0 {
+        let fall = (-s.pull * t).exp()
+        let k = s.speed - s.pace
+        s.at += s.pace * t + k * (1.0 - fall) / s.pull
+        s.speed = s.pace + k * fall
+        s.even -= t
+    }
+    s.settle(dt - t)
+}
+fn Spring.settle(mut s: Spring, dt: f64) {
     let w = s.pull
     let d = s.at - s.to
     let fall = (-s.damp * w * dt).exp()

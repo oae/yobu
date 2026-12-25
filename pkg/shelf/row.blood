@@ -3,8 +3,8 @@ namespace yobu.shelf
 
 /// A card comes or goes in 85 ms. Sliding to another place takes it 145, giving way under a click 60.
 const CARD: Spring = Spring { at: 1.0, to: 1.0, pull: 88.0, near: 0.004 }
-/// One card further takes 110 ms. Longer ways, and steps in quick succession, go softer.
-const STEP: f64 = 80.0
+/// One card further takes 110 ms, 60 of them at an even pace. Longer ways go softer.
+const STEP: f64 = 100.0
 const WAY: f64 = 36.0
 /// Search results are there at once and only brighten a little.
 const DIM: f64 = 0.75
@@ -233,16 +233,19 @@ fn App.lay_around(mut a: App, mut n: Node, index: u64, seen: f64, out: f64, widt
 /// it about 7 ms behind, and that makes them even.
 const GRIP: f64 = 300.0
 
+/// The row runs on to this moment, before a hand or a step moves it: for the spring these are then as far apart as they
+/// really are.
+fn App.run_on(mut a: App, now: u64) {
+    if a.scroll.still() { return }
+    let ahead = std.num.max((now - a.stepped_at).to_f64() / SECOND.to_f64(), a.ahead)
+    a.scroll.step(ahead - a.ahead)
+    a.ahead = ahead
+}
 /// The fingers, or the mouse holding a card, move the row by `by`.
 pub fn App.pull(mut a: App, by: f64) needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
-    // The row runs on to this moment first: for the spring the steps are then as far apart as they are for the hand.
-    if !a.scroll.still() {
-        let ahead = std.num.max((now - a.stepped_at).to_f64() / SECOND.to_f64(), a.ahead)
-        a.scroll.step(ahead - a.ahead)
-        a.ahead = ahead
-    }
-    if a.scroll.pull != GRIP { a.roll_to(a.scroll.at); a.scroll.pull = GRIP; a.drift = 0.0 }
+    a.run_on(now)
+    if a.scroll.pull != GRIP { a.scroll.glide(a.scroll.at, 0.0); a.scroll.pull = GRIP; a.drift = 0.0 }
     let to = std.num.clamp(a.scroll.to + by, 0.0, a.most())
     let gap = (now - a.pulled_at).to_f64() / SECOND.to_f64()
     // The mean speed of the last 20 ms or so, however the steps arrive.
@@ -251,7 +254,7 @@ pub fn App.pull(mut a: App, by: f64) needs { std.sys.Clock } {
     a.scroll.to = to
     a.dirty = true
 }
-/// Moves the row on by one frame, less what `pull` did before.
+/// Moves the row on by one frame, less what `run_on` did before.
 fn App.roll(mut a: App, now: u64, dt: f64) {
     a.scroll.step(std.num.max(dt - a.ahead, 0.0))
     a.ahead = std.num.clamp(a.ahead - dt, 0.0, 0.002)
@@ -261,21 +264,28 @@ fn App.roll(mut a: App, now: u64, dt: f64) {
 pub fn App.let_roll(mut a: App) needs { std.sys.Clock } {
     let v = a.drift
     a.drift = 0.0
-    a.roll_to(a.scroll.to)
+    a.scroll.pull = WAY
     if v.abs() < 60.0 || std.sys.Clock.now() - a.pulled_at > 60000000 { return }
     a.scroll.pull = 9.0
     a.scroll.to = std.num.clamp(a.scroll.to + v / 6.0, 0.0, a.most())
     a.scroll.speed = v
     a.dirty = true
 }
-pub fn App.roll_to(mut a: App, to: f64) {
-    a.scroll.pull = if a.scroll.still() && (to - a.scroll.at).abs() < 1.5 * a.spot.pitch() { STEP } else { WAY }
-    a.scroll.to = std.num.clamp(to, 0.0, a.most())
+/// Steps that follow each other, from a wheel or a held key, take a little longer than they are apart: the next one
+/// comes before the row slows down, and it glides.
+pub fn App.roll_to(mut a: App, to: f64) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let gap = (now - a.pulled_at).to_f64() / SECOND.to_f64()
+    let far = (to - a.scroll.to).abs() > 1.5 * a.spot.pitch()
+    a.pulled_at = now
+    a.run_on(now)
+    a.scroll.pull = if far { WAY } else { STEP }
+    a.scroll.glide(std.num.clamp(to, 0.0, a.most()), if far { 0.0 } else if gap < 0.2 { std.num.max(gap * 1.2, 0.04) } else { 0.06 })
     a.dirty = true
 }
 
 /// Chooses a card; `follow` scrolls just far enough to show all of it and some of the next.
-pub fn App.pick(mut a: App, index: u64, follow: bool) {
+pub fn App.pick(mut a: App, index: u64, follow: bool) needs { std.sys.Clock } {
     let n = a.shown.len()
     a.sel = if n == 0 { 0 } else { std.num.min(index, n - 1) }
     if a.sel != a.ring.index {
