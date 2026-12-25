@@ -138,6 +138,8 @@ pub linear struct Store {
     priv top: i64
     /// The clips retention removed, and their address if they were links: what was made for them has to go too.
     pub gone: Vec<(i64, str)>
+    /// `widen` made room for a large clip.
+    priv wide: bool
 }
 
 @derive(Copy, Eq)
@@ -166,7 +168,7 @@ pub fn Store.open(path: str, key: [u8]) -> Store needs { Sqlite, std.sys.Fs } fa
     errdefer Db.close(move db)
     db.unlock(key)?
     db.exec(SCHEMA)?
-    Store { db, memory: false, why: .None, top: 0, gone: [] }
+    Store { db, memory: false, why: .None, top: 0, gone: [], wide: false }
 }
 
 /// A history that lives only as long as the process; `why` tells the user.
@@ -174,11 +176,11 @@ pub fn Store.memory(why: str) -> Store needs { Sqlite } fails { yobu.base.Fault 
     let db = Db.open(":memory:")?
     errdefer Db.close(move db)
     db.exec(SCHEMA)?
-    Store { db, memory: true, why: .Some(why.clone()), top: 0, gone: [] }
+    Store { db, memory: true, why: .Some(why.clone()), top: 0, gone: [], wide: false }
 }
 
 pub fn Store.close(move s: Store) needs { Sqlite } {
-    let Store { db, memory: _, why: _, top: _, gone: _ } = s
+    let Store { db, memory: _, why: _, top: _, gone: _, wide: _ } = s
     Db.close(move db)
 }
 
@@ -186,7 +188,25 @@ pub fn Store.memory_only(s: Store) -> bool { s.memory }
 pub fn Store.warning(s: Store) -> Option<str> { s.why.clone() }
 
 /// Gives back the pages of the file kept in memory. Reading them again takes the next list half a millisecond.
-pub fn Store.rest(s: Store) needs { Sqlite } { let _ = Sqlite.shrink(s.db.h) }
+pub fn Store.rest(mut s: Store) needs { Sqlite } {
+    s.narrow()
+    let _ = Sqlite.shrink(s.db.h)
+}
+
+/// The size of a clip that is about to be used. SQLite walks through a whole clip two or three times to change its row. A
+/// large one does not fit into the usual 2 MB of pages and would be decrypted every time, so it gets room until `narrow`.
+pub fn Store.widen(mut s: Store, id: i64) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("SELECT size FROM clips INDEXED BY clips_meta_idx WHERE id=?1 AND placeholder=0", [id])?
+    defer Stmt.close(move st)
+    let size = if st.step()? { st.int_at(0) } else { 0 }
+    if size > 1048576 {
+        s.db.exec("PRAGMA cache_size=${500 + size / 4000}")?
+        s.wide = true
+    }
+    size.to_u64()
+}
+
+pub fn Store.narrow(mut s: Store) needs { Sqlite } { if std.mem.take(mut s.wide) { s.db.exec("PRAGMA cache_size=-2000") ?? () } }
 
 /// Runs `work` as one change: all of it, or on a failure none of it.
 fn Db.whole<T>(d: Db, work: () -> T fails E) -> T needs { Sqlite } fails { yobu.base.Fault, E } {
@@ -320,9 +340,12 @@ pub fn Store.payload(s: Store, id: i64) -> Option<Stored> needs { Sqlite } fails
     .Some(Stored { mime: st.text_at(0), kind: st.text_at(1), bytes: s.db.payload(id)?, created: st.int_at(2), sensitive: st.int_at(3) != 0 })
 }
 
-/// Copied again from the history.
-pub fn Store.touch(s: Store, id: i64, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
-    let _ = s.db.run("UPDATE clips SET created_at=?2,updated_at=?2 WHERE id=?1", [id, now])?
+/// Copied again from the history. `payload` is the clip's own, which saves SQLite a copy of it.
+pub fn Store.touch(s: Store, id: i64, now: i64, payload: [u8]) needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("UPDATE clips SET created_at=?2,updated_at=?2,payload=?3 WHERE id=?1", [id, now])?
+    defer Stmt.close(move st)
+    st.blob(3, payload)
+    let _ = st.done(s.db)?
 }
 
 /// A favourite placeholder no longer expires; one that stops being a favourite has a day left.

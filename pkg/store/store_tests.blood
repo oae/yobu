@@ -133,12 +133,36 @@ test "retention: age, number and size from the oldest; favourites and collection
         s.prune(yobu.base.Config {}, 14 + 30 * day)?
         assert ids(s, "", 14 + 30 * day)? == "8 1 2"
         s.set_favorite(8, false, 14 + 30 * day)?
-        s.touch(8, 15 + 30 * day)?
+        s.touch(8, 15 + 30 * day, [])?
         assert ids(s, "", 13 + 31 * day)? == "1 8 2" && ids(s, "", 14 + 31 * day)? == "1 2"
         s.gone = []
         let _ = add(mut s, yobu.base.Capture { kind: "url", ..text("https://a.example") }, 14)?
         s.clear()?
         assert ids(s, "", 14)? == "1 2" && s.gone == [(8, ""), (10, "https://a.example")]
+    }
+}
+
+fn room(s: Store) -> i64 needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.prepare("PRAGMA cache_size")?
+    defer Stmt.close(move st)
+    let _ = st.step()?
+    st.int_at(0)
+}
+
+test "a large clip gets room for all its pages while it is used, and only then" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let body = "y".repeat(3000000)
+        let a = add(mut s, text(body), 1)?
+        let b = add(mut s, text("small"), 2)?
+        assert s.widen(b)? == 5 && s.widen(99)? == 0 && room(s)? == -2000
+        assert s.widen(a)? == 3000000 && room(s)? * 4000 > 3000000
+        s.touch(a, 3, body)?
+        s.narrow()
+        assert room(s)? == -2000 && ids(s, "", 3)? == "1 2"
+        let .Some(p) = s.payload(a)? else { fail yobu.base.Fault { why: "the clip is gone" } }
+        assert std.bytes.eq(p.bytes, body) && p.created == 3
     }
 }
 
@@ -240,7 +264,7 @@ test "vision queue: order, results that came too late, cancelling and secrets" {
         while s.vision_next()? is .Some(j) { order.push(j.id) }
         assert std.text.join(order, " ") == "3 2 7 5 4 1"
         // Clip 3 was copied again while it was read: the old result is dropped and it waits once more.
-        s.touch(3, 20)?
+        s.touch(3, 20, "image 3")?
         assert !s.vision_finish(result(3, 3, "old", []), 21)? && s.vision_status()? == yobu.base.VisionStatus { eligible: 6, queued: 1, running: 5, complete: 0, failed: 0 }
         let .Some(j) = s.vision_next()? else { fail yobu.base.Fault { why: "not queued again" } }
         assert j.id == "3" && j.revision == 20 && s.vision_finish(result(3, 20, "new", []), 22)?

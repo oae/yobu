@@ -279,6 +279,7 @@ fn App.link(a: App, id: i64) -> str needs { Sys } fails { yobu.base.Fault } {
 
 fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } {
     let id = clip_id(p)?
+    let size = a.store.widen(id)?
     let now = wall_seconds()
     let extra = ""
     match p.action {
@@ -311,13 +312,15 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
             a.store.rename(id, title, now)?
         }
         "delete" => {
-            let url = a.link(id) ?? ""
+            let url = if size > 16384 { "" } else { a.link(id) ?? "" }
             a.store.delete(id)?
             drop_previews("$id-", yobu.base.revision_of(url))
         }
         "clear" => { a.store.clear()?; a.store.gone = []; drop_previews("", "") }
         _ => fail yobu.base.Fault { why: "unsupported clipboard action" }
     }
+    // The room for a large clip goes once the answer is out; that of a copy, when the clipboard was read.
+    if p.action != "copy" { a.moved += size }
     a.changed = true
     .Data("{\"action\":\"${p.action}\",\"activated\":$id$extra}")
 }
