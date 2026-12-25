@@ -104,7 +104,8 @@ class Shelf:
 def written(text):
     """A picture with `text` in it."""
     subprocess.run(["pango-view", "--no-display", "--font=Sans 28", "--margin=30", "--text=" + text, "--output=/tmp/text.png"], check=True, stderr=subprocess.DEVNULL)
-    return open("/tmp/text.png", "rb").read()
+    # Some programs leave a few bytes behind the end of a picture.
+    return open("/tmp/text.png", "rb").read() + b"\n"
 
 
 def start_daemon():
