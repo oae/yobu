@@ -42,19 +42,19 @@ desktop, nested Hyprland at 5120x2160 and 165 Hz, made-up history of 1000 clips 
 | | Rust and Quickshell | Blood |
 |---|---|---|
 | Opening, first movement | 61 ms | about 5 ms |
-| Opening, finished | 432 ms | 144 ms |
+| Opening, finished | 432 ms | 139 ms |
 | Closing, finished | 191 ms | 101 ms |
-| Search, results in place | 241 ms | 91 ms |
+| Search, results in place | 241 ms | 82 ms |
 | Memory while waiting | 183 MB | 8.5 MB |
 | Memory with the shelf open | 310 MB | 25 MB |
 | Memory after use, closed for a minute | 352 MB | 8.6 MB |
 | One letter searched in 4,258 clips | 477 ms | 7.4 ms |
 | Reading the text in a 4K screenshot | 7.2 s | 2.7 s |
 | Wrong characters in that text (36 pictures) | 20.9 % | 0.6 % |
-| 5 MB picture back to the clipboard | 22 ms | 32 ms |
+| 5 MB picture back to the clipboard | 22 ms | 16 ms |
 
-The last row is the one where the first version is still ahead. When the shelf program is not running yet, which is
-the case a minute after the last use, the first movement takes about 29 ms.
+When the shelf program is not running yet, which is the case a minute after the last use, the first movement takes
+about 28 ms.
 
 ## Install
 

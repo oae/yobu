@@ -15,6 +15,8 @@ pub struct Fonts {
     priv few: bool
     priv letters: [u64; 7]
     priv saved: bool = false
+    /// The thread that loads every installed font, while there is one.
+    priv loader: u64 = 0
 }
 
 pub fn Fonts.open() -> Fonts needs { Cairo, std.sys.Fs, std.sys.Env } {
@@ -57,12 +59,49 @@ fn Fonts.known(f: Fonts, s: str, t: Type) -> bool needs { Cairo } {
     false
 }
 
+/// Loads every installed font and finds those for the weights cards have. That takes some 40 ms, so a thread of its
+/// own does it. It hands the map over when it ends: pango wants a map to be used by one thread at a time.
+@c_fn("yobu_load_fonts")
+priv fn load_whole(_: u64) -> u64 {
+    provide { Cairo, std.Unsafe } {
+        let map = Cairo.font_map()
+        Cairo.map_use(map, Cairo.fc_whole())
+        let f = Fonts { ctx: context(map), few: false, letters: [0; 7] }
+        for (mono, weight) in [(false, 400i32), (false, 500), (false, 600), (true, 400)] { lay(f, "a👍✓", Type { mono, weight }, []).drop() }
+        Cairo.unref(f.ctx)
+        map
+    }
+}
+/// The map with every installed font, loaded here and now when it is not there.
+fn whole_map() -> u64 needs { Cairo } {
+    let map = Cairo.whole_map()
+    if Cairo.map_fc(map) == 0 { Cairo.map_use(map, Cairo.fc_whole()) }
+    map
+}
+/// Whether `s` has to wait for fonts that are not there yet. It has them loaded.
+pub fn Fonts.await(mut f: Fonts, s: str, t: Type) -> bool needs { Cairo, Posix } {
+    if f.known(s, t) || f.whole() { return false }
+    if f.loader != 0 { return true }
+    let id: [u64; 1] = [0]
+    if Posix.thread(mut id, 0, Posix.load_fonts(), 0) != 0 { let _ = whole_map(); return false }
+    f.loader = id[0]
+    true
+}
+pub fn Fonts.whole(f: Fonts) -> bool needs { Cairo } { !f.few || Cairo.map_fc(Cairo.whole_map()) != 0 }
+/// True once: when the fonts are there.
+pub fn Fonts.came(mut f: Fonts) -> bool needs { Cairo, Posix } {
+    let map: [u64; 1] = [0]
+    if f.loader == 0 || Posix.thread_end(f.loader, mut map) != 0 { return false }
+    f.loader = 0
+    Cairo.use_whole_map(map[0])
+    Cairo.unref(map[0])
+    true
+}
+
 /// An empty layout for `s`, with every installed font behind it unless the kept ones are sure to do.
 fn Fonts.layout(f: Fonts, s: str, t: Type) -> u64 needs { Cairo } {
     if !f.few || f.known(s, t) { return Cairo.layout(f.ctx) }
-    let map = Cairo.whole_map()
-    if Cairo.map_fc(map) == 0 { Cairo.map_use(map, Cairo.fc_whole()) }
-    let ctx = context(map)
+    let ctx = context(whole_map())
     defer Cairo.unref(ctx)
     Cairo.layout(ctx)
 }

@@ -279,24 +279,25 @@ fn App.link(a: App, id: i64) -> str needs { Sys } fails { yobu.base.Fault } {
 
 fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } {
     let id = clip_id(p)?
+    let size = a.store.widen(id)?
     let now = wall_seconds()
     let extra = ""
     match p.action {
         "copy" => { a.take_out(id)?; a.used(id)? }
         "paste" => {
-            a.take_out(id)?
             a.refresh()
             // The shelf pastes where the user was when it opened; anyone else, where they are now.
             let to = if a.peers[i].shelf { a.focus.clone() } else { ((active_window() ?? .None) ?? Win.default()).address }
-            if a.config.direct_paste && to != "" && focus_window(to) {
-                // The window has this long to get its focus, and meanwhile the clip moves to the top.
-                let due = std.sys.Clock.now() + 35 * MS
-                a.used(id)?
+            let direct = a.config.direct_paste && to != "" && focus_window(to)
+            // The window has this long to get its focus. Meanwhile the clip is read and moves to the top.
+            let due = std.sys.Clock.now() + 35 * MS
+            a.take_out(id)?
+            a.used(id)?
+            if direct {
                 a.pastes.push((a.peers[i].number, id, to))
                 a.timers.set(AT_PASTE, .Some(due))
                 return .Later
             }
-            a.used(id)?
         }
         "open" => {
             let url = a.link(id)?
@@ -311,13 +312,15 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
             a.store.rename(id, title, now)?
         }
         "delete" => {
-            let url = a.link(id) ?? ""
+            let url = if size > 16384 { "" } else { a.link(id) ?? "" }
             a.store.delete(id)?
             drop_previews("$id-", yobu.base.revision_of(url))
         }
         "clear" => { a.store.clear()?; a.store.gone = []; drop_previews("", "") }
         _ => fail yobu.base.Fault { why: "unsupported clipboard action" }
     }
+    // The room for a large clip goes once the answer is out; that of a copy, when the clipboard was read.
+    if p.action != "copy" { a.moved += size }
     a.changed = true
     .Data("{\"action\":\"${p.action}\",\"activated\":$id$extra}")
 }

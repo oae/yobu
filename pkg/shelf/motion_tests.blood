@@ -43,6 +43,47 @@ test "a new target keeps the speed" {
     assert (s.speed - v).abs() < v * 0.1
 }
 
+test "one step glides, never passes its end, and is there after 110 ms" {
+    let s = Spring { pull: STEP, near: 0.5 }
+    s.glide(354.0, 0.06)
+    let last: f64 = 0.0
+    for i in 0..11 { s.step(0.01); assert s.at > last && s.at < 354.0 && s.at - last < 55.0; last = s.at }
+    assert last > 350.0
+    for i in 0..3 { s.step(0.01) }
+    assert s.still()
+}
+
+test "steps that follow each other go at one speed" {
+    let off: f64 = 0.0
+    for gap in [0.025f64, 0.04, 0.09, 0.15] {
+        let s = Spring { pull: STEP, near: 0.5 }
+        s.glide(354.0, 0.06)
+        for i in 1..200 {
+            s.step(gap / 20.0)
+            if i % 20 == 0 { s.glide(s.to + 354.0, std.num.max(gap * 1.2, 0.04)) }
+            if i > 100 { off = std.num.max(off, (s.speed * gap / 354.0 - 1.0).abs()) }
+        }
+    }
+    assert off < 0.03
+}
+
+test "a late frame lands where a glide would have been" {
+    let a = Spring { pull: STEP }
+    a.glide(354.0, 0.03)
+    let b = a
+    for i in 0..8 { a.step(0.006) }
+    b.step(0.048)
+    assert (a.at - b.at).abs() < 0.001 && (a.speed - b.speed).abs() < 0.01
+}
+
+test "a glide with little way left stops without passing its end" {
+    let s = Spring { pull: STEP, near: 0.5, speed: 9000.0 }
+    s.glide(100.0, 0.05)
+    let most: f64 = 0.0
+    while !s.still() { s.step(0.006); most = std.num.max(most, s.at) }
+    assert most == 100.0
+}
+
 /// Whole milliseconds, as the compositor tells the time.
 fn ms(t: u64) -> u64 { t / 1000000 * 1000000 }
 
