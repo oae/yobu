@@ -9,8 +9,9 @@ const EXCERPT: u64 = 1600
 const WORKERS: u64 = 3
 /// These files are memory: the oldest go once there are more than this.
 const KEPT: u64 = 48
+const MINUTE: i64 = 60000000000
 
-fn preview(places: Places) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Random, yobu.base.Posix, Limits, std.tasks.Tasks } {
+fn preview(places: Places) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock, yobu.base.Posix, Limits, std.tasks.Tasks } {
     // One heap for all threads: glibc never gives back the end of any other, which is where big pictures go.
     let _ = Limits.mallopt(-8, 1)
     yobu.base.secure_dir(places.dir) catch { yobu.base.Fault { .. } => return 1 }
@@ -44,7 +45,7 @@ fn preview(places: Places) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio,
 }
 
 fn worker(asked: std.sync.Channel<str>, out: std.sync.Mutex<()>, waiting: std.sync.Atomic<u64>, places: Places)
-    needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Random, yobu.base.Posix }
+    needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock, yobu.base.Posix }
 {
     loop {
         let line = asked.recv() catch { std.sync.ChannelClosed => return }
@@ -53,7 +54,7 @@ fn worker(asked: std.sync.Channel<str>, out: std.sync.Mutex<()>, waiting: std.sy
         out.with { mut _ => std.sys.Stdio.write_out(answer) ?? () }
         // Nothing left to draw: give the pixels back.
         if waiting.fetch_sub(1, .AcqRel) == 1 {
-            prune(places.dir)
+            prune(places.dir, std.sys.Clock.wall().ns)
             let _ = yobu.base.Posix.malloc_trim(0)
         }
     }
@@ -187,13 +188,15 @@ fn excerpt(sample: [u8]) -> Option<str> {
 
 fn control(c: std.text.Char) -> bool { c < 0x20 || (c >= 0x7f && c < 0xa0) }
 
-fn prune(dir: str) needs { std.sys.Fs } {
+/// Keeps the newest pictures, and none that was left half written: the shelf ends this program when it closes.
+fn prune(dir: str, now: i64) needs { std.sys.Fs } {
     let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
-    if all.len() <= KEPT { return }
     let aged: Vec<(i64, str)> = []
     for e in all {
-        if !e.name.ends_with(".bgra") { continue }
-        if (try std.sys.Fs.stat("$dir/${e.name}")) is .Ok(s) { aged.push((s.modified.ns, e.name.clone())) }
+        let half = e.name.ends_with(".tmp")
+        if !half && !e.name.ends_with(".bgra") { continue }
+        let .Ok(s) = try std.sys.Fs.stat("$dir/${e.name}") else { continue }
+        if !half { aged.push((s.modified.ns, e.name.clone())) } else if s.modified.ns < now - MINUTE { std.sys.Fs.remove("$dir/${e.name}") ?? () }
     }
     if aged.len() <= KEPT { return }
     aged.sort_by(|a, b| a.0.cmp(b.0))

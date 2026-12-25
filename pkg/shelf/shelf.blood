@@ -166,8 +166,14 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     if a.root == 0 { a.filled = false; a.build()? } else {
         a.s.take_clicks(a.root)
         a.s.listen(a.root, a.prefs.root == 0)
+        // As if opened anew: the first tab, its first card, and no sheet over them.
+        a.talk.other = true
+        if a.report.open { a.close_report() }
+        a.glow_to(false)
         a.dirty = true
     }
+    // Without a screen there is nothing to show.
+    if a.root == 0 { return }
     a.reveal.to = 1.0
     a.talk.beat_at = .Some(now)
     a.ask()
@@ -175,7 +181,7 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
 
 /// A window on the right screen and edge; its parts come once it has a size.
 fn App.build(mut a: App) needs { Sys } fails { std.os.Errno } {
-    let .Some(i) = a.target() else { a.open = false; return }
+    let .Some(i) = a.target() else { a.open = false; a.talk.beat_at = .None; a.tell_active(false); a.forget(); return }
     let edge = edge_of(a.conf().edge)
     let x = a.s.screens[i]
     let across = edge is .Top | .Bottom
@@ -216,7 +222,7 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     // The panel's own drawing is the largest by far. The compositor copies it, unseen, while the cards are drawn here.
     let (x, y) = a.spot.slide_at(0.0)
     a.s.slide(root, x, y, 0.0)
-    a.s.c.plain(root, 6)
+    a.s.send_off(root)
     a.s.c.flush()?
 }
 
@@ -262,6 +268,7 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
 pub fn App.hide(mut a: App) needs { Sys } fails { std.os.Errno } {
     if !a.open { return }
     a.open = false
+    a.blink_at = .None
     a.really_delete()
     a.talk.beat_at = .None
     a.tell_active(false)
@@ -316,6 +323,7 @@ fn App.forget(mut a: App) needs { Sys } {
     a.look.icons = Icons.open(a.look.icons.scale)
     a.look.peek = ""
     a.talk.drop_previews()
+    reap()
     a.leave_at = .Some(std.sys.Clock.now() + LINGER)
     a.s.trim()
     let _ = Posix.trim(0)

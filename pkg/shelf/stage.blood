@@ -58,6 +58,8 @@ pub struct Sheet {
     pub waiting: bool = false
     priv pixels_w: i32 = 0
     priv pixels_h: i32 = 0
+    /// Its drawing, while that was not in a frame yet.
+    priv unseen: u32 = 0
 }
 
 /// The part of a node that shows (`w` by `h`, from `x`, `y`) and the whole size it is scaled to.
@@ -80,6 +82,8 @@ pub struct Node {
     priv at_y: i32 = -99999
     priv cut: Cut = Cut {}
     priv shade: u32 = 0xffffffff
+    /// Its drawing was not in a frame yet.
+    priv unseen: bool = false
 }
 
 /// A drawing in progress: draw with `pen`, then hand it to `Stage.finish` or `Stage.finish_root`.
@@ -581,6 +585,7 @@ fn Stage.adopt(mut s: Stage, sheet: Sheet) {
 pub fn Stage.close(mut s: Stage, root: u32) needs { yobu.wire.Sock, std.os.Libc } {
     let .Some(i) = s.sheet_at(root) else { return }
     let w = s.sheets.remove(i) ?? Sheet { root: 0, role: 0 }
+    s.take_back(w.unseen)
     s.release_grab()
     for id in [w.view, w.fade, w.scaler] { if id != 0 { s.c.plain(id, 0); s.forget(id) } }
     s.c.plain(w.role, if w.base == 0 { 7 } else { 0 })
@@ -613,6 +618,11 @@ fn Stage.unname(mut s: Stage, buffer: u32) {
     if buffer == 0 { return }
     s.c.plain(buffer, 0)
     s.forget(buffer)
+}
+/// The compositor never took this one, so it will not say that it is done with it.
+fn Stage.take_back(mut s: Stage, buffer: u32) {
+    if buffer == 0 { return }
+    if s.slab_of(buffer) is .Some(i) { s.slabs[i].lent = false }
 }
 fn Stage.let_go(mut s: Stage, buffer: u32) {
     if buffer == 0 { return }
@@ -729,6 +739,8 @@ pub fn span(from: f64, long: f64, end: f64) -> (f64, f64) {
 /// Puts a drawing on a node. It shows with the window's next frame.
 pub fn Stage.finish(mut s: Stage, k: Sketch, mut n: Node, w: f64, h: f64) needs { Cairo } {
     let old = n.buffer
+    if n.unseen { s.take_back(old) }
+    n.unseen = true
     n.buffer = s.attach(k, n.surface)
     s.slabs[k.slab].kept = true
     s.let_go(old)
@@ -753,8 +765,10 @@ pub fn Stage.finish(mut s: Stage, k: Sketch, mut n: Node, w: f64, h: f64) needs 
 
 /// Puts a drawing on the window itself. It may be larger than the window; `slide` picks the part to show.
 pub fn Stage.finish_root(mut s: Stage, k: Sketch, root: u32) needs { Cairo } {
-    let _ = s.attach(k, root)
+    let id = s.attach(k, root)
     let .Some(i) = s.sheet_at(root) else { return }
+    s.take_back(s.sheets[i].unseen)
+    s.sheets[i].unseen = id
     s.sheets[i].pixels_w = k.w
     s.sheets[i].pixels_h = k.h
 }
@@ -802,6 +816,7 @@ pub fn Stage.node(mut s: Stage, root: u32) -> Node {
 pub fn Stage.drop_node(mut s: Stage, n: Node) {
     if n.surface == 0 { return }
     if n.fade != 0 { s.c.plain(n.fade, 0) }
+    if n.unseen { s.take_back(n.buffer) }
     s.let_go(n.buffer)
     s.c.plain(n.view, 0)
     s.c.plain(n.sub, 0)
@@ -869,7 +884,7 @@ pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: 
         }
         changed = true
     }
-    if changed { s.c.plain(n.surface, 6) }
+    if changed { s.c.plain(n.surface, 6); n.unseen = false }
     // Whole again: the compositor has its copy, so ours can go. Small ones cost less to keep than to draw.
     if n.buffer != 0 && n.w * n.h > SMALL_DRAWING && shade != 0 && cut.w == cut.all_w && cut.h == cut.all_h && size == 1.0 {
         s.let_go(n.buffer)
@@ -877,8 +892,6 @@ pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: 
     }
     true
 }
-/// Makes a new drawing on a node part of the next frame even when it did not move.
-pub fn Stage.touch(mut s: Stage, n: Node) { s.c.plain(n.surface, 6) }
 
 /// Shows everything placed and drawn since the last frame, and asks to be told when to prepare another.
 pub fn Stage.present(mut s: Stage, root: u32) {
@@ -897,5 +910,10 @@ pub fn Stage.present(mut s: Stage, root: u32) {
         s.c.end()
         s.kinds.insert(id, .Feedback)
     }
+    s.send_off(root)
+}
+/// Hands the window's own drawing to the compositor.
+pub fn Stage.send_off(mut s: Stage, root: u32) {
+    if s.sheet_at(root) is .Some(i) { s.sheets[i].unseen = 0 }
     s.c.plain(root, 6)
 }

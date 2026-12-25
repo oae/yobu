@@ -132,7 +132,7 @@ pub fn App.hear(mut a: App) -> bool needs { Sys } fails { std.os.Errno } {
         a.talk.asking = false
         // A daemon that starts again clears its previews.
         a.talk.drop_previews()
-        if a.open { a.ask_later() }
+        if a.open { a.ask_later() } else { a.talk.dial_at = .Some(std.sys.Clock.now() + SECOND) }
     }
     alive
 }
@@ -168,6 +168,11 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
             let items = q.items
             if a.talk.undo is .Some(gone) { items.retain(|x| x.id != gone.0.id) }
             a.fill(items, how)
+            // Those in view may have lost theirs with the daemon before.
+            for i in 0..a.slots.len() {
+                if a.slots[i].id == "" || a.slots[i].leaving { continue }
+                if a.item_at(a.slots[i].index) is .Some(at) { a.want_preview(at) }
+            }
             let words = std.text.ascii_lower_str(a.query.text.trim())
             if words != a.look.words {
                 a.look.words = words
@@ -227,13 +232,13 @@ pub fn App.want_preview(mut a: App, at: u64) needs { Sys } {
     }
     a.talk.seen.insert(id.clone(), Seen { created })
     if kind == "url" { a.talk.links.push(id); a.next_link(); return }
-    if !a.talk.lens.open() { a.talk.lens = Pipe.start([yobu.base.sibling("yobu-lens"), "preview"], true); a.talk.lens_owes = 0 }
+    if !a.talk.lens.open() { reap(); a.talk.lens = Pipe.start([yobu.base.sibling("yobu-lens"), "preview"], true); a.talk.lens_owes = 0 }
     let box = picture_box(a.items[at], a.spot.card_w, a.spot.card_h) ?? rect(0.0, 0.0, a.spot.card_w, a.spot.card_h)
     let w = (box.w * a.scale).round().to_u32()
     let h = (box.h * a.scale).round().to_u32()
     if !a.talk.lens.say(std.json.encode(yobu.base.PreviewAsk { id: id.clone(), kind, w, h })) { a.settle_preview(id, .Failed, yobu.base.Preview {}, .None); return }
     a.talk.lens_owes += 1
-    a.talk.lens_end = .None
+    a.talk.lens_end = .Some(std.sys.Clock.now() + 20 * SECOND)
 }
 fn App.settle_preview(mut a: App, id: str, stand: Stand, move preview: yobu.base.Preview, move link: Option<yobu.base.UrlPreview>) {
     let created = if a.talk.seen.get_view(id) is .Some(s) { s.created } else { return }
@@ -279,15 +284,38 @@ pub fn App.hear_lens(mut a: App) needs { Sys } {
     }
     if !alive {
         a.talk.lens.close(false)
+        // It died over one of these: the next program is asked for them when their cards come into view again.
+        if a.talk.lens_owes > 0 {
+            for x in a.items {
+                let asked = if a.talk.seen.get_view(x.id) is .Some(s) { s.stand == .Asked } else { false }
+                if asked && x.kind != "url" { let _ = a.talk.seen.remove(x.id) }
+            }
+        }
         a.talk.lens_owes = 0
     }
-    if a.talk.lens_owes == 0 { a.talk.lens_end = .Some(std.sys.Clock.now() + 2 * SECOND) }
+    a.talk.lens_end = .Some(std.sys.Clock.now() + if a.talk.lens_owes == 0 { 2 * SECOND } else { 20 * SECOND })
+}
+
+/// The program that makes the pictures had nothing to do for a while, or it does not come back from one.
+pub fn App.late_lens(mut a: App) needs { Sys } {
+    let stuck = a.talk.lens_owes > 0
+    a.talk.lens.close(stuck)
+    a.talk.lens_owes = 0
+    a.talk.lens_end = .None
+    if !stuck { return }
+    for i in 0..a.items.len() {
+        if a.items[i].kind == "url" { continue }
+        let id = a.items[i].id.clone()
+        if a.talk.seen.get_view(id) is .Some(s) { if s.stand != .Asked { continue } }
+        a.settle_preview(id, .Failed, yobu.base.Preview {}, .None)
+    }
 }
 
 pub fn Talk.drop_previews(mut t: Talk) needs { Posix, std.os.Libc } {
     t.seen.clear()
     t.links.clear()
-    t.lens.close(false)
+    // One that is busy, or hangs, is not waited for.
+    t.lens.close(t.lens_owes > 0)
     t.lens_owes = 0
     t.lens_end = .None
     t.link.close(true)
