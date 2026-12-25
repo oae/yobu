@@ -38,30 +38,25 @@ pub fn Spring.step(mut s: Spring, dt: f64) {
     if (s.at - s.to).abs() < s.near && s.speed.abs() < s.near * w { s.jump(s.to) }
 }
 
-/// The time each frame is drawn for: whole refresh periods apart, whatever the jitter of the moment the
-/// compositor asked for it.
+/// The time each frame is drawn for: whole refresh periods apart, whatever the jitter of the moment we hear that
+/// the compositor asked for it.
 @derive(Copy)
-pub struct Beat { priv at: u64 = 0, priv asked: u64 = 0 }
+pub struct Beat { priv at: u64 = 0 }
 pub fn Beat.new() -> Beat { Beat {} }
 
-/// Seconds since the last frame, for a frame asked for at `now` on a screen of `hz`. The first counts as one frame.
-pub fn Beat.tick(mut b: Beat, now: u64, hz: f64) -> f64 {
+/// Seconds since the last frame, for one the compositor asked for at `asked` and we draw at `now`, on a screen of `hz`.
+pub fn Beat.tick(mut b: Beat, asked: u64, now: u64, hz: f64) -> f64 {
     let period = (1000000000.0 / hz).to_u64()
-    if b.asked == 0 || now < b.asked || now - b.asked > 100000000 {
-        b.at = now
-        b.asked = now
-        return 1.0 / hz
-    }
-    let n = std.num.max((now - b.asked + period / 2) / period, 1)
-    b.asked = now
-    let next = b.at + n * period
-    // Over many frames the two clocks drift apart; follow gently instead of jumping.
-    let off = now.to_f64() - next.to_f64()
-    let fix = if off.abs() > 1.5 * period.to_f64() { off } else { off * 0.02 }
-    // Requests that came in a burst put this clock ahead: it waits for the other one, and never turns back.
-    let to = std.num.max((next.to_f64() + fix).to_u64(), b.at)
-    let dt = (to - b.at).to_f64() / 1000000000.0
-    b.at = to
-    dt
+    // Something begins to move. When that shows is known with the next request.
+    if b.at == 0 { b.at = 1; return 1.0 / hz }
+    // It shows with the refresh after `asked`, or a later one when we were kept waiting well past that. A little
+    // past is no reason yet: often it was the compositor that took long, and it is still in time.
+    let shows = asked + std.num.max((std.num.max(now, asked) - asked + period / 2) / period, 1) * period
+    if shows > b.at + 100000000 { b.at = shows; return 1.0 / hz }
+    let was = b.at
+    if shows + period / 2 > was { b.at += (shows + period / 2 - was) / period * period }
+    // Over many frames the two clocks drift apart; follow gently, and never back.
+    b.at = std.num.max((b.at.to_f64() + (shows.to_f64() - b.at.to_f64()) * 0.02).to_u64(), was)
+    (b.at - was).to_f64() / 1000000000.0
 }
-pub fn Beat.rest(mut b: Beat) { b.asked = 0 }
+pub fn Beat.rest(mut b: Beat) { b.at = 0 }

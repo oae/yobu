@@ -43,32 +43,38 @@ test "a new target keeps the speed" {
     assert (s.speed - v).abs() < v * 0.1
 }
 
-test "frame times are even when the requests are not" {
+/// Whole milliseconds, as the compositor tells the time.
+fn ms(t: u64) -> u64 { t / 1000000 * 1000000 }
+
+test "frame times are even, however late we hear of the requests" {
     let b = Beat {}
     let period: u64 = 6060606
     let now: u64 = 1000000000
-    let _ = b.tick(now, 165.0)
+    let _ = b.tick(0, now, 165.0)
     for i in 0..400u64 {
-        let late = (i * 7919) % 1800000
-        let dt = b.tick(now + (i + 1) * period + late, 165.0)
+        let asked = now + i * period
+        let dt = b.tick(ms(asked), asked + (i * 7919) % 8000000, 165.0)
         assert dt > 0.00595 && dt < 0.00617
     }
-    // Three periods without a request: one step of three.
-    let dt = b.tick(now + 403 * period, 165.0)
+    // Two refreshes went by before we could draw: this frame is three periods on, and the next one.
+    let asked = now + 400 * period
+    let dt = b.tick(ms(asked), asked + 3 * period - 1000000, 165.0)
     assert dt > 0.0177 && dt < 0.0186
+    dt = b.tick(ms(asked + 3 * period), asked + 3 * period + 100000, 165.0)
+    assert dt > 0.00595 && dt < 0.00617
 }
 
 test "requests that come in a burst never turn time back" {
     let b = Beat {}
     let period: u64 = 6060606
     let now: u64 = 1000000000
-    let _ = b.tick(now, 165.0)
+    let _ = b.tick(0, now, 165.0)
     let sum: f64 = 0.0
     // Four at once after a pause, again and again.
     for i in 0..100u64 {
         now += 4 * period
         for k in 0..4u64 {
-            let dt = b.tick(now + k * 1000, 165.0)
+            let dt = b.tick(ms(now + k * 1000), now + k * 1000, 165.0)
             assert dt >= 0.0
             sum += dt
         }
@@ -82,7 +88,7 @@ test "time never runs back on a screen faster than its given rate" {
     let now: u64 = 1000000000
     let sum: f64 = 0.0
     for i in 0..200u64 {
-        let dt = b.tick(now + i * 6060606, 60.0)
+        let dt = b.tick(ms(now + i * 6060606), now + i * 6060606, 60.0)
         assert dt >= 0.0
         sum += dt
     }
