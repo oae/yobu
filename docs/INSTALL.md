@@ -8,7 +8,7 @@ It installs:
 - `~/.local/bin/yobu`, and `yobu-shelf`, `yobu-lens` and `yobu-link` in `~/.local/lib/yobu/`
 - `yobu.service` and `yobu-ui.service` in `~/.config/systemd/user/`; only `yobu.service` is enabled, the daemon starts
   the other one when the shelf is needed
-- the desktop entry and icon in `~/.local/share/`
+- the desktop entry and two icons, one of them for the tray, in `~/.local/share/`
 - `~/.config/yobu/config.toml`, only if there is none
 
 It also edits, between marked lines or by one entry:
