@@ -3,6 +3,7 @@ namespace yobu.shelf
 
 /// The search field, wherever there is room for it.
 const FIELD: f64 = 520.0
+const LEAST: f64 = 140.0
 /// The mark before it, with its gap.
 const LEAD_IN: f64 = 52.0
 /// Settings and close, with the gap before them.
@@ -95,30 +96,29 @@ fn App.deed_at(a: App, x: f64, y: f64) -> Option<u64> {
 }
 
 const TAB_MARKS: [str; 8] = ["history", "do-star", "link", "image", "code", "color", "emoji", "file"]
-fn App.tab_name(a: App, tab: u64) -> str { if a.brief { TABS[tab].2.clone() } else { TABS[tab].1.clone() } }
+fn App.tab_name(a: App, tab: u64) -> str { match a.pack { 0 => TABS[tab].1.clone(), 3 => "", _ => TABS[tab].2.clone() } }
 /// Where the tabs are, each from the first one's left end. They need measuring only once per window.
 fn App.measure_tabs(mut a: App) needs { Sys } {
-    a.brief = a.spot.side
     if a.spot.side {
+        a.pack = 1
         a.tab_at.clear()
         let cell = a.spot.tabs.w / 4.0
         for i in 0u64..8 { a.tab_at.push(rect((i % 4).to_f64() * cell, (i / 4).to_f64() * 44.0, cell, 38.0)) }
         return
     }
-    // Long names where they fit beside the whole search field.
-    for pass in 0u64..2 {
+    // Long names where they fit beside the whole search field, else short ones, closer together, and only the marks.
+    for pack in 0u64..4 {
+        a.pack = pack
         a.tab_at.clear()
         let x: f64 = 0.0
         for tab in 0u64..8 {
             let l = lay(a.s.fonts, a.tab_name(tab), Type { px: 14.0, weight: 600 }, [])
-            let w = l.w.ceil() + 28.0 + 27.0
+            let w = l.w.ceil() + (if pack == 2 { 14.0 } else { 28.0 }) + (if pack == 3 { 18.0 } else { 27.0 })
             l.drop()
             a.tab_at.push(rect(x, 3.0, w, 38.0))
             x += w + 4.0
         }
-        if a.spot.head.w - LEAD_IN - TOOLS - 20.0 - a.tabs_wide() >= FIELD { break }
-        a.brief = true
-        let _ = pass
+        if a.spot.head.w - LEAD_IN - TOOLS - 20.0 - a.tabs_wide() >= (if pack == 0 { FIELD } else { LEAST }) { break }
     }
 }
 fn App.tabs_wide(a: App) -> f64 { if a.tab_at.len() < 8 { 0.0 } else { a.tab_at[7].x + a.tab_at[7].w } }
@@ -127,7 +127,7 @@ fn App.tabs_wide(a: App) -> f64 { if a.tab_at.len() < 8 { 0.0 } else { a.tab_at[
 fn App.field_at(a: App) -> Rect {
     let h = a.spot.head
     let room = h.w - LEAD_IN - TOOLS - if a.spot.side { 4.0 } else { a.tabs_wide() + 20.0 }
-    rect(h.x + LEAD_IN, h.y, if a.spot.side { room } else { std.num.clamp(room, 140.0, FIELD) }.round(), 44.0)
+    rect(h.x + LEAD_IN, h.y, if a.spot.side { room } else { std.num.clamp(room, LEAST, FIELD) }.round(), 44.0)
 }
 fn App.tabs_at(a: App) -> (f64, f64) {
     if a.spot.side { return (a.spot.tabs.x, a.spot.tabs.y) }
@@ -193,7 +193,7 @@ fn App.query_hit(a: App, x: f64) -> u64 needs { Cairo, std.Unsafe } {
 fn App.draw_tab(mut a: App, p: Pen, tab: u64, r: Rect, color: u32, weight: i32) needs { Sys } {
     let side = a.spot.side
     let size: f64 = if side { 16.0 } else { 18.0 }
-    let gap: f64 = if side { 5.0 } else { 9.0 }
+    let gap: f64 = if side { 5.0 } else if a.pack == 3 { 0.0 } else { 9.0 }
     let l = p.lay(a.tab_name(tab), Type { px: if side { 12.0 } else { 14.0 }, weight, color }, [])
     let x = r.x + (r.w - l.w - size - gap) / 2.0
     p.mark(mut a.look.icons, TAB_MARKS[tab].clone(), rect(x, r.y + (r.h - size) / 2.0, size, size), color)
@@ -314,7 +314,7 @@ fn App.beside(a: App) -> (f64, f64) {
 fn App.draw_banner(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.warning == "" { return }
     let n = a.parts.banner
-    a.pill(mut n, a.warning.clone(), "", if a.spot.side { a.spot.banner.w } else { std.num.max(a.beside().1, 200.0) }, true)?
+    a.pill(mut n, a.warning.clone(), "", if a.spot.lined { a.spot.banner.w } else { a.beside().1 }, true)?
     a.parts.banner = n
 }
 
@@ -346,7 +346,7 @@ fn App.lay_rest(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
     let list = a.spot.list
     let banner = a.parts.banner
     let shade = if a.warning == "" { 0.0 } else { fade }
-    let at = if a.spot.side { a.spot.banner } else { rect(a.beside().0, a.spot.head.y + 4.0, 0.0, 0.0) }
+    let at = if a.spot.lined { a.spot.banner } else { rect(a.beside().0, a.spot.head.y + 4.0, 0.0, 0.0) }
     if !a.put(mut banner, at.x + dx, at.y + dy, shade) {
         a.draw_banner()?
         banner = a.parts.banner
@@ -378,7 +378,7 @@ fn App.lay_rest(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
     let note = a.parts.note
     let away = 1.0 - a.note_show.at
     let (free, room) = a.beside()
-    let after = if a.warning == "" { 0.0 } else { a.parts.banner.w + 10.0 }
+    let after = if a.warning == "" || a.spot.lined { 0.0 } else { a.parts.banner.w + 10.0 }
     // Beside the tabs when it fits, else over the end of the cards.
     let (nx, ny) = if note.w + after <= room { (free + after - away * 10.0, a.spot.head.y + 4.0) } else { (list.x + (list.w - note.w) / 2.0, list.y + list.h - note.h - 14.0 + away * 8.0) }
     let _ = a.put(mut note, nx + dx, ny + dy, a.note_show.at * fade)
