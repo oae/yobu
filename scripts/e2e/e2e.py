@@ -1,5 +1,5 @@
 """What scripts/e2e.sh runs inside its sandbox. Everything here is made up."""
-import base64, ctypes, http.server, json, os, socket, ssl, statistics, subprocess, sys, threading, time
+import base64, ctypes, http.server, json, os, signal, socket, ssl, statistics, subprocess, sys, threading, time
 
 BIN, HOME, RUN = "/tmp/bin", "/tmp/home", "/tmp/run"
 YOBU, DB = BIN + "/yobu", HOME + "/.local/share/yobu/yobu.db"
@@ -111,9 +111,13 @@ def written(text):
 def start_daemon():
     def like_the_unit():
         libc.prctl(41, 1, 0, 0, 0)  # MemoryTHP=disable
+        # systemd does not do this, but a program that starts the daemon by hand may.
+        signal.signal(signal.SIGCHLD, signal.SIG_IGN)
     env = dict(os.environ, MALLOC_TRIM_THRESHOLD_="131072", BLOOD_THREADS="2", HYPRLAND_INSTANCE_SIGNATURE="made-up")
     p = subprocess.Popen([YOBU, "daemon"], stderr=open("/tmp/daemon.log", "a"), env=env, preexec_fn=like_the_unit)
     until("the daemon answers", lambda: cli("status")[0] == 0)
+    ignored = int(open(f"/proc/{p.pid}/status").read().split("SigIgn:")[1].split()[0], 16)
+    ok("the daemon collects its programs itself, or their numbers would go to others", not ignored >> signal.SIGCHLD - 1 & 1, hex(ignored))
     return p
 
 
