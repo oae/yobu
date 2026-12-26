@@ -65,6 +65,17 @@ plugins are all plausible.
   them, card numbers, IBANs, the words that restore a wallet, and a password alone in the clip that looks generated.
   Behind a label, what looks like code stays visible: a variable, a call, a path, a placeholder like `your-password`,
   and with them a password written that way, like `$ummer2026`.
+  A clip of at most 300 bytes that does not look like code counts as a note, and there almost anything behind a label
+  is covered: `pass 1234`, `pass=123`, `password: kahve`, `My password is kahve`, `wifi: kahve1234`,
+  `login bob / hunter2`, `admin:1234`, a door code, `mysql -u root -p1234`. It knows labels in ten languages, with and
+  without accents, and most typing mistakes in them. In a text of at most 4096 bytes that is no code each short line
+  with a digit in it is judged the same way. For a longer one, and there for a word without a digit behind
+  `password:`, only the stricter rules above count. In a note these stay visible: words that say there is no password
+  or what it has to be, `password: required`, words about passwords, `password settings`, and a word without a digit
+  behind a label with a capital and a blank, `Password kahve`, or, when it has less than eight letters, behind the
+  name of a network, `wifi: welcome`. These words are lists: a password that is one of them, like `password: hidden`,
+  is not covered. Rather covered than shown: a search like `parola film`, and a harmless code whose purpose is not in
+  such a list.
   Not recognised without a label: a few words in a row, a code of digits, a list of recovery codes, and most passwords
   that a person can remember. `Lighthouse42!` and `Winter@2026` are covered, `Winter-2026`, `Winter.2026` and what looks
   like a tag, `Bug#12345`, are not. Rather covered than shown: random IDs, like that of a video, and short random names.
