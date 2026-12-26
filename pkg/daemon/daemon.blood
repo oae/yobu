@@ -52,9 +52,9 @@ pub linear struct App {
     /// The next client's number: descriptors come round again, numbers do not.
     number: u64 = 1
     /// The window that had the focus when the shelf was asked for.
-    focus: str = ""
-    /// Pastes waiting for that window to get its focus back: client, clip, window.
-    pastes: Vec<(u64, i64, str)> = []
+    focus: Win = Win { class: "", address: "", place: "" }
+    /// Pastes waiting for that window to get its focus back: client, clip, window, keys.
+    pastes: Vec<(u64, i64, str, (str, str))> = []
     /// An event for a shelf that is still starting, and when to give up on it.
     pending: Option<yobu.base.Event> = .None
     pending_until: u64 = 0
@@ -326,10 +326,11 @@ fn App.keep(mut a: App, c: yobu.base.Capture, now: i64) -> i64 needs { Sys } fai
 
 pub fn vision_on(c: yobu.base.Config) -> bool { c.vision.enabled && (c.vision.ocr_enabled || c.vision.object_detection_enabled) }
 
-/// Makes a stored clip the clipboard.
-fn App.take_out(mut a: App, id: i64) needs { Sys } fails { yobu.base.Fault } {
+/// Makes a stored clip the clipboard. Answers the keys that paste it into a window of `class`.
+fn App.take_out(mut a: App, id: i64, class: str) -> (str, str) needs { Sys } fails { yobu.base.Fault } {
     let .Some(st) = a.store.payload(id)? else { fail yobu.base.Fault { why: "item has no pasteable payload" } }
     a.clip.own(st.mime, st.bytes, st.sensitive)?
+    paste_keys(class, st.mime.starts_with("image/"))
 }
 
 /// Moves the clip that was just taken out to the top.
@@ -341,7 +342,7 @@ fn App.used(mut a: App, id: i64) needs { Sys } fails { yobu.base.Fault } {
 fn App.paste_now(mut a: App) needs { Sys } {
     for p in std.mem.take(mut a.pastes) {
         // A refusal still leaves the clip on the clipboard, which is all a copy would do.
-        let _ = paste_into(p.2)
+        let _ = paste_into(p.2, p.3)
         a.answer_later(p.0, "{\"action\":\"paste\",\"activated\":${p.1}}", "")
     }
 }

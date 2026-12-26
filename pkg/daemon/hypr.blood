@@ -110,9 +110,34 @@ pub fn focus_window(address: str) -> bool needs { std.os.Libc, std.os.FdAtSys, s
     plain_address(address) && said_ok(hypr("dispatch hl.dsp.focus({ window = \"address:$address\" })"))
 }
 
-/// Ctrl+V as a key press in that window: key code 55 is the V key on every layout.
-pub fn paste_into(address: str) -> bool needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
-    plain_address(address) && said_ok(hypr("dispatch hl.dsp.send_shortcut({ mods = \"CTRL\", key = \"code:55\", window = \"address:$address\" })"))
+/// Window classes of terminals, in small letters. Ctrl+V is no paste there: a shell takes the key after it as it is.
+const TERMINALS: [str; 43] = [
+    "foot", "footclient", "kitty", "alacritty", "ghostty", "com.mitchellh.ghostty", "wezterm", "org.wezfurlong.wezterm", "konsole", "org.kde.konsole"
+    "yakuake", "org.kde.yakuake", "gnome-terminal", "gnome-terminal-server", "org.gnome.terminal", "org.gnome.ptyxis", "app.devsuite.ptyxis", "kgx"
+    "org.gnome.console", "st", "st-256color", "terminator", "tilix", "com.gexperts.tilix", "xfce4-terminal", "mate-terminal", "lxterminal", "qterminal"
+    "guake", "terminology", "rio", "warp", "dev.warp.warp", "contour", "org.contourterminal.contour", "blackbox", "com.raggesilver.blackbox"
+    "io.elementary.terminal", "com.system76.cosmicterm", "deepin-terminal", "cool-retro-term", "tabby", "hyper"
+]
+/// These have no key for what was copied. Their Shift+Insert would paste what was selected last instead.
+const KEYLESS: [str; 4] = ["xterm", "uxterm", "urxvt", "rxvt"]
+
+/// The modifiers and the key that paste into a window of `class`; no key when there is none. Terminals paste nothing
+/// but text: a `picture` is read from the clipboard by the program inside, on Ctrl+V.
+pub fn paste_keys(class: str, picture: bool) -> (str, str) {
+    let low = class.lower()
+    if !picture && yobu.base.one_of(TERMINALS, low) { return ("CTRL SHIFT", "V") }
+    if !picture && yobu.base.one_of(KEYLESS, low) { return ("", "") }
+    ("CTRL", "V")
+}
+
+fn press(address: str, mods: str, key: str) -> bool needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+    said_ok(hypr("dispatch hl.dsp.send_shortcut({ mods = \"$mods\", key = \"$key\", window = \"address:$address\" })"))
+}
+
+/// Those keys as a key press in that window. Where V is depends on the layout; one without a V, such as a Russian one,
+/// has it on key code 55 all the same.
+pub fn paste_into(address: str, keys: (str, str)) -> bool needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+    keys.1 != "" && plain_address(address) && (press(address, keys.0, keys.1) || press(address, keys.0, "code:55"))
 }
 
 /// Names and icons already looked up, so a copy reads the desktop entries once per application.

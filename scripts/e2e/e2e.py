@@ -237,6 +237,51 @@ def hostile(daemon, shelf):
         shelf.act(i["id"], "delete")
 
 
+def pasting(shelf, note, image):
+    """Which keys Hyprland is asked to press, by the window the shelf was opened from and by what is pasted."""
+    os.remove(RUN + "/hypr/made-up/.socket.sock")
+    hypr = socket.socket(socket.AF_UNIX)
+    hypr.bind(RUN + "/hypr/made-up/.socket.sock")
+    hypr.listen()
+    front, layout, pressed = [""], ["V"], []
+
+    def answer():
+        while True:
+            try:
+                asked = hypr.accept()[0]
+            except OSError:
+                return
+            what, said = asked.recv(4096).decode(), "[]"
+            if what == "j/activewindow":
+                said = json.dumps({"address": "0xa1", "class": front[0], "title": "made up"})
+            if what.startswith("dispatch"):
+                said = "ok"
+            if "send_shortcut" in what:
+                mods, key = what.split('"')[1], what.split('"')[3]
+                if key == "V" and layout[0] != "V":
+                    said = "error: key not found"
+                else:
+                    pressed.append((mods, key, "address:0xa1" in what))
+            asked.sendall(said.encode())
+            asked.close()
+    threading.Thread(target=answer, daemon=True).start()
+
+    def into(window, item, keys=layout):
+        front[0], layout[0] = window, keys[0]
+        pressed.clear()
+        cli("show")
+        shelf.act(item["id"], "paste")
+        return pressed[0] if len(pressed) == 1 else pressed
+    ok("text goes into a terminal with its own keys", into("footclient", note) == ("CTRL SHIFT", "V", True), pressed)
+    ok("a picture with those that the program in it takes", into("footclient", image) == ("CTRL", "V", True), pressed)
+    ok("everything else gets Ctrl+V", into("some.app", note) == ("CTRL", "V", True), pressed)
+    ok("nothing is pressed where no key pastes", into("XTerm", note) == [], pressed)
+    ok("a layout without a V has the key all the same", into("kitty", note, "M") == ("CTRL SHIFT", "code:55", True), pressed)
+    # A listening socket that is only closed keeps its last accept waiting.
+    hypr.shutdown(socket.SHUT_RDWR)
+    hypr.close()
+
+
 def test():
     # The keyring comes up after the daemon: until then nothing touches the disk, and nothing is lost.
     daemon = start_daemon()
@@ -314,6 +359,7 @@ def test():
     code_, out, _ = cli("action", note["id"], "copy")
     ok("the command line does the same", code_ == 0 and json.loads(out) == {"action": "copy", "activated": int(note["id"])}, out)
     ok("a bad request says little", shelf.refused("action", id="1", action="sing") == "unsupported clipboard action")
+    pasting(shelf, note, image)
 
     # Settings, with a second editor in the way.
     old = shelf.ask("settings_get")
