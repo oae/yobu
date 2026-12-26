@@ -68,6 +68,9 @@ another key: Hyprland looks it up in the layout in use and remembers the answer.
 The window has 35 ms to get its focus. Right before the keys the daemon looks once more whose the clipboard is: if another
 program took or emptied it, nothing is pressed and the request fails, which the shelf says. A program that only keeps the
 clipboard alive offers the same clip again, by its mark or by its content, and that still counts as the chosen one (`held`).
+A shelf that comes back to say that something failed (`unasked`) leaves the keys to the window they are in: the person types on
+there, and an Enter meant for it must not paste what is first in the row now. It goes with its words, unless it is clicked or
+asked for before that.
 
 What a key or a click on the shelf means is in `sight.blood`: Ctrl+1 to 9, Enter and the mouse button mean the card that
 stood at that place in the last frame the compositor had drawn when they went down, not the one there in the newest list.

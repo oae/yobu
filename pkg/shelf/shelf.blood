@@ -60,6 +60,8 @@ pub struct App {
     pub scale: f64 = 1.0
     /// Open, or opening. While the panel still slides out it is no longer open.
     pub open: bool = false
+    /// It came by itself, only to say something. The keys stay with the window that has them, and it goes with its words.
+    pub unasked: bool = false
     /// The window has a size and its parts.
     pub ready: bool = false
     /// The first answer has come, so the cards come in with the panel.
@@ -184,7 +186,8 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     let there = a.target()
     let same = if there is .Some(i) { a.s.screens[i].name == a.screen && a.spot.edge == edge_of(a.conf().edge) } else { false }
     if a.root != 0 && !same { a.tear_down() }
-    if a.open && a.root != 0 { return }
+    if a.open && a.root != 0 { a.attend(); return }
+    a.unasked = false
     a.open = true
     a.typing = false
     a.query.set("")
@@ -211,6 +214,14 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     a.reveal.pull = COME
     a.talk.beat_at = .Some(now)
     a.ask()
+}
+
+/// The person turns to a shelf that came by itself: from now on it is like any other.
+fn App.attend(mut a: App) {
+    if !a.open || !a.unasked { return }
+    a.unasked = false
+    a.s.listen(a.root, a.prefs.root == 0)
+    a.dirty = true
 }
 
 /// A window on the right screen and edge; its parts come once it has a size.
@@ -427,7 +438,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.report.show.step(dt)
     for x in mut a.slots { x.step(dt) }
     // Not before the third: Hyprland gives a window that has only just come the wrong place of the pointer.
-    if a.open && a.prefs.root == 0 && a.frames > 2 && !a.s.holding() { a.s.hold(a.root) }
+    if a.open && !a.unasked && a.prefs.root == 0 && a.frames > 2 && !a.s.holding() { a.s.hold(a.root) }
     a.recall()
     a.ask_more()
     a.lay()?
@@ -452,7 +463,8 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     // The row steps back while a sheet lies over it.
     let part = fade
     let fade = fade * (1.0 - 0.6 * a.report.show.at)
-    let marked = part * (1.0 - a.report.show.at)
+    // No key goes to a shelf that only says something: none of its cards is the chosen one.
+    let marked = if a.unasked { 0.0 } else { part * (1.0 - a.report.show.at) }
     for i in 0..a.slots.len() { a.lay_card(i, dx, dy, fade, row)? }
 
     let t = a.look.theme

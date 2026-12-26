@@ -12,6 +12,8 @@ struct Desk {
     read: Vec<str> = []
     /// The compositor asks for the next frame before the shelf gets to draw a card.
     hasty: bool = false
+    /// The last that the shelf said of the keyboard: whether it may have it.
+    keys: bool = false
 }
 
 /// Twelve clips, the newest first. The first is a secret and a favorite, the fourth a file.
@@ -78,13 +80,32 @@ fn Desk.frame(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.
     let _ = d.a.due(mut none, std.sys.Clock.now())?
     if d.a.swap { d.a.recall(); while d.a.lacks() is .Some(i) && !d.a.slots[i].drawn { d.a.paint(i)?; d.look() } }
     d.a.s.c.flush()?
-    let part: [u8; 65536] = [0; 65536]
-    for end in d.ends { while (Posix.recv(end, mut part, 65536, 0x40) ?? 0) > 0 {} }
+    d.heed()
     d.step(false)?
     d.look()
     d.read = []
     for x in d.a.slots { if d.words_on(x.over) || x.over.strength() != OPAQUE && d.words_on(x.card) { d.read.push(x.id.clone()) } }
     if !d.hasty { d.step(true)?; d.look() }
+}
+/// Takes what the shelf said to the two off the line.
+fn Desk.heed(mut d: Desk) needs { std.os.Libc, Posix } {
+    let part: [u8; 65536] = [0; 65536]
+    let said: Vec<u8> = []
+    for end in d.ends {
+        loop {
+            let n = std.num.max(Posix.recv(end, mut part, 65536, 0x40) ?? 0, 0).to_u64()
+            if n == 0 { break }
+            if end == d.ends[0] { for i in 0..n { said.push(part[i]) } }
+        }
+    }
+    let role = if d.a.s.sheet(d.a.root) is .Some(w) { w.role } else { 0 }
+    let at: u64 = 0
+    while at + 12 <= said.len() {
+        let size = said[at + 6].to_u64() + said[at + 7].to_u64() * 256
+        // The object, the request, and what it says.
+        if role != 0 && said[at].to_u32() + said[at + 1].to_u32() * 256 == role && said[at + 4] == 4 && size == 12 { d.keys = said[at + 8] == 2 }
+        at += std.num.max(size, 8)
+    }
 }
 fn Desk.step(mut d: Desk, waiting: bool) needs { Sys } fails { std.os.Errno } {
     // The compositor has drawn the last one.
@@ -545,7 +566,46 @@ fn a_button_is_no_card(dir: str) needs { Sys, std.sys.Clock.TestControl } fails 
     assert d.click(x - DEED / 2.0 - 5.0, y)? == "" && d.a.shown.len() == 12
 }
 
-enum Trial { Anew, Again, Marked, Deleted, Gone, Edge, Keys, Click, Far, Button }
+/// A paste was refused after the shelf had closed.
+fn it_says_so_and_goes(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.s.grabs = 1
+    d.a.s.screens.push(Screen { id: 2, global: 2, name: "another", hz: 100.0 })
+    // It is still on its way out, or gone.
+    for after in [0.04f64, 0.4] { for then in ["nothing", "click", "toggle", "show", "elsewhere"] {
+        d.a.obey(yobu.base.Event { event: "show", monitor: "made-up" })?
+        if !d.a.ready { d.size()? }
+        d.say(dozen())?
+        d.pass(0.3)?
+        assert d.a.open && d.keys && d.a.s.holding()
+        assert d.enter()? == "paste 12"
+        d.pass(after)?
+        assert !d.a.open
+        d.a.answer(.Act, yobu.base.Reply { ok: false, error: .Some("A made-up reason") })?
+        if !d.a.ready { d.size()? }
+        d.say(dozen())?
+        d.pass(0.3)?
+        // The keys still go to the window that the person is in.
+        assert d.a.open && d.a.reveal.at == 1.0 && d.a.note == "A made-up reason" && d.a.note_show.at == 1.0
+        assert !d.keys && !d.a.s.holding() && d.a.ring.node.strength() == 0
+        match then {
+            "nothing" => {}
+            "click" => { let f = d.a.field_at(); let _ = d.click(f.x + 9.0, f.y + 9.0)?; assert d.a.typing }
+            "elsewhere" => { d.a.obey(yobu.base.Event { event: "toggle", monitor: "another" })?; d.size()?; d.say(dozen())? }
+            _ => d.a.obey(yobu.base.Event { event: then.clone(), monitor: "made-up" })?
+        }
+        d.pass(0.1)?
+        assert d.a.open && d.keys == (then != "nothing") && d.a.s.holding() == d.keys
+        d.wait(4)
+        for _ in 0..40 { d.frame()?; assert (d.a.ring.node.strength() == 0) == (then == "nothing") }
+        // It goes when there is nothing to read any more, unless it is in use now.
+        assert d.a.open == (then != "nothing")
+        d.a.obey(yobu.base.Event { event: "hide" })?
+        d.pass(0.4)?
+    } }
+}
+
+enum Trial { Anew, Again, Marked, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
@@ -564,6 +624,7 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Click => a_click_means_what_was_drawn(dir)?
             .Far => far_places_follow_the_list(dir)?
             .Button => a_button_is_no_card(dir)?
+            .Refused => it_says_so_and_goes(dir)?
         }
     }
 }
@@ -596,4 +657,7 @@ test "Ctrl+1 to 9 and Enter mean the list as it is where it is out of sight" {
 }
 test "a click where a button of a card stands or comes, and the second click of two, never mean a card" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Button)? }
+}
+test "a closed shelf comes back to say what went wrong without taking the keys, and goes again" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Refused)? }
 }
