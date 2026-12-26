@@ -24,6 +24,7 @@ const AT_SHELF: u64 = 3
 const AT_REST: u64 = 4
 const AT_SCAN: u64 = 5
 const AT_SAVE: u64 = 6
+const AT_BACK: u64 = 7
 const FD_SLOTS: u64 = 16
 
 const MS: u64 = 1000000
@@ -47,8 +48,10 @@ pub linear struct App {
     bus: Bus = Bus {}
     key: Keyring = Keyring {}
     key_tries: u32 = 0
-    /// The history file is damaged and history had to leave it. It is not opened again before the next start.
+    /// The history file is damaged and history had to leave it. It is tried again later and later: how often, and when last.
     broken: bool = false
+    back_tries: u32 = 0
+    back_at: u64 = 0
     /// Reading it went wrong a moment ago. Most such faults pass, so only the next one until then counts as damage.
     doubt_until: u64 = 0
     /// What was lost with a damaged file, and until when the shelf says so.
@@ -220,6 +223,7 @@ fn App.deadline(mut a: App, slot: u64) needs { Sys } {
     // What went wrong is tried again when the daemon starts the next time.
     else if slot == AT_SCAN { a.rescan() catch { yobu.base.Fault { why } => say(why) } }
     else if slot == AT_SAVE { a.save_again() }
+    else if slot == AT_BACK { a.go_back() }
     else if slot == AT_REST {
         a.rested = true
         // A picture that was still being made when the shelf closed.
@@ -601,12 +605,38 @@ fn App.mend(mut a: App, cause: str) -> bool needs { Sys } {
 fn App.leave(mut a: App) -> bool needs { Sys } {
     a.store.leave() catch { yobu.base.Fault { why } => { say(why); a.out = .Some(1); return false } }
     a.broken = true
+    // It was in use for a while, so this is another fault than the last one.
+    if std.sys.Clock.now() - a.back_at > 600 * SECOND { a.back_tries = 0 }
+    a.back_later()
     a.code.clear()
     a.unjudged.clear()
     a.unsaved.clear()
     a.vision_due = false
     a.in_memory("History is memory-only: clipboard history is damaged${if a.stuck == "" || yobu.store.damaged(a.stuck) { "" } else { ", and ${a.stuck}" }}")
     true
+}
+
+fn App.back_later(mut a: App) needs { std.sys.Clock } {
+    a.timers.set(AT_BACK, .Some(std.sys.Clock.now() + std.num.min(5 * SECOND << std.num.min(a.back_tries, 10).to_u64(), 3600 * SECOND)))
+    a.back_tries += 1
+}
+
+/// Goes back to the file that history had to leave, with what was copied since, if it can be used again.
+fn App.go_back(mut a: App) needs { Sys } {
+    if !a.broken { return }
+    let now = std.sys.Clock.now()
+    let key = a.store.key.clone()
+    // As long as it cannot get a new file, at least it has to be listed.
+    if now < a.stuck_until && !usable(key) { a.back_later(); return }
+    a.back_at = now
+    a.broken = false
+    a.unlock(key.view_of())
+}
+
+fn usable(key: [u8]) -> bool needs { Sys } {
+    let s = saved(key) catch { yobu.base.Fault { .. } => return false }
+    defer yobu.store.Store.close(move s)
+    (try s.trial(wall_seconds())) is .Ok(_)
 }
 
 fn saved(key: [u8]) -> yobu.store.Store needs { Sys } fails { yobu.base.Fault } {

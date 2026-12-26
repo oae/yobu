@@ -21,8 +21,11 @@ plugins are all plausible.
   sent, unless a shortened link leads there.
 - SQLCipher is mandatory for persistent mode. Secret Service failure, or a
   history file that its key does not open or that is too damaged, triggers
-  memory-only mode and a visible warning; the file is left as it is until the
-  next start, but for "Clear history".
+  memory-only mode and a visible warning. The file is left as it is, but for
+  "Clear history". One that was too damaged is tried again after five seconds,
+  later at most every hour, and history goes back to it by itself, with what was
+  copied meanwhile. One that the key does not open is tried when it is replaced,
+  and at the next start.
 - What cannot be read is first read again: at once, and then for some two
   seconds, each time from the disk and not from what the machine remembers of
   it. A fault that passes in that time costs nothing.

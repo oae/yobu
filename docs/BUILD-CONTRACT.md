@@ -169,7 +169,7 @@ In the daemon, whatever uses the store because of a request, a copy or a timer g
 opens the file again (`afresh`), the second time it calls `Store.mend`. Only `damaged` may lead there: a full disk, a lock or
 too little memory costs the one change. When `mend` fails, the old file stays in use as long as `trial` can list it, and the
 next attempt is ten minutes later; otherwise, or when `App.surely` still cannot save a copy, history goes on in memory
-(`App.leave`). The file is then left alone until the next start; only `clear` still opens it.
+(`App.leave`). `App.go_back` then tries the file after 5 s, after 10 s and so on up to an hour, and `clear` opens it too.
 
 ## Opening links
 
