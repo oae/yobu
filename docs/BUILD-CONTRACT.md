@@ -77,7 +77,9 @@ asked for before that.
 What a key or a click on the shelf means is in `sight.blood`: Ctrl+1 to 9, Enter and the mouse button mean the card that
 stood at that place in the last frame the compositor had drawn when they went down, not the one there in the newest list.
 Nobody has seen a place that is out of sight, so there the newest list counts. A card is no card where its buttons are, whether
-they show yet or not, nor for the second click of two on what has come to that place after the first.
+they show yet or not, nor for the second click of two on what has come to that place after the first, whether that was on a
+card or on a button of the empty shelf. A button of the mouse that is let go after the shelf has closed was no click: the
+compositor does that by itself.
 
 ## Previews: `yobu-lens preview`, started by the shelf
 
