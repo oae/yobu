@@ -304,7 +304,7 @@ One line says it, beside the name:
 - The colour of the motion is `cover`. If you leave it out, it is a darker accent. Here it is blue, so the rain is blue
   while the rest is the colour of rust.
 - Every motion goes with every theme.
-- If you like another motion better, or none, choose it on the page Themes under **Motion**. **From the theme** is what
+- If you like another motion better, or none, choose it on the page Themes under **Motion**. **Theme's own** is what
   the theme says, **Plain** is quiet for every theme.
 
 ## Can everything be read?

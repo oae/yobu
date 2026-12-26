@@ -6,6 +6,8 @@ const USE: f64 = 40.0
 /// Between the two halves of a card, pictures and buttons alike.
 const HALVES: f64 = 8.0
 
+const ANSWERS: [str; 2] = ["Replace", "Keep both"]
+
 /// What the cards of copied themes show besides the themes, and the one that is being used.
 pub struct Offer {
     /// The card whose button the pointer is on, and which button.
@@ -37,15 +39,17 @@ fn Pen.theme_part(p: Pen, look: Look, item: yobu.base.Item, x: yobu.base.ThemeCa
     let t = look.theme
     let asks = look.offer.asks == item.id
     let buttons = offer_rects(w, h, asks)
-    let words = if asks { "You already have another “${look.offer.taken}”." } else { x.name.clone() }
-    let style = if asks { Type { px: 15.0, weight: 500, color: t.text, width: w - 36.0, lines: 2 } } else { Type { px: 19.0, weight: 600, color: t.text, width: w - 36.0, lines: 1, leading: 0.93 } }
-    let tints: Vec<Tint> = if asks { [] } else { look.marks(words) }
-    let l = p.lay(words, style, tints.view_of())
-    // One line of either takes the same room, so that the picture keeps its size when the card asks.
-    let tall = std.num.max(l.h, 28.0)
+    // What is cut of a long name is in its middle: at its end may be the number that tells two themes apart.
+    let long = Type { color: t.text, width: w - 36.0, lines: 2, middle: true }
+    let name = p.lay(x.name, Type { px: 19.0, weight: 600, leading: 0.93, ..long }, look.marks(x.name).view_of())
+    let question = p.lay("You already have another “${if asks { look.offer.taken } else { x.name }}”.", Type { px: 15.0, weight: 500, ..long }, [])
+    // There is room for either, so that the picture keeps its size when the card asks.
+    let tall = std.num.max(std.num.max(name.h, question.h), 28.0)
+    let l = if asks { question } else { name }
     let y = buttons[0].y - 10.0 - tall.ceil()
     p.show(l, 18.0, y + (tall - l.h) / 2.0)
-    l.drop()
+    name.drop()
+    question.drop()
 
     let sides: Vec<yobu.base.Colors> = []
     if x.dark is .Some(s) { sides.push(s.colors()) }
@@ -62,7 +66,7 @@ fn Pen.theme_part(p: Pen, look: Look, item: yobu.base.Item, x: yobu.base.ThemeCa
         let on = look.offer.on == item.id && look.offer.at == i
         let marked = asks && look.offer.mark == i
         p.fill(buttons[i], round(USE / 2.0), if marked { if on { t.accent_lit() } else { t.accent } } else if on { t.hover } else { t.raised })
-        p.label(if !asks { "Use this theme" } else if i == 0 { "Replace" } else { "Keep both" }, buttons[i], Type { px: 14.0, weight: 600, color: if marked { t.on_accent } else { t.text } })
+        p.label(if asks { ANSWERS[i].clone() } else { "Use this theme" }, buttons[i], Type { px: 14.0, weight: 600, color: if marked { t.on_accent } else { t.text } })
     }
 }
 
@@ -100,6 +104,7 @@ pub fn App.ask_on_card(mut a: App, id: str) needs { std.sys.Clock } {
     let was = std.mem.replace(mut a.look.offer.asks, id.clone())
     if was == id { return }
     a.look.offer.mark = 1
+    a.stale.key = true
     a.renew(was, true)
     a.renew(id, true)
     // The pointer may be on another button now.
@@ -133,7 +138,7 @@ fn App.press_answer(mut a: App, k: Key) -> bool needs { Sys } fails { std.os.Err
     if a.look.offer.asks == "" { return false }
     match k.sym {
         ESCAPE => a.ask_on_card("")
-        LEFT | RIGHT => { a.look.offer.mark = if k.sym == LEFT { 0 } else { 1 }; a.renew(a.look.offer.asks.clone(), false) }
+        LEFT | RIGHT => { a.look.offer.mark = if k.sym == LEFT { 0 } else { 1 }; a.stale.key = true; a.renew(a.look.offer.asks.clone(), false) }
         RETURN | ENTER => a.press_offer(a.sel, a.look.offer.mark)?
         _ => return false
     }
@@ -174,5 +179,5 @@ fn App.answer_offer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fa
 /// What is different now that a theme is used.
 fn worn_words(name: str, t: yobu.base.Theme) -> str {
     let side = if t.light is .None { "dark " } else if t.dark is .None { "light " } else { "" }
-    "$name is your ${side}theme now"
+    "Your ${side}theme is now $name"
 }
