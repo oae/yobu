@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds Yobu's four programs into build/. The first run downloads and builds ncnn as well.
+# Builds Yobu's five programs into build/. The first run downloads and builds ncnn as well.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -24,3 +24,4 @@ blood build yobu.daemon.main --opt s --lto full -o build/yobu
 blood build yobu.shelf.main -o build/yobu-shelf
 blood build yobu.lens.main -o build/yobu-lens
 blood build yobu.link.main --opt s --lto full -o build/yobu-link
+scripts/build-plug.sh

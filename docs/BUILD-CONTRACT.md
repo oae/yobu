@@ -1,8 +1,8 @@
 # Build contract (Blood rewrite)
 
 The rule for every part: only what Yobu uses, nothing more. No community Blood packages. Blood's own
-`std` and `pkg/*` are fine. C libraries: SQLCipher (`store`), ncnn (`lens`), and the desktop's own
-cairo/pango/fontconfig/xkbcommon (`shelf`). Nothing else.
+`std` and `pkg/*` are fine. C libraries: SQLCipher (`store`), ncnn (`lens`), QuickJS-ng (`plug`), and the desktop's
+own cairo/pango/fontconfig/xkbcommon (`shelf`). Nothing else.
 
 ## Programs
 
@@ -12,6 +12,7 @@ cairo/pango/fontconfig/xkbcommon (`shelf`). Nothing else.
 | `yobu-shelf` | `yobu.shelf` | from open until 60 s after close | decode images, read the database |
 | `yobu-lens` | `yobu.lens` | while there is a job | touch the network |
 | `yobu-link` | `yobu.link` | one URL | anything but HTTPS metadata |
+| `yobu-plug` | `yobu.plug` | one action of a plugin | anything but read 0, write 1, end |
 
 Libraries: `yobu.base` (types, config, protocol, safe files), `yobu.wire` (Wayland wire client),
 `yobu.store` (SQLCipher). Installed to `~/.local/bin/yobu` and `~/.local/lib/yobu/yobu-*`; a program
@@ -88,10 +89,33 @@ without what a copied link of theirs says about who shared it, everything else b
 than its site's name counts as none.
 It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes both with the clip.
 
+## Plugins: `yobu-plug`, one action each
+
+Started by `Run.start` in `pkg/daemon/plug.blood`, with an empty environment and two pipes. `Run.turn` moves the bytes
+and never waits; the daemon takes nothing apart that a plugin wrote.
+
+- `yobu-plug` says `W` when its wall is up. Before that the daemon sends nothing. Without a wall it exits with 9.
+- Daemon: kind `R` (run) or `M` (read a plugin.json), three lengths as u32 LE, then the code or the JSON, the name of
+  the action, the text. For `M` the last two are empty.
+- `yobu-plug`: the length of what follows as u32 LE, a kind, bytes, and exit code 0. `T` the text, `N` no text came
+  back, `F` it failed, `M` the fields of plugin.json: id, name, by, version, about and list, each with its length in
+  front (u16 LE), then a byte that counts the actions, and of each its id, its label, a byte that counts its kinds, and
+  those.
+- More than one answer, a byte too many, another exit code or two seconds: nothing of it counts.
+
+Limits: text 1 MB, answer 4 MB, code 64 KiB, plugin.json 4 KiB, 32 MB of memory and 100 times the text, 4 MB of stack,
+one second of work, two seconds in all. A limit ends the process, so no plugin sees one.
+
+`native/host.c` is what lies below Blood: the memory with its own `malloc`, the stack, the wall. Behind the wall Blood's
+runtime could not fetch memory, so `work.blood` and `manifest.blood` allocate nothing. `NAMES` in `work.blood` is all a
+plugin finds. With a new engine `scripts/e2e.sh` says what else it reaches now: look at each name before it goes into
+`scripts/e2e/reach.txt`.
+
 ## Rules for the code
 
 - Toolchain is pinned to 0.0.22. Every gate uses `BLOOD_QUERY_V2_COLD=1` (stale-object bug #2519) and
-  `BLOOD_TOOLCHAIN_AUTO=0`: `blood check`, `blood lint`, `blood test`, `blood build`, all four.
+  `BLOOD_TOOLCHAIN_AUTO=0`: `blood check`, `blood lint`, `blood test`, `blood build`, all four. The tests of the
+  daemon start the real `build/yobu-plug`: `scripts/build-plug.sh` comes first.
 - `main` has no `fails`: handle every failure. An uncaught failure prints its contents to the journal.
   Never put clipboard text, search text, paths, titles or keys in a failure value or a log line.
 - A trap ends the process. Bound every size and index that comes from outside; use `.get`, `std.num.clamp`,

@@ -52,6 +52,7 @@ fi
 put 755 build/yobu-shelf "$LIB_HOME/yobu-shelf"
 put 755 build/yobu-lens "$LIB_HOME/yobu-lens"
 put 755 build/yobu-link "$LIB_HOME/yobu-link"
+put 755 build/yobu-plug "$LIB_HOME/yobu-plug"
 put 755 build/yobu "$HOME/.local/bin/yobu"
 put 644 systemd/yobu.service "$UNIT_DIR/yobu.service"
 put 644 systemd/yobu-ui.service "$UNIT_DIR/yobu-ui.service"

@@ -1,0 +1,87 @@
+/// plugin.json, read behind the wall: the daemon gets its fields in a fixed order and never sees the JSON. Here it is
+/// only taken apart. Whether an id, a label or a version makes sense is for the daemon to say.
+namespace yobu.plug
+
+@derive(Copy)
+pub struct BadManifest {}
+
+/// Where the next field goes.
+@derive(Copy)
+struct Out { at: u64 = 0 }
+
+fn put(mut o: Out, mut out: [u8], b: u8) fails { BadManifest } {
+    if o.at >= out.len() { fail BadManifest {} }
+    out[o.at] = b
+    o.at += 1
+}
+
+/// A length of two bytes, then the text that `raw` stands for: what is between the quotes of a JSON string that was
+/// checked already.
+fn put_text(mut o: Out, mut out: [u8], raw: [u8]) fails { BadManifest, std.Malformed } {
+    let start = o.at
+    put(mut o, mut out, 0)?
+    put(mut o, mut out, 0)?
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] != '\\' { put(mut o, mut out, raw[i])?; i += 1; continue }
+        let e = std.json.decode_escape_at(raw, i, .Reject) ?? return fail BadManifest {}
+        let wide = std.bytes.encode_utf8_at(mut out, o.at, e.cp)?
+        o.at += wide
+        i = e.next
+    }
+    let n = o.at - start - 2
+    out[start] = (n & 0xff).to_u8()
+    out[start + 1] = (n >> 8).to_u8()
+}
+
+/// Which of `keys` the object has, as bits. A name that is not among them, or that comes twice, is refused.
+fn keys_of(of: std.json.Cursor, keys: [str]) -> u32 fails { BadManifest, std.json.Bad } {
+    let seen: u32 = 0
+    let c = of
+    while c.next_field()? is .Some(f) {
+        let bit: u32 = 0
+        for i in 0..keys.len() { if same(keys[i], f.key_raw) { bit = 1 << i.to_u32() } }
+        if bit == 0 || seen & bit != 0 { fail BadManifest {} }
+        seen |= bit
+    }
+    seen
+}
+
+/// The answer has these texts first, `list` empty when there are actions. Then comes how many actions there are, and of
+/// each its id, its label, how many kinds of clips it is for, and those.
+const TEXTS: [str; 6] = ["id", "name", "by", "version", "about", "list"]
+
+fn read_manifest(json: [u8], mut out: [u8]) -> u64 fails { BadManifest, std.json.Bad, std.Malformed } {
+    let whole = std.json.Cursor.new(json)
+    let end = std.json.Cursor.new(json)
+    end.skip_value()?
+    if !end.at_end() { fail BadManifest {} }
+    let seen = keys_of(whole, ["id", "name", "by", "version", "about", "list", "yobu", "actions"])?
+    // All of them, and one of `list` and `actions`.
+    if seen != 0b01111111 && seen != 0b11011111 { fail BadManifest {} }
+    if whole.field("yobu")?.as_u64()? != 1 { fail BadManifest {} }
+    let o = Out {}
+    for t in TEXTS {
+        if t == "list" && seen & 0b100000 == 0 { put_text(mut o, mut out, [])? } else { put_text(mut o, mut out, whole.field(t)?.as_str_raw()?)? }
+    }
+    let count = o.at
+    put(mut o, mut out, 0)?
+    if seen & 0b10000000 == 0 { return o.at }
+    let all = whole.field("actions")?
+    while all.next_elem()? is .Some(a) {
+        if keys_of(a, ["id", "label", "for"])? != 0b111 { fail BadManifest {} }
+        put_text(mut o, mut out, a.field("id")?.as_str_raw()?)?
+        put_text(mut o, mut out, a.field("label")?.as_str_raw()?)?
+        let kinds = o.at
+        put(mut o, mut out, 0)?
+        let list = a.field("for")?
+        while list.next_elem()? is .Some(k) {
+            put_text(mut o, mut out, k.as_str_raw()?)?
+            if out[kinds] == 255 { fail BadManifest {} }
+            out[kinds] += 1
+        }
+        if out[count] == 255 { fail BadManifest {} }
+        out[count] += 1
+    }
+    o.at
+}

@@ -1,10 +1,11 @@
 # Yobu agent handoff
 
 Yobu is a standalone, provider-driven desktop command surface. It deliberately
-does not modify or fork Caelestia Shell. It is four Blood programs: the daemon
+does not modify or fork Caelestia Shell. It is five Blood programs: the daemon
 `yobu` owns capture, encrypted storage, search, provider actions, and plugin
 isolation; `yobu-shelf` owns only the presentation layer; `yobu-lens` decodes
-images and runs the models; `yobu-link` is the only one that uses the network.
+images and runs the models; `yobu-link` is the only one that uses the network;
+`yobu-plug` runs the code of one plugin on one text, with nothing within reach.
 
 Read `docs/BUILD-CONTRACT.md` before changing code: packages, socket protocol,
 rules for the code, and the compiler bugs to write around. Blood is pre-alpha
@@ -51,6 +52,7 @@ Run before committing:
 ```bash
 export BLOOD_QUERY_V2_COLD=1 BLOOD_TOOLCHAIN_AUTO=0
 rtk proxy scripts/build-ncnn.sh
+rtk proxy scripts/build-plug.sh
 rtk proxy blood check
 rtk proxy blood lint pkg
 rtk proxy blood test --timeout=20
@@ -61,7 +63,7 @@ rtk git diff --check
 ```
 
 Keep `BLOOD_QUERY_V2_COLD=1`: without it 0.0.22 can link stale objects. `blood`
-is in `~/.blood/bin`. `scripts/e2e.sh` runs the built programs together in a
+is in `~/.blood/bin`. The tests of the daemon run the real `build/yobu-plug`. `scripts/e2e.sh` runs the built programs together in a
 sandbox of their own; `scripts/e2e.sh measure` prints memory, wake-ups and times.
 Tests use made-up data, private sockets and their own runtime folder, never the
 live clipboard, database, keyring or session.

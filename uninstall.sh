@@ -19,7 +19,7 @@ for script in integrate-hyprland:"$LIVE_HYPR" integrate-hyprland:"$TRACKED_HYPR"
 done
 python3 "$PROJECT_ROOT/scripts/disable-caelestia-clipboard.py" enable
 
-rm -f "$HOME/.local/bin/yobu" "$LIB_HOME/yobu-shelf" "$LIB_HOME/yobu-lens" "$LIB_HOME/yobu-link" \
+rm -f "$HOME/.local/bin/yobu" "$LIB_HOME/yobu-shelf" "$LIB_HOME/yobu-lens" "$LIB_HOME/yobu-link" "$LIB_HOME/yobu-plug" \
     "$CONFIG_HOME/systemd/user/yobu.service" "$CONFIG_HOME/systemd/user/yobu-ui.service" \
     "$DATA_HOME/applications/yobu.desktop" "$DATA_HOME/icons/hicolor/scalable/apps/yobu.svg" \
     "$DATA_HOME/icons/hicolor/scalable/apps/yobu-tray.svg" "$CACHE_HOME/yobu/fonts"

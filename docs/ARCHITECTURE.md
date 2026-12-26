@@ -1,6 +1,6 @@
 # Architecture
 
-Yobu is four programs with one job each. [The build contract](BUILD-CONTRACT.md) has the exact socket protocol, store
+Yobu is five programs with one job each. [The build contract](BUILD-CONTRACT.md) has the exact socket protocol, store
 interface and code rules.
 
 1. `yobu daemon` owns the encrypted store, search, clipboard capture, retention, the tray item and the private control
@@ -11,8 +11,11 @@ interface and code rules.
 3. `yobu-lens` decodes images and runs the models. As a worker it takes jobs from the daemon until there are none; as
    a preview helper it answers the shelf. Its memory goes back to the system when it exits.
 4. `yobu-link` fetches the title and picture of one link, if the user allowed network access, and exits.
+5. `yobu-plug` runs one action of one JavaScript plugin on one text and exits. It takes its memory, then gives up
+   everything but reading its input, writing its answer and ending, and only then gets the code and the text. Nothing
+   starts it yet but the tests.
 
-Plugins run outside all of them, through Bubblewrap, and speak newline-delimited JSON-RPC 2.0 over stdio. Their UI
+The plugins of today run outside all of them, through Bubblewrap, and speak newline-delimited JSON-RPC 2.0 over stdio. Their UI
 contribution is data, never executable code.
 
 ## Provider contract

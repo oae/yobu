@@ -24,7 +24,7 @@ These are screenshots of the program itself in Hyprland, with made-up clips.
 - Skips password managers, and turns anything too large into a placeholder that expires after 24 hours.
 - Without a key from the Secret Service it keeps history in memory only and says so. It never writes a plain database.
 
-## Four small programs
+## Five small programs
 
 | Program | Runs | Job |
 |---|---|---|
@@ -32,6 +32,7 @@ These are screenshots of the program itself in Hyprland, with made-up clips.
 | `yobu-shelf` | from opening until a minute after closing | draws the shelf and the settings window |
 | `yobu-lens` | while there is an image or code to look at | decodes images, runs the models |
 | `yobu-link` | for one link, and only if you allow it | fetches a link's title and picture |
+| `yobu-plug` | for one action of a plugin | runs its code on one text, without files, network or anything else |
 
 See [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md) and the [plugin SDK](docs/PLUGIN-SDK.md).
 
@@ -120,10 +121,11 @@ words, not its pictures.
 ```bash
 export BLOOD_QUERY_V2_COLD=1 BLOOD_TOOLCHAIN_AUTO=0
 scripts/build-ncnn.sh        # once
+scripts/build-plug.sh        # and after changes to it: the tests start it
 blood check
 blood lint pkg
 blood test --timeout=20
-scripts/build.sh             # the four programs, in build/
+scripts/build.sh             # the five programs, in build/
 scripts/e2e.sh               # runs the built programs together in a sandbox
 ```
 
