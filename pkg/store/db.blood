@@ -40,15 +40,21 @@ pub shareable extern service Sqlite {
 linear struct Db { priv h: std.ffi.MutPtr<u8> }
 linear struct Stmt { priv h: std.ffi.MutPtr<u8> }
 
+const DAMAGED: str = "clipboard history is damaged"
+const STRANGE: str = "clipboard history cannot be opened with this key"
+
+/// Whether a failure for the reason `why` is the fault of the file, and not of a full disk, a lock or the like.
+pub fn damaged(why: str) -> bool { why == DAMAGED || why == STRANGE }
+
 /// The code decides the sentence; SQLite's own message could quote what the user searched for.
 fn fault(code: i32) -> yobu.base.Fault {
     yobu.base.Fault {
         why: match code & 255 {
             5 | 6 => "clipboard history is in use by another program"
             // 7 is what SQLCipher says to everything after a page that it could not read.
-            7 | 11 => "clipboard history is damaged"
+            7 | 11 => DAMAGED
             13 => "the disk is full"
-            26 => "clipboard history cannot be opened with this key"
+            26 => STRANGE
             _ => "clipboard history could not be read or written"
         }
     }
@@ -122,6 +128,15 @@ fn Db.run(d: Db, sql: str, args: [i64]) -> u64 needs { Sqlite } fails { yobu.bas
     let st = d.with(sql, args)?
     defer Stmt.close(move st)
     st.done(d)?
+}
+
+/// The numbers in the first column of what `sql` finds.
+fn Db.numbers(d: Db, sql: str) -> Vec<i64> needs { Sqlite } fails { yobu.base.Fault } {
+    let out: Vec<i64> = []
+    let st = d.prepare(sql)?
+    defer Stmt.close(move st)
+    while st.step()? { out.push(st.int_at(0)) }
+    out
 }
 
 /// Reads a payload, or the first `most` bytes of it, straight into its final buffer, without a second copy inside SQLite.

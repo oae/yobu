@@ -40,6 +40,6 @@ exec timeout -k 2 180 unshare --map-root-user --net bash -euc "$network" - bwrap
   --ro-bind "$bin" /tmp/bin --ro-bind "$work" /tmp/work --ro-bind "$here/e2e" /tmp/e2e \
   --ro-bind "$work/hosts" /etc/hosts --ro-bind "$work/nsswitch.conf" /etc/nsswitch.conf \
   --ro-bind "$work/cert.pem" "$(readlink -f /etc/ssl/certs/ca-certificates.crt)" \
-  --dir /tmp/run --chmod 0700 /tmp/run --dir /tmp/home --clearenv --setenv PATH /usr/bin --setenv LANG C.UTF-8 \
+  --dir /tmp/run --chmod 0700 /tmp/run --dir /tmp/home --size 8388608 --tmpfs /tmp/small --clearenv --setenv PATH /usr/bin --setenv LANG C.UTF-8 \
   --setenv HOME /tmp/home --setenv XDG_RUNTIME_DIR /tmp/run --setenv WAYLAND_DISPLAY w0 --setenv WLR_BACKENDS headless \
   --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/tmp/run/bus "${old[@]}" --chdir /tmp python3 -I /tmp/e2e/e2e.py "$@"

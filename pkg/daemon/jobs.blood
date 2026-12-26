@@ -13,13 +13,18 @@ const CODES: [str; 9] = [
 
 fn App.quiet(a: App) -> bool needs { std.sys.Clock } { a.config.vision.pause_while_yobu_visible && std.sys.Clock.now() < a.quiet_until }
 
+/// A clip for the lens. One on a damaged page must not hold up the others.
+fn App.job_clip(mut a: App, id: i64) -> Option<yobu.store.Stored> needs { Sys } {
+    match try a.store.payload(id) { .Ok(st) => st, .Err(f) => { let _ = a.mend(f.why, true); .None } }
+}
+
 fn App.next_job(mut a: App, i: u64) -> Answer needs { Sys } fails { yobu.base.Fault } {
     if std.mem.take(mut a.peers[i].work) is .Some(w) { a.job_lost(w) }
     a.peers[i].worker = true
     a.refresh()
     while a.code.len() > 0 {
         let c = a.code.pop() ?? (0, 0)
-        let .Some(st) = a.store.payload(c.0)? else { continue }
+        let .Some(st) = a.job_clip(c.0) else { continue }
         if st.created != c.1 || st.sensitive { continue }
         let n = st.bytes.len()
         let sample = if n <= 2048 { st.bytes } else { edges(st.bytes.view_of()) }
@@ -33,7 +38,7 @@ fn App.next_job(mut a: App, i: u64) -> Answer needs { Sys } fails { yobu.base.Fa
             break
         }
         let w = Work { vision: true, id: std.num.parse_i64(j.id) ?? 0, revision: j.revision, flags: a.config.vision }
-        let .Some(st) = a.store.payload(w.id)? else { a.fail_work(w, "inference_failed"); continue }
+        let .Some(st) = a.job_clip(w.id) else { a.fail_work(w, "inference_failed"); continue }
         if st.kind == "file" && !a.config.vision.analyze_local_image_files { a.fail_work(w, "cancelled"); continue }
         j.job = "vision"
         j.size = st.bytes.len()

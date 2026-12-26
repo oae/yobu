@@ -46,6 +46,8 @@ pub linear struct App {
     key_tries: u32 = 0
     /// The history file is too damaged to go on with. It is not opened again before the next start.
     broken: bool = false
+    /// The clips on damaged pages, as the journal has them. -1: it does not know of any damage.
+    left_out: i64 = -1
     apps: Apps = Apps {}
     poll: std.sys.Poller
     timers: std.sys.TimerHeap
@@ -176,7 +178,12 @@ fn App.serve(mut a: App) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.
 
 /// What follows from a round of events: answers go out, the shelf hears of changes, helpers start.
 fn App.settle(mut a: App) needs { Sys } {
-    let _ = a.mend(true)
+    let _ = a.mend("", true)
+    if a.store.hurt && a.store.unread().to_i64() > a.left_out {
+        a.left_out = a.store.unread().to_i64()
+        say("warning: clipboard history is damaged; clips left out: ${a.left_out}")
+        a.changed = true
+    }
     if a.rested { a.rested = false } else { a.timers.set(AT_REST, .Some(std.sys.Clock.now() + LULL)) }
     if a.changed {
         a.changed = false
@@ -317,7 +324,9 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
             if c.kind == "file" && names_local(c.preview) { c.title = "Local file" }
             if c.kind == "image" && shot { c.title = yobu.base.SCREENSHOT.clone() }
             let kept = try a.keep(c, wall_seconds())
-            for file in [true, false] { if kept is .Err(_) && a.mend(file) { kept = try a.keep(c, wall_seconds()) } }
+            for file in [true, false] {
+                if kept is .Err(f) { if a.mend(f.why, file) { kept = try a.keep(c, wall_seconds()) } else { break } }
+            }
             if kept is .Err(f) { say(f.why) }
         }
         return
@@ -495,7 +504,9 @@ fn App.unlock(mut a: App, key: [u8]) needs { Sys } {
     a.why = ""
     a.code.clear()
     let done = try a.begin(held)
-    for file in [true, false] { if done is .Err(_) && a.mend(file) { done = try a.begin(held) } }
+    for file in [true, false] {
+        if done is .Err(f) { if a.mend(f.why, file) { done = try a.begin(held) } else { break } }
+    }
     if done is .Err(f) { say(f.why) }
     a.changed = true
     a.open_door()
@@ -511,22 +522,18 @@ fn App.begin(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>) needs {
     if a.store.unjudged(yobu.base.DETECTOR)? is .Some(ids) { a.unjudged = ids; a.timers.set(AT_SCAN, .Some(0)) }
 }
 
-/// Does something about a history file that can no longer be used, and answers whether there was one: goes on without the
-/// clips on its damaged pages or, if that does not work or was not enough (`file` is false), in memory. Then it stays as
-/// it is.
-fn App.mend(mut a: App, file: bool) -> bool needs { Sys } {
-    if a.store.sound() && (file || !a.store.hurt) { return false }
-    let known = a.store.hurt
-    let was = a.store.bad.len()
-    if file && (try a.store.mend(wall_seconds())) is .Ok(_) {
-        if !known || a.store.bad.len() > was {
-            say("warning: clipboard history is damaged; clips left out: ${a.store.bad.len()}")
-            a.changed = true
-        }
-        return true
+/// Does something about a history file that can no longer be used, and answers whether that is worth another try: goes on
+/// without the clips on its damaged pages or, if that does not work or was not enough (`file` is false), in memory. Then
+/// it stays as it is. `cause` is what went wrong. A full disk or a lock costs only what was being done.
+fn App.mend(mut a: App, cause: str, file: bool) -> bool needs { Sys } {
+    if a.store.memory_only() || (a.store.sound() && !yobu.store.damaged(cause)) { return false }
+    if file {
+        let done = try a.store.mend(wall_seconds())
+        if done is .Ok(_) { return true }
+        // It could not be opened again just now. The next event tries once more.
+        if done is .Err(f) && !yobu.store.damaged(f.why) { say(f.why); return false }
     }
-    let fresh = yobu.store.Store.memory("") catch { yobu.base.Fault { why } => { say(why); a.out = .Some(1); return false } }
-    yobu.store.Store.close(std.mem.replace(mut a.store, move fresh))
+    a.store.leave() catch { yobu.base.Fault { why } => { say(why); a.out = .Some(1); return false } }
     a.broken = true
     a.code.clear()
     a.unjudged.clear()
@@ -549,7 +556,7 @@ fn unload(mut old: yobu.store.Store) -> Vec<(yobu.base.Item, yobu.store.Stored)>
         for it in page {
             let id = std.num.parse_i64(it.id) ?? 0
             if old.payload(id)? is .Some(st) { all.push((it.clone(), st)) }
-            old.delete(id)?
+            let _ = old.delete(id)?
         }
     }
     all.reverse()

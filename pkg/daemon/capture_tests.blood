@@ -99,6 +99,7 @@ test "a damaged page does not end the look at older clips" {
         }
         let good = std.sys.Fs.read(path)?
         let skipped: u64 = 0
+        let hidden: u64 = 0
         for page in 1..good.len() / 4096 {
             let bad: Vec<u8> = good.clone()
             for i in 0..100u64 { bad[page * 4096 + 200 + i] ^= 0x5a }
@@ -110,12 +111,17 @@ test "a damaged page does not end the look at older clips" {
             let ids = s.unjudged(yobu.base.DETECTOR) catch { yobu.base.Fault { .. } => continue }
             let left = ids ?? []
             let found = judge(mut s, mut left, std.sys.Clock.now() + 60 * SECOND)?
-            assert left.is_empty() && s.sound() && s.counts()?.items == 8
+            assert left.is_empty() && s.sound() && s.counts()?.items == 8 - s.bad.len()
             if !s.hurt { assert found.len() == 1; continue }
+            // The secret, which is the first one, is marked or, if its page does not let it, hidden. Nothing else goes.
+            assert s.bad.is_empty() || s.bad == [1]
+            assert (try s.words(1, 16384)) is .Err(_) || !s.plain(1)?
+            if !s.sound() { s.again()? }
+            hidden += s.bad.len()
             skipped += 1
             s.judged(yobu.base.DETECTOR)?
             assert s.unjudged(yobu.base.DETECTOR)? is .None
         }
-        assert skipped > 8
+        assert skipped > 8 && hidden > 0
     }
 }

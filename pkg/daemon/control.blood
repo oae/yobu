@@ -93,7 +93,8 @@ fn App.work(mut a: App, i: u64) needs { Sys } {
             .Ok(.Data(d)) => a.reply(i, d, "")
             .Ok(.Raw(d, bytes)) => { a.reply(i, d, ""); if !bytes.is_empty() { a.peers[i].out.push(bytes) } }
             .Ok(.Later) => a.peers[i].busy = true
-            .Err(f) => a.reply(i, "null", f.why)
+            // What comes next should find the history in order.
+            .Err(f) => { let _ = a.mend(f.why, true); a.reply(i, "null", f.why) }
         }
     }
 }
@@ -274,7 +275,7 @@ fn App.query(mut a: App, p: yobu.base.Params, now: i64) -> str needs { Sys } fai
     let from = std.sys.Clock.now()
     let query = p.query.trim()
     let got = try a.store.query(query, p.kind, p.limit ?? 80, now)
-    if got is .Err(_) && a.mend(true) { got = try a.store.query(query, p.kind, p.limit ?? 80, now) }
+    if got is .Err(f) && a.mend(f.why, true) { got = try a.store.query(query, p.kind, p.limit ?? 80, now) }
     let items = got?
     std.json.encode(yobu.base.QueryResponse {
         items, query, memory_only: a.store.memory_only(), warning: a.warning(), elapsed_micros: (std.sys.Clock.now() - from) / 1000
@@ -326,10 +327,24 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
         }
         "delete" => {
             let url = if size > 16384 { "" } else { a.link(id) ?? "" }
-            a.store.delete(id)?
+            let out = a.store.delete(id)?
             drop_previews(id, url)
+            a.changed = true
+            if !out { fail yobu.base.Fault { why: "the clip stays in the damaged history file, but is not shown any more" } }
         }
-        "clear" => { a.store.clear()?; a.store.gone = []; drop_files("previews", ""); drop_files("url-previews", "") }
+        "clear" => {
+            // Even if it fails half way, some are gone.
+            a.changed = true
+            let left = try a.store.clear()
+            a.store.gone = []
+            drop_files("previews", "")
+            drop_files("url-previews", "")
+            // Without a key, or with too much damage, the file cannot be reached.
+            let file = a.store.memory_only() && (std.sys.Fs.exists(database_path()) ?? true)
+            if file && (a.keyless() || left is .Err(_)) { fail yobu.base.Fault { why: "only the history in memory is cleared: the history file cannot be used now" } }
+            let left = left?
+            if left > 0 { fail yobu.base.Fault { why: "clips that stay in the damaged history file, but are not shown any more: $left" } }
+        }
         _ => fail yobu.base.Fault { why: "unsupported clipboard action" }
     }
     // The room for a large clip goes once the answer is out; that of a copy, when the clipboard was read.
