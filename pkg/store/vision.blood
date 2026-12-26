@@ -31,20 +31,27 @@ pub fn Store.vision_reindex(s: Store, files: bool, now: i64) -> u64 needs { Sqli
     s.enqueue("", 0, "bulk", files, now)?
 }
 
-/// Takes the next image: new copies first, then what the user asked for, then the history from its newest end.
-pub fn Store.vision_next(s: Store) -> Option<yobu.base.Job> needs { Sqlite } fails { yobu.base.Fault } {
-    let st = s.db.prepare("""
+/// Takes the next image: new copies first, then what the user asked for, then the history from its newest end. With a
+/// time in `since` only the first two, and only those from then on.
+pub fn Store.vision_next(s: Store, since: i64) -> Option<yobu.base.Job> needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("""
         UPDATE clip_vision SET state='running',error_code=NULL,
           revision=(SELECT created_at FROM clips m INDEXED BY clips_list_idx WHERE m.id=clip_id)
-        WHERE clip_id=(SELECT clip_id FROM clip_vision WHERE state='queued'
+        WHERE clip_id=(SELECT clip_id FROM clip_vision WHERE state='queued' AND (?1=0 OR origin<>'bulk' AND requested_at>=?1*1000)
           ORDER BY CASE origin WHEN 'capture' THEN 0 WHEN 'manual' THEN 1 ELSE 2 END,requested_at,clip_id DESC LIMIT 1)
         RETURNING clip_id,revision,(SELECT mime FROM clips WHERE id=clip_id),(SELECT length(payload) FROM clips WHERE id=clip_id)
-        """)?
+        """, [since])?
     defer Stmt.close(move st)
     if !st.step()? { return .None }
     let job = yobu.base.Job { job: "vision", id: "${st.int_at(0)}", revision: st.int_at(1), mime: st.text_at(2), size: st.int_at(3).to_u64() }
     let _ = st.step()?
     .Some(job)
+}
+
+pub fn Store.vision_waits(s: Store) -> bool needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.prepare("SELECT 1 FROM clip_vision WHERE state='queued'")?
+    defer Stmt.close(move st)
+    st.step()?
 }
 
 /// Keeps a result if its clip still waits for this one. A clip copied again meanwhile goes back in the queue.

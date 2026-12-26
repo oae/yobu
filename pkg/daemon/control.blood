@@ -182,7 +182,7 @@ fn App.part(mut a: App, i: u64) needs { Sys } {
     a.timers.set(FD_SLOTS + p.fd.to_u64(), .None)
     yobu.wire.shut(p.fd)
     if p.worker { a.lens_left = true }
-    if p.shelf { a.quiet_until = 0 }
+    if p.shelf { a.quiet_until = 0; a.cover() }
     if p.work is .Some(w) { a.job_lost(w) }
 }
 
@@ -206,7 +206,9 @@ fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { y
             return .Raw(head, st.bytes)
         }
         "url_source" => {
-            let url = a.link(clip_id(p)?)?
+            let id = clip_id(p)?
+            let url = a.link(id)?
+            if !a.store.plain(id)? { fail yobu.base.Fault { why: "the page of a hidden link is not looked up" } }
             if !std.text.eq_ignore_ascii_case(url[0..url.floor_char_boundary(8)], "https://") { fail yobu.base.Fault { why: "only HTTPS URL previews are supported" } }
             "{\"url\":${std.json.encode(url)}}"
         }
@@ -232,7 +234,11 @@ fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { y
             let on = p.active ?? false
             // The shelf repeats it every minute, and hanging up ends it too. Others have to say it every 2 s.
             let hold: u64 = if a.peers[i].shelf { 120 } else { 2 }
-            a.quiet_until = if on { std.sys.Clock.now() + hold * SECOND } else { 0 }
+            let from = std.sys.Clock.now()
+            // What was copied to be seen on the shelf counts as copied while it is open.
+            if on && from >= a.quiet_until { a.quiet_from = now - 5 }
+            a.quiet_until = if on { from + hold * SECOND } else { 0 }
+            if !on { a.cover() }
             "{\"active\":$on}"
         }
         "status" => {
@@ -283,25 +289,25 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
     let now = wall_seconds()
     let extra = ""
     match p.action {
-        "copy" => { a.take_out(id)?; a.used(id)? }
+        "copy" => { let _ = a.take_out(id, "")?; a.used(id)? }
         "paste" => {
             a.refresh()
             // The shelf pastes where the user was when it opened; anyone else, where they are now.
-            let to = if a.peers[i].shelf { a.focus.clone() } else { ((active_window() ?? .None) ?? Win.default()).address }
-            let direct = a.config.direct_paste && to != "" && focus_window(to)
+            let to = if a.peers[i].shelf { a.focus.clone() } else { (active_window() ?? .None) ?? Win.default() }
+            let direct = a.config.direct_paste && to.address != "" && focus_window(to.address)
             // The window has this long to get its focus. Meanwhile the clip is read and moves to the top.
             let due = std.sys.Clock.now() + 35 * MS
-            a.take_out(id)?
+            let keys = a.take_out(id, if direct { to.class } else { "" })?
             a.used(id)?
             if direct {
-                a.pastes.push((a.peers[i].number, id, to))
+                a.pastes.push((a.peers[i].number, id, to.address.clone(), keys))
                 a.timers.set(AT_PASTE, .Some(due))
                 return .Later
             }
         }
         "open" => {
             let url = a.link(id)?
-            a.take_out(id)?
+            let _ = a.take_out(id, "")?
             a.used(id)?
             extra = ",\"url\":${std.json.encode(url)}"
         }
@@ -314,9 +320,9 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
         "delete" => {
             let url = if size > 16384 { "" } else { a.link(id) ?? "" }
             a.store.delete(id)?
-            drop_previews("$id-", yobu.base.revision_of(url))
+            drop_previews(id, url)
         }
-        "clear" => { a.store.clear()?; a.store.gone = []; drop_previews("", "") }
+        "clear" => { a.store.clear()?; a.store.gone = []; drop_files("previews", ""); drop_files("url-previews", "") }
         _ => fail yobu.base.Fault { why: "unsupported clipboard action" }
     }
     // The room for a large clip goes once the answer is out; that of a copy, when the clipboard was read.
@@ -325,12 +331,24 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
     .Data("{\"action\":\"${p.action}\",\"activated\":$id$extra}")
 }
 
-/// What was made for a clip goes with it. Its pictures start with `clip`, those of the web page with `page`.
-fn drop_previews(clip: str, page: str) needs { Sys } {
-    for (folder, lead) in [("previews", clip.clone()), ("url-previews", page.clone())] {
-        let dir = "${yobu.base.runtime_dir()}/$folder"
-        let list = std.sys.Fs.list(dir) ?? []
-        for e in list { if e.name.starts_with(lead) { std.sys.Fs.remove("$dir/${e.name}") ?? () } }
+/// What was made for a clip goes with it: its own pictures, and those of the page `link` leads to.
+fn drop_previews(id: i64, link: str) needs { Sys } {
+    drop_files("previews", "$id-")
+    if link != "" { drop_files("url-previews", yobu.base.revision_of(link.trim())) }
+}
+
+/// Removes the files of a preview folder whose names start with `lead`.
+fn drop_files(folder: str, lead: str) needs { Sys } {
+    let dir = "${yobu.base.runtime_dir()}/$folder"
+    let list = std.sys.Fs.list(dir) ?? []
+    for e in list { if e.name.starts_with(lead) { std.sys.Fs.remove("$dir/${e.name}") ?? () } }
+}
+
+/// The shelf covers every secret again when it closes: the pictures of those it had shown go.
+fn App.cover(a: App) needs { Sys } {
+    for e in std.sys.Fs.list("${yobu.base.runtime_dir()}/previews") ?? [] {
+        let id = e.name[0..e.name.find("-") ?? 0].clone()
+        if !(a.store.plain(std.num.parse_i64(id) ?? 0) ?? false) { drop_files("previews", "$id-") }
     }
 }
 
@@ -338,7 +356,7 @@ fn drop_previews(clip: str, page: str) needs { Sys } {
 fn App.shelf(mut a: App, method: str, number: u64) -> bool needs { Sys } fails { yobu.base.Fault } {
     let e = yobu.base.Event { event: method.clone() }
     if method == "hide" { let _ = a.tell(e); return true }
-    a.focus = ((active_window() ?? .None) ?? Win.default()).address
+    a.focus = (active_window() ?? .None) ?? Win.default()
     e.monitor = focused_monitor()
     if a.tell(e) { return true }
     a.pending = .Some(e)

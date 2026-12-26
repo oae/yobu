@@ -70,7 +70,9 @@ test "offers: one text type, a file list instead of text, and a picture beside i
     assert wanted(["text/html", "image/png"]) == [("image/png", "image/png")]
     assert wanted(["text/html"]) == [("text/html", TEXT)]
     assert wanted(["text/plain", "image/png", "text/uri-list"]) == [("text/uri-list", "text/uri-list"), ("image/png", "image/png")]
-    assert wanted(["application/x-thing", "image/jpeg"]).is_empty()
+    assert wanted(["image/jpeg", "image/webp", "image/png"]) == [("image/png", "image/png")]
+    assert wanted(["text/html", "image/webp", "image/jpeg"]) == [("image/jpeg", "image/jpeg")] && wanted(["image/webp"]) == [("image/webp", "image/webp")]
+    assert wanted(["application/x-thing", "image/bmp"]).is_empty()
     assert is_ours([MARK, "text/plain"]) && !is_ours(["text/plain"]) && is_secret(["text/plain", SECRET_HINT])
 }
 
@@ -100,6 +102,14 @@ test "windows: only a plain address reaches Hyprland" {
     assert clean_id("a b\"/é.C") == "ab.C" && friendly("org.some_app") == "Org Some App" && friendly("com.onepassword.OnePassword") == "1Password"
     let entry = "[Desktop Entry]\nName= Real \nIcon=i\nStartupWMClass=X\n[Desktop Action n]\nName=Other\n"
     assert match_entry(entry, "x", false) == .Some(("Real", "i")) && match_entry(entry, "y", false) is .None
+}
+
+test "pasting: the keys the window's program takes for it" {
+    for t in ["foot", "footclient", "kitty", "Alacritty", "com.mitchellh.ghostty", "org.wezfurlong.wezterm", "org.kde.konsole", "org.gnome.Ptyxis", "kgx", "St-256color"] {
+        assert paste_keys(t, false) == ("CTRL SHIFT", "V") && paste_keys(t, true) == ("CTRL", "V")
+    }
+    for t in ["XTerm", "UXTerm", "URxvt"] { assert paste_keys(t, false) == ("", "") && paste_keys(t, true) == ("CTRL", "V") }
+    for w in ["", "firefox", "football", "steam", "org.kde.konsole.settings", "kitty-notes"] { assert paste_keys(w, false) == ("CTRL", "V") }
 }
 
 fn below(windows: Vec<str>) -> str fails { std.json.Bad } {
@@ -197,4 +207,20 @@ test "tray: every property can be read, those of the first Yobu among them" {
     for p in ["AttentionIconPixmap", "OverlayIconPixmap", "ToolTip"] { assert yobu.base.one_of(PROPS, p) }
     let b = std.bytes.Bytes.new()
     assert !put_prop(mut b, "WindowId", 3) && b.len() == 0
+}
+
+test "command line: what secrets say is left out, whatever it is" {
+    provide { yobu.store.Sqlite } {
+        let s = yobu.store.Store.memory("")?
+        defer yobu.store.Store.close(move s)
+        for (words, secret) in [("plain \"sensitive\":true, \\", false), ("}],\"title\":\"x\\", true), ("é\n😀", true), ("last", false)] {
+            let _ = s.insert(capture_of(TEXT, std.bytes.of_str(words), 99, secret, yobu.base.Source {}) ?? return assert false, yobu.base.Config {}, 1)?
+        }
+        let r = yobu.base.QueryResponse { items: s.query("", "", 9, 1)?, query: "\"items\":[", memory_only: false, warning: .None, elapsed_micros: 1 }
+        let line = std.json.encode(r)
+        for i in 0..4 { if r.items[i].sensitive { r.items[i].title = "Hidden content"; r.items[i].preview = "" } }
+        assert covered(line)? == std.json.encode(r) && covered(line)? != line
+        r.items.clear()
+        assert covered(std.json.encode(r))? == std.json.encode(r) && (try covered("null")) is .Err(_)
+    }
 }

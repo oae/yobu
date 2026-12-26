@@ -1,0 +1,32 @@
+/// Clips from a time when Yobu recognised fewer secrets.
+namespace yobu.daemon
+
+/// Goes up with every change to what `yobu.base.looks_sensitive` finds: then the history is judged once more.
+pub const DETECTOR: i64 = 2
+
+/// Judges the clips in `ids`, from the last one, until `stop`. Marks the secrets among them and answers those, each with
+/// its text.
+fn judge(mut s: yobu.store.Store, mut ids: Vec<i64>, stop: u64) -> Vec<(i64, str)> needs { yobu.store.Sqlite, std.sys.Clock } fails { yobu.base.Fault } {
+    let found: Vec<(i64, str)> = []
+    while ids.len() > 0 && std.sys.Clock.now() < stop {
+        let id = ids.pop() ?? 0
+        // One that is gone by now has no words.
+        let words = s.words(id, 16384) ?? []
+        if !yobu.base.looks_sensitive(words.view_of()) { continue }
+        let _ = s.widen(id)?
+        s.vision_drop_sensitive(id)?
+        found.push((id, std.text.from_utf8_lossy(words.view_of())))
+    }
+    found
+}
+
+/// Works for 2 ms, then leaves the next 20 to everything else.
+fn App.rescan(mut a: App) needs { Sys } fails { yobu.base.Fault } {
+    let from = std.sys.Clock.now()
+    for x in judge(mut a.store, mut a.unjudged, from + 2 * MS)? {
+        drop_previews(x.0, x.1)
+        a.changed = true
+    }
+    a.store.narrow()
+    if a.unjudged.is_empty() { a.store.judged(DETECTOR)? } else { a.timers.set(AT_SCAN, .Some(from + 22 * MS)) }
+}

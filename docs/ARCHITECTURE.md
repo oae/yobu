@@ -23,12 +23,14 @@ actions. Clipboard is the only active provider. The envelope stays provider-neut
 ## Clipboard pipeline
 
 The daemon speaks Wayland's data-control protocol itself and reads the best type of each selection, in the order URI
-list, PNG, text, as a bounded stream. Data is never accepted merely because its offered MIME type says it is safe.
+list, picture (PNG, else JPEG, else WebP), text, as a bounded stream. Data is never accepted merely because its offered
+MIME type says it is safe.
 
 The built-in classifier covers image, link, text, code, color, emoji and file items, along with rich text, email,
 phone, data-URL and oversize records. Exact structured matches take precedence. Remaining non-sensitive plain text is
 sampled at 1 KiB from each edge for Magika in `yobu-lens`, which may promote ambiguous text to code. Copying the same
-content again refreshes the existing item. Opening an existing database never scans or reclassifies history.
+content again refreshes the existing item. Opening an existing database never reclassifies history. Only when Yobu has
+learned to recognise more secrets does it go through the text it already has, once, a few milliseconds at a time.
 
 Capture limits are 2 MiB for text and HTML, 25 MiB for compressed images, 1 MiB for URI lists, and never more than
 32 MiB. Unknown binary capture is disabled. Exceeding a limit creates a metadata-only entry without a paste action; it
@@ -49,8 +51,9 @@ membership exempt an item from time, count and budget retention.
 ## Local image understanding
 
 `yobu-lens` contains PP-OCRv5 Mobile detection and recognition and YOLOX-Nano, run by ncnn. Jobs run one at a time, at
-low priority, and wait while the shelf is open. Direct clipboard images and, when enabled, a single verified local
-image file are eligible. Directories are never listed and links never followed.
+low priority, and wait while the shelf is open, except for a picture copied meanwhile or just before. Direct clipboard
+images and, when enabled, a single verified local image file are eligible. Directories are never listed and links never
+followed.
 
 OCR text and object labels are stored in the encrypted database and indexed. `ocr:` and `object:` restrict a search to
 one of them. Text that looks like a secret deletes the result and marks the item sensitive. If an item is copied again

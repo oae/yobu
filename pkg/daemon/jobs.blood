@@ -27,8 +27,12 @@ fn App.next_job(mut a: App, i: u64) -> Answer needs { Sys } fails { yobu.base.Fa
         a.begin_work(i, Work { vision: false, id: c.0, revision: c.1, flags: a.config.vision })
         return .Raw(std.json.encode(yobu.base.Job { job: "code", id: "${c.0}", size: sample.len() }), sample)
     }
-    while a.vision_due && vision_on(a.config) && !a.quiet() {
-        let .Some(j) = a.store.vision_next()? else { a.vision_due = false; break }
+    while a.vision_due && vision_on(a.config) {
+        let .Some(j) = a.store.vision_next(if a.quiet() { a.quiet_from } else { 0 })? else {
+            a.vision_new = false
+            a.vision_due = a.store.vision_waits()?
+            break
+        }
         let w = Work { vision: true, id: std.num.parse_i64(j.id) ?? 0, revision: j.revision, flags: a.config.vision }
         let .Some(st) = a.store.payload(w.id)? else { a.fail_work(w, "inference_failed"); continue }
         if st.kind == "file" && !a.config.vision.analyze_local_image_files { a.fail_work(w, "cancelled"); continue }
@@ -69,7 +73,11 @@ fn App.job_done(mut a: App, i: u64, line: str) needs { Sys } fails { yobu.base.F
     }
     a.changed = true
     // The lens says only that the text looked like a secret, not what it was.
-    if r.error == .Some("sensitive") || yobu.base.looks_sensitive(std.bytes.of_str(r.ocr_text).view_of()) { a.store.vision_drop_sensitive(w.id)?; return }
+    if r.error == .Some("sensitive") || yobu.base.looks_sensitive(std.bytes.of_str(r.ocr_text).view_of()) {
+        a.store.vision_drop_sensitive(w.id)?
+        drop_previews(w.id, "")
+        return
+    }
     r.revision = w.revision
     a.refresh()
     if a.config.vision != w.flags { r.error = .Some("cancelled") }
@@ -111,6 +119,7 @@ fn App.vision_command(mut a: App, p: yobu.base.Params, now: i64) -> str needs { 
             let id = clip_id(p)?
             let .Some(st) = a.store.payload(id)? else { return "{\"queued\":false}" }
             let ok = vision_on(a.config) && (st.kind != "file" || a.config.vision.analyze_local_image_files)
+            a.vision_new = true
             "{\"queued\":${ok && a.store.vision_enqueue(id, "manual", now)?}}"
         }
         "copy" => {
@@ -136,15 +145,17 @@ fn App.run_lens(mut a: App) needs { Sys } {
     // It is gone a moment after it hung up.
     let look = now + (if a.lens_left { 20 * MS } else { SECOND })
     let vision = a.vision_due && vision_on(a.config)
-    let hold = vision && a.quiet()
+    let hold = vision && a.quiet() && !a.vision_new
     if a.code.is_empty() && !vision {
         a.timers.set(AT_LENS, if a.lens == 0 { .None } else { .Some(look) })
         return
     }
     if a.lens > 0 { a.timers.set(AT_LENS, .Some(look)); return }
     if a.code.is_empty() && hold { a.timers.set(AT_LENS, .Some(a.quiet_until)); return }
-    if now < a.lens_after { a.timers.set(AT_LENS, .Some(a.lens_after)); return }
-    // At most every 2 s, and one that never asks for work less and less often.
+    // Many copies in a row are one start, and one that never asks for work is started less and less often. Only a new
+    // picture does not wait: its card shows all of it until its text is known.
+    let hurry = vision && a.vision_new && a.lens_tries == 0
+    if now < a.lens_after && !hurry { a.timers.set(AT_LENS, .Some(a.lens_after)); return }
     a.lens_after = now + (2 * SECOND << std.num.min(a.lens_tries, 8).to_u64())
     a.lens_tries += 1
     a.lens = start_lens()

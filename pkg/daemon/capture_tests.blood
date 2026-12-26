@@ -33,6 +33,10 @@ test "capture: limits, NUL bytes, bad text and false pictures" {
     assert big.placeholder && big.payload is .None && big.kind == "oversize"
     assert taken(TEXT, [0xff, 0xfe, 0x41], 9) is .None && taken(TEXT, std.bytes.of_str(" \n\t\0"), 9) is .None && taken(TEXT, [], 9) is .None
     assert taken("image/png", std.bytes.of_str("GIF89a not a png"), 99) is .None
+    let photo = b"\xff\xd8\xff\xe0".to_vec()
+    assert taken("image/png", photo.clone(), 99) is .None
+    let shot = taken("image/jpeg", photo, 99) ?? return assert false
+    assert shot.kind == "image" && shot.mime == "image/jpeg" && shot.size == 4
     let one = taken(TEXT, std.bytes.of_str("x"), 9) ?? return assert false
     assert one.kind == "text" && one.title == "x"
 }
@@ -56,4 +60,23 @@ test "code sample: the first and last kilobyte" {
     assert s.len() == 2048 && s[0] == 0 && s[1023] == 0 && s[2047] == 4
     assert language_title("cpp") == "C++ code" && language_title("rust") == "Rust code"
     assert plain_word("objective-c") && !plain_word("") && !plain_word("a b") && !plain_word("é")
+}
+
+test "history: secrets that were not known as such are marked, by what they say or by the text in a picture" {
+    provide { yobu.store.Sqlite, std.sys.Clock.Live } {
+        let s = yobu.store.Store.memory("")?
+        defer yobu.store.Store.close(move s)
+        let all: Vec<i64> = []
+        for words in ["nothing", "password: hunter2hunter2", " https://u:hunter2hunter2@page.test/ ", "${"x\n".repeat(9000)}password: hunter2hunter2"] {
+            let c = taken(TEXT, std.bytes.of_str(words), 100000) ?? return assert false
+            c.sensitive = false
+            all.push(s.insert(c, yobu.base.Config {}, 1)?.id)
+        }
+        let left = all.clone()
+        assert judge(mut s, mut left, 0)?.is_empty() && left.len() == 4
+        left.push(99)
+        let found = judge(mut s, mut left, std.sys.Clock.now() + 60 * SECOND)?
+        assert found.len() == 2 && found[0] == (all[2], " https://u:hunter2hunter2@page.test/ ") && found[1].0 == all[1] && left.is_empty()
+        assert [s.plain(id)? for id in all] == [true, false, false, true]
+    }
 }

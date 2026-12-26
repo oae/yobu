@@ -24,6 +24,7 @@ A connection may send several requests; replies come in order. Request lines are
 There is room for 64 connections: when they are all taken a new one replaces the oldest that waits for nothing.
 One that does not take its answer within a minute is let go.
 CLI output stays what it is today (checklist items 3 to 15): the reply's `data` as one compact line.
+Only `yobu query` changes it: without `--secrets` a sensitive clip has the title `Hidden content` and no preview.
 
 Same as today, same shapes: `query`, `action`, `url_source`, `settings_get`,
 `settings_update`, `vision_details`, `vision_command`, `vision_activity`, `status`.
@@ -49,8 +50,9 @@ New:
   `{"job":"vision","id":"12","revision":R,"ocr_text":..,"labels":[{"label":..,"confidence":..,"count":n}],"ocr_model":..,"object_model":..,"error":..|null}`.
   For text that looks like a secret the error is `sensitive`, nothing of the text is sent, and the clip gets marked.
 
-The daemon starts `yobu-lens work` when jobs are waiting and image analysis is not paused, and restarts it at
-most once per 2 s. A job whose worker dies is failed with `inference_failed`, never retried by itself.
+The daemon starts `yobu-lens work` when jobs are waiting. While the shelf is open (`vision_activity`) image analysis is
+paused, except for pictures copied since 5 s before it opened. It is restarted at most once per 2 s, for a new picture
+at once. A job whose worker dies is failed with `inference_failed`, never retried by itself.
 
 A copy is left out when Hyprland runs but does not say within a second which window has the focus: it may be one of an
 excluded application. Without Hyprland the source is `unknown` and the copy is kept.
@@ -72,12 +74,13 @@ The newest 48 pictures are kept; the daemon deletes those of a deleted clip.
 
 ## Link previews: `yobu-link`, one URL each
 
-The URL is its argument, or a line on its input when it has none. It prints one line: a `UrlPreview`
+The URL is a line on its input. It prints one line: a `UrlPreview`
 (`{"title":..,"description":..,"host":..,"imagePath":..,"w":..,"h":..}`, the picture as rows like a preview) with exit 0,
 or `{"error":"code"}` with exit 1. It needs `url_preview.enabled`, `providers.url_preview.enabled` and
 `providers.url_preview.network`. The shelf or the CLI starts it, never the daemon, which may not use the network.
-The shelf runs up to three at a time. YouTube, X and Reddit are asked at their oEmbed addresses (`embed_of`), everything
-else by its own page. A page that says no more than its site's name counts as none.
+The shelf runs up to three at a time. YouTube, X and Reddit are asked at their oEmbed addresses (`embed_of`), always
+without what a copied link of theirs says about who shared it, everything else by its own page. A page that says no more
+than its site's name counts as none.
 It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes both with the clip.
 
 ## Rules for the code
@@ -113,11 +116,13 @@ Store.touch(s, id, now)                             // copied again from history
 Store.set_favorite(s, id, on, now), Store.rename(s, id, title, now), Store.delete(s, id), Store.clear(s)
 Store.prune(s, cfg, now)
 Store.classify(s, id, digest_of: i64 /*created*/, detector, language, confidence, title) -> bool
-Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s) -> Option<Job>
+Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s, since: i64) -> Option<Job>
 Store.vision_finish(s, r: JobResult, now) -> bool   // false when the clip was copied again meanwhile
 Store.vision_drop_sensitive(s, id), Store.vision_reset(s) // running -> queued, at start
 Store.vision_details(s, id) -> VisionDetails, Store.vision_status(s) -> VisionStatus
 Store.vision_reindex(s, files: bool, now) -> u64, Store.vision_cancel(s, all: bool) -> u64, Store.vision_clear(s, id: Option<i64>) -> u64
+Store.unjudged(s, detector: i64) -> Option<Vec<i64>>  // clips `looks_sensitive` has to see again; none once Store.judged(s, detector)
+Store.words(s, id, most: i32) -> Vec<u8>, Store.plain(s, id) -> bool   // its text; whether it is there and no secret
 Store.counts(s) -> Counts { items: u64, bytes: u64 }
 ```
 

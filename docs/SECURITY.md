@@ -16,10 +16,12 @@ plugins are all plausible.
   response bytes, formats, dimensions, and redirect count. One private,
   link-local, documentation, NAT64, 6to4 or otherwise special address among a
   host's answers refuses the host. A YouTube, X or Reddit link is looked up at
-  that site's own oEmbed address, an X post by its number alone, unless a
-  shortened link leads to it.
-- SQLCipher is mandatory for persistent mode. Secret Service failure triggers
-  memory-only mode and a visible warning.
+  that site's own oEmbed address, a video by its name and an X post by its
+  number alone. What a copied link of theirs says about who shared it is never
+  sent, unless a shortened link leads there.
+- SQLCipher is mandatory for persistent mode. Secret Service failure, or a
+  history file that its key does not open, triggers memory-only mode and a
+  visible warning; the file is left as it is.
 - Capture uses streaming limits and never auto-decodes `data:` URLs. Unknown
   binaries are rejected by default. Raw image formats are not requested when a
   bounded compressed representation exists.
@@ -42,8 +44,8 @@ plugins are all plausible.
 - Derived OCR and object terms are stored only in SQLCipher-backed tables (or
   the memory-only degraded store) and cascade with their source item. The UI
   receives only bounded summaries until the user opens analysis details. A
-  secret-like OCR result is not indexed: the derived result is deleted and the
-  source item is marked sensitive. Inference errors use static codes so paths
+  secret-like OCR result is not indexed: the derived result and the previews are
+  deleted and the source item is marked sensitive. Inference errors use static codes so paths
   and payload fragments cannot enter logs or database error fields.
 - Source metadata is restricted to application ID, friendly name, icon, and a
   confidence value. Window/document titles are forbidden.
@@ -54,7 +56,9 @@ plugins are all plausible.
   recognised: an excluded window on another monitor, or one that closed before
   the copy. What is on the clipboard when the daemon starts is never captured,
   because nobody can tell where it came from. Secret-looking entries are marked sensitive and never
-  exposed to plugins without an explicit capability.
+  exposed to plugins without an explicit capability. An update that recognises
+  more of them goes once through the first 16 KiB of every text in the history,
+  and the text found in pictures.
 - What looks like a secret is a guess from the first 16 KiB of the text: private keys and the keys of well-known
   services, passwords, PINs and one-time codes that a label gives away, addresses with a password, a token or a key in
   them, card numbers, IBANs, the words that restore a wallet, and a password alone in the clip that looks generated.
@@ -64,7 +68,7 @@ plugins are all plausible.
 - The shelf covers a sensitive card, pictures included: a lock and always eight dots, so not even the length is told.
   Only file cards keep their name. No preview is requested for a covered card, and the address of a sensitive link is
   never sent to `yobu-link`. The user can show one card at a time (eye button or Ctrl+H); closing the shelf covers it
-  again, and showing never marks the item as harmless. Covering guards against onlookers and screen sharing, not
+  again and deletes its preview, and showing never marks the item as harmless. Covering guards against onlookers and screen sharing, not
   against programs of the same user: the text is in the shelf's memory.
 - A sensitive item goes back to the clipboard with the `x-kde-passwordManagerHint` type, so that other clipboard
   managers can leave it out.
@@ -92,8 +96,8 @@ plugins are all plausible.
   separately permissioned URL-preview helper and is kept in the private session
   cache.
 - No program leaves a core dump or lets another process of the user attach to
-  it. The daemon's unit keeps all of its memory out of swap, and SQLCipher wipes
-  what it frees.
+  it. The units of the daemon and the shelf keep all of their memory out of swap,
+  and SQLCipher wipes what it frees.
 
 ## Huge and deceptive items
 

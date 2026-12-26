@@ -177,8 +177,11 @@ pub fn Store.open(path: str, key: [u8]) -> Store needs { Sqlite, std.sys.Fs } fa
     if guarded != 0 { fail yobu.base.Fault { why: "unable to protect the history file" } }
     let db = Db.open(path)?
     errdefer Db.close(move db)
+    // A file that does not open stays as it is.
+    db.tidy(false)
     db.unlock(key)?
     db.exec(SCHEMA)?
+    db.tidy(true)
     // Only a name: if there is no room for it now, there may be next time.
     db.name_screenshots() ?? ()
     Store { db, memory: false, why: .None, top: 0, gone: [], wide: false }
@@ -350,7 +353,14 @@ pub fn Store.payload(s: Store, id: i64) -> Option<Stored> needs { Sqlite } fails
     let st = s.db.with("SELECT c.mime,c.kind,m.created_at,m.sensitive FROM clips m INDEXED BY clips_list_idx CROSS JOIN clips c ON c.id=m.id WHERE m.id=?1 AND m.placeholder=0 AND c.payload IS NOT NULL", [id])?
     defer Stmt.close(move st)
     if !st.step()? { return .None }
-    .Some(Stored { mime: st.text_at(0), kind: st.text_at(1), bytes: s.db.payload(id)?, created: st.int_at(2), sensitive: st.int_at(3) != 0 })
+    .Some(Stored { mime: st.text_at(0), kind: st.text_at(1), bytes: s.db.payload(id, 0x7fffffff)?, created: st.int_at(2), sensitive: st.int_at(3) != 0 })
+}
+
+/// Whether a clip is there and no secret.
+pub fn Store.plain(s: Store, id: i64) -> bool needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("SELECT 1 FROM clips INDEXED BY clips_meta_idx WHERE id=?1 AND sensitive=0", [id])?
+    defer Stmt.close(move st)
+    st.step()?
 }
 
 /// Copied again from the history. `payload` is the clip's own, which saves SQLite a copy of it.
@@ -407,6 +417,32 @@ pub fn Store.classify(s: Store, id: i64, digest_of: i64, detector: str, language
             true
         }
     }?
+}
+
+/// The clips with text in them that are not marked as secrets, unless `detector` has gone through them before. The
+/// database keeps the number of the last one that did.
+pub fn Store.unjudged(s: Store, detector: i64) -> Option<Vec<i64>> needs { Sqlite } fails { yobu.base.Fault } {
+    let was = s.db.prepare("PRAGMA user_version")?
+    defer Stmt.close(move was)
+    if was.step()? && was.int_at(0) >= detector { return .None }
+    let ids: Vec<i64> = []
+    let st = s.db.prepare("""
+        SELECT m.id FROM clips k INDEXED BY clips_kind_idx CROSS JOIN clips m INDEXED BY clips_meta_idx ON m.id=k.id
+        WHERE k.kind NOT IN ('image','file') AND m.sensitive=0 AND m.placeholder=0
+        UNION ALL SELECT clip_id FROM clip_vision WHERE ocr_text<>'' ORDER BY 1
+        """)?
+    defer Stmt.close(move st)
+    while st.step()? { ids.push(st.int_at(0)) }
+    .Some(ids)
+}
+
+pub fn Store.judged(s: Store, detector: i64) needs { Sqlite } fails { yobu.base.Fault } { s.db.exec("PRAGMA user_version=$detector")? }
+
+/// What a detector reads of a clip: the text found in its picture, or the first `most` bytes of its own.
+pub fn Store.words(s: Store, id: i64, most: i32) -> Vec<u8> needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("SELECT ocr_text FROM clip_vision WHERE clip_id=?1", [id])?
+    defer Stmt.close(move st)
+    if st.step()? { std.bytes.of_str(st.text_at(0)).view_of().to_vec() } else { s.db.payload(id, most)? }
 }
 
 /// Clips kept, and the bytes they hold.

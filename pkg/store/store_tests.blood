@@ -36,6 +36,8 @@ test "file: encrypted, private, never through a link, never with another key, ne
             assert std.sys.Fs.lstat(path)?.mode & 0o777 == 0o600 && !s.memory_only() && s.warning() is .None
             for name in ["h.db", "h.db-wal"] {
                 let raw = std.sys.Fs.read(dir.join(name)?)?
+                // As it would look after a power cut.
+                std.sys.Fs.write(dir.join("cut.$name")?, raw)?
                 assert raw.len() >= 4096 && std.bytes.find(raw, 0, raw.len(), "needle") == raw.len()
                 assert std.bytes.find(raw, 0, raw.len(), "SQLite format 3") == raw.len()
             }
@@ -50,12 +52,18 @@ test "file: encrypted, private, never through a link, never with another key, ne
         std.sys.Fs.symlink(path, dir.join("link.db")?)?
         std.sys.write_text(dir.join("plain.db")?, "SQLite format 3\0${"x".repeat(5000)}")?
         let refusal = "clipboard history cannot be opened with this key"
-        for (name, k, why) in [("h.db", other, refusal.clone()), ("plain.db", key.clone(), refusal), ("link.db", key.clone(), "unable to open the history file"), ("h.db", [1, 2, 3], "the history key is not 32 bytes")] {
+        for (name, k, why) in [("h.db", other.clone(), refusal.clone()), ("plain.db", key.clone(), refusal), ("link.db", key.clone(), "unable to open the history file"), ("h.db", [1, 2, 3], "the history key is not 32 bytes")] {
             match try Store.open(dir.join(name)?, k) {
                 .Ok(open) => { Store.close(move open); assert false }
                 .Err(e) => assert e.why == why
             }
         }
+        let was = [std.sys.Fs.read(dir.join(name)?)? for name in ["cut.h.db", "cut.h.db-wal"]]
+        match try Store.open(dir.join("cut.h.db")?, other) { .Ok(open) => { Store.close(move open); assert false }, .Err(_) => {} }
+        for i in 0..2 { assert std.sys.Fs.read(dir.join(["cut.h.db", "cut.h.db-wal"][i])?)? == was[i] }
+        let s = Store.open(dir.join("cut.h.db")?, key)?
+        defer Store.close(move s)
+        assert s.counts()?.items == 1
     }
 }
 
@@ -254,7 +262,7 @@ test "cards: actions, tags, collections and the three surest labels" {
         let link = add(mut s, yobu.base.Capture { kind: "url", ..text("https://a.example") }, 2)?
         let _ = add(mut s, oversize(77), 3)?
         assert s.vision_enqueue(a, "capture", 4)? && !s.vision_enqueue(link, "capture", 4)?
-        let .Some(job) = s.vision_next()? else { fail yobu.base.Fault { why: "no job" } }
+        let .Some(job) = s.vision_next(0)? else { fail yobu.base.Fault { why: "no job" } }
         assert job.id == "$a" && job.revision == 1 && job.mime == "image/png" && job.size == 3
         let odd: Vec<yobu.base.Label> = [seen("cat", 0.5, 1), seen("dog", 0.9, 2), seen("cat", 0.4, 1), seen("bad", 1.5, 1), seen("none", 0.5, 0), seen("bird", 0.5, 1), seen("ant", 0.1, 1)]
         assert s.vision_finish(result(a, 1, "Merhaba dünya", odd), 5)?
@@ -281,12 +289,12 @@ test "vision queue: order, results that came too late, cancelling and secrets" {
         assert s.vision_reindex(false, 10)? == 5 && s.vision_reindex(true, 10)? == 6
         assert s.vision_enqueue(2, "manual", 12)? && s.vision_enqueue(3, "capture", 13)? && !s.vision_enqueue(6, "manual", 13)?
         let order: Vec<str> = []
-        while s.vision_next()? is .Some(j) { order.push(j.id) }
+        while s.vision_next(0)? is .Some(j) { order.push(j.id) }
         assert std.text.join(order, " ") == "3 2 7 5 4 1"
         // Clip 3 was copied again while it was read: the old result is dropped and it waits once more.
         s.touch(3, 20, "image 3")?
         assert !s.vision_finish(result(3, 3, "old", []), 21)? && s.vision_status()? == yobu.base.VisionStatus { eligible: 6, queued: 1, running: 5, complete: 0, failed: 0 }
-        let .Some(j) = s.vision_next()? else { fail yobu.base.Fault { why: "not queued again" } }
+        let .Some(j) = s.vision_next(0)? else { fail yobu.base.Fault { why: "not queued again" } }
         assert j.id == "3" && j.revision == 20 && s.vision_finish(result(3, 20, "new", []), 22)?
         assert !s.vision_finish(result(3, 20, "twice", []), 23)? && !s.vision_finish(result(99, 1, "", []), 23)?
         assert !s.vision_finish(yobu.base.JobResult { id: "x", ..result(1, 1, "", []) }, 23)?
@@ -304,7 +312,40 @@ test "vision queue: order, results that came too late, cancelling and secrets" {
     }
 }
 
+test "vision queue: while the shelf is open only what was asked for since then" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        for i in 1..=5i64 { let _ = add(mut s, image("image $i"), i)? }
+        assert s.vision_reindex(false, 30)? == 5
+        assert s.vision_enqueue(1, "capture", 19)? && s.vision_enqueue(2, "capture", 20)? && s.vision_enqueue(3, "manual", 31)?
+        let order: Vec<str> = []
+        while s.vision_next(20)? is .Some(j) { order.push(j.id) }
+        assert std.text.join(order, " ") == "2 3" && s.vision_waits()?
+        while s.vision_next(0)? is .Some(j) { order.push(j.id) }
+        assert std.text.join(order, " ") == "2 3 1 5 4" && !s.vision_waits()?
+    }
+}
+
 /// The query of the older program on the same rows, word for word but for `c.id DESC`: it left the order within a second open.
+test "a new detector goes through the clips with text once" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let note = add(mut s, text("a note of some length"), 1)?
+        let _ = add(mut s, image("nothing in it"), 1)?
+        let shot = add(mut s, image("words"), 1)?
+        let _ = add(mut s, yobu.base.Capture { sensitive: true, ..text("a secret") }, 1)?
+        let _ = add(mut s, oversize(9), 1)?
+        let link = add(mut s, yobu.base.Capture { kind: "url", ..text("https://page.test/") }, 1)?
+        assert s.vision_enqueue(shot, "capture", 1)? && s.vision_next(0)? is .Some(_) && s.vision_finish(result(shot, 1, "the text in it", []), 1)?
+        assert s.unjudged(2)? == .Some([note, shot, link])
+        assert std.bytes.eq(s.words(note, 6)?, "a note") && std.bytes.eq(s.words(shot, 6)?, "the text in it") && (try s.words(99, 6)) is .Err(_)
+        s.judged(2)?
+        assert s.unjudged(2)? is .None && s.unjudged(3)? is .Some(_)
+    }
+}
+
 fn today(s: Store, query: str, limit: i64, now: i64) -> Vec<str> needs { Sqlite } fails { yobu.base.Fault } {
     let columns = "c.id,c.mime,c.kind,c.title,c.preview,c.size,c.created_at,c.source_id,c.source_name,c.source_icon,c.source_confidence,c.favorite,c.sensitive,c.placeholder,cc.language"
     let lower = std.text.ascii_lower_str(query)
@@ -354,7 +395,7 @@ test "every search answers the same rows in the same order as the older program"
             if i % 7 == 0 { s.set_favorite(id, true, now)? }
             if i % 13 == 0 { let _ = s.classify(id, now, "d", "rust", 0.5, "Rust snippet")? }
             if i % 3 == 0 && s.vision_enqueue(id, "capture", now)? {
-                let .Some(j) = s.vision_next()? else { fail yobu.base.Fault { why: "no job" } }
+                let .Some(j) = s.vision_next(0)? else { fail yobu.base.Fault { why: "no job" } }
                 let _ = s.vision_finish(result(id, j.revision, "${words[i.to_u64() % 5]} $line", [seen("cat", 0.5, 1), seen("traffic light", 0.4, 1)]), now)?
             }
         }

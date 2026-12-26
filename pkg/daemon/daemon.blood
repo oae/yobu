@@ -22,6 +22,7 @@ const AT_KEY: u64 = 1
 const AT_LENS: u64 = 2
 const AT_SHELF: u64 = 3
 const AT_REST: u64 = 4
+const AT_SCAN: u64 = 5
 const FD_SLOTS: u64 = 16
 
 const MS: u64 = 1000000
@@ -52,9 +53,9 @@ pub linear struct App {
     /// The next client's number: descriptors come round again, numbers do not.
     number: u64 = 1
     /// The window that had the focus when the shelf was asked for.
-    focus: str = ""
-    /// Pastes waiting for that window to get its focus back: client, clip, window.
-    pastes: Vec<(u64, i64, str)> = []
+    focus: Win = Win { class: "", address: "", place: "" }
+    /// Pastes waiting for that window to get its focus back: client, clip, window, keys.
+    pastes: Vec<(u64, i64, str, (str, str))> = []
     /// An event for a shelf that is still starting, and when to give up on it.
     pending: Option<yobu.base.Event> = .None
     pending_until: u64 = 0
@@ -63,7 +64,13 @@ pub linear struct App {
     /// Text and code clips whose language the model has not seen: id and created time.
     code: Vec<(i64, i64)> = []
     vision_due: bool = false
+    /// Among them may be one that an open shelf does not hold up.
+    vision_new: bool = false
+    /// The shelf is open until then, as far as is known. Meanwhile only images from `quiet_from` on are looked at.
     quiet_until: u64 = 0
+    quiet_from: i64 = 0
+    /// Clips that `DETECTOR` still has to go through.
+    unjudged: Vec<i64> = []
     lens: i32 = 0
     lens_after: u64 = 0
     lens_tries: u32 = 0
@@ -166,7 +173,7 @@ fn App.settle(mut a: App) needs { Sys } {
     if a.rested { a.rested = false } else { a.timers.set(AT_REST, .Some(std.sys.Clock.now() + LULL)) }
     if a.changed {
         a.changed = false
-        for x in std.mem.replace(mut a.store.gone, []) { drop_previews("${x.0}-", yobu.base.revision_of(x.1.trim())) }
+        for x in std.mem.replace(mut a.store.gone, []) { drop_previews(x.0, x.1) }
         let _ = a.tell(yobu.base.Event { event: "changed" })
     }
     a.flush_peers()
@@ -184,8 +191,12 @@ fn App.deadline(mut a: App, slot: u64) needs { Sys } {
     if slot == AT_PASTE { a.paste_now() }
     else if slot == AT_KEY { a.key_late() }
     else if slot == AT_SHELF { a.shelf_late() }
+    // What went wrong is tried again when the daemon starts the next time.
+    else if slot == AT_SCAN { a.rescan() catch { yobu.base.Fault { why } => say(why) } }
     else if slot == AT_REST {
         a.rested = true
+        // A picture that was still being made when the shelf closed.
+        if std.sys.Clock.now() >= a.quiet_until { a.cover() }
         a.store.rest()
         let _ = yobu.base.Posix.malloc_trim(0)
     }
@@ -261,7 +272,7 @@ fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
     let win = active_window() catch { yobu.base.Fault { why } => { say("$why; a copy was left out"); return } }
     let front = win ?? Win.default()
     // A screenshot tool only hands on a picture of what is below it. That is left out if it may show an excluded one.
-    let shot = yobu.base.shot_tool(front.class) && ways.any(|w| w.1 == "image/png")
+    let shot = yobu.base.shot_tool(front.class) && ways.any(|w| w.1.starts_with("image/"))
     let below = Below {}
     if shot { below = below_tool(front.place) catch { yobu.base.Fault { why } => { say("$why; it was left out"); return } } }
     let from = a.apps.source(front.class)
@@ -273,7 +284,8 @@ fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
     }
     let now = std.sys.Clock.now()
     for w in ways {
-        let .Some(limit) = a.config.mime_limit(w.1) else { continue }
+        // One limit for every type of picture.
+        let .Some(limit) = a.config.mime_limit(if w.1.starts_with("image/") { "image/png" } else { w.1.clone() }) else { continue }
         let p = Pull { fd: -1, mime: w.1.clone(), limit, data: std.bytes.Bytes.new(), started: now, secret: is_secret(o.mimes.view_of()), from: from.clone(), shot }
         let fd = a.clip.receive(o.id, w.0, move p) ?? -1
         if fd < 0 { continue }
@@ -309,6 +321,7 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
 fn App.keep(mut a: App, c: yobu.base.Capture, now: i64) -> i64 needs { Sys } fails { yobu.base.Fault } {
     let kept = a.store.insert(c, a.config, now)?
     a.changed = true
+    if c.sensitive && !kept.fresh { drop_previews(kept.id, if c.kind == "url" { std.text.from_utf8_lossy(c.payload ?? []) } else { "" }) }
     if c.sensitive || c.placeholder { return kept.id }
     let waiting = false
     for q in mut a.code { if q.0 == kept.id { q.1 = now; waiting = true } }
@@ -319,17 +332,18 @@ fn App.keep(mut a: App, c: yobu.base.Capture, now: i64) -> i64 needs { Sys } fai
     if !vision_on(a.config) { return kept.id }
     let file = c.kind == "file" && a.config.vision.analyze_local_image_files && names_an_image((c.payload ?? []).view_of())
     if c.kind == "image" || file {
-        if a.store.vision_enqueue(kept.id, "capture", now)? { a.vision_due = true }
+        if a.store.vision_enqueue(kept.id, "capture", now)? { a.vision_due = true; a.vision_new = true }
     }
     kept.id
 }
 
 pub fn vision_on(c: yobu.base.Config) -> bool { c.vision.enabled && (c.vision.ocr_enabled || c.vision.object_detection_enabled) }
 
-/// Makes a stored clip the clipboard.
-fn App.take_out(mut a: App, id: i64) needs { Sys } fails { yobu.base.Fault } {
+/// Makes a stored clip the clipboard. Answers the keys that paste it into a window of `class`.
+fn App.take_out(mut a: App, id: i64, class: str) -> (str, str) needs { Sys } fails { yobu.base.Fault } {
     let .Some(st) = a.store.payload(id)? else { fail yobu.base.Fault { why: "item has no pasteable payload" } }
     a.clip.own(st.mime, st.bytes, st.sensitive)?
+    paste_keys(class, st.mime.starts_with("image/"))
 }
 
 /// Moves the clip that was just taken out to the top.
@@ -341,7 +355,7 @@ fn App.used(mut a: App, id: i64) needs { Sys } fails { yobu.base.Fault } {
 fn App.paste_now(mut a: App) needs { Sys } {
     for p in std.mem.take(mut a.pastes) {
         // A refusal still leaves the clip on the clipboard, which is all a copy would do.
-        let _ = paste_into(p.2)
+        let _ = paste_into(p.2, p.3)
         a.answer_later(p.0, "{\"action\":\"paste\",\"activated\":${p.1}}", "")
     }
 }
@@ -410,7 +424,7 @@ fn App.on_message(mut a: App, m: Msg) needs { Sys } fails { yobu.base.Fault } {
         .Waiting => return
         .Asking => a.degraded("waiting for the keyring to be unlocked")
         .Failed(why) => a.degraded(why)
-        .Key(key) => a.unlock(key.view_of()) catch { yobu.base.Fault { why } => { say(why); a.out = .Some(1) } }
+        .Key(key) => a.unlock(key.view_of())
     }
 }
 
@@ -431,12 +445,13 @@ fn App.key_late(mut a: App) needs { Sys } {
     if (try a.seek_key(false)) is .Err(f) { a.leave_bus(f.why) }
 }
 
+fn App.degraded(mut a: App, why: str) needs { Sys } { a.in_memory("Secret Service unavailable; clipboard history is memory-only ($why)") }
+
 /// History lives in memory only: says why, once, and looks for the key again. At login the keyring may be
 /// a moment behind, so that is soon at first, and in the end every minute.
-fn App.degraded(mut a: App, why: str) needs { Sys } {
-    let text = "Secret Service unavailable; clipboard history is memory-only ($why)"
-    if text != a.why {
-        a.why = text
+fn App.in_memory(mut a: App, why: str) needs { Sys } {
+    if why != a.why {
+        a.why = why.clone()
         say("warning: ${a.why}")
         a.changed = true
     }
@@ -457,22 +472,31 @@ fn App.open_door(mut a: App) needs { std.sys.Poll } {
     a.watch(a.door, DOOR, false)
 }
 
-/// Opens the database and carries over what was copied before the key was there.
-fn App.unlock(mut a: App, key: [u8]) needs { Sys } fails { yobu.base.Fault } {
+/// Opens the database and carries over what was copied before the key was there. One that this key does not open, or
+/// that is damaged, stays as it is.
+fn App.unlock(mut a: App, key: [u8]) needs { Sys } {
     if !a.store.memory_only() { return }
+    let disk = saved(key) catch { yobu.base.Fault { why } => { a.in_memory("History is memory-only: $why"); return } }
     a.timers.set(AT_KEY, .None)
-    yobu.base.secure_dir(yobu.base.data_dir())?
-    let old = std.mem.replace(mut a.store, yobu.store.Store.open(database_path(), key)?)
+    let old = std.mem.replace(mut a.store, move disk)
     a.why = ""
     a.code.clear()
-    let carried = try a.carry(mut old)
+    let done = try {
+        a.carry(mut old)?
+        a.store.vision_reset()?
+        a.store.prune(a.config, wall_seconds())?
+        a.vision_due = a.store.vision_waits()?
+        if a.store.unjudged(DETECTOR)? is .Some(ids) { a.unjudged = ids; a.timers.set(AT_SCAN, .Some(0)) }
+    }
     yobu.store.Store.close(move old)
-    carried?
-    a.store.vision_reset()?
-    a.store.prune(a.config, wall_seconds())?
-    a.vision_due = a.store.vision_status()?.queued > 0
+    if done is .Err(f) { say(f.why) }
     a.changed = true
     a.open_door()
+}
+
+fn saved(key: [u8]) -> yobu.store.Store needs { Sys } fails { yobu.base.Fault } {
+    yobu.base.secure_dir(yobu.base.data_dir())?
+    yobu.store.Store.open(database_path(), key)?
 }
 
 /// What a history in memory held, oldest first.

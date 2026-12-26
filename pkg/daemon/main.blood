@@ -9,7 +9,7 @@ const HELP: str = """
 
       daemon                               run the clipboard daemon
       show | toggle | hide | settings      control the shelf
-      query [--query TEXT] [--limit N]     search the history
+      query [--query TEXT] [--limit N]     search the history; secrets stay hidden without --secrets
       action ID ACTION [--value TEXT]      copy, paste, open, favorite, unfavorite, rename, delete
       clear                                delete everything that is not kept
       pause [--minutes N] | resume         stop capturing for a while
@@ -47,6 +47,13 @@ fn option(mut a: Vec<str>, name: str) -> Option<str> {
     .None
 }
 
+/// Whether `--name` is there. It is taken out of `a`.
+fn flag(mut a: Vec<str>, name: str) -> bool {
+    let n = a.len()
+    a.retain(|x| x != "--$name")
+    a.len() < n
+}
+
 fn usage() -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$HELP"); 2 }
 
 /// Asks the daemon and prints its answer as one line.
@@ -55,19 +62,44 @@ fn show(method: str, move p: Option<yobu.base.Params>) -> u8 needs { Sys } fails
     0
 }
 
+/// The daemon's answer to `query` without the words of secrets: a terminal, its scrollback and the output of a script
+/// are no place for them. There are no blanks in it, and the names of an item come in alphabetical order.
+fn covered(line: str) -> str fails { std.json.Bad } {
+    let out = ""
+    let from: u64 = 0
+    let items = std.json.Cursor.new(line).field("items")?
+    let at = items.offset() + 1
+    while items.next_elem()? is .Some(it) {
+        let secret = it.field("sensitive")?.as_bool()?
+        for (name, words) in [("preview", "\"\""), ("title", "\"Hidden content\"")] {
+            if !secret { break }
+            let old = it.field(name)?
+            out.push("${line[from..at + old.offset()]}$words")
+            from = at + old.offset() + old.raw()?.len
+        }
+        at += it.raw()?.len + 1
+    }
+    "$out${line[from..line.len()]}"
+}
+
 fn command(move a: Vec<str>) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
     if a.is_empty() { return usage() }
     let text = option(mut a, "query") ?? ""
     let limit = option(mut a, "limit")
     let value = option(mut a, "value")
     let minutes = option(mut a, "minutes")
+    let secrets = flag(mut a, "secrets")
     for x in a { if x == "--help" || x == "-h" || a[0] == "help" { print(HELP); return 0 } }
     let name = a[0].clone()
     let n = a.len()
     if n == 1 {
         match name {
             "daemon" => return run()?
-            "query" => return show("query", .Some(yobu.base.Params { query: text, limit: .Some(number(limit ?? "80")?) }))?
+            "query" => {
+                let line = yobu.base.ask("query", .Some(yobu.base.Params { query: text, limit: .Some(number(limit ?? "80")?) }))?
+                print(if secrets { line } else { covered(line) catch { _ => fail fault("invalid answer from the Yobu daemon") } })
+                return 0
+            }
             "clear" => return show("action", .Some(yobu.base.Params { id: .Some("0"), action: "clear" }))?
             "status" => return show("status", .None)?
             "show" | "toggle" | "hide" | "settings" => { let _ = yobu.base.ask(name, .None)?; return 0 }
@@ -120,14 +152,16 @@ fn open_link(answer: str) needs { std.sys.Process } fails { yobu.base.Fault } {
 
 fn network_previews(c: yobu.base.Config) -> bool { c.providers.url_preview.enabled && c.providers.url_preview.network }
 
-/// Turns this process into `yobu-link`, the only program that may use the network.
+/// Leaves the question to `yobu-link`, the only program that may use the network.
 fn url_preview(id: str) -> u8 needs { Sys } fails { yobu.base.Fault } {
     if !network_previews(yobu.base.Config.load()?) { fail fault("remote URL previews are disabled") }
     let url = field_of(yobu.base.ask("url_source", .Some(yobu.base.Params { id: .Some(id.clone()) }))?, "url")?
     let c = std.sys.command(yobu.base.sibling("yobu-link"))
-    std.sys.arg(mut c, url)
-    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(c, opts) catch { _ => fail fault("yobu-link is missing") }
+    // Every user can read a command line, so the address does not go there.
+    std.sys.IoChild.write_all(mut child, std.bytes.of_str("$url\n").view_of()) ?? ()
+    std.sys.IoChild.close_stdin(mut child)
     let end = std.sys.IoChild.wait(move child) catch { _ => fail fault("yobu-link did not finish") }
     if end is .Code(0) { 0 } else { 1 }
 }
@@ -165,10 +199,10 @@ fn doctor() -> u8 needs { Sys } fails { yobu.base.Fault } {
     for tool in ["bwrap", "prlimit", "curl", "xdg-open"] { if !line(tool, std.sys.which(tool, .BinaryOnly) is .Some(_)) { whole = false } }
     for part in ["yobu-shelf", "yobu-lens", "yobu-link"] { if !line(part, std.sys.Fs.exists(yobu.base.sibling(part)) ?? false) { whole = false } }
     let status = yobu.base.ask("status", .None) ?? ""
-    let memory_only = try { std.json.Cursor.new(status).bool_or("memoryOnly", true)? } catch { std.json.Bad { .. } => true }
+    let warning = std.json.Cursor.new(status).str_or("warning", "") ?? ""
     if status == "" { whole = line("daemon", false) } else {
-        print("secret-service ${if memory_only { "unavailable" } else { "ok" }}")
-        print("storage      ${if memory_only { "memory-only" } else { "SQLCipher" }}")
+        print("secret-service ${if warning.starts_with("Secret Service") { "unavailable" } else { "ok" }}")
+        print("storage      ${if warning != "" { "memory-only" } else { "SQLCipher" }}")
     }
     let size: u64 = match try std.sys.Fs.stat(database_path()) { .Ok(st) => st.len, .Err(_) => 0 }
     print("database     $size bytes")

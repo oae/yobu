@@ -94,9 +94,9 @@ class Shelf:
         head = self.ask("payload", id=str(id))
         return head, self.f.read(head["size"])
 
-    def newest(self, test, what):
+    def newest(self, test, what, **more):
         """The newest item, once it is not one of those seen before and `test` holds for it."""
-        item = until(what, lambda: next((i for i in self.items(limit=1) if i["id"] not in self.seen and test(i)), None))
+        item = until(what, lambda: next((i for i in self.items(limit=1, **more) if i["id"] not in self.seen and test(i)), None))
         self.seen.add(item["id"])
         return item
 
@@ -152,11 +152,18 @@ def start_keyring():
 
 
 def page():
-    """A web page at a public address, on this sandbox's own network."""
-    picture = written("hi")
+    """A web page at a public address, on this sandbox's own network. Answers the command lines that tell which one."""
+    picture, told = written("hi"), []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            for p in filter(str.isdigit, os.listdir("/proc")):
+                try:
+                    line = open(f"/proc/{p}/cmdline").read()
+                except OSError:
+                    continue
+                if "page.test/" in line:
+                    told.append(line)
             body, kind = (picture, "image/png") if self.path == "/p.png" else (b"<title>x</title><meta property='og:title' content=\"Made up, isn't it\"><meta property='og:image' content='/p.png'>", "text/html")
             self.send_response(200)
             self.send_header("Content-Type", kind)
@@ -172,6 +179,7 @@ def page():
     context.load_cert_chain("/tmp/work/cert.pem", "/tmp/work/key.pem")
     server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return told
 
 
 def plugin(name, body):
@@ -180,6 +188,13 @@ def plugin(name, body):
     open(folder + "/run", "w").write(body)
     os.chmod(folder + "/run", 0o755)
     json.dump({"schema": 1, "id": "dev.test." + name, "name": "T", "version": "1", "executable": "run", "capabilities": ["query"]}, open(folder + "/manifest.json", "w"))
+
+
+def settle(shelf, change):
+    """Changes the settings with `change`, as the settings window does."""
+    now = shelf.ask("settings_get")
+    change(now["config"])
+    shelf.ask("settings_update", config=now["config"], base_revision=now["revision"])
 
 
 def vision_idle(shelf):
@@ -237,6 +252,72 @@ def hostile(daemon, shelf):
         shelf.act(i["id"], "delete")
 
 
+def pasting(shelf, note, image):
+    """Which keys Hyprland is asked to press, by the window the shelf was opened from and by what is pasted."""
+    os.remove(RUN + "/hypr/made-up/.socket.sock")
+    hypr = socket.socket(socket.AF_UNIX)
+    hypr.bind(RUN + "/hypr/made-up/.socket.sock")
+    hypr.listen()
+    front, layout, pressed = [""], ["V"], []
+
+    def answer():
+        while True:
+            try:
+                asked = hypr.accept()[0]
+            except OSError:
+                return
+            what, said = asked.recv(4096).decode(), "[]"
+            if what == "j/activewindow":
+                said = json.dumps({"address": "0xa1", "class": front[0], "title": "made up"})
+            if what.startswith("dispatch"):
+                said = "ok"
+            if "send_shortcut" in what:
+                mods, key = what.split('"')[1], what.split('"')[3]
+                if key == "V" and layout[0] != "V":
+                    said = "error: key not found"
+                else:
+                    pressed.append((mods, key, "address:0xa1" in what))
+            asked.sendall(said.encode())
+            asked.close()
+    threading.Thread(target=answer, daemon=True).start()
+
+    def into(window, item, keys=layout):
+        front[0], layout[0] = window, keys[0]
+        pressed.clear()
+        cli("show")
+        shelf.act(item["id"], "paste")
+        return pressed[0] if len(pressed) == 1 else pressed
+    ok("text goes into a terminal with its own keys", into("footclient", note) == ("CTRL SHIFT", "V", True), pressed)
+    ok("a picture with those that the program in it takes", into("footclient", image) == ("CTRL", "V", True), pressed)
+    ok("everything else gets Ctrl+V", into("some.app", note) == ("CTRL", "V", True), pressed)
+    ok("nothing is pressed where no key pastes", into("XTerm", note) == [], pressed)
+    ok("a layout without a V has the key all the same", into("kitty", note, "M") == ("CTRL SHIFT", "code:55", True), pressed)
+    # A listening socket that is only closed keeps its last accept waiting.
+    hypr.shutdown(socket.SHUT_RDWR)
+    hypr.close()
+
+
+def secret_pictures(shelf, card, known):
+    """The preview of a picture that turns out to hold a secret, and of a secret that was shown for a while."""
+    settle(shelf, lambda c: c["vision"].update(enabled=False))
+    copy(written("password: hunter2hunter2"), "image/png")
+    late = shelf.newest(lambda i: not i["sensitive"], "a picture nobody has looked at yet", kind="image")
+    path = card(late)["path"]
+    settle(shelf, lambda c: c["vision"].update(enabled=True))
+    ok("it has a preview", os.path.exists(path) and shelf.ask("vision_command", action="reanalyze", id=late["id"])["queued"])
+    until("a picture that holds a secret loses its preview", lambda: shelf.items(kind="image", limit=1)[0]["sensitive"] and not os.path.exists(path))
+    path = card(known)["path"]
+    shelf.ask("vision_activity", active=True)
+    ok("a secret that is shown has one", os.path.exists(path))
+    shelf.ask("vision_activity", active=False)
+    ok("until the shelf closes", not os.path.exists(path))
+    other, path = Shelf(), card(known)["path"]
+    other.f.close()
+    other.s.close()
+    until("or is gone", lambda: not os.path.exists(path), 2)
+    shelf.act(late["id"], "delete")
+
+
 def test():
     # The keyring comes up after the daemon: until then nothing touches the disk, and nothing is lost.
     daemon = start_daemon()
@@ -271,12 +352,23 @@ def test():
     copy("file:///tmp/files/a.png\r\n", "text/uri-list")
     file = shelf.newest(lambda i: i["kind"] == "file", "a copied file is in the history")
 
+    # Some programs have a picture only as a photo or as the web page had it.
+    others = []
+    for kind in ["jpeg", "webp"]:
+        photo = open("/tmp/e2e/lighthouse." + kind.replace("jpeg", "jpg"), "rb").read()
+        copy(photo, "image/" + kind)
+        got = shelf.newest(lambda i: i["kind"] == "image" and i["subtitle"] == "image/" + kind, f"a picture as {kind} is in the history")
+        shelf.act(got["id"], "copy")
+        ok("and comes back as it was", pasted("image/" + kind) == photo)
+        others.append(got["id"])
+
     # The lens, started by the daemon.
     until("the lens has looked at everything", lambda: vision_idle(shelf), 15)
     names = {i["id"]: i for i in shelf.items()}
     ok("the model names the language", names[program["id"]]["metadata"]["language"] == "c" and names[program["id"]]["title"] == "C code", names[program["id"]])
     ok("text in a picture is found", [i["id"] for i in shelf.items("ocr:elephant")] == [image["id"]], shelf.ask("vision_details", id=image["id"]))
     ok("text in a copied file's picture too", [i["id"] for i in shelf.items("krill")] == [file["id"]], shelf.ask("vision_details", id=file["id"]))
+    ok("whatever its type", sorted(i["id"] for i in shelf.items("ocr:lighthouse")) == sorted(others), shelf.items(kind="image"))
     shelf.ask("vision_command", action="copy", id=image["id"])
     ok("the text of a picture can be copied", b"elephant" in pasted().lower(), pasted())
     shelf.newest(lambda i: i["kind"] == "text" and "elephant" in i["preview"].lower(), "and is in the history")
@@ -284,11 +376,15 @@ def test():
     seen = shelf.newest(lambda i: i["kind"] == "image" and i["sensitive"], "a picture of a key is marked")
     ok("and nothing of its text stays", "unavailable" in shelf.refused("vision_details", id=seen["id"]))
     shelf.ask("vision_activity", active=True)
-    copy(written("tea"), "image/png")
-    time.sleep(0.6)
-    ok("analysis waits while the shelf is open", shelf.ask("vision_command", action="status")["queued"] == 1)
+    backlog = shelf.ask("vision_command", action="reindex")["queued"]
+    for n, word in enumerate(["harpsichord", "tangerine"]):
+        copy(written(word), "image/png")
+        shelf.newest(lambda i: i["kind"] == "image", "a picture is copied while the shelf is open")
+        # The second one right after the first: another start of the lens.
+        until(f"and is looked at, number {n + 1}", lambda: shelf.items("ocr:" + word), 1.9)
+    ok("the rest of the history waits until it closes", shelf.ask("vision_command", action="status")["queued"] == backlog > 0, backlog)
     shelf.ask("vision_activity", active=False)
-    until("and goes on after", lambda: vision_idle(shelf), 6)
+    until("and goes on after", lambda: vision_idle(shelf), 15)
 
     hostile(daemon, shelf)
 
@@ -315,7 +411,12 @@ def test():
     ok("opening a link hands over its address", shelf.act(link["id"], "open")["url"] == "https://page.test/a?b=1")
     code_, out, _ = cli("action", note["id"], "copy")
     ok("the command line does the same", code_ == 0 and json.loads(out) == {"action": "copy", "activated": int(note["id"])}, out)
+    told = json.loads(cli("query", "--limit", "200")[1])["items"]
+    covered = [dict(i, title="Hidden content", preview="") if i["sensitive"] else i for i in shelf.items(limit=200)]
+    ok("but does not tell secrets", told == covered and any(i["sensitive"] for i in told), told)
+    ok("unless it is asked to", json.loads(cli("query", "--secrets", "--query", "hunter2")[1])["items"] == shelf.items("hunter2") != [])
     ok("a bad request says little", shelf.refused("action", id="1", action="sing") == "unsupported clipboard action")
+    pasting(shelf, note, image)
 
     # Settings, with a second editor in the way.
     old = shelf.ask("settings_get")
@@ -330,7 +431,7 @@ def test():
     def card(item):
         print(json.dumps({"id": item["id"], "kind": item["kind"], "w": 340, "h": 278}), file=lens.stdin, flush=True)
         return json.loads(lens.stdout.readline())
-    for item in (image, file):
+    for item in (image, file, *(names[id] for id in others)):
         got = card(item)
         facts = os.stat(got["path"])
         # As large as the card shows it: filling 340 x 278, or whole when that would cut off too much.
@@ -339,9 +440,11 @@ def test():
         fits = abs(got["w"] - got["width"] * k) <= 1 and abs(got["h"] - got["height"] * k) <= 1
         ok(f"a preview of the {item['kind']}", fits and facts.st_size == got["w"] * got["h"] * 4 and facts.st_mode & 0o777 == 0o600 and got["previewKind"] == "image", got)
     shelf.act(image["id"], "delete")
-    left = os.listdir(RUN + "/yobu/previews")
-    ok("a deleted picture takes its preview along", len(left) == 1 and left[0].startswith(file["id"] + "-"), left)
+    left = sorted(os.listdir(RUN + "/yobu/previews"))
+    ok("a deleted picture takes its preview along", [n.split("-")[0] for n in left] == sorted([file["id"], *others]), left)
     ok("and has no payload any more", card(image).get("error") == "unavailable")
+    secret_pictures(shelf, card, seen)
+    ok("and only that of a secret", sorted(os.listdir(RUN + "/yobu/previews")) == left)
     lens.stdin.close()
     ok("the preview helper leaves with the shelf", lens.wait(3) == 0)
 
@@ -350,16 +453,19 @@ def test():
     refused = subprocess.run([BIN + "/yobu-link"], input="https://page.test/a?b=1\n", capture_output=True, text=True)
     ok("no permission, no network", refused.returncode == 1 and json.loads(refused.stdout) == {"error": "disabled"} and not os.path.exists(pages), refused.stdout)
     ok("the command line says so too", cli("url-preview", link["id"]) == (1, "", "yobu: remote URL previews are disabled"))
-    page()
-    now = shelf.ask("settings_get")
-    now["config"]["providers"]["url_preview"]["network"] = True
-    shelf.ask("settings_update", config=now["config"], base_revision=now["revision"])
+    told = page()
+    settle(shelf, lambda c: c["providers"]["url_preview"].update(network=True))
+    copy("https://page.test/for-one-only", None, "--sensitive")
+    hidden = shelf.newest(lambda i: i["sensitive"], "a link can be a secret", kind="url")
+    ok("whose page nobody asks for", cli("url-preview", hidden["id"]) == (1, "", "yobu: " + shelf.refused("url_source", id=hidden["id"])))
+    shelf.act(hidden["id"], "delete")
+    got = json.loads(cli("url-preview", link["id"])[1] or "{}")
+    ok("with permission the page's title and picture come", got["title"] == "Made up, isn't it" and os.path.getsize(got["imagePath"]) == got["w"] * got["h"] * 4 > 0, got)
+    ok("and no command line tells its address", not told, told)
     asked = subprocess.Popen([BIN + "/yobu-link"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     print("https://page.test/a?b=1", file=asked.stdin, flush=True)
-    got = json.loads(asked.stdout.readline())
-    ok("with permission the page's title and picture come", got["title"] == "Made up, isn't it" and os.path.getsize(got["imagePath"]) == got["w"] * got["h"] * 4 > 0, got)
-    ok("yobu url-preview answers the same", json.loads(cli("url-preview", link["id"])[1] or "{}") == got)
-    local = subprocess.run([BIN + "/yobu-link", "https://localhost/"], capture_output=True, text=True)
+    ok("the shelf gets the same", json.loads(asked.stdout.readline()) == got)
+    local = subprocess.run([BIN + "/yobu-link"], input="https://localhost/\n", capture_output=True, text=True)
     ok("an address in the local network is refused", json.loads(local.stdout) == {"error": "not_public"}, local.stdout)
     shelf.act(link["id"], "delete")
     ok("a deleted link takes its page along", os.listdir(pages) == [])
@@ -408,14 +514,34 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     ok("clearing leaves the favourites", [i["id"] for i in shelf.items()] == [note["id"]])
     stop(daemon)
 
+    unreadable_history()
     if "OLD_KEY" in os.environ:
         old_history()
     log = open("/tmp/daemon.log").read()
     log = log.replace("yobu: warning: Secret Service unavailable; clipboard history is memory-only (no Secret Service is running)\n", "", 1)
+    log = log.replace("yobu: warning: History is memory-only: clipboard history cannot be opened with this key\n", "", 1)
     log = log.replace("yobu: Hyprland did not say which window has the focus; a copy was left out\n", "", 1)
     ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault"]))
     ok("and nothing else went wrong", log == "", log)
     print(f"{checks} checks passed in {time.monotonic() - began:.1f} s")
+
+
+def unreadable_history():
+    """A database that the key in the keyring does not open: Yobu works all the same, and leaves it alone."""
+    good, bad = open(DB, "rb").read(), os.urandom(65536)
+    open(DB, "wb").write(bad)
+    daemon = start_daemon()
+    status = json.loads(cli("status")[1])
+    ok("the daemon says what is wrong with the history", status["memoryOnly"] and "cannot be opened with this key" in status["warning"], status)
+    ok("and that it is not the keyring", "secret-service ok" in cli("doctor")[1], cli("doctor"))
+    shelf = Shelf()
+    copy("copied beside it")
+    shelf.newest(lambda i: i["title"] == "copied beside it", "clips are kept in memory")
+    ok("the file stays as it is", open(DB, "rb").read() == bad and not os.path.exists(DB + "-wal"))
+    open(DB, "wb").write(good)
+    until("the right file is opened by itself", lambda: not shelf.ask("status")["memoryOnly"])
+    ok("and gets the clips", [i["title"] for i in shelf.items()] == ["My needle", "copied beside it"], shelf.items())
+    stop(daemon)
 
 
 def old_history():
