@@ -328,6 +328,24 @@ test "vision queue: while the shelf is open only what was asked for since then" 
 }
 
 /// The query of the older program on the same rows, word for word but for `c.id DESC`: it left the order within a second open.
+test "a new detector goes through the clips with text once" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let note = add(mut s, text("a note of some length"), 1)?
+        let _ = add(mut s, image("nothing in it"), 1)?
+        let shot = add(mut s, image("words"), 1)?
+        let _ = add(mut s, yobu.base.Capture { sensitive: true, ..text("a secret") }, 1)?
+        let _ = add(mut s, oversize(9), 1)?
+        let link = add(mut s, yobu.base.Capture { kind: "url", ..text("https://page.test/") }, 1)?
+        assert s.vision_enqueue(shot, "capture", 1)? && s.vision_next(0)? is .Some(_) && s.vision_finish(result(shot, 1, "the text in it", []), 1)?
+        assert s.unjudged(2)? == .Some([note, shot, link])
+        assert std.bytes.eq(s.words(note, 6)?, "a note") && std.bytes.eq(s.words(shot, 6)?, "the text in it") && (try s.words(99, 6)) is .Err(_)
+        s.judged(2)?
+        assert s.unjudged(2)? is .None && s.unjudged(3)? is .Some(_)
+    }
+}
+
 fn today(s: Store, query: str, limit: i64, now: i64) -> Vec<str> needs { Sqlite } fails { yobu.base.Fault } {
     let columns = "c.id,c.mime,c.kind,c.title,c.preview,c.size,c.created_at,c.source_id,c.source_name,c.source_icon,c.source_confidence,c.favorite,c.sensitive,c.placeholder,cc.language"
     let lower = std.text.ascii_lower_str(query)

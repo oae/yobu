@@ -120,6 +120,8 @@ Store.vision_finish(s, r: JobResult, now) -> bool   // false when the clip was c
 Store.vision_drop_sensitive(s, id), Store.vision_reset(s) // running -> queued, at start
 Store.vision_details(s, id) -> VisionDetails, Store.vision_status(s) -> VisionStatus
 Store.vision_reindex(s, files: bool, now) -> u64, Store.vision_cancel(s, all: bool) -> u64, Store.vision_clear(s, id: Option<i64>) -> u64
+Store.unjudged(s, detector: i64) -> Option<Vec<i64>>  // clips `looks_sensitive` has to see again; none once Store.judged(s, detector)
+Store.words(s, id, most: i32) -> Vec<u8>, Store.plain(s, id) -> bool   // its text; whether it is there and no secret
 Store.counts(s) -> Counts { items: u64, bytes: u64 }
 ```
 

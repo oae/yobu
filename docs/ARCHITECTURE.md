@@ -28,7 +28,8 @@ list, PNG, text, as a bounded stream. Data is never accepted merely because its 
 The built-in classifier covers image, link, text, code, color, emoji and file items, along with rich text, email,
 phone, data-URL and oversize records. Exact structured matches take precedence. Remaining non-sensitive plain text is
 sampled at 1 KiB from each edge for Magika in `yobu-lens`, which may promote ambiguous text to code. Copying the same
-content again refreshes the existing item. Opening an existing database never scans or reclassifies history.
+content again refreshes the existing item. Opening an existing database never reclassifies history. Only when Yobu has
+learned to recognise more secrets does it go through the text it already has, once, a few milliseconds at a time.
 
 Capture limits are 2 MiB for text and HTML, 25 MiB for compressed images, 1 MiB for URI lists, and never more than
 32 MiB. Unknown binary capture is disabled. Exceeding a limit creates a metadata-only entry without a paste action; it

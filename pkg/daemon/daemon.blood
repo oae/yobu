@@ -22,6 +22,7 @@ const AT_KEY: u64 = 1
 const AT_LENS: u64 = 2
 const AT_SHELF: u64 = 3
 const AT_REST: u64 = 4
+const AT_SCAN: u64 = 5
 const FD_SLOTS: u64 = 16
 
 const MS: u64 = 1000000
@@ -68,6 +69,8 @@ pub linear struct App {
     /// The shelf is open until then, as far as is known. Meanwhile only images from `quiet_from` on are looked at.
     quiet_until: u64 = 0
     quiet_from: i64 = 0
+    /// Clips that `DETECTOR` still has to go through.
+    unjudged: Vec<i64> = []
     lens: i32 = 0
     lens_after: u64 = 0
     lens_tries: u32 = 0
@@ -188,6 +191,8 @@ fn App.deadline(mut a: App, slot: u64) needs { Sys } {
     if slot == AT_PASTE { a.paste_now() }
     else if slot == AT_KEY { a.key_late() }
     else if slot == AT_SHELF { a.shelf_late() }
+    // What went wrong is tried again when the daemon starts the next time.
+    else if slot == AT_SCAN { a.rescan() catch { yobu.base.Fault { why } => say(why) } }
     else if slot == AT_REST {
         a.rested = true
         // A picture that was still being made when the shelf closed.
@@ -480,6 +485,7 @@ fn App.unlock(mut a: App, key: [u8]) needs { Sys } {
         a.store.vision_reset()?
         a.store.prune(a.config, wall_seconds())?
         a.vision_due = a.store.vision_waits()?
+        if a.store.unjudged(DETECTOR)? is .Some(ids) { a.unjudged = ids; a.timers.set(AT_SCAN, .Some(0)) }
     }
     yobu.store.Store.close(move old)
     if done is .Err(f) { say(f.why) }

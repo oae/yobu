@@ -55,7 +55,9 @@ plugins are all plausible.
   recognised: an excluded window on another monitor, or one that closed before
   the copy. What is on the clipboard when the daemon starts is never captured,
   because nobody can tell where it came from. Secret-looking entries are marked sensitive and never
-  exposed to plugins without an explicit capability.
+  exposed to plugins without an explicit capability. An update that recognises
+  more of them goes once through the first 16 KiB of every text in the history,
+  and the text found in pictures.
 - The shelf covers a sensitive card, pictures included: a lock and always eight dots, so not even the length is told.
   Only file cards keep their name. No preview is requested for a covered card, and the address of a sensitive link is
   never sent to `yobu-link`. The user can show one card at a time (eye button or Ctrl+H); closing the shelf covers it
