@@ -17,6 +17,9 @@ Libraries: `yobu.base` (types, config, protocol, safe files), `yobu.wire` (Wayla
 `yobu.store` (SQLCipher). Installed to `~/.local/bin/yobu` and `~/.local/lib/yobu/yobu-*`; a program
 finds its siblings next to its own `/proc/self/exe` first, then in `../lib/yobu`.
 
+Plugins that come with Yobu are in `assets/plugins/<name>/` and get installed to `plugins/<name>/` beside the siblings,
+so `yobu.base.sibling("plugins/emoji/items.tsv")` finds them.
+
 ## Control socket: `$XDG_RUNTIME_DIR/yobu/control.sock` (0600, directory 0700, peer uid checked)
 
 One JSON object per line each way: `{"method":"x","params":{..}}` then `{"ok":true,"data":..,"error":null}`.

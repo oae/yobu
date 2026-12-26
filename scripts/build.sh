@@ -24,3 +24,5 @@ blood build yobu.daemon.main --opt s --lto full -o build/yobu
 blood build yobu.shelf.main -o build/yobu-shelf
 blood build yobu.lens.main -o build/yobu-lens
 blood build yobu.link.main --opt s --lto full -o build/yobu-link
+# Where the installed programs find Yobu's own plugins too: beside them.
+ln -sfn ../assets/plugins build/plugins
