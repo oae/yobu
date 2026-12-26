@@ -51,6 +51,8 @@ Any other key at the top is ignored, whatever its value, so that programs can ke
 themes should name them. None of the keys in the table may be there twice.
 
 A **name** is text of 1 to 48 characters (Unicode scalar values) after spaces, tabs and line ends around it are cut.
+At least one of them is not a space of any kind (U+0020, U+00A0, U+1680, U+2000 to U+200A, U+202F, U+205F, U+2800,
+U+3000, U+3164) or a joiner.
 These may not be in it, because they cannot be seen or make a name look like another one: U+0000 to U+001F, U+007F to
 U+009F, U+00AD, U+061C, U+200B, U+200E, U+200F, U+2028 to U+202E, U+2060 to U+206F and U+FEFF. The two joiners, U+200C
 and U+200D, may.
@@ -280,7 +282,7 @@ never written to a log.
 
 In this order:
 
-1. The size; a comment that is never closed; JSON that is not valid; a file that is not an object.
+1. The size; a comment that is never closed; a file that does not start with `{`; JSON that is not valid.
 2. What kind of file it is. With `yobu` it is one of ours. Else, with `version` and `appearance`, one of T3 Code. Else,
    with a list `tokenColors`, or `colors` with a point in one of its names, one of VS Code. Else it is no theme.
 3. `yobu` that is not a whole number from 1; `yobu` above 1 ("needs a newer Yobu").
@@ -481,7 +483,8 @@ These were worked out with the functions of T3 Code, not with Yobu's.
 
 They are turned into this format when they are read, and stored as this format. Only what is listed here is taken over.
 Surfaces are always worked out. A colour other than canvas and accent is taken over only if it has a contrast of 4.5
-with all it is seen on (section 4), given what was taken before it, and differs from what would be worked out.
+with all it is seen on (section 4), given what was taken before it, and differs from what would be worked out. A colour of
+code that has less first becomes `readable(x, [card], 4.5, outwards)`, so that it keeps its hue.
 
 Colours are read as in 1.3, and `#rgba`, `#rrggbbaa` and `oklch(L C H / A)` as well: a see-through one is mixed into the
 canvas, a see-through canvas into the default of its side. Other ways to write a colour, such as `rgb()` and `var()`,

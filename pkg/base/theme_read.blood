@@ -25,12 +25,14 @@ struct Entry { key: u64 = 0, key_end: u64 = 0, at: u64 = 0, end: u64 = 0 }
 pub fn Theme.read(text: str) -> Reading fails { Flaw } {
     if text.len() > THEME_BYTES { fail Flaw { why: "A theme has at most 256 KB." } }
     let src = without_comments(std.bytes.of_str(text).view_of())?
+    let root = Entry {}
+    while root.at < src.len() && src[root.at] <= 32 { root.at += 1 }
+    // Most text that is no theme is no JSON either, and this says more about it.
+    if root.at < src.len() && src[root.at] != '{' { fail Flaw { line: line_at(src, root.at), why: "A theme starts with { and ends with }." } }
     let c = std.json.Cursor.new(src)
     c.skip_value() catch { bad => fail not_json(src, bad.at) }
     if !c.at_end() { fail not_json(src, c.offset()) }
-    let root = Entry { end: c.offset() }
-    while src[root.at] <= 32 { root.at += 1 }
-    if src[root.at] != '{' { fail Flaw { line: line_at(src, root.at), why: "A theme starts with { and ends with }." } }
+    root.end = c.offset()
     let top = root.entries(src)
     if named(top, src, "yobu") is .Some(v) { return ours(src, root, v)? }
     if named(top, src, "version") is .Some(_) && named(top, src, "appearance") is .Some(_) { return Reading { theme: from_t3(src, top)? } }
@@ -117,11 +119,13 @@ fn Entry.name_in(e: Entry, src: [u8]) -> str fails { Flaw } {
     let s = e.text_in(src)?
     let t = s.trim()
     let n: u64 = 0
+    let seen = false
     for c in t.chars() {
         if unseen(c) { fail flaw(src, e.at, "${e.said_key(src)} has a character that cannot be seen.") }
+        if !space_like(c) { seen = true }
         n += 1
     }
-    if n == 0 { fail flaw(src, e.at, "${e.said_key(src)} is empty.") }
+    if !seen { fail flaw(src, e.at, "${e.said_key(src)} is empty.") }
     if n > NAME_LETTERS { fail flaw(src, e.at, "${e.said_key(src)} is longer than $NAME_LETTERS characters.") }
     t.clone()
 }
@@ -131,6 +135,10 @@ const NAME_LETTERS: u64 = 48
 fn unseen(c: u32) -> bool {
     c < 32 || c >= 127 && c < 160 || c == 0xad || c == 0x61c || c == 0x200b || c == 0x200e || c == 0x200f
         || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff
+}
+/// Spaces of all widths and the two joiners: a name of nothing else would look empty.
+fn space_like(c: u32) -> bool {
+    c == 32 || c == 0xa0 || c == 0x1680 || c >= 0x2000 && c <= 0x200d || c == 0x202f || c == 0x205f || c == 0x2800 || c == 0x3000 || c == 0x3164
 }
 
 fn Entry.color_in(e: Entry, src: [u8]) -> u32 fails { Flaw } {
@@ -238,7 +246,7 @@ fn not_json(src: [u8], at: u64) -> Flaw {
     let from = at
     while from < src.len() && src[from] <= 32 { from += 1 }
     if from >= src.len() { return flaw(src, src.len(), "The file ends too early.") }
-    flaw(src, from, "This is not valid JSON from ${shortened(src[from..])} on.")
+    flaw(src, from, "This is not valid JSON from here on: ${shortened(src[from..])}")
 }
 fn listed(names: [str]) -> str { std.text.join([n.clone() for n in names], ", ") }
 fn Entry.said_key(e: Entry, src: [u8]) -> str { "\"${shortened(src[e.key..e.key_end])}\"" }

@@ -333,7 +333,7 @@ def themes(shelf, note):
     ok("but goes beside it", add("both", value=other) == {"id": "seaglass-2", "result": "added"} and json.load(open(file)) == look)
     ok("or in its place", add("replace", value=json.dumps(dict(look, by="Me"))) == {"id": "seaglass", "result": "added"} and json.load(open(file))["by"] == "Me")
     ok("what is wrong with a theme is said", shelf.refused("theme_add", value='{\n"yobu": 1, "name": "Seaglass",\n"dark": 3 }') == 'Line 3: "dark" has to start with { and end with }.')
-    ok("and what is none is refused", "needle" in shelf.refused("theme_add", id=note["id"]) and shelf.refused("theme_add", id="999999") == "the theme is no longer in the history")
+    ok("and what is none is refused", shelf.refused("theme_add", id=note["id"]) == "Line 1: A theme starts with { and ends with }." and shelf.refused("theme_add", id="999999") == "the theme is no longer in the history")
     for name in ["../config", "yobu", "nothing", ""]:
         shelf.refused("theme_remove", value=name)
     ok("only a theme is removed", shelf.ask("theme_remove", value="seaglass-2") is None and os.listdir(THEMES) == ["seaglass.json"] and os.path.exists(CONFIG))

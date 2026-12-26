@@ -93,16 +93,18 @@ test "themes: what is wrong is said with its line" {
     for (text, why) in [
         ("", "The file ends too early.")
         ("[]", "A theme starts with { and ends with }.")
+        ("just some words", "A theme starts with { and ends with }.")
         ("{}", "This is not a theme: \"yobu\": 1 is missing.")
-        ("{\n\"yobu\": 1\n\"name\"", "Line 3: This is not valid JSON from \"name\" on.")
-        ("{ \"yobu\": 1 } x", "This is not valid JSON from x on.")
+        ("{\n\"yobu\": 1\n\"name\"", "Line 3: This is not valid JSON from here on: \"name\"")
+        ("{ \"yobu\": 1 } x", "This is not valid JSON from here on: x")
         ("{ /* ", "This comment never ends.")
-        ("{ \"yobu\": 1,, }", "This is not valid JSON from , } on.")
+        ("{ \"yobu\": 1,, }", "This is not valid JSON from here on: , }")
         ("{ \"yobu\": \"1\" }", "\"yobu\" has to be 1, the version of the format.")
         ("{\n\"yobu\": 2 }", "Line 2: This theme needs a newer Yobu.")
         ("{ \"yobu\": 1 }", "The theme has no \"name\".")
         ("{ \"yobu\": 1, \"name\": 1 }", "\"name\" has to be text in quotes.")
         ("{ \"yobu\": 1, \"name\": \" \" }", "\"name\" is empty.")
+        ("{ \"yobu\": 1, \"name\": \"\u{a0}\u{3000}\u{200d}\" }", "\"name\" is empty.")
         ("{ \"yobu\": 1, \"name\": \"a\\u202eb\" }", "\"name\" has a character that cannot be seen.")
         ("{ \"yobu\": 1, \"name\": \"${"m".repeat(49)}\" }", "\"name\" is longer than 48 characters.")
         ("{ \"yobu\": 1, \"name\": \"a\" }", "The theme has neither \"dark\" nor \"light\".")
@@ -169,6 +171,10 @@ test "themes: one from VS Code" {
     let s = some(t.dark)?
     assert t.name == "One Dark Pro" && t.light is .None && s.canvas == 0x282c34ff && s.accent == 0x61afefff && s.own[TEXT] == 0xdde2eaff && s.own[MUTED] == 0
     assert s.own[KEYWORD] == 0xff9db0ff && s.own[STRING] == 0x98c379ff && s.own[COMMENT] == 0x98c379ff && s.own[NUMBER] == 0xe5a0f0ff && s.weak().is_empty()
+    // A pink that is a little too dim on its card stays a pink.
+    let dim = some(Theme.read(r##"{ "colors": { "editor.background": "#272822" }, "tokenColors": [{ "scope": "keyword", "settings": { "foreground": "#f92672" } }] }"##)?.theme.dark)?
+    let (was, now) = (lch_of(0xf92672ff), lch_of(dim.own[KEYWORD]))
+    assert contrast(dim.own[KEYWORD], dim.colors().card) >= 4.5 && now.l > was.l && now.l < was.l + 0.1 && (now.h - was.h).abs() < 1.0
     let bare = Theme.read(r##"{ "colors": { "editor.background": "#fff" } }"##)?.theme
     assert bare.name == "VS Code theme" && some(bare.light)?.accent == some(some(built_in("yobu"))?.light)?.accent
     assert Theme.read(r##"{ "type": "dark", "tokenColors": [], "colors": { "editor.background": "#fff" } }"##)?.theme.dark is .Some(_)
@@ -277,6 +283,10 @@ test "themes: which one is worn" {
         assert c.theme.dark == "ocean" && c.theme.light == "ocean"
         c.choose("iris", some(built_in("iris"))?, .Some(false))
         assert c.theme.dark == "ocean" && c.theme.light == "iris"
+        // What was not worn is not brought up by a choice for the other side.
+        c.theme_source = "builtin"
+        c.choose("blood", some(built_in("blood"))?, .Some(true))
+        assert c.theme.dark == "blood" && c.theme.light == "yobu" && c.theme.motion == "ink"
     }
 }
 
