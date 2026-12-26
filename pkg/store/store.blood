@@ -134,14 +134,9 @@ pub linear struct Store {
     priv db: Db
     priv memory: bool
     priv why: Option<str>
-    /// The file has pages that cannot be read.
-    pub hurt: bool = false
-    /// The clips nobody gets to see: those on such pages, and the buried ones.
-    pub bad: Vec<i64> = []
-    priv buried: Vec<i64> = []
-    /// What `again` opens.
+    /// The file, also when history had to leave it.
     priv path: str = ""
-    priv key: Vec<u8> = []
+    pub key: Vec<u8> = []
     /// The highest id seen, so the id of a deleted clip is never given to another one while clients still show it.
     priv top: i64
     /// The clips retention removed, and their address if they were links: what was made for them has to go too.
@@ -162,9 +157,8 @@ const LOOSE: str = "FROM clips INDEXED BY clips_list_idx WHERE favorite=0 AND id
 /// Those clips again, the oldest first, for as many as are asked for.
 const OLDEST: str = """
     SELECT m.id,m.size,m.placeholder FROM clips o INDEXED BY clips_created_idx CROSS JOIN clips m INDEXED BY clips_meta_idx ON m.id=o.id
-    WHERE m.favorite=0 AND m.id NOT IN (SELECT clip_id FROM clip_collections)
+    WHERE m.favorite=0 AND m.id NOT IN (SELECT clip_id FROM clip_collections) ORDER BY o.created_at,o.id
     """
-const BY_AGE: str = "ORDER BY o.created_at,o.id"
 
 /// Pictures of a screenshot tool were once stored under its own name. One pass over an index when there are none.
 fn Db.name_screenshots(d: Db) needs { Sqlite } fails { yobu.base.Fault } {
@@ -180,10 +174,8 @@ fn Db.name_screenshots(d: Db) needs { Sqlite } fails { yobu.base.Fault } {
 /// Opens or makes the database at `path` with its 32 raw key bytes.
 pub fn Store.open(path: str, key: [u8]) -> Store needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
     if key.len() != 32 { fail yobu.base.Fault { why: "the history key is not 32 bytes" } }
-    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow) catch { _ => fail yobu.base.Fault { why: "unable to open the history file" } }
-    let guarded = Sqlite.fchmod(fd.borrow().raw_fd(), 0o600)
-    std.sys.Fs.close_quiet(move fd)
-    if guarded != 0 { fail yobu.base.Fault { why: "unable to protect the history file" } }
+    clear_away("$path-new")
+    make_private(path)?
     let s = Store.of(path, key)?
     // Only a name: if there is no room for it now, there may be next time.
     s.db.name_screenshots() ?? ()
@@ -191,50 +183,60 @@ pub fn Store.open(path: str, key: [u8]) -> Store needs { Sqlite, std.sys.Fs } fa
 }
 
 fn Store.of(path: str, key: [u8]) -> Store needs { Sqlite } fails { yobu.base.Fault } {
-    let db = Db.start(path, key)?
-    errdefer Db.close(move db)
-    let buried = db.buried()?
-    Store { db, memory: false, why: .None, bad: buried.clone(), buried, path: path.clone(), key: key.to_vec(), top: 0, gone: [], wide: false }
+    Store { db: Db.start(path, key)?, memory: false, why: .None, path: path.clone(), key: key.to_vec(), top: 0, gone: [], wide: false }
 }
 
+/// Makes the file if it is not there. Only its owner may read it.
+fn make_private(path: str) needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow) catch { _ => fail yobu.base.Fault { why: "unable to open the history file" } }
+    let guarded = Sqlite.fchmod(fd.borrow().raw_fd(), 0o600)
+    std.sys.Fs.close_quiet(move fd)
+    if guarded != 0 { fail yobu.base.Fault { why: "unable to protect the history file" } }
+}
+
+fn clear_away(path: str) needs { std.sys.Fs } { for end in ["", "-wal", "-shm"] { std.sys.Fs.remove("$path$end") ?? () } }
+
 fn Db.start(path: str, key: [u8]) -> Db needs { Sqlite } fails { yobu.base.Fault } {
-    let db = Db.open(path)?
+    let db = Db.look(path, key)?
     errdefer Db.close(move db)
-    // A file that does not open stays as it is.
-    db.tidy(false)
-    db.unlock(key)?
     db.exec(SCHEMA)?
     db.tidy(true)
     db
 }
 
-/// Whether the history can still be used. After one page that it cannot read, SQLCipher refuses everything on a connection.
-pub fn Store.sound(s: Store) -> bool needs { Sqlite } {
-    if s.memory { return true }
-    let st = s.db.prepare("PRAGMA cipher_status") catch { yobu.base.Fault { .. } => return false }
-    defer Stmt.close(move st)
-    (st.step() ?? false) && st.text_at(0) == "1"
+/// Only to read. A file that does not open stays as it is, and so does what waits next to it.
+fn Db.look(path: str, key: [u8]) -> Db needs { Sqlite } fails { yobu.base.Fault } {
+    let db = Db.open(path)?
+    errdefer Db.close(move db)
+    db.tidy(false)
+    db.unlock(key)?
+    db
 }
 
-/// Such a page comes as zeros, and without a failure if a clip ends in it. So this is asked after reading.
+/// Whether the history can still be used.
+pub fn Store.sound(s: Store) -> bool needs { Sqlite } { s.memory || s.db.sound() }
+
+/// To be asked after reading a clip, because a damaged page that it ends in comes as zeros and without a failure.
 fn Store.sure(s: Store) needs { Sqlite } fails { yobu.base.Fault } { if !s.sound() { fail fault(11) } }
 
-/// Opens the file once more. Everything but that page can be read again.
+/// Opens the file once more. Everything but a damaged page can be read again.
 pub fn Store.again(mut s: Store) needs { Sqlite } fails { yobu.base.Fault } {
-    // First the old connection has to go: it may still hold the lock of what it could not finish.
+    s.unhand()?
+    Db.close(std.mem.replace(mut s.db, Db.start(s.path, s.key)?))
+}
+
+/// The same while the file is only read.
+fn Store.look_again(mut s: Store) needs { Sqlite } fails { yobu.base.Fault } {
+    s.unhand()?
+    Db.close(std.mem.replace(mut s.db, Db.look(s.path, s.key)?))
+}
+
+/// Closes the file, before it is opened once more: the old connection may still hold the lock of what it could not finish.
+fn Store.unhand(mut s: Store) needs { Sqlite } fails { yobu.base.Fault } {
     let old = std.mem.replace(mut s.db, Db.open(":memory:")?)
     old.tidy(false)
     Db.close(move old)
     s.wide = false
-    s.hurt = true
-    Db.close(std.mem.replace(mut s.db, Db.start(s.path, s.key)?))
-}
-
-/// What follows a change that failed with `f`. If a damaged page is the reason, the file is opened again, so that other
-/// clips can still be changed. If it is something else, like a full disk, this fails as well.
-fn Store.recover(mut s: Store, f: yobu.base.Fault) needs { Sqlite } fails { yobu.base.Fault } {
-    if s.memory || (s.sound() && !damaged(f.why)) { fail f.clone() }
-    s.again()?
 }
 
 /// Whether the shelf would get to see this history.
@@ -245,57 +247,114 @@ pub fn Store.trial(s: Store, now: i64) needs { Sqlite } fails { yobu.base.Fault 
     s.sure()?
 }
 
-/// Brings a history with damaged pages back: finds the clips whose card is on one of them, which no list has from now on.
-/// They stay in the file. Fails when they are many, because then the page is one that all of them need.
-pub fn Store.mend(mut s: Store, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
+/// Puts a new file with all that can be read in the place of one with damaged pages. What is on such a page can neither be
+/// changed nor deleted, often not even what is next to it, and new clips may need it too: so a damaged file is not used any
+/// further. Answers how many clips could not be read. Those whose card still can stay in the list without their content,
+/// the others are gone. When they are more than a few this fails, and the file stays as it is.
+pub fn Store.mend(mut s: Store) -> u64 needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } { s.renew(false)? }
+
+/// The same, or with `bare` only for what `clear` leaves, however many clips cannot be read.
+fn Store.renew(mut s: Store, bare: bool) -> u64 needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
+    let new = "${s.path}-new"
+    clear_away(new)
+    let torn = try {
+        make_private(new)?
+        let n = s.fill(new, bare)?
+        s.move_to(new)?
+        n
+    }
+    if torn is .Err(_) { clear_away(new); s.again() ?? () }
+    torn?
+}
+
+/// A clip with everything, and what is left of one whose content is damaged: the index has what a row keeps behind that.
+const INTACT: str = "SELECT m.* FROM clips m NOT INDEXED WHERE m.id=?1"
+const EMPTIED: str = """
+    SELECT c.id,c.digest,c.mime,c.kind,c.title,c.preview,NULL,m.size,m.created_at,m.created_at,m.source_id,m.source_name,
+      m.source_icon,m.source_confidence,m.favorite,m.sensitive,m.placeholder,m.expires_at,0
+    FROM clips m INDEXED BY clips_meta_idx CROSS JOIN clips c ON c.id=m.id WHERE m.id=?1
+    """
+
+/// Writes the history into a new file at `path`. Every table has to be in here, and the search indexes fill themselves.
+fn Store.fill(mut s: Store, path: str, bare: bool) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
+    s.look_again()?
+    let to = Db.start(path, s.key)?
+    defer Db.close(move to)
+    // Nobody reads this file before it is whole, so it needs no journal.
+    to.exec("PRAGMA foreign_keys=OFF; PRAGMA journal_mode=OFF; PRAGMA cache_size=-32000; BEGIN")?
+    let any = 0xffffffffu64
+    let _ = s.pour(to, "tags", 2, ["SELECT * FROM tags NOT INDEXED", "SELECT id,name FROM tags INDEXED BY sqlite_autoindex_tags_1"], [0], any)?
+    let _ = s.pour(to, "collections", 4, ["SELECT * FROM collections NOT INDEXED", "SELECT id,name,'',0 FROM collections INDEXED BY sqlite_autoindex_collections_1"], [0], any)?
+    let _ = s.pour(to, "clip_tags", 2, ["SELECT * FROM clip_tags NOT INDEXED", "SELECT clip_id,tag_id FROM clip_tags INDEXED BY sqlite_autoindex_clip_tags_1"], [0], any)?
+    let _ = s.pour(to, "clip_collections", 3, ["SELECT * FROM clip_collections NOT INDEXED", "SELECT clip_id,collection_id,0 FROM clip_collections INDEXED BY sqlite_autoindex_clip_collections_1"], [0], any)?
+    let ids = s.every("", bare)?
+    for id in ids { s.top = std.num.max(s.top, id) }
+    let most = if bare { any } else { 2 + ids.len() / 8 }
+    if bare { ids = s.every("WHERE favorite=1 OR id IN (${to.listed("SELECT clip_id FROM clip_collections")?})", true)? }
+    let torn = s.pour(to, "clips", 19, [INTACT, EMPTIED], ids, most)?
+    // From both ends: many clips have no row in these, and to look for one where the damage is fails for each of them.
+    let only = if bare { "WHERE clip_id IN (${to.listed("SELECT id FROM clips")?})" } else { "" }
+    for (table, width) in [("clip_classifications", 4u64), ("clip_vision", 11), ("clip_vision_labels", 4)] {
+        let _ = s.pour(to, table, width, ["SELECT * FROM $table NOT INDEXED $only ORDER BY rowid", "SELECT * FROM $table NOT INDEXED $only ORDER BY rowid DESC"], [0], any)?
+    }
+    for (table, column, parent) in [
+        ("clip_classifications", "clip_id", "SELECT id FROM clips"), ("clip_vision", "clip_id", "SELECT id FROM clips")
+        ("clip_tags", "clip_id", "SELECT id FROM clips"), ("clip_tags", "tag_id", "SELECT id FROM tags"), ("clip_collections", "clip_id", "SELECT id FROM clips")
+        ("clip_collections", "collection_id", "SELECT id FROM collections"), ("clip_vision_labels", "clip_id", "SELECT clip_id FROM clip_vision")
+    ] { to.exec("DELETE FROM $table WHERE $column NOT IN ($parent)")? }
+    for version in s.db.numbers("PRAGMA user_version")? { to.exec("PRAGMA user_version=$version")? }
+    to.exec("COMMIT")?
+    for id in torn { s.gone.push((id, "")) }
+    torn.len()
+}
+
+/// The ids of all clips or of those that `which` names, from the first source that can be read to its end. With `partly` it
+/// may also be what damaged ones have together.
+fn Store.every(mut s: Store, which: str, partly: bool) -> Vec<i64> needs { Sqlite } fails { yobu.base.Fault } {
+    let some: Vec<i64> = []
+    for source in ["INDEXED BY clips_meta_idx", "INDEXED BY clips_list_idx", "INDEXED BY clips_created_idx", "INDEXED BY clips_kind_idx", "NOT INDEXED"] {
+        let ids: Vec<i64> = []
+        let done = try s.db.list("SELECT id FROM clips $source $which", mut ids)
+        if done is .Err(f) && !s.db.torn(f) { fail yobu.base.Fault { why: f.why.clone() } }
+        if done is .Ok(_) && s.sound() { return ids }
+        for id in ids { some.push(id) }
+        s.look_again()?
+    }
+    if !partly { fail fault(11) }
+    some.sort_by(|a, b| a.cmp(b))
+    let out: Vec<i64> = []
+    for id in some { if out.is_empty() || out[out.len() - 1] != id { out.push(id) } }
+    out
+}
+
+/// Copies rows of `table`, which has `width` columns, into `to`: for each of `ids` those that the first of `ways` finds or,
+/// if they cannot all be read, those of the next one. Answers the ids for which the first was not enough. Fails when they
+/// are more than `most`.
+fn Store.pour(mut s: Store, to: Db, table: str, width: u64, ways: Vec<str>, ids: Vec<i64>, most: u64) -> Vec<i64> needs { Sqlite } fails { yobu.base.Fault } {
+    let torn: Vec<i64> = []
+    let into = to.prepare("INSERT OR IGNORE INTO $table VALUES(?${",?".repeat(width - 1)})")?
+    defer Stmt.close(move into)
+    let at = 0u64
+    loop {
+        at += s.db.hand_over(ways[0], ids[at..], into, to)?
+        if at == ids.len() { return torn }
+        torn.push(ids[at])
+        if torn.len() > most { fail fault(11) }
+        s.look_again()?
+        for way in ways[1..] { if s.db.hand_over(way, [ids[at]], into, to)? == 1 { break } else { s.look_again()? } }
+        at += 1
+    }
+}
+
+/// Gives the file at `new` the place of the old one.
+fn Store.move_to(mut s: Store, new: str) needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
+    // The old log has to be gone first: SQLite would take it for that of the new file.
     s.again()?
-    let all = s.db.numbers("SELECT id FROM clips INDEXED BY clips_meta_idx")?
-    for id in all {
-        if s.bad.contains(id) || ((try s.glance(id)) is .Ok(_) && s.sound()) { continue }
-        if s.unread() > std.num.min(2 + all.len() / 8, 63) { fail fault(11) }
-        s.bad.push(id)
-        s.again()?
-    }
-    s.trial(now)?
-}
-
-/// How many clips are left out because their card cannot be read.
-pub fn Store.unread(s: Store) -> u64 { s.bad.len() - s.buried.len() }
-
-/// For a WHERE: leaves out the clips nobody gets to see. `id` is the column with the number of a clip.
-fn Store.seen(s: Store, id: str) -> str { if s.bad.is_empty() { "" } else { " AND $id NOT IN (${std.text.join(["$n" for n in s.bad], ",")})" } }
-
-/// Reads what a list would read of one clip.
-fn Store.glance(s: Store, id: i64) needs { Sqlite } fails { yobu.base.Fault } {
-    let st = s.db.with("WITH top AS MATERIALIZED (SELECT m.id,0 AS first,$LIGHT FROM clips m INDEXED BY clips_meta_idx WHERE m.id=?1) $CARDS", [id])?
-    defer Stmt.close(move st)
-    let _ = st.step()?
-}
-
-/// The clips that had to go and could not, because a damaged page keeps them in the file. A sound file has no such table. It
-/// does not refer to `clips`: SQLite would look for the clip on that page.
-const BURY: str = "CREATE TABLE IF NOT EXISTS clips_buried (clip_id INTEGER PRIMARY KEY); INSERT OR IGNORE INTO clips_buried"
-const BURIED: str = "SELECT clip_id FROM clips_buried"
-
-fn Db.buried(d: Db) -> Vec<i64> needs { Sqlite } fails { yobu.base.Fault } {
-    if d.numbers("SELECT 1 FROM sqlite_schema WHERE name='clips_buried'")?.is_empty() { [] } else { d.numbers(BURIED)? }
-}
-
-/// From now on nobody gets to see the clips `which` names, as `VALUES(1),(2)` or a SELECT, also after the next start.
-fn Store.bury(mut s: Store, which: str) needs { Sqlite } fails { yobu.base.Fault } {
-    s.db.exec("$BURY $which")?
-    s.hide()?
-}
-
-/// Takes in what was buried, and deletes what was read in those clips.
-fn Store.hide(mut s: Store) needs { Sqlite } fails { yobu.base.Fault } {
-    s.buried = s.db.buried()?
-    for i in 0..s.buried.len() {
-        let id = s.buried[i]
-        if !s.bad.contains(id) { s.bad.push(id); s.gone.push((id, "")) }
-    }
-    let done = try { s.db.run("DELETE FROM clip_vision WHERE clip_id IN ($BURIED)", [])? }
-    if done is .Err(f) { s.recover(f)? }
+    if s.db.numbers("PRAGMA wal_checkpoint(TRUNCATE)")? != [0] { fail fault(5) }
+    Db.close(std.mem.replace(mut s.db, Db.open(":memory:")?))
+    if std.sys.Fs.exists("${s.path}-wal") ?? true { fail fault(5) }
+    std.sys.Fs.rename(new, s.path) catch { _ => fail fault(1) }
+    s.again()?
 }
 
 /// A history that lives only as long as the process; `why` tells the user.
@@ -311,6 +370,8 @@ pub fn Store.leave(mut s: Store) needs { Sqlite } fails { yobu.base.Fault } {
     let fresh = Store.memory("")?
     fresh.path = s.path.clone()
     fresh.key = s.key.clone()
+    // The shelf may still show clips from the file: their ids must not come to mean others.
+    fresh.top = s.top
     Store.close(std.mem.replace(mut s, move fresh))
 }
 
@@ -358,29 +419,28 @@ fn Db.whole<T>(d: Db, work: () -> T fails E) -> T needs { Sqlite } fails { yobu.
 }
 
 /// The same bytes again: their row moves to the top. Its title, favourite, collections and tags stay, and so
-/// do a finished classification and the sensitive mark, because those belong to the bytes.
+/// do a finished classification and the sensitive mark, because those belong to the bytes. It gets the bytes
+/// too, which a damaged page may have cost it.
 const AGAIN: str = """
-    UPDATE clips SET updated_at=?8,created_at=?8,mime=?2,preview=?5,size=?7,source_id=?9,source_name=?10,
+    UPDATE clips SET updated_at=?8,created_at=?8,mime=?2,preview=?5,payload=?6,size=?7,source_id=?9,source_name=?10,
       source_icon=?11,source_confidence=?12,sensitive=max(sensitive,?13),
       kind=CASE WHEN EXISTS(SELECT 1 FROM clip_classifications WHERE clip_id=clips.id) THEN kind ELSE ?3 END
     WHERE digest=?1 RETURNING id
     """
 const FRESH: str = """
     INSERT INTO clips(id,digest,mime,kind,title,preview,payload,size,created_at,updated_at,source_id,source_name,
-      source_icon,source_confidence,sensitive,favorite,placeholder,expires_at)
-    VALUES(1+max(?16,(SELECT coalesce(max(id),0) FROM clips)),?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11,?12,
-      max(?13,ifnull((SELECT sensitive FROM clips INDEXED BY clips_meta_idx WHERE id=?17),0)),
-      ifnull((SELECT favorite FROM clips INDEXED BY clips_meta_idx WHERE id=?17),0),?14,?15) RETURNING id
+      source_icon,source_confidence,sensitive,placeholder,expires_at)
+    VALUES(1+max(?16,(SELECT coalesce(max(id),0) FROM clips)),?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11,?12,?13,?14,?15) RETURNING id
     """
 
-/// Runs `AGAIN` or `FRESH` and answers the row's id. A fresh one is a favourite, and a secret, if the clip `from` is.
-fn Store.put(s: Store, sql: str, digest: str, c: yobu.base.Capture, payload: [u8], title: str, from: i64, expires: i64, now: i64) -> i64 needs { Sqlite } fails { yobu.base.Fault } {
+/// Runs `AGAIN` or `FRESH`; the row's id, or 0 when no row had these bytes.
+fn Store.put(s: Store, sql: str, digest: str, c: yobu.base.Capture, payload: [u8], expires: i64, now: i64) -> i64 needs { Sqlite } fails { yobu.base.Fault } {
     let st = s.db.prepare(sql)?
     defer Stmt.close(move st)
     st.text(1, digest)
     st.text(2, c.mime)
     st.text(3, c.kind)
-    st.text(4, title)
+    st.text(4, c.title)
     st.text(5, c.preview)
     if !c.placeholder { st.blob(6, payload) }
     st.int(7, c.size.to_i64())
@@ -393,7 +453,6 @@ fn Store.put(s: Store, sql: str, digest: str, c: yobu.base.Capture, payload: [u8
     st.int(14, if c.placeholder { 1 } else { 0 })
     if c.placeholder { st.int(15, expires) }
     st.int(16, s.top)
-    st.int(17, from)
     if !st.step()? { return 0 }
     let id = st.int_at(0)
     let _ = st.step()?
@@ -411,75 +470,31 @@ pub fn Store.insert(mut s: Store, c: yobu.base.Capture, config: yobu.base.Config
 fn Store.keep(mut s: Store, c: yobu.base.Capture, payload: [u8], digest: [u8; 32], config: yobu.base.Config, now: i64) -> Inserted needs { Sqlite } fails { yobu.base.Fault } {
     let name = yobu.base.hex(digest)
     let expires = now + config.oversize_expiry_hours.to_i64() * 3600
-    let title = c.title.clone()
-    // A row that a damaged page holds, and that a fresh one replaces.
-    let from: i64 = 0
-    loop {
-        let old = s.holder(name)?
-        if old == 0 { break }
-        if !s.bad.contains(old) {
-            match try s.put(AGAIN, name, c, payload, "", 0, expires, now) {
-                .Ok(_) => {
-                    if c.sensitive { s.vision_drop_sensitive(old)? }
-                    // It may be a second attempt, after one that failed at the clips to remove.
-                    if s.hurt { s.prune(config, now)? }
-                    return Inserted { id: old, fresh: false }
-                }
-                .Err(f) => s.recover(f)?
-            }
-            match try s.title(old) { .Ok(t) => title = t, .Err(_) => s.again()? }
-        }
-        if !s.buried.contains(old) { from = old }
-        // Such a row keeps its digest, so the next one has a longer name.
-        name.push("+")
-    }
-    if from == 0 { s.top = s.put(FRESH, name, c, payload, title, 0, expires, now)? } else {
-        s.top = s.db.whole<i64>() {
-            let id = s.put(FRESH, name, c, payload, title, from, expires, now)?
-            for of in ["clip_tags", "clip_collections"] { let _ = s.db.run("UPDATE $of SET clip_id=?2 WHERE clip_id=?1", [from, id])? }
-            s.db.exec("$BURY VALUES($from)")?
-            id
-        }?
-        s.hide()?
-    }
+    let old = s.put(AGAIN, name, c, payload, expires, now)?
+    if old != 0 && c.sensitive { s.vision_drop_sensitive(old)? }
+    if old != 0 { return Inserted { id: old, fresh: false } }
+    s.top = s.put(FRESH, name, c, payload, expires, now)?
     s.prune(config, now)?
     Inserted { id: s.top, fresh: true }
-}
-
-/// The clip whose digest is `name`, or 0. Reads the index only.
-fn Store.holder(s: Store, name: str) -> i64 needs { Sqlite } fails { yobu.base.Fault } {
-    let st = s.db.prepare("SELECT id FROM clips WHERE digest=?1")?
-    defer Stmt.close(move st)
-    st.text(1, name)
-    if st.step()? { st.int_at(0) } else { 0 }
-}
-
-fn Store.title(s: Store, id: i64) -> str needs { Sqlite } fails { yobu.base.Fault } {
-    let st = s.db.with("SELECT title FROM clips WHERE id=?1", [id])?
-    defer Stmt.close(move st)
-    let _ = st.step()?
-    let title = st.text_at(0)
-    s.sure()?
-    title
 }
 
 /// Applies the retention settings: age, then number, then size, from the oldest. Favourites and members of a
 /// collection always stay. A placeholder holds no bytes, so it does not count against the size.
 pub fn Store.prune(mut s: Store, config: yobu.base.Config, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
-    s.remove("SELECT id,size $LOOSE${s.seen("id")} AND (expires_at<=?1 OR created_at<?2)", [now, now - config.retention_days.to_i64() * 86400])?
+    s.remove("SELECT id,size $LOOSE AND (expires_at<=?1 OR created_at<?2)", [now, now - config.retention_days.to_i64() * 86400])?
     s.drop(s.surplus(config)?)?
 }
 
 /// The clips past the number or the size to keep.
 fn Store.surplus(s: Store, config: yobu.base.Config) -> Vec<(i64, i64)> needs { Sqlite } fails { yobu.base.Fault } {
     let doomed: Vec<(i64, i64)> = []
-    let st = s.db.prepare("SELECT count(*),ifnull(sum(iif(placeholder,0,size)),0) $LOOSE${s.seen("id")}")?
+    let st = s.db.prepare("SELECT count(*),ifnull(sum(iif(placeholder,0,size)),0) $LOOSE")?
     defer Stmt.close(move st)
     let _ = st.step()?
     let clips = st.int_at(0) - config.max_unpinned_items.to_i64()
     let bytes = st.int_at(1) - config.soft_budget_mib.to_i64() * 1048576
     if clips <= 0 && bytes <= 0 { return doomed }
-    let old = s.db.prepare("$OLDEST${s.seen("m.id")} $BY_AGE")?
+    let old = s.db.prepare(OLDEST)?
     defer Stmt.close(move old)
     while (clips > 0 || bytes > 0) && old.step()? {
         let placeholder = old.int_at(2) != 0
@@ -505,8 +520,6 @@ fn Store.remove(mut s: Store, sql: str, args: [i64]) needs { Sqlite } fails { yo
 /// memory, and wiped payloads count as changes, so a single DELETE of a long history would need as much memory as it
 /// frees; and a statement for each clip would write the search index anew each time.
 fn Store.drop(mut s: Store, doomed: Vec<(i64, i64)>) needs { Sqlite } fails { yobu.base.Fault } {
-    // How many in a row could not be deleted. After so many the damaged page is one that all of them need.
-    let stuck: u64 = 0
     let at: u64 = 0
     while at < doomed.len() {
         let ids: Vec<i64> = []
@@ -516,47 +529,28 @@ fn Store.drop(mut s: Store, doomed: Vec<(i64, i64)>) needs { Sqlite } fails { yo
             bytes += doomed[at].1
             at += 1
         }
-        let done = try s.take(ids)
-        if done is .Err(f) {
-            s.recover(f)?
-            // The ones on a damaged page, or next to it, have to stay: the others can go.
-            for i in 0..ids.len() {
-                if stuck == 64 {
-                    s.bury("VALUES${std.text.join(["(${d.0})" for d in doomed[at - ids.len() + i..]], ",")}")?
-                    return
-                }
-                if s.delete(ids[i])? { stuck = 0 } else { stuck += 1 }
-            }
+        let these = "FROM clips WHERE id IN (${"?,".repeat(ids.len() - 1)}?)"
+        {
+            let was = s.db.with("SELECT id,iif(kind='url',preview,'') $these", ids)?
+            defer Stmt.close(move was)
+            while was.step()? { s.gone.push((was.int_at(0), was.text_at(1))) }
         }
+        let _ = s.db.run("DELETE $these", ids)?
     }
-}
-
-/// Deletes all of `ids`, or none.
-fn Store.take(mut s: Store, ids: Vec<i64>) needs { Sqlite } fails { yobu.base.Fault } {
-    let these = "FROM clips WHERE id IN (${"?,".repeat(ids.len() - 1)}?)"
-    let was: Vec<(i64, str)> = []
-    {
-        let st = s.db.with("SELECT id,iif(kind='url',preview,'') $these", ids)?
-        defer Stmt.close(move st)
-        while st.step()? { was.push((st.int_at(0), st.text_at(1))) }
-    }
-    let _ = s.db.run("DELETE $these", ids)?
-    for x in was { s.gone.push(x.clone()) }
 }
 
 pub fn Store.payload(s: Store, id: i64) -> Option<Stored> needs { Sqlite } fails { yobu.base.Fault } {
-    if s.bad.contains(id) { return .None }
-    let st = s.db.with("SELECT c.mime,c.kind,m.created_at,m.sensitive FROM clips m INDEXED BY clips_list_idx CROSS JOIN clips c ON c.id=m.id WHERE m.id=?1 AND m.placeholder=0 AND c.payload IS NOT NULL", [id])?
+    let st = s.db.with("SELECT c.mime,c.kind,m.created_at,m.sensitive,c.payload IS NULL FROM clips m INDEXED BY clips_list_idx CROSS JOIN clips c ON c.id=m.id WHERE m.id=?1 AND m.placeholder=0", [id])?
     defer Stmt.close(move st)
     if !st.step()? { return .None }
+    if st.int_at(4) != 0 { fail yobu.base.Fault { why: "the content of this clip was lost with a damaged page of the history file" } }
     let out = Stored { mime: st.text_at(0), kind: st.text_at(1), bytes: s.db.payload(id, 0x7fffffff)?, created: st.int_at(2), sensitive: st.int_at(3) != 0 }
     s.sure()?
     .Some(out)
 }
 
-/// Whether a clip is there to see and no secret.
+/// Whether a clip is there and no secret.
 pub fn Store.plain(s: Store, id: i64) -> bool needs { Sqlite } fails { yobu.base.Fault } {
-    if s.bad.contains(id) { return false }
     let st = s.db.with("SELECT 1 FROM clips INDEXED BY clips_meta_idx WHERE id=?1 AND sensitive=0", [id])?
     defer Stmt.close(move st)
     st.step()?
@@ -583,37 +577,24 @@ pub fn Store.rename(s: Store, id: i64, title: str, now: i64) needs { Sqlite } fa
     let _ = st.done(s.db)?
 }
 
-/// False when a damaged page keeps the clip in the file. Then it is buried.
-pub fn Store.delete(mut s: Store, id: i64) -> bool needs { Sqlite } fails { yobu.base.Fault } {
-    match try s.take([id]) { .Ok(_) => return true, .Err(f) => s.recover(f)? }
-    // SQLite joins half empty pages, so to delete a row it needs those next to it. To empty it, only the row's own.
-    let emptied = false
-    for it in ["digest='-'||id", "title='',preview='',payload=NULL,size=0,source_id='',source_name='',source_icon=''"] {
-        let done = try s.db.run("UPDATE clips SET $it WHERE id=?1", [id])
-        emptied = done is .Ok(_)
-        if done is .Err(f) { s.recover(f)? }
-    }
-    s.bury("VALUES($id)")?
-    emptied
+pub fn Store.delete(s: Store, id: i64) needs { Sqlite } fails { yobu.base.Fault } {
+    let _ = s.db.run("DELETE FROM clips WHERE id=?1", [id])?
 }
 
-/// Removes everything but favourites and members of a collection. Answers how many clips are still in the file, because
-/// damaged pages keep them there: those of today, and those that had to go before. They are buried. A history in memory
-/// may have left a file (`leave`), which is cleared as well.
-pub fn Store.clear(mut s: Store) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
-    s.remove("SELECT id,size $LOOSE${s.seen("id")}", [])?
+/// Removes everything but favourites and members of a collection. A damaged file is written anew without the rest, also
+/// one that history had to leave.
+pub fn Store.clear(mut s: Store) needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
+    let done = try s.remove("SELECT id,size $LOOSE", [])
     if s.memory {
-        if s.path == "" { return 0 }
+        done?
+        if s.path == "" { return }
         let file = Store.of(s.path, s.key)?
         defer Store.close(move file)
-        return file.clear()?
+        let _ = file.renew(true)?
+    } else if done is .Err(f) {
+        if s.sound() && !damaged(f.why) { fail f }
+        let _ = s.renew(true)?
     }
-    // Now the ones whose card could not even be read.
-    if s.bad.len() > s.buried.len() { s.bury("SELECT id $LOOSE")? }
-    if s.buried.is_empty() { return 0 }
-    // If the index does not tell which of them are empty, all of them count.
-    let full = try s.db.numbers("SELECT id FROM clips INDEXED BY clips_meta_idx WHERE size>0 AND id IN ($BURIED)")
-    if full is .Ok(ids) { ids.len() } else { s.buried.len() }
 }
 
 /// Records what the detector made of a clip. False when the clip is gone, was copied again since `digest_of`,
@@ -666,9 +647,9 @@ pub fn Store.words(s: Store, id: i64, most: i32) -> Vec<u8> needs { Sqlite } fai
     out
 }
 
-/// The clips there are to see, and the bytes they hold.
+/// Clips kept, and the bytes they hold.
 pub fn Store.counts(s: Store) -> Counts needs { Sqlite } fails { yobu.base.Fault } {
-    let st = s.db.prepare("SELECT count(*),coalesce(sum(size) FILTER (WHERE placeholder=0),0) FROM clips INDEXED BY clips_list_idx WHERE 1${s.seen("id")}")?
+    let st = s.db.prepare("SELECT count(*),coalesce(sum(size) FILTER (WHERE placeholder=0),0) FROM clips INDEXED BY clips_list_idx")?
     defer Stmt.close(move st)
     let _ = st.step()?
     Counts { items: st.int_at(0).to_u64(), bytes: st.int_at(1).to_u64() }

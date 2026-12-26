@@ -17,6 +17,7 @@ pub shareable extern service Sqlite {
     priv fn exec(db: std.ffi.MutPtr<u8>, sql: std.ffi.CStr, cb: i64, arg: i64, err: i64) -> i32 = "sqlite3_exec"
     priv fn prepare(db: std.ffi.MutPtr<u8>, @ptr sql: [u8], n: i32, mut st: Option<std.ffi.MutPtr<u8>>, tail: i64) -> i32 = "sqlite3_prepare_v2"
     priv fn step(st: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_step"
+    priv fn handle(st: std.ffi.MutPtr<u8>) -> std.ffi.MutPtr<u8> = "sqlite3_db_handle"
     priv fn reset(st: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_reset"
     priv fn finalize(st: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_finalize"
     priv fn bind_int(st: std.ffi.MutPtr<u8>, i: i32, v: i64) -> i32 = "sqlite3_bind_int64"
@@ -28,6 +29,9 @@ pub shareable extern service Sqlite {
     priv fn col_type(st: std.ffi.MutPtr<u8>, i: i32) -> i32 = "sqlite3_column_type"
     priv fn col_text(st: std.ffi.MutPtr<u8>, i: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_text"
     priv fn col_len(st: std.ffi.MutPtr<u8>, i: i32) -> i32 = "sqlite3_column_bytes"
+    priv fn columns(st: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_column_count"
+    priv fn value(st: std.ffi.MutPtr<u8>, i: i32) -> std.ffi.MutPtr<u8> = "sqlite3_column_value"
+    priv fn bind_value(st: std.ffi.MutPtr<u8>, i: i32, v: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_bind_value"
     priv fn changes(db: std.ffi.MutPtr<u8>) -> i64 = "sqlite3_changes64"
     priv fn blob_open(db: std.ffi.MutPtr<u8>, base: std.ffi.CStr, table: std.ffi.CStr, column: std.ffi.CStr, row: i64, write: i32, mut blob: Option<std.ffi.MutPtr<u8>>) -> i32 = "sqlite3_blob_open"
     priv fn blob_len(blob: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_blob_bytes"
@@ -61,6 +65,21 @@ fn fault(code: i32) -> yobu.base.Fault {
 }
 
 fn check(code: i32) fails { yobu.base.Fault } { if code != 0 { fail fault(code) } }
+
+/// The same after a use of `db`. To the first statement that meets a damaged page SQLCipher only says that something is wrong.
+fn blame(db: std.ffi.MutPtr<u8>, code: i32) -> yobu.base.Fault needs { Sqlite } { fault(if code & 255 == 1 && !sound(db) { 11 } else { code }) }
+
+/// Whether a file with a key can still be used. After one page that it cannot read, SQLCipher refuses everything on a
+/// connection.
+fn sound(db: std.ffi.MutPtr<u8>) -> bool needs { Sqlite } {
+    let sql = "PRAGMA cipher_status"
+    let h: Option<std.ffi.MutPtr<u8>> = .None
+    let _ = Sqlite.prepare(db, sql, sql.len().to_i32(), mut h, 0)
+    let .Some(st) = h else { return false }
+    let s = Stmt { h: st }
+    defer Stmt.close(move s)
+    Sqlite.step(st) == ROW && s.text_at(0) == "1"
+}
 
 /// A connection for one thread that waits up to 5 s for a lock.
 fn Db.open(path: str) -> Db needs { Sqlite } fails { yobu.base.Fault } {
@@ -105,14 +124,15 @@ fn Db.unlock(d: Db, key: [u8]) needs { Sqlite } fails { yobu.base.Fault } {
 fn Db.exec(d: Db, sql: str) needs { Sqlite } fails { yobu.base.Fault } {
     provide { std.mem.Arena } {
         let text = std.ffi.CStr.from_str(sql) catch { _ => fail fault(1) }
-        check(Sqlite.exec(d.h, text, 0, 0, 0))?
+        let code = Sqlite.exec(d.h, text, 0, 0, 0)
+        if code != 0 { fail blame(d.h, code) }
     }
 }
 
 fn Db.prepare(d: Db, sql: str) -> Stmt needs { Sqlite } fails { yobu.base.Fault } {
     let h: Option<std.ffi.MutPtr<u8>> = .None
     let code = Sqlite.prepare(d.h, sql, sql.len().to_i32(), mut h, 0)
-    let .Some(st) = h else { fail fault(code) }
+    let .Some(st) = h else { fail blame(d.h, code) }
     Stmt { h: st }
 }
 
@@ -133,22 +153,55 @@ fn Db.run(d: Db, sql: str, args: [i64]) -> u64 needs { Sqlite } fails { yobu.bas
 /// The numbers in the first column of what `sql` finds.
 fn Db.numbers(d: Db, sql: str) -> Vec<i64> needs { Sqlite } fails { yobu.base.Fault } {
     let out: Vec<i64> = []
+    d.list(sql, mut out)?
+    out
+}
+
+/// The same as text, for an `IN`.
+fn Db.listed(d: Db, sql: str) -> str needs { Sqlite } fails { yobu.base.Fault } { std.text.join(["$id" for id in d.numbers(sql)?], ",") }
+
+/// The same into `out`, which has the first of them when this fails.
+fn Db.list(d: Db, sql: str, mut out: Vec<i64>) needs { Sqlite } fails { yobu.base.Fault } {
     let st = d.prepare(sql)?
     defer Stmt.close(move st)
     while st.step()? { out.push(st.int_at(0)) }
-    out
+}
+
+fn Db.sound(d: Db) -> bool needs { Sqlite } { sound(d.h) }
+
+/// Whether `f` came from a damaged page, so that it would come again.
+fn Db.torn(d: Db, f: yobu.base.Fault) -> bool needs { Sqlite } { damaged(f.why) || !d.sound() }
+
+/// Copies the rows that `sql` finds for each of `ids` into the table that `into` fills. Answers for how many of them, before
+/// it came to one that a damaged page keeps from being read whole.
+fn Db.hand_over(d: Db, sql: str, ids: [i64], into: Stmt, to: Db) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
+    let from = d.prepare(sql) catch { f => { if !d.torn(f) { fail f }; return 0 } }
+    defer Stmt.close(move from)
+    for i in 0..ids.len() {
+        from.again(ids[i])
+        loop {
+            let more = from.step() catch { f => { if !d.torn(f) { fail f }; return i } }
+            // A damaged page comes as zeros, and without a failure if a clip ends in it.
+            if !d.sound() { return i }
+            if !more { break }
+            let _ = Sqlite.reset(into.h)
+            for c in 0..Sqlite.columns(from.h) { check(Sqlite.bind_value(into.h, c + 1, Sqlite.value(from.h, c)))? }
+            let _ = into.done(to)?
+        }
+    }
+    ids.len()
 }
 
 /// Reads a payload, or the first `most` bytes of it, straight into its final buffer, without a second copy inside SQLite.
 fn Db.payload(d: Db, id: i64, most: i32) -> Vec<u8> needs { Sqlite } fails { yobu.base.Fault } {
     let h: Option<std.ffi.MutPtr<u8>> = .None
     let code = Sqlite.blob_open(d.h, c"main", c"clips", c"payload", id, 0, mut h)
-    let .Some(blob) = h else { fail fault(code) }
+    let .Some(blob) = h else { fail blame(d.h, code) }
     let n = std.num.min(Sqlite.blob_len(blob), most)
     let out: Vec<u8> = Vec.filled(n.to_u64(), 0)
     let read = Sqlite.blob_read(blob, mut out.view_of_mut(), n, 0)
     let _ = Sqlite.blob_close(blob)
-    check(read)?
+    if read != 0 { fail blame(d.h, read) }
     out
 }
 
@@ -172,7 +225,7 @@ fn Stmt.step(s: Stmt) -> bool needs { Sqlite } fails { yobu.base.Fault } {
     match Sqlite.step(s.h) {
         ROW => true
         DONE => false
-        code => fail fault(code)
+        code => fail blame(Sqlite.handle(s.h), code)
     }
 }
 /// Runs a change to its end; the rows it touched.

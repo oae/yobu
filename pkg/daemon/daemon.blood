@@ -23,6 +23,7 @@ const AT_LENS: u64 = 2
 const AT_SHELF: u64 = 3
 const AT_REST: u64 = 4
 const AT_SCAN: u64 = 5
+const AT_SAVE: u64 = 6
 const FD_SLOTS: u64 = 16
 
 const MS: u64 = 1000000
@@ -44,10 +45,11 @@ pub linear struct App {
     bus: Bus = Bus {}
     key: Keyring = Keyring {}
     key_tries: u32 = 0
-    /// The history file is too damaged to go on with. It is not opened again before the next start.
+    /// The history file is damaged and history had to leave it. It is not opened again before the next start.
     broken: bool = false
-    /// The clips on damaged pages, as the journal has them. -1: it does not know of any damage.
-    left_out: i64 = -1
+    /// Why the damaged file cannot be written anew, and when that is tried again.
+    stuck: str = ""
+    stuck_until: u64 = 0
     apps: Apps = Apps {}
     poll: std.sys.Poller
     timers: std.sys.TimerHeap
@@ -73,6 +75,8 @@ pub linear struct App {
     /// The shelf is open until then, as far as is known. Meanwhile only images from `quiet_from` on are looked at.
     quiet_until: u64 = 0
     quiet_from: i64 = 0
+    /// What was found in pictures and could not be saved, because the disk was full or the like.
+    unsaved: Vec<yobu.base.JobResult> = []
     /// Clips that `yobu.base.looks_sensitive` still has to go through.
     unjudged: Vec<i64> = []
     lens: i32 = 0
@@ -178,12 +182,7 @@ fn App.serve(mut a: App) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.
 
 /// What follows from a round of events: answers go out, the shelf hears of changes, helpers start.
 fn App.settle(mut a: App) needs { Sys } {
-    let _ = a.mend("", true)
-    if a.store.hurt && a.store.unread().to_i64() > a.left_out {
-        a.left_out = a.store.unread().to_i64()
-        say("warning: clipboard history is damaged; clips left out: ${a.left_out}")
-        a.changed = true
-    }
+    let _ = a.mend("")
     if a.rested { a.rested = false } else { a.timers.set(AT_REST, .Some(std.sys.Clock.now() + LULL)) }
     if a.changed {
         a.changed = false
@@ -207,6 +206,7 @@ fn App.deadline(mut a: App, slot: u64) needs { Sys } {
     else if slot == AT_SHELF { a.shelf_late() }
     // What went wrong is tried again when the daemon starts the next time.
     else if slot == AT_SCAN { a.rescan() catch { yobu.base.Fault { why } => say(why) } }
+    else if slot == AT_SAVE { a.save_again() }
     else if slot == AT_REST {
         a.rested = true
         // A picture that was still being made when the shelf closed.
@@ -323,10 +323,7 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
         if capture_of(mime, data.into_vec(), limit, secret, from) is .Some(c) {
             if c.kind == "file" && names_local(c.preview) { c.title = "Local file" }
             if c.kind == "image" && shot { c.title = yobu.base.SCREENSHOT.clone() }
-            let kept = try a.keep(c, wall_seconds())
-            for file in [true, false] {
-                if kept is .Err(f) { if a.mend(f.why, file) { kept = try a.keep(c, wall_seconds()) } else { break } }
-            }
+            let kept = try a.surely<i64> { x => try x.keep(c, wall_seconds()) }
             if kept is .Err(f) { say(f.why) }
         }
         return
@@ -363,9 +360,10 @@ fn App.take_out(mut a: App, id: i64, class: str) -> str needs { Sys } fails { yo
     paste_mods(class, st.mime.starts_with("image/"))
 }
 
-/// Moves the clip that was just taken out to the top.
-fn App.used(mut a: App, id: i64) needs { Sys } fails { yobu.base.Fault } {
-    a.store.touch(id, wall_seconds(), a.clip.held().view_of())?
+/// Moves the clip that was just taken out to the top. It is on the clipboard already, so a failure here takes nothing away.
+fn App.used(mut a: App, id: i64) needs { Sys } {
+    let done = try a.tried<()> { x => try x.store.touch(id, wall_seconds(), x.clip.held().view_of()) }
+    if done is .Err(f) { say(f.why) }
     a.changed = true
 }
 
@@ -492,8 +490,8 @@ fn App.open_door(mut a: App) needs { std.sys.Poll } {
     a.watch(a.door, DOOR, false)
 }
 
-/// Opens the database and carries over what was copied before the key was there. One that this key does not open, or
-/// that is too damaged, stays as it is.
+/// Opens the database and carries over what was copied before the key was there. One that this key does not open stays as
+/// it is.
 fn App.unlock(mut a: App, key: [u8]) needs { Sys } {
     if !a.keyless() { return }
     let disk = saved(key) catch { yobu.base.Fault { why } => { a.in_memory("History is memory-only: $why"); return } }
@@ -503,10 +501,7 @@ fn App.unlock(mut a: App, key: [u8]) needs { Sys } {
     yobu.store.Store.close(move old)
     a.why = ""
     a.code.clear()
-    let done = try a.begin(held)
-    for file in [true, false] {
-        if done is .Err(f) { if a.mend(f.why, file) { done = try a.begin(held) } else { break } }
-    }
+    let done = try a.surely<()> { x => try x.begin(held) }
     if done is .Err(f) { say(f.why) }
     a.changed = true
     a.open_door()
@@ -522,23 +517,57 @@ fn App.begin(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>) needs {
     if a.store.unjudged(yobu.base.DETECTOR)? is .Some(ids) { a.unjudged = ids; a.timers.set(AT_SCAN, .Some(0)) }
 }
 
-/// Does something about a history file that can no longer be used, and answers whether that is worth another try: goes on
-/// without the clips on its damaged pages or, if that does not work or was not enough (`file` is false), in memory. Then
-/// it stays as it is. `cause` is what went wrong. A full disk or a lock costs only what was being done.
-fn App.mend(mut a: App, cause: str, file: bool) -> bool needs { Sys } {
+/// Does `work`, and once more if it failed because of a damaged file and something could be done about that.
+fn App.tried<T>(mut a: App, work: (mut App) -> Result<T, yobu.base.Fault>) -> T needs { Sys } fails { yobu.base.Fault } {
+    let got = work(mut a)
+    if got is .Err(f) && a.mend(f.why) { got = work(mut a) }
+    got?
+}
+
+/// The same for what must not be lost: a damaged file that does not take it has to be left.
+fn App.surely<T>(mut a: App, work: (mut App) -> Result<T, yobu.base.Fault>) -> T needs { Sys } fails { yobu.base.Fault } {
+    let got = try a.tried<T>(work)
+    if got is .Err(f) && yobu.store.damaged(f.why) && a.leave() { got = work(mut a) }
+    got?
+}
+
+/// Does something about a damaged history file, and answers whether it is worth another try. What can be read of it gets a
+/// new file. If that does not work, because too much is damaged or the disk is full, the old one stays in use as long as it
+/// can be listed. `cause` is what went wrong: a full disk or a lock alone is no damage.
+fn App.mend(mut a: App, cause: str) -> bool needs { Sys } {
     if a.store.memory_only() || (a.store.sound() && !yobu.store.damaged(cause)) { return false }
-    if file {
-        let done = try a.store.mend(wall_seconds())
-        if done is .Ok(_) { return true }
-        // It could not be opened again just now. The next event tries once more.
-        if done is .Err(f) && !yobu.store.damaged(f.why) { say(f.why); return false }
+    let now = std.sys.Clock.now()
+    if now < a.stuck_until { a.store.again() ?? () } else {
+        match try a.store.mend() {
+            .Ok(torn) => {
+                say("warning: clipboard history was damaged and has a new file; clips that could not be read: $torn")
+                a.stuck = ""
+                a.stuck_until = 0
+                a.changed = true
+                return true
+            }
+            .Err(f) => {
+                a.stuck = f.why.clone()
+                a.stuck_until = now + 600 * SECOND
+                say("warning: clipboard history is damaged and cannot get a new file: ${f.why}")
+            }
+        }
     }
+    match try a.store.trial(wall_seconds()) {
+        .Ok(_) => false
+        .Err(f) => (yobu.store.damaged(f.why) || !a.store.sound()) && a.leave()
+    }
+}
+
+/// Goes on in memory. The history file stays as it is.
+fn App.leave(mut a: App) -> bool needs { Sys } {
     a.store.leave() catch { yobu.base.Fault { why } => { say(why); a.out = .Some(1); return false } }
     a.broken = true
     a.code.clear()
     a.unjudged.clear()
+    a.unsaved.clear()
     a.vision_due = false
-    a.in_memory("History is memory-only: clipboard history is damaged")
+    a.in_memory("History is memory-only: clipboard history is damaged${if a.stuck == "" || yobu.store.damaged(a.stuck) { "" } else { ", and ${a.stuck}" }}")
     true
 }
 
