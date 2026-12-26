@@ -97,8 +97,9 @@ It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes
 used by the daemon and the shelf alike. A theme file may come from anywhere: it is bounded, names no path and is never logged.
 
 - An item whose text is a theme has `metadata.theme`: `{"dark":SMALL,"light":SMALL,"name":"Sea"}`, without the side it does
-  not have; a SMALL is `{"accent":"#rrggbb","canvas":..,"card":..,"line":..,"muted":..,"onAccent":..,"text":..}`. Its kind
-  stays what it is, `code` as a rule. Items without a theme have no `theme` at all.
+  not have; a SMALL is `{"accent":"#rrggbb","canvas":..,"card":..,"line":..,"muted":..,"onAccent":..,"text":..}`. In
+  everything else it is JSON code like any other. Items without a theme have no `theme` at all, and neither have secrets.
+  A theme is recognised when it is copied: one from before that gets its `theme` when it is copied again.
 - The daemon writes and deletes the files in `~/.config/yobu/themes`; the shelf only reads them, and watches the folder.
 - Choosing one is a change of the settings (`theme_source`, `[theme]`), saved with `settings_update` like any other.
 - `[theme] mode` is `dark` for a config file that does not say, so that no shelf changes with an update. The file of a new
@@ -146,7 +147,7 @@ Store.open(path: str, key: [u8]) -> Store          // 32 raw bytes; refuses with
 Store.memory(why: str) -> Store                     // no key: in-memory, `why` becomes the warning
 Store.close(move s)
 Store.memory_only(s) -> bool, Store.warning(s) -> Option<str>
-Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fresh: bool }   // dedupe, then retention if fresh
+Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fresh: bool }   // dedupe, then retention if fresh; c.theme comes back as metadata.theme
 Store.query(s, query: str, kind: str, limit: u64, now: i64) -> Vec<Item>   // complete items: actions, icons, prettified code preview
 Store.payload(s, id: i64) -> Option<Stored { mime: str, kind: str, bytes: Vec<u8>, created: i64, sensitive: bool }>
 Store.touch(s, id, now)                             // copied again from history: created_at and updated_at = now

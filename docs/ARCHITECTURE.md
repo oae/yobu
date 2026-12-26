@@ -52,6 +52,7 @@ membership exempt an item from time, count and budget retention.
 
 A theme names two colours, the ground and the accent; `yobu.base` works all others out in OKLCH, so that every program
 shows the same ones. Themes are data from anywhere, also from the clipboard: bounded JSON, never code or paths.
+The daemon recognises one when it is copied.
 [The specification](THEME-SPEC.md) has the format and all numbers, [the schema](theme.schema.json) is for editors.
 
 ## Local image understanding

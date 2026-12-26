@@ -48,6 +48,25 @@ test "capture: secrets are marked, by a password manager's hint and by their loo
     assert hinted.sensitive && key.sensitive && !plain.sensitive
 }
 
+test "capture: text that is a theme says how it looks" {
+    let sea = r##"{ "yobu": 1, "name": "Sea", "dark": { "canvas": "#0a1420", "accent": "#5bd0d6" } }"##
+    let t3 = r##"{ "version": 1, "name": "sea-glass", "appearance": "light", "colors": { "canvas": "#f5f7f8", "accent": "#2672af" }, "variants": { "dark": { "canvas": "#101820", "accent": "#70b9ee" } } }"##
+    let vscode = r##"{ "name": "sea-night", "colors": { "editor.background": "#101820", "focusBorder": "#70b9ee" }, "tokenColors": [{ "scope": "string", "settings": { "foreground": "#98c379" } }] }"##
+    for (words, name, dark, light) in [(sea.clone(), "Sea", true, false), ("// mine\n${sea}", "Sea", true, false), ("/* mine */ $sea", "Sea", true, false), (t3, "Sea Glass", true, true), (vscode, "Sea Night", true, false)] {
+        let c = taken(TEXT, std.bytes.of_str(words), 9999) ?? return assert false
+        let t = c.theme ?? return assert false
+        assert c.preview == words && !c.sensitive
+        assert t.name == name && (t.dark is .Some(_)) == dark && (t.light is .Some(_)) == light
+    }
+    let c = taken(TEXT, std.bytes.of_str(sea), 9999) ?? return assert false
+    assert ((c.theme ?? return assert false).dark ?? return assert false).canvas == "#0a1420"
+    // What only looks like one, or may be a secret, is no more than what it was before.
+    for words in ["{ \"yobu\": 1 }", "{ \"yobu\": 1, \"name\": ", "\"yobu\": 1 $sea", "{ \"appearance\": \"dark\" }"] { assert (taken(TEXT, std.bytes.of_str(words), 9999) ?? return assert false).theme is .None }
+    let hidden = capture_of(TEXT, std.bytes.of_str(sea), 9999, true, yobu.base.Source {}) ?? return assert false
+    assert hidden.sensitive && hidden.theme is .None
+    assert (capture_of("text/uri-list", std.bytes.of_str(sea), 9999, false, yobu.base.Source {}) ?? return assert false).theme is .None
+}
+
 test "clip: the ellipsis is inside the limit, and characters stay whole" {
     assert clip("abcdef", 5) == "abcd…" && clip("abcdef", 6) == "abcdef" && clip("", 0) == ""
     assert clip("😀😀😀", 2) == "😀…" && clip("öğü", 2) == "ö…"

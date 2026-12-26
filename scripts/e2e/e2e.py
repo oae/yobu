@@ -297,6 +297,25 @@ def pasting(shelf, note, image):
     hypr.close()
 
 
+def themes(shelf, note):
+    """A copied theme."""
+    look = {"yobu": 1, "name": "Seaglass", "dark": {"canvas": "#0a1420", "accent": "#5bd0d6"}}
+    text = json.dumps(look)
+    copy(text)
+    sea = shelf.newest(lambda i: "theme" in i["metadata"], "a copied theme is recognised", kind="code")
+    card = sea["metadata"]["theme"]
+    ok("by its name and its colors", sorted(card) == ["dark", "name"] and card["name"] == "Seaglass" and card["dark"]["canvas"] == "#0a1420" and card["dark"]["accent"] == "#5bd0d6", card)
+    ok("and is JSON like any other", [(i["title"], i["metadata"]["language"]) for i in shelf.items("seaglass", kind="code")] == [("JSON code", "json")], sea)
+    shelf.act(sea["id"], "copy")
+    ok("that is pasted as it was copied", pasted() == text.encode() == shelf.bytes(sea["id"])[1])
+    copy("/* mine */ " + text)
+    noted = shelf.newest(lambda i: True, "also with a comment on its only line", kind="code")
+    ok("which hides that it is JSON", noted["title"] == "JSON code" and noted["metadata"]["theme"] == card, noted)
+    shelf.act(noted["id"], "delete")
+    ok("nothing else is one", [i["id"] for i in shelf.items() if "theme" in i["metadata"]] == [sea["id"]])
+    shelf.act(sea["id"], "delete")
+
+
 def secret_pictures(shelf, card, known):
     """The preview of a picture that turns out to hold a secret, and of a secret that was shown for a while."""
     settle(shelf, lambda c: c["vision"].update(enabled=False))
@@ -429,6 +448,7 @@ def test():
     shelf.ask("settings_update", config=old["config"], base_revision=old["revision"])
     shelf.refused("settings_update", config=old["config"], base_revision=old["revision"])
     ok("settings are on disk", "retention_days = 9" in open(CONFIG).read())
+    themes(shelf, note)
 
     # Previews, from the helper the shelf starts.
     lens = subprocess.Popen([BIN + "/yobu-lens", "preview"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -525,7 +545,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     log = log.replace("yobu: warning: Secret Service unavailable; clipboard history is memory-only (no Secret Service is running)\n", "", 1)
     log = log.replace("yobu: warning: History is memory-only: clipboard history cannot be opened with this key\n", "", 1)
     log = log.replace("yobu: Hyprland did not say which window has the focus; a copy was left out\n", "", 1)
-    ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault"]))
+    ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault", "Seaglass", "seaglass"]))
     ok("and nothing else went wrong", log == "", log)
     print(f"{checks} checks passed in {time.monotonic() - began:.1f} s")
 
