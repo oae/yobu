@@ -73,7 +73,7 @@ The newest 48 pictures are kept; the daemon deletes those of a deleted clip.
 
 ## Link previews: `yobu-link`, one URL each
 
-The URL is its argument, or a line on its input when it has none. It prints one line: a `UrlPreview`
+The URL is a line on its input. It prints one line: a `UrlPreview`
 (`{"title":..,"description":..,"host":..,"imagePath":..,"w":..,"h":..}`, the picture as rows like a preview) with exit 0,
 or `{"error":"code"}` with exit 1. It needs `url_preview.enabled`, `providers.url_preview.enabled` and
 `providers.url_preview.network`. The shelf or the CLI starts it, never the daemon, which may not use the network.

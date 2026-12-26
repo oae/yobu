@@ -120,14 +120,16 @@ fn open_link(answer: str) needs { std.sys.Process } fails { yobu.base.Fault } {
 
 fn network_previews(c: yobu.base.Config) -> bool { c.providers.url_preview.enabled && c.providers.url_preview.network }
 
-/// Turns this process into `yobu-link`, the only program that may use the network.
+/// Leaves the question to `yobu-link`, the only program that may use the network.
 fn url_preview(id: str) -> u8 needs { Sys } fails { yobu.base.Fault } {
     if !network_previews(yobu.base.Config.load()?) { fail fault("remote URL previews are disabled") }
     let url = field_of(yobu.base.ask("url_source", .Some(yobu.base.Params { id: .Some(id.clone()) }))?, "url")?
     let c = std.sys.command(yobu.base.sibling("yobu-link"))
-    std.sys.arg(mut c, url)
-    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(c, opts) catch { _ => fail fault("yobu-link is missing") }
+    // Every user can read a command line, so the address does not go there.
+    std.sys.IoChild.write_all(mut child, std.bytes.of_str("$url\n").view_of()) ?? ()
+    std.sys.IoChild.close_stdin(mut child)
     let end = std.sys.IoChild.wait(move child) catch { _ => fail fault("yobu-link did not finish") }
     if end is .Code(0) { 0 } else { 1 }
 }

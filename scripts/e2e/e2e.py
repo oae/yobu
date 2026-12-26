@@ -152,11 +152,18 @@ def start_keyring():
 
 
 def page():
-    """A web page at a public address, on this sandbox's own network."""
-    picture = written("hi")
+    """A web page at a public address, on this sandbox's own network. Answers the command lines that tell which one."""
+    picture, told = written("hi"), []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            for p in filter(str.isdigit, os.listdir("/proc")):
+                try:
+                    line = open(f"/proc/{p}/cmdline").read()
+                except OSError:
+                    continue
+                if "page.test/" in line:
+                    told.append(line)
             body, kind = (picture, "image/png") if self.path == "/p.png" else (b"<title>x</title><meta property='og:title' content=\"Made up, isn't it\"><meta property='og:image' content='/p.png'>", "text/html")
             self.send_response(200)
             self.send_header("Content-Type", kind)
@@ -172,6 +179,7 @@ def page():
     context.load_cert_chain("/tmp/work/cert.pem", "/tmp/work/key.pem")
     server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return told
 
 
 def plugin(name, body):
@@ -428,14 +436,19 @@ def test():
     refused = subprocess.run([BIN + "/yobu-link"], input="https://page.test/a?b=1\n", capture_output=True, text=True)
     ok("no permission, no network", refused.returncode == 1 and json.loads(refused.stdout) == {"error": "disabled"} and not os.path.exists(pages), refused.stdout)
     ok("the command line says so too", cli("url-preview", link["id"]) == (1, "", "yobu: remote URL previews are disabled"))
-    page()
+    told = page()
     settle(shelf, lambda c: c["providers"]["url_preview"].update(network=True))
+    copy("https://page.test/for-one-only", None, "--sensitive")
+    hidden = shelf.newest(lambda i: i["sensitive"], "a link can be a secret", kind="url")
+    ok("whose page nobody asks for", cli("url-preview", hidden["id"]) == (1, "", "yobu: " + shelf.refused("url_source", id=hidden["id"])))
+    shelf.act(hidden["id"], "delete")
+    got = json.loads(cli("url-preview", link["id"])[1] or "{}")
+    ok("with permission the page's title and picture come", got["title"] == "Made up, isn't it" and os.path.getsize(got["imagePath"]) == got["w"] * got["h"] * 4 > 0, got)
+    ok("and no command line tells its address", not told, told)
     asked = subprocess.Popen([BIN + "/yobu-link"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     print("https://page.test/a?b=1", file=asked.stdin, flush=True)
-    got = json.loads(asked.stdout.readline())
-    ok("with permission the page's title and picture come", got["title"] == "Made up, isn't it" and os.path.getsize(got["imagePath"]) == got["w"] * got["h"] * 4 > 0, got)
-    ok("yobu url-preview answers the same", json.loads(cli("url-preview", link["id"])[1] or "{}") == got)
-    local = subprocess.run([BIN + "/yobu-link", "https://localhost/"], capture_output=True, text=True)
+    ok("the shelf gets the same", json.loads(asked.stdout.readline()) == got)
+    local = subprocess.run([BIN + "/yobu-link"], input="https://localhost/\n", capture_output=True, text=True)
     ok("an address in the local network is refused", json.loads(local.stdout) == {"error": "not_public"}, local.stdout)
     shelf.act(link["id"], "delete")
     ok("a deleted link takes its page along", os.listdir(pages) == [])
