@@ -1,8 +1,9 @@
 # Yobu themes: the specification
 
 Version 1 of the format. This is everything a program needs to read, show and write Yobu's themes the way Yobu does. The
-code is `pkg/base/theme*.blood`; [theme.schema.json](theme.schema.json) is the schema for editors. A test keeps the
-tables of names, the constants, the schema and the test vectors here equal to the code.
+code is `pkg/base/theme*.blood`; [theme.schema.json](theme.schema.json) is the schema for editors, and
+[the guide](THEMES.md) shows how to make a theme. A test keeps the tables of names, the constants, the schema and the
+test vectors here equal to the code.
 
 A theme is one JSON file. It names two colours for a dark side, a light side or both: the ground of the shelf and the
 accent. All other colours are worked out from those two, and any of them can be set by the file instead.

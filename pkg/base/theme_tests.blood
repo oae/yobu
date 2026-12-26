@@ -88,9 +88,10 @@ test "themes: comments, commas and a byte order mark are allowed, and a name may
     assert Theme.read("{\"yobu\":1,\"name\":\"a // b\",\"dark\":{\"canvas\":\"#000\",\"accent\":\"#fff\"}}")?.theme.name == "a // b"
 }
 
-test "themes: what is wrong is said with its line" {
+/// Texts that are no theme, and what is said of them. The line is left out where it is the first.
+fn mistakes() -> Vec<(str, str)> {
     let side = "{ \"canvas\": \"#000\", \"accent\": \"#fff\" }"
-    for (text, why) in [
+    let all: Vec<(str, str)> = [
         ("", "The file ends too early.")
         ("[]", "A theme starts with { and ends with }.")
         ("just some words", "A theme starts with { and ends with }.")
@@ -113,10 +114,13 @@ test "themes: what is wrong is said with its line" {
         ("{ \"yobu\": 1, \"name\": \"a\",\n \"dark\": 3 }", "Line 2: \"dark\" has to start with { and end with }.")
         ("{ \"yobu\": 1, \"name\": \"a\",\n \"dark\": { \"accent\": \"#fff\" } }", "Line 2: \"dark\" needs a \"canvas\".")
         ("{ \"yobu\": 1, \"name\": \"a\", \"light\": { \"canvas\": \"#fff\" } }", "\"light\" needs an \"accent\".")
-    ] {
-        let said = wrong(text)
-        assert said == why || said == "Line 1: $why"
-    }
+        (" ".repeat(THEME_BYTES + 1), "A theme has at most 256 KB.")
+        ("{ \"version\": 1, \"appearance\": \"blue\" }", "\"appearance\" has to be \"light\" or \"dark\".")
+        ("{ \"version\": 1, \"appearance\": \"dark\" }", "The theme has no \"colors\".")
+        ("{ \"version\": 1, \"appearance\": \"dark\", \"colors\": { \"canvas\": \"var(--x)\" } }", "\"canvas\" has to be a color like #rrggbb.")
+        ("{ \"tokenColors\": [] }", "The VS Code theme has no \"editor.background\".")
+        ("{ \"colors\": { \"editor.background\": \"white\" } }", "\"editor.background\" has to be a color like #rrggbb.")
+    ]
     for (text, why) in [
         ("\"canvas\": 3", "\"canvas\" has to be a color in quotes.")
         ("\"canvas\": \"red\"", "\"red\" is not a color. Write #rrggbb, #rgb or oklch(0.62 0.2 25).")
@@ -128,9 +132,16 @@ test "themes: what is wrong is said with its line" {
         ("\"canvas\": \"#000\", \"colors\": { \"onaccent\": \"#fff\" }", "There is no \"onaccent\". Did you mean \"onAccent\"?")
         ("\"canvas\": \"#000\", \"code\": { \"zebra\": \"#fff\" }", "There is no \"zebra\". There are: keyword, string, number, comment.")
     ] {
-        assert wrong("{ \"yobu\": 1, \"name\": \"a\", \"dark\": { \"accent\": \"#fff\", $text } }") == "Line 1: $why"
+        all.push(("{ \"yobu\": 1, \"name\": \"a\", \"dark\": { \"accent\": \"#fff\", $text } }", why.clone()))
     }
-    assert wrong(" ".repeat(THEME_BYTES + 1)) == "A theme has at most 256 KB."
+    all
+}
+
+test "themes: what is wrong is said with its line" {
+    for (text, why) in mistakes() {
+        let said = wrong(text)
+        assert said == why || said == "Line 1: $why"
+    }
 }
 
 test "themes: which copied text is worth reading" {
@@ -153,8 +164,6 @@ test "themes: one from T3 Code" {
     let bare = Theme.read(r##"{ "version": 1, "appearance": "light", "colors": {} }"##)?.theme
     assert bare.name == "T3 Code theme" && bare.dark is .None && bare.light == .Some(Side { canvas: 0xfdf7fdff, accent: 0xdb2777ff })
     assert some(Theme.read(r##"{ "version": 1, "appearance": "dark", "colors": { "canvas": "#101010", "accent": "#202020", "focus": "#ff8800" } }"##)?.theme.dark)?.accent == 0xff8800ff
-    assert wrong(r##"{ "version": 1, "appearance": "blue" }"##) == "Line 1: \"appearance\" has to be \"light\" or \"dark\"."
-    assert wrong(r##"{ "version": 1, "appearance": "dark", "colors": { "canvas": "var(--x)" } }"##) == "Line 1: \"canvas\" has to be a color like #rrggbb."
 }
 
 test "themes: one from VS Code" {
@@ -178,7 +187,6 @@ test "themes: one from VS Code" {
     let bare = Theme.read(r##"{ "colors": { "editor.background": "#fff" } }"##)?.theme
     assert bare.name == "VS Code theme" && some(bare.light)?.accent == some(some(built_in("yobu"))?.light)?.accent
     assert Theme.read(r##"{ "type": "dark", "tokenColors": [], "colors": { "editor.background": "#fff" } }"##)?.theme.dark is .Some(_)
-    assert wrong(r##"{ "tokenColors": [] }"##) == "The VS Code theme has no \"editor.background\"."
 }
 
 test "themes: names of files" {
@@ -379,6 +387,51 @@ test "themes: the specification, the schema and the code name the same things" {
             assert [std.num.parse_f64(r[n])? for n in 2u64..6] == [DARK[i].l, DARK[i].tint, LIGHT[i].l, LIGHT[i].tint]
         }
         for id in BUILT_IN { assert spec.contains("`$id`") }
+    }
+}
+
+/// Every example in a text: from a line with nothing but `{` to the `}` below it, without what both are moved in by.
+fn examples(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let part = ""
+    let far: Option<u64> = .None
+    for line in text.lines() {
+        if far is .None && line.trim() == "{" { far = .Some(line.len() - 1) }
+        let .Some(n) = far else { continue }
+        part.push("${line[std.num.min(n, line.len())..]}\n")
+        if line.len() == n + 1 && line.ends_with("}") {
+            out.push(std.mem.take(mut part))
+            far = .None
+        }
+    }
+    out
+}
+
+test "themes: the examples of the guide are themes, and it answers every message" {
+    provide { std.sys.SystemFs } {
+        let guide = std.sys.Fs.read_text("docs/THEMES.md")?
+        let all = examples(guide)
+        assert all.len() == 16
+        for text in all {
+            let r = Theme.read(text)?
+            assert r.strays.is_empty()
+            // One of T3 Code or VS Code is followed by what becomes of it.
+            assert all.contains(r.theme.write()) || text.contains("\"yobu\": 1")
+            // What is hard to read is there on purpose, with what is said of it.
+            for dark in [true, false] {
+                let .Some(s) = r.theme.side(dark) else { continue }
+                for w in s.weak() {
+                    let has = std.text.fmt_f64_fixed((w.has * 10.0).floor() / 10.0, 1)
+                    assert guide.contains("Hard to read on the ${if dark { "dark" } else { "light" }} side: ${w.name} on ${w.on}, contrast $has instead of ")
+                }
+            }
+        }
+        for (_, why) in mistakes() {
+            let start = if why.contains("Line ") { why.find(": ")? + 2 } else { 0 }
+            let end = if why.contains("from here on") { why.find("on: ")? + 4 } else { why.len() }
+            assert guide.contains("| `${why[start..end]}")
+        }
+        for line in std.sys.Fs.read_text("README.md")?.lines() { assert !line.starts_with("{") || Theme.read(line)?.strays.is_empty() }
     }
 }
 

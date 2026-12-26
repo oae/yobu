@@ -101,12 +101,20 @@ Ctrl+click opens a link, or uses a theme.
 
 ## Themes
 
-The page Themes of the settings has seven, each for light and dark, and the wallpaper's colours where Caelestia makes
-them. A click on a tile uses the theme for both; the sun and the moon under it choose it for one. Copy a theme made for
-Yobu, T3 Code or VS Code anywhere and press Ctrl+V on the page to add it, or save it in `~/.config/yobu/themes`: a
-change to a file there shows at once. On a tile Ctrl+C copies its theme, to give it to somebody else, and Delete removes
-one of your own. The shelf knows a copied theme too: its card has a button to use it.
-[The format](docs/THEME-SPEC.md) needs two colours.
+![One shelf, cut into the dark sides of the seven themes](assets/theme-bands.webp)
+
+Seven come with Yobu, each for light and dark, and there are the wallpaper's colours where Caelestia makes them. Choose
+one on the page Themes of the settings, or let the shelf follow the desktop. To use another one, made for Yobu, T3 Code
+or VS Code, copy it anywhere: its card has a button for that.
+
+Your own needs two colours, and Yobu works out the rest so that everything can be read:
+
+```json
+{ "yobu": 1, "name": "Midnight Lemon", "dark": { "canvas": "#15151f", "accent": "#ffd24a" } }
+```
+
+[The guide](docs/THEMES.md) shows how to make one, step by step, and [the specification](docs/THEME-SPEC.md) has every
+rule.
 
 ## Configuration
 
