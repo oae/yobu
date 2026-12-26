@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds Yobu and installs it for this user. Safe to run again, and it replaces the older
-# Rust and Quickshell version. Settings, history and the database key are never touched.
+# Installs Yobu for this user, and builds it first unless this is a release archive, which has the programs in it.
+# Safe to run again, and it replaces the older Rust and Quickshell version. Settings, history and the database key
+# are never touched.
 set -eu
 
 PROJECT_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -15,14 +16,23 @@ TRACKED_HYPR="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/h
 LIVE_VARS="$CONFIG_HOME/caelestia/hypr-vars.lua"
 TRACKED_VARS="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/hypr-vars.lua"
 
-for command in git clang cmake ninja g++ curl systemctl hyprctl bwrap python3; do
+# A release archive has no sources.
+[ -d "$PROJECT_ROOT/pkg" ] && tools="git clang cmake ninja g++" || tools=
+for command in $tools curl systemctl hyprctl bwrap python3; do
     command -v "$command" >/dev/null 2>&1 || {
         printf 'Missing required command: %s\n' "$command" >&2
         exit 1
     }
 done
 
-"$PROJECT_ROOT/scripts/build.sh"
+[ -z "$tools" ] || "$PROJECT_ROOT/scripts/build.sh"
+
+# Nothing is replaced by programs that cannot start here.
+missing=$(ldd "$PROJECT_ROOT"/build/yobu "$PROJECT_ROOT"/build/yobu-shelf "$PROJECT_ROOT"/build/yobu-lens "$PROJECT_ROOT"/build/yobu-link 2>&1 | grep 'not found' | sort -u || true)
+if [ -n "$missing" ] || ! "$PROJECT_ROOT/build/yobu" --version >/dev/null; then
+    printf 'These programs cannot run on this machine.\n%s\n' "$missing" >&2
+    exit 1
+fi
 
 # put MODE SOURCE TARGET: a rename, so nobody ever sees half a file and an old symlink is replaced, not followed.
 put() {

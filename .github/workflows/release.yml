@@ -1,4 +1,5 @@
-name: Release binaries
+# A tag such as v1.2.3 builds, tests and publishes a release. Started by hand it does the same without publishing.
+name: Release
 
 on:
   workflow_dispatch:
@@ -12,58 +13,80 @@ permissions:
 jobs:
   build:
     strategy:
-      fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
-            artifact: yobu-linux-x86_64
+            name: yobu-linux-x86_64
           - runner: ubuntu-24.04-arm
-            artifact: yobu-linux-aarch64
+            name: yobu-linux-aarch64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the pinned Blood toolchain
         run: scripts/ci-setup.sh
+      # Without the shared library the linker takes the static one: distributions differ in the version they have.
+      - name: Put OpenSSL into the program
+        run: sudo rm "/usr/lib/$(uname -m)-linux-gnu/libcrypto.so"
       - name: Build
         run: scripts/build.sh
       - name: Test
         run: blood test --timeout=20
-      - name: Assemble archive
-        env:
-          ARTIFACT: ${{ matrix.artifact }}
-        run: |
-          out="dist/$ARTIFACT"
-          mkdir -p "$out/docs"
-          cp -a build/yobu build/yobu-shelf build/yobu-lens build/yobu-link "$out/"
-          cp -a assets systemd config.default.toml LICENSE README.md THIRD_PARTY_NOTICES.md "$out/"
-          cp -a docs/licenses "$out/docs/"
-          cp pkg/store/native/LICENSE.txt "$out/docs/licenses/SQLCIPHER.txt"
-          cp pkg/lens/models/LICENSE-ncnn.txt "$out/docs/licenses/NCNN.txt"
-          tar -C dist -czf "$out.tar.gz" "$ARTIFACT"
-          (cd dist && sha256sum "$ARTIFACT.tar.gz" > "$ARTIFACT.tar.gz.sha256")
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - name: Pack
+        run: scripts/release.sh ${{ github.ref_type == 'tag' && '"$GITHUB_REF_NAME"' || '' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.artifact }}
-          path: |
-            dist/${{ matrix.artifact }}.tar.gz
-            dist/${{ matrix.artifact }}.tar.gz.sha256
+          name: ${{ matrix.name }}
+          path: dist/*.tar.gz*
           if-no-files-found: error
 
-  publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+  # The archive itself, on other systems than the one it was built on.
+  try:
     needs: build
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            name: yobu-linux-x86_64
+            images: archlinux:latest debian:13 quay.io/fedora/fedora:latest
+          - runner: ubuntu-24.04-arm
+            name: yobu-linux-aarch64
+            images: debian:13 quay.io/fedora/fedora:latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: dist
+      - name: Install and start it, and on Arch run the whole test
+        run: |
+          # Ubuntu lets no ordinary user make a sandbox, and the test in the Arch container runs as one.
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          pids=()
+          for image in ${{ matrix.images }}; do
+            docker run --rm --privileged -v "$PWD:/src:ro" "$image" bash /src/scripts/try-release.sh >"$RUNNER_TEMP/${image//[:\/]/-}.log" 2>&1 & pids+=($!)
+          done
+          failed=0
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          tail -n 40 "$RUNNER_TEMP"/*.log
+          exit "$failed"
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: try
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
-      - name: Publish release assets
+      # The files go up with it, so nobody ever sees a release without them. What the tag says is what it says.
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
-            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
-          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          git fetch --depth 1 --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --notes-from-tag --title "Yobu ${GITHUB_REF_NAME#v}"

@@ -5,6 +5,9 @@ Yobu's programs include the following components:
 - **SQLCipher 4.14.0** (in `yobu`) - Copyright ZETETIC LLC, BSD style license.
   See `pkg/store/native/LICENSE.txt` (or `SQLCIPHER.txt` in the installed
   copy). It contains SQLite, which is in the public domain.
+- **OpenSSL 3** (in the `yobu` of the release archives; other builds use the
+  system's) - Copyright The OpenSSL Project Authors, licensed under Apache-2.0,
+  the text in `docs/licenses/MAGIKA-APACHE-2.0.txt`.
 - **ncnn 20261020** (in `yobu-lens`) - Copyright (C) 2017 Tencent, BSD
   3-Clause, with the third-party parts its licence file lists. See `pkg/lens/models/LICENSE-ncnn.txt` (or `NCNN.txt`
   in the installed copy). GCC's C++ runtime is linked with it under the GCC

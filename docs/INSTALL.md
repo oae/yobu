@@ -1,7 +1,8 @@
 # Installation and rollback
 
-`./install.sh` builds Yobu and installs it for the current user. It can be run again at any time. Nothing is changed
-until the build has succeeded, and each file is put in place by a rename.
+`./install.sh` builds Yobu, unless it is in a release archive, and installs it for the current user. It can be run
+again at any time. Nothing is changed until the programs are there and can start on this machine, and each file is put
+in place by a rename.
 
 It installs:
 
@@ -45,6 +46,22 @@ secrets UI.
 units only: enable `yobu.service` and add the shortcut and layer rule yourself (copy the block from
 `scripts/integrate-hyprland.py`).
 
-Tagged releases carry the built programs for x86-64 (v3: Haswell and Zen or newer) and ARM64 (Armv8.2). They are
-built on Ubuntu 24.04 (glibc 2.39) and need OpenSSL 3 (`openssl-3` on Arch, whose own programs use OpenSSL 4), Cairo,
-Pango and libxkbcommon.
+A release archive is this repository without its sources: `install.sh` finds the programs in `build/` and does not
+build anything, the rest is as described above. The programs are for x86-64 (v3: Haswell and Zen or newer) and ARM64
+(Armv8.2), built on Ubuntu 24.04 (glibc 2.39). They need Cairo, Pango and libxkbcommon. OpenSSL is inside `yobu`, because
+distributions differ in the version they have: a fix in OpenSSL therefore needs a new release of Yobu. The `.sha256` file
+beside an archive is for `sha256sum --check`.
+
+### Making a release
+
+1. Set `VERSION` in `pkg/daemon/main.blood`, commit and push.
+2. Tag that commit and say what is new. The message becomes the text of the release:
+
+   ```bash
+   git tag -a v0.2.0 -m 'Yobu 0.2.0' -m '- What is new'
+   git push origin v0.2.0
+   ```
+
+`.github/workflows/release.yml` builds and tests both architectures, installs the archives on Arch, Debian and Fedora,
+runs `scripts/e2e.sh` with the released programs, and publishes only when all of that worked. A tag that does not match
+`VERSION` stops it. *Run workflow* on GitHub does the same without publishing and keeps the archives with the run.
