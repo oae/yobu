@@ -345,8 +345,9 @@ The command says where:
 On the light side Yobu uses its own colors for: what could not be kept, questions, why something is off
 ```
 
-The way to another theme cannot be hidden either: the button for the settings, **Themes** in it and the names of the
-themes can be seen even if everything has the same colour. `yobu theme use yobu` in a terminal works too.
+Buttons that delete can always be seen. The way to another theme cannot be hidden either: the button for the settings,
+**Themes** in it and the names of the themes can be seen even if everything has the same colour. `yobu theme use yobu` in
+a terminal works too.
 
 `Yobu does not know, and ignores: note` is only a hint. You wrote a name at the top of the file that Yobu does not use.
 

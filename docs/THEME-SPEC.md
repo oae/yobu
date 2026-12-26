@@ -281,17 +281,20 @@ its dark side if the canvas of the worn side is dark (3.3), else those of its li
 |---|---|---|
 | warnings | `danger` on `card` and on `mix(card, danger, 0.14)` | 4.5 |
 | what could not be kept | `danger`, `text` and `muted` on `card` | 4.5 |
-| questions | `text` and `muted` on `pane`, `danger` on `mix(pane, danger, 0.24)`, `text` on `raised` and `hover`, `onAccent` on `accent` and on the lit accent | 4.5 |
+| questions | `text` and `muted` on `pane`, `danger` on `mix(pane, danger, 0.12)` and `mix(pane, danger, 0.24)`, `text` on `raised` and `hover`, `onAccent` on `accent` and on the lit accent | 4.5 |
 | questions on cards | `text` on `card`, `raised` and `hover`, `onAccent` on `accent` and on the lit accent | 4.5 |
 | covered clips | `text` on `card` | 4.5 |
 | notes | `text` on `raised`, `accentText` on `mix(raised, accent, 0.17)` | 4.5 |
 | why something is off | `text` and `muted` on `canvas` | 4.5 |
-| the way to the themes | `soft` on `canvas` and `card` | 3 |
+| buttons that delete | `danger` on `card`, `mix(card, danger, 0.16)`, `raised` and `hover` | 3 |
+| the way to the themes | `soft` on `canvas`, `card` and `raised`, `text` on `raised`, `accentText` on `hover` | 3 |
 | the names of the themes | `text` on `card` | 3 |
 
-The way to the themes is the button for the settings and the name of the page Themes in them. With the names on that page
-it has to be seen, so that a theme whose words have the colour of their ground can be left again. A program that checks themes should name the
-lines that are not shown in the theme's own colours.
+The buttons that delete are the bin on a card and on a theme, and those for what was read in pictures. Most do it at
+once, so nobody may click one without seeing it; `Undo` on a deleted theme counts as a question on a card. The way to the
+themes is the button for the settings and the name of the page Themes in them, under the pointer too. With the names on
+that page it has to be seen, so that a theme whose words have the colour of their ground can be left again. A program that
+checks themes should name the lines that are not shown in the theme's own colours.
 
 ## 5. Motions
 
