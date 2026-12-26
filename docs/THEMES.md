@@ -46,8 +46,10 @@ its card. Click **Use this theme**, or choose the card and press Ctrl+Enter.
 
 In the settings you can do the same: copy the theme, go to the page Themes, and click **Paste theme** or press Ctrl+V.
 
-If you already have another theme with the same name, Yobu asks. **Replace** puts the new one in the place of the old
-one. **Keep both** gives the new one a number, like "Sea 2". Nothing is lost without a question.
+If you already have another theme with the same name, Yobu says which one and asks. **Replace** puts the new one in the
+place of the old one. **Keep both** gives the new one a number, like "Sea 2". Nothing is lost without a question.
+What counts is the `"name"` in the file, not what the file is called. "Sea" and "sea!" are the same name: capitals,
+accents and signs make no difference.
 
 ### Delete a theme
 
@@ -93,7 +95,8 @@ Yobu keeps your themes in a folder, one file for each: `~/.config/yobu/themes`. 
 `midnight-lemon.json` there. Open it in any text editor, open the shelf or the settings next to it, change a colour and
 save. The shelf changes as soon as you save.
 
-You can also put a new file there yourself. Its name may have small letters, digits and hyphens, and ends in `.json`.
+You can also put a new file there yourself. It may be called anything with small letters, digits and hyphens, and ends in
+`.json`.
 
 If you make a mistake, nothing breaks. The shelf shows Yobu's own colours until the file is right again, and the page
 Themes says what is wrong and in which line.
@@ -424,7 +427,7 @@ dim becomes a little lighter or darker, and keeps its hue.
 yobu theme list
 ```
 
-shows all themes and which of them you use. The first word of a line is the name for the other commands:
+shows all themes and which of them you use. The other commands take the first word of a line, or the name at its end:
 
 ```text
 yobu          dark light  Yobu
@@ -457,7 +460,8 @@ yobu theme add my-grove.json
 yobu theme use my-grove
 ```
 
-The last command wants the name that you wrote into the file, here "My Grove".
+The last command wants the name that you wrote into the file, here "My Grove", or the first word of its line in the
+list.
 
 What you choose is in `~/.config/yobu/config.toml`:
 
@@ -466,7 +470,7 @@ What you choose is in `~/.config/yobu/config.toml`:
 theme_source = "theme"
 
 [theme]
-light = "ocean"
+light = "ocean"      # the first word of a line in the list, or the name of the theme
 dark = "night-harbor"
 mode = "desktop"     # or "light", "dark"
 motion = "theme"     # or "plain", "blood", "water", "fire", "leaves", "ink", "bubbles"
@@ -790,9 +794,10 @@ After you mend it there may be another one.
 | `Only small letters, digits and hyphens can be in the name of the file.` | Call it `my-theme.json`, not `My Theme.json`. The name that you see is in the file. |
 | `Yobu has a theme with this name. Give the file another one.` | `ocean.json` or `wallpaper.json` is taken. Rename your file. |
 | `There is no text on the clipboard.` | Copy the text of the theme first, not the file or a picture of it. |
-| `you have another theme called Sea: say --replace or --both` | Run `yobu theme add` again with one of them. |
+| `you have another theme called Sea (sea): say --replace or --both` | Run `yobu theme add` again with one of them. Between the brackets is its file, without `.json`. |
+| `several themes are called Sea. Say which one: sea, sea-by-hand` | Run the command again with one of these words. |
 | `there are too many themes: remove one first` | Yobu keeps 100 of your own. |
-| `there is no theme called sea` | `yobu theme list` shows the names. |
+| `there is no theme called sea` | `yobu theme list` shows what there is. |
 | `Night Harbor has no light side` | Leave out `--light`, or add a light side. |
 | `the colors of the wallpaper have no dark and light side` | Leave out `--light` or `--dark`. |
 | `nothing makes colors from the wallpaper here: that is a part of Caelestia` | Without Caelestia there are no such colours. Choose a theme. |

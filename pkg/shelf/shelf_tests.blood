@@ -305,7 +305,42 @@ fn on_the_empty_shelf(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     assert d.a.parts.note.strength() == OPAQUE && d.a.parts.note.at_x > was + 300
 }
 
-enum Trial { Anew, Again, Marked, Deleted, Gone, Edge, Bare }
+/// What the shelf asks of the daemon, the last one last.
+fn Desk.asked(d: Desk, w: Want) -> bool { d.a.talk.wants.len() > 0 && d.a.talk.wants[d.a.talk.wants.len() - 1] == w }
+fn a_deleted_theme(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    let there = yobu.base.themes_dir()
+    let sea = yobu.base.Theme { name: "Sea", dark: theme_of("ocean").dark }
+    std.sys.Fs.make_dir_all(there) ?? ()
+    let file = "$there/sea.json"
+    let put = std.bytes.of_str(sea.write())
+    std.sys.Fs.write_atomic(file, put.view_of()) ?? ()
+    let _ = d.a.prefs.gallery.look()
+    // By its name, as somebody may write it.
+    d.a.prefs.conf = yobu.base.Config { theme_source: "theme" }
+    d.a.prefs.conf.theme.dark = "SEA"
+    d.a.drop_theme("sea")?
+    assert d.a.prefs.conf.theme.dark == "yobu" && d.a.prefs.gallery.is_dropped("sea")
+    d.a.undo_drop()?
+    assert d.a.prefs.conf.theme.dark == "SEA" && !d.a.prefs.gallery.is_dropped("sea")
+    // Chosen again by another program, or its file written or touched: it stays.
+    d.a.drop_theme("sea")?
+    d.a.prefs.conf.theme.light = "sea"
+    d.a.really_drop()
+    assert !d.a.prefs.gallery.is_dropped("sea") && !d.asked(.Removed)
+    d.a.drop_theme("sea")?
+    let later = std.sys.FileTime.At(std.time.Timestamp { ns: 1000000000 })
+    std.sys.Fs.set_times_nofollow(file, later, later) ?? ()
+    d.a.really_drop()
+    assert !d.a.prefs.gallery.is_dropped("sea") && !d.asked(.Removed)
+    // Used again from a card: the old one goes first, so that the new one is not taken along.
+    d.a.drop_theme("sea")?
+    d.a.use_copied(PLAIN_ONE, "")?
+    let n = d.a.talk.wants.len()
+    assert d.asked(.Offered) && d.a.talk.wants[n - 2] == .Removed
+}
+
+enum Trial { Anew, Again, Marked, Deleted, Gone, Edge, Bare, Theme }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
@@ -321,6 +356,7 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Gone => gone_as_it_was(dir)?
             .Edge => on_another_edge(dir)?
             .Bare => on_the_empty_shelf(dir)?
+            .Theme => a_deleted_theme(dir)?
         }
     }
 }
@@ -344,4 +380,7 @@ test "the chosen card stays chosen and in sight on another edge" {
 }
 test "the empty shelf's buttons are lit and clicked where they are, and a note makes room for it" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Bare)? }
+}
+test "a deleted theme goes for good, unless somebody wants it again in time" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Theme)? }
 }

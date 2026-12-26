@@ -218,11 +218,14 @@ test "themes: the user's own folder" {
         assert add_theme(dir, dark_one("Sea", 0x000000ff), "")? == Added { id: "sea", name: "Sea", result: "same" }
         // Another one with its name: nothing is written before it is said what to do.
         assert add_theme(dir, dark_one("Sea", 0x111111ff), "")? == Added { id: "sea", name: "Sea", result: "taken" }
-        assert theme_called(dir, "Sea") == .Some(dark_one("Sea", 0x000000ff))
+        assert in_file(dir, "sea") == .Some(dark_one("Sea", 0x000000ff))
         assert add_theme(dir, dark_one("Sea", 0x111111ff), "both")? == Added { id: "sea-2", name: "Sea 2", result: "added" }
-        assert add_theme(dir, dark_one("Sea", 0x111111ff), "both")? == Added { id: "sea-2", name: "Sea 2", result: "same" }
+        // The copy is there already, so nobody asks again.
+        for how in ["both", ""] { assert add_theme(dir, dark_one("Sea", 0x111111ff), how)? == Added { id: "sea-2", name: "Sea 2", result: "same" } }
+        // Who says to replace the one means that one, whatever copies there are.
+        assert add_theme(dir, dark_one("Sea", 0x111111ff), "replace")? == Added { id: "sea", name: "Sea", result: "added" }
         assert add_theme(dir, dark_one("Sea", 0x222222ff), "replace")? == Added { id: "sea", name: "Sea", result: "added" }
-        assert theme_called(dir, "sea") == .Some(dark_one("Sea", 0x222222ff))
+        assert in_file(dir, "sea") == .Some(dark_one("Sea", 0x222222ff)) && in_file(dir, "sea-2") == .Some(dark_one("Sea 2", 0x111111ff))
         // Yobu's own stay what they are.
         assert add_theme(dir, some(built_in("ocean"))?, "")? == Added { id: "ocean", name: "Ocean", result: "same" }
         for how in ["replace", ""] { assert add_theme(dir, dark_one("Ocean", 0x000000ff), how)?.id == "ocean-2" }
@@ -236,12 +239,12 @@ test "themes: the user's own folder" {
         assert [x.id.clone() for x in got.all if x.own] == ["ocean-2", "sea", "sea-2", "abc"]
         let broken = [x.file.clone() for x in got.broken]
         assert broken == ["Big Name.json", "bad.json", "bytes.json", "folder.json", "yobu.json"] && theme_called(dir, "bad") is .None
-        // What cannot be replaced stays, and nothing is left beside it.
-        let before = std.sys.Fs.list(dir)?.len()
-        assert (try add_theme(dir, dark_one("Folder", 0x000000ff), "replace")) is .Err(_) && std.sys.Fs.list(dir)?.len() == before
+        // A broken file has no name that is known, and is never written over.
+        for how in ["", "replace"] { assert add_theme(dir, dark_one("Bad", 0x000000ff), how)?.id == "bad-2" }
+        assert std.sys.Fs.read_text("$dir/bad.json")? == "{" && in_file(dir, "bad-2") == .Some(dark_one("Bad", 0x000000ff))
         remove_theme(dir, "sea")?
         for id in ["sea", "yobu", "wallpaper", "../x", ""] { assert (try remove_theme(dir, id)) is .Err(_) }
-        assert theme_called(dir, "sea") is .None && theme_called(dir, "yobu") == built_in("yobu")
+        assert theme_called(dir, "sea") is .None && in_file(dir, "yobu") == built_in("yobu")
         // Names as long as they may be still get a number, and there is an end to how many there are.
         let long = "x".repeat(48)
         assert add_theme(dir, dark_one(long, 0x000000ff), "")?.id == long && add_theme(dir, dark_one(long, 0x111111ff), "both")? == Added { id: "${"x".repeat(46)}-2", name: "${"x".repeat(46)} 2", result: "added" }
@@ -250,8 +253,50 @@ test "themes: the user's own folder" {
             add_theme(dir, dark_one("Many $n", 0x000000ff), "")?
             n += 1
         }
-        assert (try add_theme(dir, dark_one("One more", 0x000000ff), "")) is .Err(_)
-        assert add_theme(dir, dark_one("abc", 0x000000ff), "replace")?.result == "added"
+        for how in ["", "both", "replace"] { assert (try add_theme(dir, dark_one("One more", 0x000000ff), how)) is .Err(_) }
+        assert files(dir).len() == MOST_THEMES
+        assert add_theme(dir, dark_one("Zebra", 0x000000ff), "replace")? == Added { id: "abc", name: "Zebra", result: "added" }
+    }
+}
+fn in_file(dir: str, id: str) -> Option<Theme> needs { std.sys.Fs } {
+    let .Some(x) = theme_called(dir, id) else { return .None }
+    if x.id == id { .Some(x.theme.clone()) } else { .None }
+}
+fn put(dir: str, id: str, t: Theme) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text("$dir/$id.json", t.write())? }
+
+test "themes: the same name is what the files say, not what they are called" {
+    provide { std.sys.Host, Posix } {
+        let t = std.r#test.TempDir.with_prefix("yobu-names")?
+        let dir = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        // A file whose theme was given another name since: it is not the one that is replaced.
+        put(dir, "lemon", dark_one("Evening Mint", 0x000000ff))?
+        assert add_theme(dir, dark_one("Lemon", 0x111111ff), "")? == Added { id: "lemon-2", name: "Lemon", result: "added" }
+        // One in a file of another name: this one is asked about and replaced, and keeps its file.
+        put(dir, "mine", dark_one("My Evening Theme", 0x000000ff))?
+        for name in ["My Evening Theme", "my evening theme!", "M\u{fd} evening th\u{e8}me"] {
+            assert add_theme(dir, dark_one(name, 0x111111ff), "")? == Added { id: "mine", name: "My Evening Theme", result: "taken" }
+            assert add_theme(dir, dark_one(name, 0x000000ff), "")? == Added { id: "mine", name: "My Evening Theme", result: "same" }
+        }
+        assert add_theme(dir, dark_one("My evening theme", 0x111111ff), "replace")? == Added { id: "mine", name: "My evening theme", result: "added" }
+        assert in_file(dir, "mine") == .Some(dark_one("My evening theme", 0x111111ff)) && in_file(dir, "lemon") == .Some(dark_one("Evening Mint", 0x000000ff))
+        // An id is taken as it is, and goes before a name.
+        put(dir, "my--theme", dark_one("Pink", 0x111111ff))?
+        put(dir, "my-theme", dark_one("Green", 0x222222ff))?
+        put(dir, "trail-", dark_one("Trail", 0x333333ff))?
+        put(dir, "green", dark_one("Other", 0x444444ff))?
+        std.sys.write_text("$dir/oops.json", "{")?
+        put(dir, "fine", dark_one("Oops", 0x555555ff))?
+        let there = Themes.load(dir)
+        for (name, id) in [("my--theme", "my--theme"), ("my-theme", "my-theme"), ("trail-", "trail-"), ("green", "green"), ("GREEN", "my-theme"), ("Pink", "my--theme"), ("evening mint", "lemon"), ("Ocean", "ocean"), ("t3 chat", "t3-chat")] {
+            assert there.all[some(there.called(name))?].id == id && some(theme_called(dir, name))?.id == id
+        }
+        for name in ["gone", "oops", ""] { assert there.called(name) is .None && theme_called(dir, name) is .None }
+        remove_theme(dir, "my--theme")?
+        assert in_file(dir, "my--theme") is .None && in_file(dir, "my-theme") is .Some(_)
+        // What a file is called is shown without what makes a terminal do things.
+        std.sys.write_text("$dir/a\u{1b}[31mred\u{7}\n.json", "{")?
+        assert Themes.load(dir).broken[0].file == "a [31mred  .json"
     }
 }
 
@@ -285,6 +330,14 @@ test "themes: which one is worn" {
             c.theme.light = name.clone()
             assert c.wear(.Some(false), "", dir).colors == light
         }
+        // A theme may be meant by its name too, as it is shown.
+        c.theme.dark = "NIGHT"
+        c.theme.light = "T3 Chat"
+        assert c.wear(.Some(true), "", dir).colors.canvas == 0x000000ff && c.wear(.Some(false), "", dir).colors == some(some(built_in("t3-chat"))?.light)?.colors()
+        let there = Themes.load(dir)
+        assert there.side_of(c, true) == "night" && there.side_of(c, false) == "t3-chat"
+        c.theme.light = "night"
+        assert there.side_of(c, false) == "yobu"
         c.choose("night", dark_one("Night", 0x000000ff), .None)
         assert c.theme.dark == "night" && c.theme.light == "night"
         c.choose("ocean", some(built_in("ocean"))?, .None)

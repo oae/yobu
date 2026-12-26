@@ -27,8 +27,8 @@ const THEME_HELP: str = """
       check [FILE]                 find mistakes, and colors that are hard to read
       remove NAME                  delete one of your own
 
-    NAME is the first word of a line in the list. Without FILE a theme is read
-    from standard input.
+    NAME is the first word of a line in the list, or the name behind it.
+    Without FILE a theme is read from standard input.
     """
 
 /// Says why something was not done. It may name files and themes: these are the user's own words, on his terminal.
@@ -54,7 +54,9 @@ fn theme(move a: Vec<str>) -> u8 needs { Sys } fails { yobu.base.Fault } {
             return 0
         }
         "remove" if fits && name != "" => {
-            let id = yobu.base.slug_of(name)
+            // A broken file has no name that could be read, only its id.
+            let broken = yobu.base.Themes.load(yobu.base.themes_dir()).broken.any { x => x.file == "$name.json" }
+            let id = if broken { name } else { let .Some(x) = theme_of(name) else { return 1 }; x.id }
             let _ = yobu.base.ask("theme_remove", .Some(yobu.base.Params { value: .Some(id.clone()) }))?
             print("Removed $id")
             return 0
@@ -65,14 +67,17 @@ fn theme(move a: Vec<str>) -> u8 needs { Sys } fails { yobu.base.Fault } {
     2
 }
 
-/// The theme that the user calls `name`. Without one it says why.
+/// The theme that the user calls `name`. Without one, or when that may be several, it says so.
 fn theme_of(name: str) -> Option<yobu.base.Listed> needs { Sys } {
-    let id = yobu.base.slug_of(name)
     let there = yobu.base.Themes.load(yobu.base.themes_dir())
-    for x in there.all { if x.id == id { return .Some(x.clone()) } }
-    for x in there.broken { if x.file == "$id.json" { say("${x.file}: ${x.why}"); return .None } }
-    say("there is no theme called $name")
-    .None
+    for x in there.broken { if x.file == "$name.json" { say("${x.file}: ${x.why}"); return .None } }
+    let .Some(i) = there.called(name) else { say("there is no theme called $name"); return .None }
+    let x = there.all[i].clone()
+    if x.id != name {
+        let ids = [y.id.clone() for y in there.all if yobu.base.same_name(y.theme.name, name)]
+        if ids.len() > 1 { say("several themes are called ${x.theme.name}. Say which one: ${std.text.join(ids, ", ")}"); return .None }
+    }
+    .Some(x)
 }
 
 /// `dark light`, or the one there is.
@@ -89,9 +94,7 @@ fn list_themes() -> u8 needs { Sys } fails { yobu.base.Fault } {
     for x in there.all {
         let dark = x.theme.dark is .Some(_)
         let light = x.theme.light is .Some(_)
-        let used = if auto && wallpaper { "" }
-            else if c.theme_source == "builtin" { sides(x.id == "yobu", x.id == "yobu") }
-            else { sides(dark && x.id == c.theme.dark, light && x.id == c.theme.light) }
+        let used = if auto && wallpaper { "" } else { sides(x.id == there.side_of(c, true), x.id == there.side_of(c, false)) }
         let both = sides(dark, light)
         let said = if used == "" { "" } else if used == both { "(in use)" } else { "(in use for $used)" }
         rows.push((x.id.clone(), both, x.theme.name.clone(), said))
@@ -110,7 +113,7 @@ fn use_theme(name: str, only: Option<bool>) -> u8 needs { Sys } fails { yobu.bas
         std.json.decode<yobu.base.Config>(std.text.from_utf8_lossy(c.field("config")?.raw()?))?
     } catch { std.json.Bad { .. } => fail fault("invalid answer from the Yobu daemon") }
     let done = "Using the colors of the wallpaper"
-    if name == "wallpaper" {
+    if yobu.base.slug_of(name) == "wallpaper" {
         if only is .Some(_) { return refuse("the colors of the wallpaper have no dark and light side") }
         if yobu.base.scheme_colors(yobu.base.scheme_text()) is .None { return refuse("nothing makes colors from the wallpaper here: that is a part of Caelestia") }
         config.theme_source = "auto"
@@ -141,7 +144,7 @@ fn add_file(path: str, how: str) -> u8 needs { Sys } fails { yobu.base.Fault } {
     let .Some(text) = theme_text(path) else { return 1 }
     let got = yobu.base.ask("theme_add", .Some(yobu.base.Params { value: .Some(text), action: how.clone() }))?
     let added = std.json.decode<yobu.base.Added>(got) catch { _ => fail fault("invalid answer from the Yobu daemon") }
-    if added.result == "taken" { return refuse("you have another theme called ${added.name}: say --replace or --both") }
+    if added.result == "taken" { return refuse("you have another theme called ${added.name} (${added.id}): say --replace or --both") }
     print("${if added.result == "same" { "There already" } else { "Added" }}: ${added.name}\nTo use it: yobu theme use ${added.id}")
     0
 }

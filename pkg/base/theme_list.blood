@@ -1,11 +1,10 @@
 /// The themes there are, the ones that come with Yobu and the user's own, and what the shelf wears of them.
 namespace yobu.base
 
-/// The user's own themes, one file each. The name of a file is what `config.toml` calls the theme.
+/// The user's own themes, one file each. The name of a file without `.json` is the id of the theme.
 pub fn themes_dir() -> str needs { std.sys.Env } { "${config_dir()}/themes" }
 pub const MOST_THEMES: u64 = 100
 
-/// `id` is what `config.toml` and the commands call it.
 @derive(Eq, Show)
 pub struct Listed { pub id: str, pub own: bool, pub theme: Theme }
 /// A file that is no theme, and why. Both are for the user's eyes, never for a log.
@@ -24,7 +23,7 @@ pub fn Themes.load(dir: str) -> Themes needs { std.sys.Fs } {
         let got = try own_theme(dir, id)
         match move got {
             .Ok(theme) => own.push(Listed { id: id.clone(), own: true, theme })
-            .Err(bad) => broken.push(Broken { file: file.clone(), why: bad.text() })
+            .Err(bad) => broken.push(Broken { file: visible(file), why: bad.text() })
         }
     }
     own.sort_by { a, b => a.theme.name.lower().cmp(b.theme.name.lower()) }
@@ -43,39 +42,82 @@ fn own_theme(dir: str, id: str) -> Theme needs { std.sys.Fs } fails { Flaw } {
     let raw = std.sys.Fs.read_regular_bounded("$dir/$id.json", THEME_BYTES) catch { _ => fail Flaw { why: "The file cannot be read, or has more than 256 KB." } }
     Theme.read(raw.to_str() catch { _ => fail Flaw { why: "The file is not UTF-8 text." } })?.theme
 }
-/// The theme with this id or name, `.None` when there is none or its file is broken.
-pub fn theme_called(dir: str, name: str) -> Option<Theme> needs { std.sys.Fs } {
-    let id = slug_of(name)
-    if built_in(id) is .Some(t) { return .Some(t) }
-    (try own_theme(dir, id)).ok()
+/// Whether two names are the same for Yobu: for the letters `slug_of` keeps, not for capitals, accents and signs.
+pub fn same_name(a: str, b: str) -> bool { slug_of(a) == slug_of(b) }
+/// The theme that `config.toml`, a command or a client means with `name`: the one with this id, else the first in the
+/// list with this name. `.None` when there is none, or when the file with this id is broken.
+pub fn Themes.called(t: Themes, name: str) -> Option<u64> {
+    for i in 0..t.all.len() { if t.all[i].id == name { return .Some(i) } }
+    for x in t.broken { if x.file == "$name.json" { return .None } }
+    for i in 0..t.all.len() { if same_name(t.all[i].theme.name, name) { return .Some(i) } }
+    .None
 }
+/// The same without the list, for a shelf that starts: with an id it reads one file at most.
+pub fn theme_called(dir: str, name: str) -> Option<Listed> needs { std.sys.Fs } {
+    if built_in(name) is .Some(theme) { return .Some(Listed { id: name.clone(), own: false, theme }) }
+    if is_slug(name) && (std.sys.Fs.exists("$dir/$name.json") ?? false) {
+        return match try own_theme(dir, name) { .Ok(theme) => .Some(Listed { id: name.clone(), own: true, theme }), .Err(_) => .None }
+    }
+    let there = Themes.load(dir)
+    if there.called(name) is .Some(i) { .Some(there.all[i].clone()) } else { .None }
+}
+/// The id of the theme that a side has. Yobu's own stands in for one that is gone, is broken or has not this side.
+pub fn Themes.side_of(t: Themes, c: Config, dark: bool) -> str {
+    if t.called(c.side_name(dark)) is .Some(i) && t.all[i].theme.side(dark) is .Some(_) { t.all[i].id.clone() } else { "yobu" }
+}
+fn Config.side_name(c: Config, dark: bool) -> str { if c.theme_source == "builtin" { "yobu" } else if dark { c.theme.dark.clone() } else { c.theme.light.clone() } }
 /// `wallpaper` is what the commands call the colours of the wallpaper.
 fn reserved(id: str) -> bool { id == "wallpaper" || one_of(BUILT_IN, id) }
 
-/// Puts a theme with the user's own. `how` is what to do when one of them has its name already and differs:
+/// Puts a theme with the user's own. `how` is what to do when one of them has the same name and is another theme:
 /// nothing, `replace` it, or keep `both`. Yobu's own themes stay what they are: a copy gets a number at once.
 pub fn add_theme(dir: str, t: Theme, how: str) -> Added needs { std.sys.Fs, std.sys.Random, Posix } fails { Fault } {
     if !one_of(["", "replace", "both"], how) { fail Fault { why: "action must be replace or both" } }
-    let first = slug_of(t.name)
+    let there = Themes.load(dir)
+    let named = t.clone()
+    let taken: Option<u64> = .None
     let n: u64 = 1
-    // A copy that is there already need not be written again.
-    while n <= MOST_THEMES + 1 {
-        let copy = Theme { name: numbered(t.name, n), ..t.clone() }
-        let id = slug_of(copy.name)
-        if theme_called(dir, id) == .Some(copy.clone()) { return Added { id, name: copy.name.clone(), result: "same" } }
-        if !reserved(id) && !(std.sys.Fs.exists("$dir/$id.json") ?? true) { break }
+    // Up to the first number that is free: the same theme may be there already as such a copy.
+    loop {
+        let first: Option<u64> = .None
+        for i in 0..there.all.len() {
+            let x = there.all[i]
+            if !same_name(x.theme.name, named.name) { continue }
+            if x.theme == (Theme { name: x.theme.name.clone(), ..named.clone() }) {
+                // Somebody wants it: a shelf that is about to delete it looks at this time first.
+                let now = std.sys.FileTime.Now
+                if x.own { std.sys.Fs.set_times_nofollow("$dir/${x.id}.json", now, now) ?? () }
+                return Added { id: x.id.clone(), name: x.theme.name.clone(), result: "same" }
+            }
+            if first is .None && x.own { first = .Some(i) }
+        }
+        let yobus = reserved(slug_of(named.name))
+        if first is .None && !yobus { break }
+        if n == 1 && !yobus {
+            if how == "replace" && first is .Some(i) { return named.save(dir, there.all[i].id)? }
+            taken = first
+        }
         n += 1
+        named.name = numbered(t.name, n)
     }
-    if n > 1 && how != "both" && !reserved(first) {
-        if how == "" { return Added { id: first, name: t.name.clone(), result: "taken" } }
-        n = 1
-    }
-    let named = Theme { name: numbered(t.name, n), ..t.clone() }
-    let id = slug_of(named.name)
+    if how == "" && taken is .Some(i) { return Added { id: there.all[i].id.clone(), name: there.all[i].theme.name.clone(), result: "taken" } }
+    if files(dir).len() >= MOST_THEMES { fail Fault { why: "there are too many themes: remove one first" } }
+    named.save(dir, free_id(dir, named.name))?
+}
+fn Theme.save(t: Theme, dir: str, id: str) -> Added needs { std.sys.Fs, std.sys.Random, Posix } fails { Fault } {
     secure_dir(dir)?
-    if how != "replace" && files(dir).len() >= MOST_THEMES { fail Fault { why: "there are too many themes: remove one first" } }
-    write_private("$dir/$id.json", std.bytes.of_str(named.write()).view_of())?
-    Added { id, name: named.name.clone(), result: "added" }
+    write_private("$dir/$id.json", std.bytes.of_str(t.write()).view_of())?
+    Added { id: id.clone(), name: t.name.clone(), result: "added" }
+}
+/// The name as an id. Another file may have it, with a theme of another name or one that is broken: then with a number.
+fn free_id(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let id = slug_of(name)
+    let n: u64 = 1
+    while reserved(id) || (std.sys.Fs.exists("$dir/$id.json") ?? true) {
+        n += 1
+        id = slug_of(numbered(slug_of(name), n))
+    }
+    id
 }
 fn numbered(name: str, n: u64) -> str {
     if n == 1 { return name.clone() }
@@ -89,6 +131,7 @@ fn numbered(name: str, n: u64) -> str {
     }
     "${out.trim()}$end"
 }
+/// By its id only, so that nobody deletes a theme he did not mean.
 pub fn remove_theme(dir: str, id: str) needs { std.sys.Fs } fails { Fault } {
     if !is_slug(id) || reserved(id) { fail Fault { why: "only your own themes can be removed" } }
     std.sys.Fs.remove("$dir/$id.json") catch { _ => fail Fault { why: "there is no theme of your own with this name" } }
@@ -138,10 +181,9 @@ pub fn Config.wear(c: Config, desktop: Option<bool>, scheme: str, dir: str) -> W
         if scheme_colors(scheme) is .Some(colors) { return Worn { colors, motion: pinned ?? .Plain, dark: luminance(colors.canvas) < MIDDLE } }
     }
     let dark = match c.theme.mode { "light" => false, "dark" => true, _ => desktop ?? scheme_dark(scheme) ?? true }
-    let name = if c.theme_source == "builtin" { "yobu" } else if dark { c.theme.dark } else { c.theme.light }
-    for t in [theme_called(dir, name), built_in("yobu")] {
-        let .Some(t) = t else { continue }
-        if t.side(dark) is .Some(s) { return Worn { colors: s.colors(), motion: pinned ?? t.motion, dark } }
+    for name in [c.side_name(dark), "yobu"] {
+        let .Some(x) = theme_called(dir, name) else { continue }
+        if x.theme.side(dark) is .Some(s) { return Worn { colors: s.colors(), motion: pinned ?? x.theme.motion, dark } }
     }
     Worn {}
 }

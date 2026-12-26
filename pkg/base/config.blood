@@ -34,8 +34,9 @@ pub struct CaptureConfig {
 @derive(std.Json, Copy, Eq, Show, std.Default)
 pub struct PluginConfig { pub enabled: bool = true, pub network: bool = false }
 
-/// Which theme each side has, and which side is worn. `mode` is dark when a file does not say, so that a shelf
-/// from before there were themes stays as it was; a new installation's file says `desktop`.
+/// Which theme each side has, by its id or its name (`Themes.called`), and which side is worn. `mode` is dark when a
+/// file does not say, so that a shelf from before there were themes stays as it was; a new installation's file says
+/// `desktop`.
 @derive(std.Json, Eq, Show, std.Default)
 pub struct ThemeConfig {
     pub light: str = "yobu"
@@ -82,7 +83,7 @@ pub fn Config.validate(c: Config) fails { Fault } {
     if !one_of(["left", "right", "top", "bottom"], c.edge) { fail Fault { why: "edge must be left, right, top, or bottom" } }
     if c.monitor.len() > 128 || has_control(c.monitor) { fail Fault { why: "monitor name is invalid" } }
     if !one_of(["auto", "caelestia", "builtin", "theme"], c.theme_source) { fail Fault { why: "theme source must be auto, caelestia, builtin, or theme" } }
-    if !is_slug(c.theme.light) || !is_slug(c.theme.dark) { fail Fault { why: "theme names have only small letters, digits, and hyphens" } }
+    for name in [c.theme.light.clone(), c.theme.dark.clone()] { if name.len() > NAME_LETTERS * 4 || has_control(name) { fail Fault { why: "a theme name is invalid" } } }
     if !one_of(["desktop", "light", "dark"], c.theme.mode) { fail Fault { why: "theme mode must be desktop, light, or dark" } }
     if c.theme.motion != "theme" && !one_of(MOTIONS, c.theme.motion) { fail Fault { why: "theme motion must be theme, plain, blood, water, fire, leaves, ink, or bubbles" } }
     if !within(c.retention_days, 1, 3650) || !within(c.max_unpinned_items, 1, 100000) || !within(c.soft_budget_mib, 16, 8192) || !within(c.oversize_expiry_hours, 1, 168) {
@@ -127,9 +128,6 @@ pub fn Config.parse(text: str) -> Config fails { Fault } {
     let json = std.bytes.Bytes.new()
     toml.json_into(std.bytes.of_str(text).view_of(), mut json) catch { _ => fail Fault { why: "config.toml is not valid TOML" } }
     let c = std.json.decode_bytes<Config>(json.view_of()) catch { _ => fail Fault { why: "config.toml has a value of the wrong type" } }
-    // Somebody may write the name of a theme as it is shown.
-    c.theme.light = slug_of(c.theme.light)
-    c.theme.dark = slug_of(c.theme.dark)
     c.validate()?
     c
 }

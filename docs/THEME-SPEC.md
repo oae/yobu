@@ -299,8 +299,7 @@ capitals aside) and not more than half of it; or lists the right ones.
 ### 7.1 The folder
 
 The user's own themes are in `$XDG_CONFIG_HOME/yobu/themes` (`~/.config/yobu/themes`), one a file, called `ID.json`. The
-id is what the settings and the commands call the theme; the `name` in the file is what is shown. They need not fit
-together.
+id is the name of the file; the `name` in the file is what is shown. They need not fit together.
 
 - An id is 1 to 48 small letters `a` to `z`, digits and hyphens. It may not be that of a built-in theme or `wallpaper`.
 - Files whose name starts with a point are left out, and so is everything that does not end in `.json`. The first 100 by
@@ -309,6 +308,11 @@ together.
 - Themes are listed with the built-in ones first (`yobu`, `blood`, `ocean`, `ember`, `grove`, `iris`, `t3-chat`), then
   the user's own by name, capitals aside.
 - A file that is changed or put there by hand counts at once.
+- Two themes have **the same name** when 7.2 makes the same id of the names in their files: `Sea`, `sea!` and `Séa` are
+  one name. What the files are called does not matter for this.
+- Whoever names a theme, in the settings or in a command, may give its id or its name. The id goes first, taken as it
+  is; else it is the first theme in the list with this name. A program that deletes or changes something for a name asks
+  for the id when several have it. The file with the id being broken means that there is no such theme.
 
 ### 7.2 From a name to an id
 
@@ -340,13 +344,16 @@ What is written is always this format, tidy: two spaces for each level, the keys
 `#rrggbb`, only what the theme itself sets, and `motion` only when it is not `plain`.
 
 1. For n = 1, 2, 3 ... take the name with ` n` behind it (nothing for 1; the name is cut so that both have 48
-   characters) and its id. If there is a theme with this id that is equal to the new one, name included, it is there
-   already: done. If the id is free and not reserved, stop.
-2. If n is above 1 and the id of the plain name is not reserved, another theme of the user's has the name. Nothing is
-   written before the user says "replace" (then it is written under the plain name) or "both" (then under the name with
-   n).
+   characters). If a theme with the same name (7.1) is equal to the new one in everything else, it is there already:
+   done. If no theme has the name, stop.
+2. If n is above 1 and the plain name is not that of a built-in theme or `wallpaper`, another theme of the user's has
+   the name; of several it is the first in the list. Nothing is written before the user is told which one that is and
+   says "replace" or "both". Replacing writes the new theme into the file of that one, whatever the file is called and
+   whatever numbered copies there are. "Both" goes on with the name with n.
 3. Themes that have the name of a built-in one get their number without a question. Built-in themes are never replaced.
-4. A 101st theme is refused.
+4. The new file is called after the id of the name. If that is reserved, or there is such a file, also a broken one, it
+   gets `-2`, `-3` ... behind it, cut like a name. No file is ever written over but the one of step 2.
+5. A 101st file is refused.
 
 ### 7.4 Which one is worn
 

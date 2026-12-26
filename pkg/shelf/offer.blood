@@ -14,6 +14,8 @@ pub struct Offer {
     /// The card that asks what to do with another theme of the same name, and the answer that is marked.
     pub asks: str = ""
     pub mark: u64 = 1
+    /// What the other theme is called.
+    priv taken: str = ""
     /// The card whose theme goes to the daemon, the id the theme got there, and what to say when it is worn.
     priv sent: str = ""
     priv id: str = ""
@@ -35,7 +37,7 @@ fn Pen.theme_part(p: Pen, look: Look, item: yobu.base.Item, x: yobu.base.ThemeCa
     let t = look.theme
     let asks = look.offer.asks == item.id
     let buttons = offer_rects(w, h, asks)
-    let words = if asks { "You already have another “${x.name}”." } else { x.name.clone() }
+    let words = if asks { "You already have another “${look.offer.taken}”." } else { x.name.clone() }
     let style = if asks { Type { px: 15.0, weight: 500, color: t.text, width: w - 36.0, lines: 2 } } else { Type { px: 19.0, weight: 600, color: t.text, width: w - 36.0, lines: 1, leading: 0.93 } }
     let tints: Vec<Tint> = if asks { [] } else { look.marks(words) }
     let l = p.lay(words, style, tints.view_of())
@@ -114,6 +116,8 @@ pub fn App.still_asks(mut a: App) needs { std.sys.Clock } {
 fn App.use_copied(mut a: App, id: str, how: str) needs { Sys } fails { std.os.Errno } {
     for x in [Want.Offered, Want.Mine, Want.Kept] { if a.talk.wants.contains(x) { return } }
     a.look.offer.sent = id.clone()
+    // What was deleted before is gone now, and does not take the new one along when its time is over.
+    a.really_drop()
     if !a.send("theme_add", yobu.base.Params { id: .Some(id.clone()), action: how.clone() }, .Offered) { a.tell(NO_DAEMON)? }
 }
 /// A button on the card at `index`, or the key for it.
@@ -143,20 +147,20 @@ fn App.answer_offer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fa
     match want {
         .Offered => {
             let got = std.json.decode<yobu.base.Added>(r.data) catch { std.json.Bad { .. } => return }
-            if got.result == "taken" { a.ask_on_card(a.look.offer.sent.clone()); a.still_asks(); return }
-            let .Some(theme) = yobu.base.theme_called(yobu.base.themes_dir(), got.id) else { return }
-            a.look.offer.id = got.id.clone()
-            a.look.offer.words = worn_words(got.name, theme)
+            if got.result == "taken" { a.look.offer.taken = got.name.clone(); a.ask_on_card(a.look.offer.sent.clone()); a.still_asks(); return }
+            let .Some(x) = yobu.base.theme_called(yobu.base.themes_dir(), got.id) else { return }
+            a.look.offer.words = worn_words(got.name, x.theme)
+            a.look.offer.id = got.id
             if a.draft is .None { let _ = a.send("settings_get", yobu.base.Params {}, .Mine); return }
             // The settings window is open, and saves by itself.
-            a.use_theme(yobu.base.Listed { id: got.id.clone(), own: true, theme }, .None)?
+            a.use_theme(x, .None)?
             a.tell(a.look.offer.words.clone())?
         }
         .Mine => {
             let got = std.json.decode<Loaded>(r.data) catch { std.json.Bad { .. } => return }
-            let .Some(theme) = yobu.base.theme_called(yobu.base.themes_dir(), a.look.offer.id) else { return }
+            let .Some(x) = yobu.base.theme_called(yobu.base.themes_dir(), a.look.offer.id) else { return }
             let c = got.config
-            put_on(mut c, a.look.offer.id, theme, .None)
+            put_on(mut c, x.id, x.theme, .None)
             a.look.offer.conf = c.clone()
             let _ = a.send("settings_update", yobu.base.Params { config: .Some(c), base_revision: got.revision.clone() }, .Kept)
         }

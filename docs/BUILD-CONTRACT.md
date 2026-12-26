@@ -43,8 +43,8 @@ New:
   changes. Without `dark` the desktop does not say.
 - `theme_add {"id":"12"}` (a copied theme) or `{"value":"TEXT"}`: puts a theme with the user's own, always in Yobu's
   format. The answer is `{"id":"sea","name":"Sea","result":"added"}`. `same`: it is there already, under this id, which may
-  be that of a built-in one. `taken`: another own theme has the name and nothing was written; ask, and send it again with
-  `"action":"replace"` or `"action":"both"` (it becomes "Sea 2"). For text that is no theme the `error` is `Flaw.text()`,
+  be that of a built-in one. `taken`: `id` and `name` are those of another own theme that has the same name (spec 7.1), and
+  nothing was written; ask, and send it again with `"action":"replace"` or `"action":"both"` (it becomes "Sea 2"). For text that is no theme the `error` is `Flaw.text()`,
   a sentence for the user; it may repeat words of the text, so it is never logged.
 - `theme_remove {"value":"sea"}`: deletes one of the user's own by its id. Data is null.
 - `desktop {"active":true}`: from `yobu ask-portal` (below), whether the desktop wants dark. Without `active` it does not say.
@@ -107,7 +107,8 @@ used by the daemon and the shelf alike. A theme file may come from anywhere: it 
   everything else it is JSON code like any other. Items without a theme have no `theme` at all, and neither have secrets.
   A theme is recognised when it is copied: one from before that gets its `theme` when it is copied again.
 - The daemon writes and deletes the files in `~/.config/yobu/themes`; the shelf only reads them, and watches the folder.
-- Choosing one is a change of the settings (`theme_source`, `[theme]`), saved with `settings_update` like any other.
+- Choosing one is a change of the settings (`theme_source`, `[theme]`), saved with `settings_update` like any other. The
+  settings may hold the id of a theme or its name; `Themes.called` is the one place that says which theme is meant.
 - What the desktop wants comes from its settings portal on D-Bus: `color-scheme` is read when the daemon starts, and again
   when the portal starts or says that it changed. The bus starts a portal for this only if `mode` is `desktop`.
   The portal refuses a program it may not look at, as the daemon is one (`lock_down`). So the daemon only listens for
@@ -126,7 +127,9 @@ Theme.side(t, dark) -> Option<Side>, Side.colors(s) -> Colors       // all 23 co
 Side.weak(s) -> Vec<Weak { name, on, has, needs }>    // pairs that are hard to read
 Colors.small(c) -> SmallShelf, SmallShelf.colors(s) -> Colors       // a tile or a card, and back for drawing
 themes_dir() -> str, Themes.load(dir) -> Themes { all: Vec<Listed { id, own, theme }>, broken: Vec<Broken { file, why }> }
-theme_called(dir, name) -> Option<Theme>, slug_of(name) -> str      // the id of a name
+Themes.called(t, name) -> Option<u64>, theme_called(dir, name) -> Option<Listed>   // by id, else by name; without the list
+Themes.side_of(t, config, dark) -> str                // the id of what a side wears, Yobu's own standing in
+slug_of(name) -> str, same_name(a, b) -> bool         // the id of a name; two names with one id are the same
 add_theme(dir, t, how) -> Added { id, name, result }, remove_theme(dir, id)
 Config.wear(c, desktop: Option<bool>, scheme_text(), themes_dir()) -> Worn { colors, motion, dark }
 Config.choose(mut c, id, theme, only: Option<bool>)   // both sides it has, or one: .Some(true) is dark
@@ -198,7 +201,8 @@ file, the window shows its settings, and says so when a change made in the windo
 
 The page Themes shows what `Themes.load` finds, and reads the folder again when a file in it changes. Pasting a theme and
 deleting one go through the daemon; a deleted one keeps its tile and its file for five seconds, for Undo, or until the
-page is left.
+page is left. It stays when it was chosen, added or changed again in that time: `theme_add` answers `same` and touches
+the file, and the shelf compares the file's time.
 
 The card of a copied theme sends `theme_add` with the item's id; `taken` makes the card ask. Once the theme is with the
 others the settings follow: through the window when it is open, else with `settings_get` and `settings_update`, and the
