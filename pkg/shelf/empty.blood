@@ -29,6 +29,8 @@ const AIR: f64 = 10.0
 
 const ALL_CLIPS: str = "Search all clips"
 const NO_WORDS: str = "Clear search"
+const FEWER: str = "Fewer letters often find more."
+const OTHERS: str = "Try another word."
 
 /// For each tab: its things, its mark and the two behind it, and how something comes to be there.
 const LACKS: [(str, str, str, str, str); 8] = [
@@ -67,6 +69,15 @@ struct Says {
     ways: Vec<str> = []
 }
 
+fn first_of(word: str) -> str { if word == "" { "" } else { word[..std.text.decode_char(word, 0).len].clone() } }
+/// What may help when `word` finds nothing, and `before` was the last to find nothing, with the advice `given`.
+fn advice(word: str, before: str, given: str) -> str {
+    // Its first letter alone found nothing, so no word that begins with it does.
+    if given == OTHERS && first_of(word) == first_of(before) { return OTHERS.clone() }
+    let letters: u64 = 0
+    for c in word.chars() { if std.text.is_alphanumeric(c) { letters += 1; if letters > 1 { return FEWER.clone() } } }
+    OTHERS.clone()
+}
 fn says(tab: u64, word: str, m: Mood) -> Says {
     let (things, front, left, right, how) = LACKS[tab]
     let marks: [str; 3] = [front.clone(), left.clone(), right.clone()]
@@ -78,7 +89,7 @@ fn says(tab: u64, word: str, m: Mood) -> Says {
             marks
             title: if tab == 0 { "Nothing found for " } else { "No $things found for " }
             word: word.clone()
-            hint: if m.unsaved { gone } else if tab == 0 { "Fewer letters often find more." } else { "It may be in another tab." }
+            hint: if m.unsaved { gone } else if tab == 0 { FEWER.clone() } else { "It may be in another tab." }
             ways: if tab == 0 { [NO_WORDS.clone()] } else { [ALL_CLIPS.clone(), NO_WORDS.clone()] }
         }
     }
@@ -143,6 +154,7 @@ fn App.look_empty(mut a: App) needs { Sys } fails { std.os.Errno } {
     // Every answer sets the time anew, and so does every minute.
     if a.empty.looked != a.look.now { a.empty.looked = a.look.now; a.empty.paused = paused_now() }
     let new = says(a.tab, a.query.text.trim(), Mood { away, paused: a.empty.paused, unsaved: a.warning != "" })
+    if new.hint == FEWER { new.hint = if a.empty.says is .Some(old) { advice(new.word, old.word, old.hint) } else { advice(new.word, "", "") } }
     if !a.empty.stale && a.empty.says == .Some(new.clone()) || a.s.fonts.await(new.word, SAID) { return }
     let old = std.mem.replace(mut a.empty.says, .Some(new.clone()))
     if old is .None {
