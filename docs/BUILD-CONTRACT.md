@@ -67,7 +67,9 @@ whichever one is in use, so the daemon reads from the keymap where V is there (`
 another key: Hyprland looks it up in the layout in use and remembers the answer.
 The window has 35 ms to get its focus. Right before the keys the daemon looks once more whose the clipboard is: if another
 program took or emptied it, nothing is pressed and the request fails, which the shelf says. A program that only keeps the
-clipboard alive offers the same clip again, by its mark or by its content, and that still counts as the chosen one (`held`).
+clipboard alive offers the same clip again, and that still counts as the chosen one (`held`): by its mark, or by its content
+where that has been read by then. It is not read while capture is paused or an excluded application is in front, and a large
+picture may take longer than the 35 ms. Then it could be anything, and nothing is pressed.
 A shelf that comes back to say that something failed (`unasked`) leaves the keys to the window they are in: the person types on
 there, and an Enter meant for it must not paste what is first in the row now. It goes with its words, unless it is clicked or
 asked for before that.
