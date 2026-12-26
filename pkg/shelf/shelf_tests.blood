@@ -10,6 +10,8 @@ struct Desk {
     worded: Map<u32, bool> = Map.new()
     /// The clips whose words stood on the screen with the last frame, if only faintly.
     read: Vec<str> = []
+    /// The compositor asks for the next frame before the shelf gets to draw a card.
+    hasty: bool = false
 }
 
 /// Twelve clips, the newest first. The first is a secret and a favorite, the fourth a file.
@@ -82,8 +84,7 @@ fn Desk.frame(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.
     d.look()
     d.read = []
     for x in d.a.slots { if d.words_on(x.over) || x.over.strength() != OPAQUE && d.words_on(x.card) { d.read.push(x.id.clone()) } }
-    d.step(true)?
-    d.look()
+    if !d.hasty { d.step(true)?; d.look() }
 }
 fn Desk.step(mut d: Desk, waiting: bool) needs { Sys } fails { std.os.Errno } {
     for i in 0..d.a.s.sheets.len() { d.a.s.sheets[i].waiting = waiting; d.a.s.sheets[i].asked = std.sys.Clock.now() }
@@ -174,6 +175,13 @@ fn covered_again(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.
         assert !d.glimpse(SECRET)? && d.a.look.peek == ""
         assert d.reads(PLAIN_ONE)
     }
+    // Also when no time is left between the frames.
+    d.show_or_hide()?
+    assert d.reads(SECRET)
+    d.hasty = true
+    d.show_or_hide()?
+    d.hasty = false
+    assert !d.reads(SECRET)
     // The key shows it wherever the row stands: the card comes into sight.
     d.a.wheel(500.0, 200.0, 3.0)
     d.pass(0.3)?
