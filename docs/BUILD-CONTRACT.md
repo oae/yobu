@@ -52,7 +52,8 @@ New:
 
 The daemon starts `yobu-lens work` when jobs are waiting. While the shelf is open (`vision_activity`) image analysis is
 paused, except for pictures copied since 5 s before it opened. It is restarted at most once per 2 s, for a new picture
-at once. A job whose worker dies is failed with `inference_failed`, never retried by itself.
+at once. A job whose worker dies is failed with `inference_failed`, never retried by itself. For 0.4 s after a request to
+show the shelf the lens is stopped (SIGSTOP, `calm_until`): its niceness means nothing to a program in another unit.
 
 A copy is left out when Hyprland runs but does not say within a second which window has the focus: it may be one of an
 excluded application. Without Hyprland the source is `unknown` and the copy is kept.

@@ -204,6 +204,16 @@ def vision_idle(shelf):
     return v if v["queued"] + v["running"] == 0 else None
 
 
+def lens_state():
+    """What the kernel says about the lens that the daemon started: R, S, or T while it is stopped."""
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if open(f"/proc/{pid}/cmdline").read().endswith("yobu-lens\0work\0"):
+                return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0]
+        except OSError:
+            pass
+
+
 def hostile(daemon, shelf):
     """What another program of the session can do. Each of these once ended, blinded or blocked the daemon."""
     copy("http://\u00e9")
@@ -382,6 +392,11 @@ def test():
     ok("the rest of the history waits until it closes", shelf.ask("vision_command", action="status")["queued"] == backlog > 0, backlog)
     shelf.ask("vision_activity", active=False)
     until("and goes on after", lambda: vision_idle(shelf), 15)
+    shelf.ask("vision_command", action="reindex")
+    until("the lens runs", lens_state)
+    cli("show")
+    until("and stands still while the shelf comes in", lambda: lens_state() == "T", 0.3)
+    until("but not for long", lambda: vision_idle(shelf), 15)
 
     hostile(daemon, shelf)
 
