@@ -189,6 +189,45 @@ fn covered_again(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.
     assert d.reads(SECRET)
 }
 
+fn marked_late(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.settle_preview(NOTES, .Ready, yobu.base.Preview { preview_kind: "text", excerpt: .Some("password=harbour-otter") }, .None)
+    d.redress("settings")?
+    d.pass(0.3)?
+    assert d.reads(NOTES)
+    let items = dozen()
+    items[1].sensitive = true
+    items[3].sensitive = true
+    d.say(items)?
+    let half = false
+    for _ in 0..30 {
+        d.frame()?
+        for x in d.a.slots { if x.id == PLAIN_ONE && x.over.strength() > 0 && x.over.strength() != OPAQUE { half = true } }
+    }
+    assert half && !d.reads(PLAIN_ONE) && !d.reads(NOTES)
+}
+
+fn deleted_in_a_search(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.press(Key { sym: 0x6f, text: "o" })?
+    d.say(dozen())?
+    d.press(Key { sym: DELETE })?
+    d.press(Key { sym: DELETE })?
+    assert !d.holds(SECRET) && !d.holds(PLAIN_ONE) && d.a.shown.len() == 10
+    // The daemon has them until they cannot be brought back any more.
+    d.say(dozen())?
+    assert !d.holds(SECRET) && !d.holds(PLAIN_ONE)
+    // One is copied again. The search does not list it, so the newest clips are asked for as well.
+    d.a.obey(yobu.base.Event { event: "changed" })?
+    assert d.a.talk.wants.contains(.Back)
+    let items = dozen()
+    items[1].created_at = 1
+    d.answer(.Back, items.clone())?
+    d.say(items)?
+    assert !d.holds(SECRET) && d.holds(PLAIN_ONE)
+}
+fn Desk.holds(d: Desk, id: str) -> bool { for at in d.a.shown { if d.a.items[at].id == id { return true } }; false }
+
 fn gone_as_it_was(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.open(dir)?
     // Its place in the row already belongs to the next one, which has words to read.
@@ -202,7 +241,18 @@ fn gone_as_it_was(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std
     assert faint && d.reads(PLAIN_ONE)
 }
 
-enum Trial { Anew, Again, Gone }
+fn on_another_edge(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for _ in 0..8 { d.press(Key { sym: RIGHT })? }
+    d.pass(0.5)?
+    d.a.cfg.edge = "left"
+    d.a.dress()?
+    d.size()?
+    d.pass(0.3)?
+    assert d.a.sel == 8 && d.a.slot_at(8) is .Some(_) && d.a.ring.index == 8 && d.a.ring.node.strength() == OPAQUE
+}
+
+enum Trial { Anew, Again, Marked, Deleted, Gone, Edge }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
@@ -213,7 +263,10 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
         match which {
             .Anew => covered_while_drawn_anew(dir)?
             .Again => covered_again(dir)?
+            .Marked => marked_late(dir)?
+            .Deleted => deleted_in_a_search(dir)?
             .Gone => gone_as_it_was(dir)?
+            .Edge => on_another_edge(dir)?
         }
     }
 }
@@ -223,6 +276,15 @@ test "a covered clip stays covered while the whole row is drawn anew" {
 test "a shown clip is covered again when it is left" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Again)? }
 }
+test "a mark that comes late covers a clip softly, and what was found out about it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Marked)? }
+}
+test "Delete in a search deletes the chosen card, until it is copied again" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Deleted)? }
+}
 test "a deleted card fades out as it was" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Gone)? }
+}
+test "the chosen card stays chosen and in sight on another edge" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Edge)? }
 }
