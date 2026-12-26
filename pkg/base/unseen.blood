@@ -1,0 +1,117 @@
+/// Characters that cannot be seen: one list for the door, for Allow and for the card.
+namespace yobu.base
+
+/// Every character that Unicode 17 calls default-ignorable, every control and private-use character, every space but the
+/// plain one, the blank signs of braille, hieroglyphs, music and Khitan, and the marks between lines and hieroglyphs
+/// that only steer how others are drawn.
+pub fn unseen(c: u32) -> bool {
+    match c >> 8 {
+        0 => c < 32 || c >= 0x7f && c <= 0xa0 || c == 0xad
+        0x03 => c == 0x34f
+        0x06 => c == 0x61c
+        0x11 => c == 0x115f || c == 0x1160
+        0x16 => c == 0x1680
+        0x17 => c == 0x17b4 || c == 0x17b5
+        0x18 => c >= 0x180b && c <= 0x180f
+        0x20 => c <= 0x200f || c >= 0x2028 && c <= 0x202f || c >= 0x205f && c <= 0x206f
+        0x28 => c == 0x2800
+        0x30 => c == 0x3000
+        0x31 => c == 0x3164
+        0xfe => c <= 0xfe0f || c == 0xfeff
+        0xff => c == 0xffa0 || c >= 0xfff0 && c <= 0xfffb
+        0x134 => c >= 0x13430 && c <= 0x13442 && c != 0x13440
+        0x16f => c == 0x16fe4
+        0x1bc => c >= 0x1bca0 && c <= 0x1bca3
+        0x1d1 => c == 0x1d159 || c >= 0x1d173 && c <= 0x1d17a
+        _ => c >= 0xe000 && c <= 0xf8ff || c >= 0xe0000
+    }
+}
+/// Characters that turn the direction of writing: Unicode's Bidi_Control.
+pub fn turning(c: u32) -> bool { c == 0x61c || c == 0x200e || c == 0x200f || c >= 0x202a && c <= 0x202e || c >= 0x2066 && c <= 0x2069 }
+
+/// The next character of `t` at or after `at` that cannot be seen, and where it stands. Line breaks, also the ones of
+/// Windows, and tabs are passed over: they have signs of their own and are always allowed.
+pub fn next_unseen(t: str, at: u64) -> Option<(u32, u64)> {
+    let i = at
+    while i < t.len() {
+        let b = t.byte(i)
+        if b >= ' ' && b < 0x7f || b == '\n' || b == '\t' { i += 1; continue }
+        if b == '\r' && i + 1 < t.len() && t.byte(i + 1) == '\n' { i += 2; continue }
+        let d = std.text.decode_char_bounded(t, i, t.len())
+        if unseen(d.c) { let c: u32 = d.c; return .Some((c, i)) }
+        i += d.len
+    }
+    .None
+}
+fn all_unseen(t: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at: u64 = 0
+    while next_unseen(t, at) is .Some((c, i)) { out.push(c); at = i + std.text.scalar_len(t.byte(i)) }
+    out
+}
+fn count_unseen(t: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while next_unseen(t, at) is .Some((_, i)) { n += 1; at = i + std.text.scalar_len(t.byte(i)) }
+    n
+}
+
+fn shows_something(t: str) -> bool {
+    for c in t.chars() { let k: u32 = c; if k != ' ' && !unseen(k) { return true } }
+    false
+}
+
+/// The most bytes a plugin gets, and the most it may answer.
+pub const PLUG_TEXT: u64 = 1_000_000
+pub const PLUG_ANSWER: u64 = 4_000_000
+
+/// The door: takes what a plugin made of `original`, or fails with a sentence of Yobu's own. The second value holds the
+/// hosts of its links that the original did not have. They and every address of the answer are kept before it is shown.
+pub fn let_in(original: str, answer: [u8]) -> (str, Vec<str>) fails { Fault } {
+    if answer.len() > PLUG_ANSWER { fail Fault { why: "The answer is too long." } }
+    let text = std.text.from_utf8_slice(answer) catch { std.Malformed { .. } => fail Fault { why: "The answer is broken." } }
+    if !shows_something(text) { fail Fault { why: "The answer is empty." } }
+    if next_unseen(text, 0) is .Some(_) {
+        // Of each no more than the original has: both sorted, one goes through the other.
+        let mine = all_unseen(text)
+        for c in mine { if turning(c) { fail Fault { why: "The answer has characters that turn the direction of writing." } } }
+        let had = all_unseen(original)
+        mine.sort_unstable()
+        had.sort_unstable()
+        let k: u64 = 0
+        for c in mine {
+            while k < had.len() && had[k] < c { k += 1 }
+            if k == had.len() || had[k] != c { fail Fault { why: "The answer has new characters that cannot be seen." } }
+            k += 1
+        }
+    }
+    let hosts = new_hosts(original, text)
+    if hosts.len() > NEW_HOSTS { fail Fault { why: "The answer has too many new links." } }
+    (text, hosts)
+}
+
+/// What keeps a file of a plugin from being allowed, and in which line.
+@derive(Eq, Show)
+pub struct Flaw { pub line: u64, pub why: str }
+
+/// So many characters a line of code may have; a tab counts as eight.
+const WIDEST: u64 = 200
+
+/// Allow: whether everything in this file can be shown.
+pub fn flaw(file: [u8]) -> Option<Flaw> {
+    let text = std.text.from_utf8_slice(file) catch { std.Malformed { at } => return .Some(Flaw { line: line_of(file, at), why: "This is not text." }) }
+    if next_unseen(text, 0) is .Some((_, at)) { return .Some(Flaw { line: line_of(file, at), why: "This line has a character that cannot be seen." }) }
+    let line: u64 = 1
+    let wide: u64 = 0
+    for c in text.chars() {
+        if c == '\n' { line += 1; wide = 0; continue }
+        wide += if c == '\t' { 8 } else { 1 }
+        if wide > WIDEST { return .Some(Flaw { line, why: "This line is too long to be looked at." }) }
+    }
+    .None
+}
+fn line_of(t: [u8], at: u64) -> u64 {
+    let n: u64 = 1
+    for i in 0..std.num.min(at, t.len()) { if t[i] == '\n' { n += 1 } }
+    n
+}

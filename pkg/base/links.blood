@@ -1,0 +1,122 @@
+/// What Yobu takes for a link: the same everywhere, or one that is never to be looked up could come back as another.
+namespace yobu.base
+
+/// The host of an http or https address that is the whole text. Never fetched.
+pub fn url_host(text: str) -> Option<str> {
+    let from = scheme(text, 0)
+    if from == 0 { return .None }
+    for i in from..text.len() { if text.byte(i) <= 32 || text.byte(i) == 127 { return .None } }
+    let host: str = text[from..host_end(text, from)].lower()
+    if std.bytes.rfind_byte(host, '@') is .Some(at) { host = host[at + 1..].clone() }
+    if host.starts_with("[") {
+        let close = host.find("]") ?? 0
+        if close < 3 || !(host.len() == close + 1 || is_port(host[close + 1..])) { return .None }
+        return .Some(host[0..close + 1].clone())
+    }
+    if std.bytes.rfind_byte(host, ':') is .Some(at) {
+        if !is_port(host[at..]) { return .None }
+        host = host[0..at].clone()
+    }
+    if host == "" { return .None }
+    for i in 0..host.len() { for bad in b"%<>[]^|:\"`{}" { if host.byte(i) == bad { return .None } } }
+    .Some(host)
+}
+
+fn is_port(s: str) -> bool {
+    if !s.starts_with(":") || s.len() > 6 { return false }
+    for b in std.bytes.of_str(s[1..]) { if !std.text.is_ascii_digit(b) { return false } }
+    true
+}
+/// Where the scheme of the address at `at` ends, 0 when none begins there.
+fn scheme(t: str, at: u64) -> u64 {
+    let head = t[at..t.floor_char_boundary(std.num.min(t.len(), at + 8))]
+    if std.text.eq_ignore_ascii_case(head, "https://") { at + 8 } else if head.len() > 6 && std.text.eq_ignore_ascii_case(head[0..head.floor_char_boundary(7)], "http://") { at + 7 } else { 0 }
+}
+/// Where the name of the host ends that begins at `from`.
+fn host_end(t: str, from: u64) -> u64 {
+    let i = from
+    while i < t.len() {
+        let b = t.byte(i)
+        if b <= 32 || b == 127 || b == '/' || b == '?' || b == '#' || b == '\\' { break }
+        i += 1
+    }
+    i
+}
+
+/// The bytes `from..to` of a text: from the first address in them to the next blank. Signs behind the address are still
+/// in it, and so is every address that begins later: whoever copies a link out of the text has a piece of this.
+@derive(Copy, Eq)
+pub struct Address { pub from: u64, pub to: u64 }
+
+/// The next address of `t` at or after `at`. Go on at its `to`.
+pub fn next_address(t: str, at: u64) -> Option<Address> {
+    let .Some(from) = next_scheme(t, at) else { return .None }
+    let to = from
+    while to < t.len() && t.byte(to) > 32 && t.byte(to) != 127 { to += 1 }
+    .Some(Address { from, to })
+}
+/// Where the next `http://` or `https://` begins.
+fn next_scheme(t: str, at: u64) -> Option<u64> {
+    let i = at
+    loop {
+        // Both end like this, and hardly anything else has it.
+        i = std.bytes.find(t, i, t.len(), "://")
+        if i == t.len() { return .None }
+        for back in [5u64, 4] { if i >= at + back && t.is_char_boundary(i - back) && scheme(t, i - back) > 0 { return .Some(i - back) } }
+        i += 3
+    }
+}
+
+/// So many hosts an answer may name that the original did not.
+pub const NEW_HOSTS: u64 = 16
+
+/// The hosts of an answer's links that the original did not have, at most one more than an answer may have. The line of
+/// changes names them, the door counts them and the daemon keeps them, so all three ask here.
+pub fn new_hosts(original: str, answer: str) -> Vec<str> {
+    if next_scheme(answer, 0) is .None { return [] }
+    let known = hosts_in(original, [], std.u64.MAX)
+    known.sort_unstable()
+    hosts_in(answer, known, NEW_HOSTS + 1)
+}
+/// The hosts that the links of `t` have and `known`, which is sorted, has not. Also what is left when only a part of a
+/// link is copied: up to an `@`, or without the signs that stand behind it in a text. Where the whole leads comes first.
+priv fn hosts_in(t: str, known: Vec<str>, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while next_scheme(t, at) is .Some(link) {
+        let from = scheme(t, link)
+        at = from
+        let to = host_end(t, from)
+        loop {
+            let start = to
+            while start > from && t.byte(start - 1) != '@' { start -= 1 }
+            let cut = start
+            while cut < to && in_host(t.byte(cut)) { cut += 1 }
+            let whole = if cut == to || to - start > 270 { "" } else { url_host("https://${t[start..to]}") ?? "" }
+            for name in [whole, t[start..cut].lower()] {
+                let n = bare(name)
+                if n == 0 { continue }
+                let h: str = name[0..n]
+                if out.len() > 0 && out[out.len() - 1] == h || (try known.binary_search(h)).is_ok() || most <= NEW_HOSTS + 1 && out.contains(h) { continue }
+                out.push(h.clone())
+                if out.len() >= most { return out }
+            }
+            if start == from { break }
+            to = start - 1
+        }
+    }
+    out
+}
+fn in_host(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '-' || b == '.' || b == '_' || b >= 128 }
+/// How long the host is without the dots behind it, 0 for one that no name service can have.
+fn bare(name: str) -> u64 {
+    let end = name.len()
+    while end > 0 && name.byte(end - 1) == '.' { end -= 1 }
+    if end == 0 || end > 253 { return 0 }
+    // A last part with other signs in it is nobody's: `a.test,https` out of `https://a.test,https://b.test`.
+    if name.byte(0) != '[' {
+        let i = end
+        while i > 0 && name.byte(i - 1) != '.' { i -= 1; if !in_host(name.byte(i)) { return 0 } }
+    }
+    end
+}

@@ -1,0 +1,71 @@
+namespace yobu.base
+
+/// What cannot be seen, from Unicode 17's own tables: default-ignorable, control and private-use characters and every
+/// separator but the plain space. `scripts/changes/check.py` asks the tables again. The last ones are signs without ink.
+const NOT_SEEN: [(u32, u32); 28] = [
+    (0x0, 0x1f), (0x7f, 0xa0), (0xad, 0xad), (0x34f, 0x34f), (0x61c, 0x61c), (0x115f, 0x1160), (0x1680, 0x1680), (0x17b4, 0x17b5), (0x180b, 0x180f), (0x2000, 0x200f), (0x2028, 0x202f), (0x205f, 0x206f)
+    (0x3000, 0x3000), (0x3164, 0x3164), (0xe000, 0xf8ff), (0xfe00, 0xfe0f), (0xfeff, 0xfeff), (0xffa0, 0xffa0), (0xfff0, 0xfff8), (0x1bca0, 0x1bca3), (0x1d173, 0x1d17a), (0xe0000, 0x10ffff)
+    (0x2800, 0x2800), (0xfff9, 0xfffb), (0x13430, 0x1343f), (0x13441, 0x13442), (0x16fe4, 0x16fe4), (0x1d159, 0x1d159)
+]
+const TURNS: [u32; 12] = [0x61c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069]
+
+/// What the door says, "" when the answer may pass.
+fn refused(original: str, answer: [u8]) -> str {
+    let r = try let_in(original, answer)
+    if r is .Err(f) { f.why.clone() } else { "" }
+}
+
+test "unseen: the list is the one of Unicode, for every character there is" {
+    let k: u64 = 0
+    let all = NOT_SEEN.to_vec()
+    all.sort_unstable()
+    for c in 0u32..0x110000 {
+        while k < all.len() && all[k].1 < c { k += 1 }
+        assert unseen(c) == (k < all.len() && all[k].0 <= c)
+        assert !turning(c) || unseen(c)
+    }
+    for c in TURNS { assert turning(c) }
+}
+
+test "door: one more unseen character than the original has is refused, and no code with one can be allowed" {
+    for (first, last) in NOT_SEEN {
+        for c in first..last + 1 {
+            if c == '\n' || c == '\t' { continue }
+            let x = std.text.from_scalar(std.text.Char(c))
+            assert refused("ab", "a${x}b") != "" && refused("a${x}b", "a$x${x}b") != "" && flaw("ab\n$x") == .Some(Flaw { line: 2, why: "This line has a character that cannot be seen." })
+            // As many as before are fine, wherever they are now, unless they turn the writing.
+            assert (refused("a${x}b", "${x}ab") == "") == !turning(c) && refused("a${x}b", "ab") == ""
+            // Another one in its place is not.
+            assert refused("a${if c == 0x200b { "\u{200d}" } else { "\u{200b}" }}b", "a${x}b") != ""
+            // By itself it is no answer.
+            assert refused(x, x) != ""
+        }
+    }
+    for c in TURNS { let x = std.text.from_scalar(std.text.Char(c)); assert refused("a${x}b", "a${x}b") == "The answer has characters that turn the direction of writing." }
+}
+
+test "door: line breaks and tabs may be new, a CR in front of a line break too" {
+    assert refused("a b", "a\n\tb\n") == "" && refused("a\nb", "a\r\nb\r\n") == "" && flaw("a\r\n\tb\r\n") is .None
+    assert refused("a\nb", "a\rb") != "" && refused("a\r\nb", "a\rb") != "" && refused("a", "a\r") != "" && refused("a\rb", "b\ra") == "" && flaw("a\rb") is .Some(_)
+}
+
+test "door: too long, empty and broken answers" {
+    assert refused("a", "") == "The answer is empty." && refused("a", " \n\t\r\n") == "The answer is empty." && refused("\u{200b}", " \u{200b}") == "The answer is empty."
+    let broken: Vec<Vec<u8>> = [[0x61, 0xff], [0xc0, 0x80, 0x61], [0x61, 0xed, 0xa0, 0x80], [0x61, 0xe2, 0x82], [0x61, 0xf4, 0x90, 0x80, 0x80]]
+    for bad in broken { assert refused("a", bad) == "The answer is broken." && flaw(bad) == .Some(Flaw { line: 1, why: "This is not text." }) }
+    assert refused("a", "a".repeat(PLUG_ANSWER)) == "" && refused("a", "a".repeat(PLUG_ANSWER + 1)) == "The answer is too long."
+}
+
+test "door: sixteen new hosts, not one more" {
+    let text = ""
+    for i in 0..16 { text.push("https://h$i.test/ and http://H$i.test:80/again ") }
+    let (same, hosts) = let_in("https://old.test/", "$text https://old.test/x")?
+    assert same.starts_with(text) && hosts.len() == 16 && hosts[0] == "h0.test" && hosts[15] == "h15.test"
+    assert refused("https://old.test/", "$text https://h16.test") == "The answer has too many new links." && refused("https://h16.test/", "$text https://h16.test") == ""
+}
+
+test "allow: a line that is too long to be looked at" {
+    let wide = "a".repeat(200)
+    assert flaw("$wide\n$wide") is .None && flaw("a\n${"ş".repeat(200)}") is .None && flaw("\t".repeat(25)) is .None && flaw("") is .None
+    for t in ["x\n${wide}a", "x\n${"\t".repeat(25)}a", "x\n${" ".repeat(200)}a\n"] { assert flaw(t) == .Some(Flaw { line: 2, why: "This line is too long to be looked at." }) }
+}
