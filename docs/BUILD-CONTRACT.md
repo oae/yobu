@@ -39,6 +39,14 @@ New:
   `{"event":"show","monitor":"DP-1"}`, `{"event":"toggle","monitor":"DP-1"}`, `{"event":"hide"}`,
   `{"event":"settings","monitor":"DP-1"}`, `{"event":"changed"}` (history or image results changed: re-query).
   An event line always has `event`; a reply always has `ok`.
+  `{"event":"scheme","dark":true}` says whether the desktop wants dark: on `attach`, before any other event, and when it
+  changes. Without `dark` the desktop does not say.
+- `theme_add {"id":"12"}` (a copied theme) or `{"value":"TEXT"}`: puts a theme with the user's own, always in Yobu's
+  format. The answer is `{"id":"sea","name":"Sea","result":"added"}`. `same`: it is there already, under this id, which may
+  be that of a built-in one. `taken`: another own theme has the name and nothing was written; ask, and send it again with
+  `"action":"replace"` or `"action":"both"` (it becomes "Sea 2"). For text that is no theme the `error` is `Flaw.text()`,
+  a sentence for the user; it may repeat words of the text, so it is never logged.
+- `theme_remove {"value":"sea"}`: deletes one of the user's own by its id. Data is null.
 - `show`, `toggle`, `hide`, `settings`: sent by the CLI and tray. The daemon records the focused window and
   monitor from Hyprland's socket, then sends the event to the attached shelf. With none attached it asks
   systemd over D-Bus to start `yobu-ui.service` and delivers the event on `attach`.
@@ -82,6 +90,35 @@ The shelf runs up to three at a time. YouTube, X and Reddit are asked at their o
 without what a copied link of theirs says about who shared it, everything else by its own page. A page that says no more
 than its site's name counts as none.
 It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes both with the clip.
+
+## Themes
+
+[THEME-SPEC.md](THEME-SPEC.md) has the format, every colour and every constant; the code is `yobu.base`'s `theme*.blood`,
+used by the daemon and the shelf alike. A theme file may come from anywhere: it is bounded, names no path and is never logged.
+
+- An item whose text is a theme has `metadata.theme`: `{"dark":SMALL,"light":SMALL,"name":"Sea"}`, without the side it does
+  not have; a SMALL is `{"accent":"#rrggbb","canvas":..,"card":..,"line":..,"muted":..,"onAccent":..,"text":..}`. Its kind
+  stays what it is, `code` as a rule. Items without a theme have no `theme` at all.
+- The daemon writes and deletes the files in `~/.config/yobu/themes`; the shelf only reads them, and watches the folder.
+- Choosing one is a change of the settings (`theme_source`, `[theme]`), saved with `settings_update` like any other.
+- `[theme] mode` is `dark` for a config file that does not say, so that no shelf changes with an update. The file of a new
+  installation says `desktop`.
+
+```
+Theme.read(text) -> Reading { theme, strays } fails { Flaw { line, why } }   // ours, T3 Code's and VS Code's
+Theme.write(t) -> str                                 // our format, tidy
+may_be_theme(text) -> bool                            // cheap: before reading what was copied
+Theme.card(t) -> ThemeCard                            // for metadata.theme
+Theme.side(t, dark) -> Option<Side>, Side.colors(s) -> Colors       // all 23 colours, about 20 us
+Side.weak(s) -> Vec<Weak { name, on, has, needs }>    // pairs that are hard to read
+Colors.small(c) -> SmallShelf, SmallShelf.colors(s) -> Colors       // a tile or a card, and back for drawing
+themes_dir() -> str, Themes.load(dir) -> Themes { all: Vec<Listed { id, own, theme }>, broken: Vec<Broken { file, why }> }
+theme_called(dir, name) -> Option<Theme>, slug_of(name) -> str      // the id of a name
+add_theme(dir, t, how) -> Added { id, name, result }, remove_theme(dir, id)
+Config.wear(c, desktop: Option<bool>, scheme_text(), themes_dir()) -> Worn { colors, motion, dark }
+Config.choose(mut c, id, theme, only: Option<bool>)   // both sides it has, or one: .Some(true) is dark
+scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caelestia's file: the wallpaper's colours
+```
 
 ## Rules for the code
 
