@@ -367,9 +367,27 @@ def themes(shelf, note):
     ok("and the line of a mistake", cli("theme", "check", input='{ "yobu": 1,\n "name": "" }') == (1, "", 'yobu: Line 2: "name" is empty.'))
     open(THEMES + "/broken.json", "w").write("{")
     ok("a broken file is named, the others are there", cli("theme", "list")[2] == "yobu: broken.json: Line 1: The file ends too early." and len(rows()) == 8, cli("theme", "list"))
+    json.dump(dict(look, name="Tide"), open(THEMES + "/broken.json", "w"))
+    ok("a file changed by hand counts at once", rows()["broken"] == "dark Tide", rows())
     ok("yobu theme remove", cli("theme", "remove", "Seaglass") == (0, "Removed seaglass", "") and cli("theme", "remove", "seaglass")[0] == 1 and os.listdir(THEMES) == ["broken.json"])
     ok("a wrong command shows the right ones", all(cli("theme", *a)[::2][0] == 2 for a in [(), ("use",), ("add", "x", "--dark"), ("list", "x"), ("paint", "x")]) and "check [FILE]" in cli("theme", "--help")[1])
     shelf.act(sea["id"], "delete")
+
+    # Those of other programs: their own colors where they fit, and a file in Yobu's format.
+    t3 = {"version": 1, "name": "Seaglass by T3", "appearance": "light", "accentRole": "ring", "colors": {"canvas": "#f4f8f8", "primary": "#0b7285", "text": "#102a30"}}
+    code = {"name": "Seaglass by VS Code", "type": "dark", "colors": {"editor.background": "#0a1420", "button.background": "#5bd0d6"},
+            "tokenColors": [{"scope": "string", "settings": {"foreground": "#a5e075"}}]}
+    for theirs, side, canvas in [(t3, "light", "#f4f8f8"), (code, "dark", "#0a1420")]:
+        text = json.dumps(theirs, indent=2)
+        copy(text)
+        item = shelf.newest(lambda i: i["metadata"].get("theme", {}).get("name") == theirs["name"], "a theme of another program is one", kind="code")
+        ok("with its card", item["metadata"]["theme"][side]["canvas"] == canvas and shelf.bytes(item["id"])[1] == text.encode(), item)
+        id = shelf.ask("theme_add", id=item["id"])["id"]
+        kept = json.load(open(f"{THEMES}/{id}.json"))
+        ok("is kept in Yobu's format", kept["yobu"] == 1 and kept["name"] == theirs["name"] and kept[side]["canvas"] == canvas, kept)
+        ok("where nothing has to be put right", cli("theme", "check", f"{THEMES}/{id}.json") == (0, f"{theirs['name']}: {side}\nAll colors can be read", ""))
+        shelf.ask("theme_remove", value=id)
+        shelf.act(item["id"], "delete")
 
 
 def portal(wants):
