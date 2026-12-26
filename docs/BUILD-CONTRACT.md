@@ -118,10 +118,11 @@ Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fr
 Store.query(s, query: str, kind: str, limit: u64, now: i64) -> Vec<Item>   // complete items: actions, icons, prettified code preview
 Store.payload(s, id: i64) -> Option<Stored { mime: str, kind: str, bytes: Vec<u8>, created: i64, sensitive: bool }>
 Store.touch(s, id, now)                             // copied again from history: created_at and updated_at = now
-Store.set_favorite(s, id, on, now), Store.rename(s, id, title, now), Store.delete(s, id), Store.clear(s)
+Store.set_favorite(s, id, on, now), Store.rename(s, id, title, now)
+Store.delete(s, id), Store.clear(mut s)             // `clear` also reaches a file that history had to leave
 Store.prune(s, cfg, now)
 Store.classify(s, id, digest_of: i64 /*created*/, detector, language, confidence, title) -> bool
-Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s, since: i64) -> Option<Job>
+Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s, since: i64) -> Option<Job>   // `id` and `revision` only
 Store.vision_finish(s, r: JobResult, now) -> bool   // false when the clip was copied again meanwhile
 Store.vision_drop_sensitive(s, id), Store.vision_reset(s) // running -> queued, at start
 Store.vision_details(s, id) -> VisionDetails, Store.vision_status(s) -> VisionStatus
@@ -129,14 +130,24 @@ Store.vision_reindex(s, files: bool, now) -> u64, Store.vision_cancel(s, all: bo
 Store.unjudged(s, detector: i64) -> Option<Vec<i64>>  // clips `looks_sensitive` has to see again; none once Store.judged(s, detector)
 Store.words(s, id, most: i32) -> Vec<u8>, Store.plain(s, id) -> bool   // its text; whether it is there and no secret
 Store.counts(s) -> Counts { items: u64, bytes: u64 }
-Store.sound(s) -> bool, Store.trial(s, now), Store.again(mut s), Store.mend(mut s, now)
+Store.sound(s) -> bool, Store.trial(s, now), Store.again(mut s), Store.mend(mut s) -> u64, Store.leave(mut s)
+damaged(why: str) -> bool                           // whether a Fault with this sentence is the fault of the file
 ```
 
 After one page that it cannot read, SQLCipher refuses everything on that connection until the file is opened again
-(`again`), and that page itself comes as zeros. `sound` tells, and what hands out clips asks it. `mend` opens the file
-again and finds the clips whose card is on such a page (`bad`): no list has them from then on, retention passes them by,
-and they stay in the file. The daemon does this after every round of events that hurt the store. When `mend` fails, or a
-change fails once more after it, history goes on in memory (`App.mend`) and the file is left alone until the next start.
+(`again`), and that page itself comes as zeros. `sound` tells, and what hands out clips asks it.
+
+SQLite cannot delete or change a row whose content is on a damaged page, often not one next to it either, and an index
+or a small table with such a page can stop every new clip. So a damaged file does not stay in use: `mend` writes what
+can be read into `yobu.db-new` and renames that over `yobu.db`. It answers how many clips could not be read whole. A clip
+without its card is gone, one without its content has `payload` NULL and no `placeholder`. **Every new table has to be
+copied in `Store.fill`**; the search indexes fill themselves by their triggers.
+
+In the daemon, whatever uses the store because of a request, a copy or a timer goes through `App.answer`, `App.tried` or
+`App.surely`: on a fault that is `damaged` they call `App.mend` and try once more. Only `damaged` may lead there: a full
+disk or a lock costs the one change. When `mend` fails, the old file stays in use as long as `trial` can list it, and the
+next attempt is ten minutes later; otherwise, or when `App.surely` still cannot save a copy, history goes on in memory
+(`App.leave`). The file is then left alone until the next start; only `clear` still opens it.
 
 ## Opening links
 

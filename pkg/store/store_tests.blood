@@ -138,7 +138,7 @@ test "titles are cut at 200 characters, not bytes" {
 }
 
 test "retention: age, number and size from the oldest; favourites and collections stay" {
-    provide { Sqlite } {
+    provide { Sqlite, std.sys.SystemFs } {
         let day: i64 = 86400
         let s = Store.memory("")?
         defer Store.close(move s)
@@ -263,7 +263,7 @@ test "cards: actions, tags, collections and the three surest labels" {
         let _ = add(mut s, oversize(77), 3)?
         assert s.vision_enqueue(a, "capture", 4)? && !s.vision_enqueue(link, "capture", 4)?
         let .Some(job) = s.vision_next(0)? else { fail yobu.base.Fault { why: "no job" } }
-        assert job.id == "$a" && job.revision == 1 && job.mime == "image/png" && job.size == 3
+        assert job.id == "$a" && job.revision == 1
         let odd: Vec<yobu.base.Label> = [seen("cat", 0.5, 1), seen("dog", 0.9, 2), seen("cat", 0.4, 1), seen("bad", 1.5, 1), seen("none", 0.5, 0), seen("bird", 0.5, 1), seen("ant", 0.1, 1)]
         assert s.vision_finish(result(a, 1, "Merhaba dünya", odd), 5)?
         s.db.exec("INSERT INTO tags(id,name) VALUES(1,'z'),(2,'b'); INSERT INTO clip_tags VALUES(1,1),(1,2);INSERT INTO collections(id,name,color) VALUES(1,'late','red'),(2,'early','red'); INSERT INTO clip_collections VALUES(1,1,2),(1,2,1),(2,1,0);")?
@@ -329,54 +329,164 @@ test "vision queue: while the shelf is open only what was asked for since then" 
 
 /// Every fourth is longer than a page: its payload has pages of its own, the last of them half empty.
 fn body(i: i64) -> str { "$i ".repeat(if i % 4 == 0 { 4000 } else { 300 }) }
+fn sample(i: i64) -> yobu.base.Capture {
+    let c = text(body(i))
+    c.title = "clip$i"
+    if i % 3 == 0 { yobu.base.Capture { kind: "file", mime: "text/uri-list", ..c } } else if i % 3 == 1 { yobu.base.Capture { kind: "image", mime: "image/png", ..c } } else { c }
+}
 
-test "a damaged page costs the clips on it, not the history" {
+/// A history to damage: `sample` of 10 to 33 with the ids 1 to 24. Two of the long ones have to outlive a clear: 7 is a
+/// favourite with a title of its own, 11 a secret with a tag and in a collection. Something was read in 4.
+fn history(path: str, key: [u8]) -> Vec<u8> needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault, std.sys.IoError } {
+    {
+        let s = Store.open(path, key)?
+        defer Store.close(move s)
+        for i in 10..34i64 { let _ = add(mut s, sample(i), i)? }
+        s.set_favorite(7, true, 16)?
+        s.rename(7, "mine", 16)?
+        s.db.exec("INSERT INTO collections(id,name,color) VALUES(1,'work','red'); INSERT INTO clip_collections VALUES(11,1,0); INSERT INTO tags VALUES(1,'t'); INSERT INTO clip_tags VALUES(11,1); UPDATE clips SET sensitive=1 WHERE id=11")?
+        assert s.vision_enqueue(4, "capture", 20)? && s.vision_next(0)? is .Some(_) && s.vision_finish(result(4, 13, "lantern", []), 20)?
+    }
+    std.sys.Fs.read(path)?
+}
+
+/// Puts that history at `path` with some pages damaged.
+fn hurt(path: str, good: Vec<u8>, pages: Vec<u64>) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bad: Vec<u8> = good.clone()
+    for page in pages { for i in 0..100u64 { bad[page * 4096 + 200 + i] ^= 0x5a } }
+    std.sys.Fs.write(path, bad)?
+    for end in ["-wal", "-shm"] { std.sys.Fs.remove("$path$end") ?? () }
+    bad
+}
+
+/// Every table with how many rows it has.
+fn tables(s: Store) -> Vec<(str, i64)> needs { Sqlite } fails { yobu.base.Fault } {
+    let out: Vec<(str, i64)> = []
+    let st = s.db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE '%fts%' ORDER BY name")?
+    defer Stmt.close(move st)
+    while st.step()? { let name = st.text_at(0); out.push((name, s.db.numbers("SELECT count(*) FROM $name")?[0])) }
+    out
+}
+
+test "a new file has every table of the old one" {
     provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let path = dir.join("h.db")?
         let key: Vec<u8> = Vec.filled(32, 7)
-        {
+        let _ = history(path, key)?
+        let s = Store.open(path, key)?
+        defer Store.close(move s)
+        s.judged(4)?
+        assert s.classify(2, 11, "magika", "rust", 0.5, "Rust snippet")?
+        s.db.exec("INSERT INTO clip_vision_labels VALUES(4,'cat',0.5,1)")?
+        let was = tables(s)?
+        assert was.len() == 8 && was.all(|t| t.1 > 0) && s.mend()? == 0
+        assert tables(s)? == was && s.unjudged(4)? is .None && s.unjudged(5)? is .Some(_)
+    }
+}
+
+test "a damaged page costs the clips on it, and nothing more once the history has a new file" {
+    provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("h.db")?
+        let key: Vec<u8> = Vec.filled(32, 7)
+        let good = history(path, key)?
+        let pages = good.len() / 4096
+        let (lost, bare, gone) = (0u64, 0u64, 0u64)
+        for page in 1..pages {
+            let bad = hurt(path, good, [page])?
+            {
+                let s = Store.open(path, key) catch { yobu.base.Fault { .. } => { lost += 1; continue } }
+                defer Store.close(move s)
+                let torn = s.mend() catch { yobu.base.Fault { .. } => {
+                    assert std.bytes.eq(std.sys.Fs.read(path)?, bad) && !std.sys.Fs.exists("$path-new")?
+                    lost += 1
+                    continue
+                } }
+                let cards = s.query("", "", 99, 99)?
+                assert s.sound() && s.counts()?.items == cards.len() && torn == s.gone.len() && torn <= 4 && cards.len() >= 24 - torn
+                gone += 24 - cards.len()
+                bare += torn + cards.len() - 24
+                for it in cards {
+                    let i = it.created_at
+                    assert it.kind == sample(i).kind && it.favorite == (i == 16) && it.sensitive == (i == 20) && it.size == body(i).len().to_i64()
+                    assert it.title == (if i == 16 { "mine" } else { "clip$i" })
+                    let id = std.num.parse_i64(it.id)?
+                    match try s.payload(id) {
+                        .Ok(got) => { let .Some(p) = got else { return assert false }; assert std.bytes.eq(p.bytes, body(i)) }
+                        .Err(f) => assert f.why.starts_with("the content of this clip was lost") && s.sound() && s.gone.contains((id, ""))
+                    }
+                    // Whatever the page was for, every clip can be used, and new ones come.
+                    s.touch(id, i, std.bytes.of_str(body(i)).view_of())?
+                    s.set_favorite(id, it.favorite, i)?
+                }
+                // One table and its index each lie on one page: what the damaged one had is known from the other.
+                for it in cards { assert it.created_at != 20 || (it.tags == ["t"] && it.collections == ["work"]) }
+                for i in 10..34i64 { let _ = s.insert(sample(i), yobu.base.Config {}, 100 + i)? }
+                let shot = add(mut s, image("a new one"), 200)?
+                assert s.vision_enqueue(shot, "capture", 200)? && s.vision_next(0)? is .Some(_) && s.vision_finish(result(shot, 200, "tulip", []), 200)?
+                assert shot > 24 && ids(s, "ocr:tulip", 999)? == "$shot"
+            }
+            // From the next start as well.
             let s = Store.open(path, key)?
             defer Store.close(move s)
-            for i in 10..34i64 { let _ = add(mut s, text(body(i)), i)? }
+            let all = s.query("", "", 99, 999)?
+            assert all.len() == 25
+            for it in all {
+                let .Some(p) = s.payload(std.num.parse_i64(it.id)?)? else { return assert false }
+                assert p.created == 200 || std.bytes.eq(p.bytes, body(p.created - 100))
+            }
+            assert s.db.numbers("PRAGMA cipher_integrity_check")?.is_empty() && s.unjudged(0)? is .None
         }
-        let good = std.sys.Fs.read(path)?
+        // Without the first pages nothing can be read, and without the one that leads to all clips there is nothing to keep.
+        assert pages > 90 && lost < 5 && bare > 15 && gone > 5
+    }
+}
+
+test "what was cleared or deleted is out of the file, wherever the damage is" {
+    provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("h.db")?
+        let key: Vec<u8> = Vec.filled(32, 7)
+        let good = history(path, key)?
         let pages = good.len() / 4096
-        // Pages without which nothing can be read, and without which nothing can be changed.
-        let (lost, frozen, hidden, unread) = (0u64, 0u64, 0u64, 0u64)
-        for page in 1..pages {
-            let bad: Vec<u8> = good.clone()
-            for i in 0..100u64 { bad[page * 4096 + 200 + i] ^= 0x5a }
-            std.sys.Fs.write(path, bad)?
-            for end in ["-wal", "-shm"] { std.sys.Fs.remove("$path$end") ?? () }
-            let s = Store.open(path, key) catch { yobu.base.Fault { .. } => { lost += 1; continue } }
-            defer Store.close(move s)
-            if (try s.trial(99)) is .Err(_) && (try s.mend(99)) is .Err(_) {
-                assert std.bytes.eq(std.sys.Fs.read(path)?, bad)
-                lost += 1
-                continue
-            }
-            let cards = s.query("", "", 99, 99)?
-            assert s.sound() && cards.len() == 24 - s.bad.len() && s.counts()?.items == 24
-            hidden += s.bad.len()
-            for it in cards {
-                match try s.payload(std.num.parse_i64(it.id)?) {
-                    .Ok(got) => { let .Some(p) = got else { return assert false }; assert std.bytes.eq(p.bytes, body(p.created)) && s.sound() }
-                    .Err(f) => {
-                        assert f.why == "clipboard history is damaged" && !s.sound() && (try s.counts()) is .Err(_)
-                        unread += 1
-                        s.again()?
-                    }
+        let refused: Vec<u64> = [0, 0, 0, 0]
+        let kept: u64 = 0
+        for way in 0..4u64 { for page in 1..pages {
+            // The last way is a file that is too damaged to be mended, and that history had to leave.
+            let _ = hurt(path, good, if way == 3 { [p for p in page..std.num.min(page + 40, pages)] } else { [page] })?
+            {
+                let s = Store.open(path, key) catch { yobu.base.Fault { .. } => continue }
+                defer Store.close(move s)
+                if way == 3 {
+                    if (try s.mend()) is .Ok(_) { continue }
+                    s.leave()?
+                    assert s.memory_only() && s.counts()?.items == 0 && add(mut s, text("beside it"), 50)? > 0
                 }
+                let done = try {
+                    if way == 1 { for id in 1..25i64 { if id != 7 && id != 11 { s.delete(id)? } } }
+                    if way == 2 { s.prune(yobu.base.Config { max_unpinned_items: 0 }, 99)? }
+                    if way == 0 || way == 3 { s.clear()? }
+                }
+                if done is .Err(f) {
+                    assert way != 0 && damaged(f.why)
+                    let again = try { let _ = s.mend()?; for id in 1..25i64 { if id != 7 && id != 11 { s.delete(id)? } } }
+                    if again is .Err(_) { refused[way] += 1; continue }
+                }
+                assert s.counts()?.items <= 2
             }
-            // Retention leaves the damaged ones and goes on with the others.
-            if (try s.prune(yobu.base.Config { max_unpinned_items: 5 }, 99)) is .Err(_) || (try add(mut s, text("new"), 99)) is .Err(_) { frozen += 1; continue }
-            let left = s.query("", "", 99, 99)?
-            assert s.sound() && left[0].title == "new" && s.counts()?.items <= 6 + s.bad.len()
-        }
-        assert pages > 100 && lost < pages / 8 && frozen < pages / 3
-        assert hidden > 0 && hidden < pages && unread > 0 && unread < pages / 4
+            let s = Store.open(path, key)?
+            defer Store.close(move s)
+            for id in s.db.numbers("SELECT id FROM clips NOT INDEXED")? { assert id == 7 || id == 11; if way == 3 { kept += 1 } }
+            assert s.db.numbers("SELECT clip_id FROM clip_vision NOT INDEXED")?.is_empty()
+            for word in ["", "clip", "ocr:lantern"] { assert (s.query(word, "", 99, 99) ?? []).all(|i| i.id == "7" || i.id == "11") }
+            // A file that was written anew is whole.
+            if way == 3 { assert s.db.numbers("PRAGMA cipher_integrity_check")?.is_empty() }
+        } }
+        assert refused[0] == 0 && refused[1] <= 1 && refused[2] <= 1 && refused[3] <= 1 && kept > 10
     }
 }
 

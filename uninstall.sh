@@ -27,7 +27,9 @@ rm -f "$HOME/.local/bin/yobu" "$LIB_HOME/yobu-shelf" "$LIB_HOME/yobu-lens" "$LIB
 [ ! -L "$CONFIG_HOME/quickshell/yobu" ] || rm "$CONFIG_HOME/quickshell/yobu"
 
 if [ "${1:-}" = "--purge" ]; then
-    rm -f "$DATA_HOME/yobu/yobu.db" "$DATA_HOME/yobu/yobu.db-shm" "$DATA_HOME/yobu/yobu.db-wal"
+    for name in yobu.db yobu.db-new; do
+        rm -f "$DATA_HOME/yobu/$name" "$DATA_HOME/yobu/$name-shm" "$DATA_HOME/yobu/$name-wal"
+    done
     printf 'Removed the Yobu database. Remove its Secret Service item manually if desired.\n'
 fi
 
