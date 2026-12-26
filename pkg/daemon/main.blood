@@ -9,7 +9,7 @@ const HELP: str = """
 
       daemon                               run the clipboard daemon
       show | toggle | hide | settings      control the shelf
-      query [--query TEXT] [--limit N]     search the history
+      query [--query TEXT] [--limit N]     search the history; secrets stay hidden without --secrets
       action ID ACTION [--value TEXT]      copy, paste, open, favorite, unfavorite, rename, delete
       clear                                delete everything that is not kept
       pause [--minutes N] | resume         stop capturing for a while
@@ -47,6 +47,13 @@ fn option(mut a: Vec<str>, name: str) -> Option<str> {
     .None
 }
 
+/// Whether `--name` is there. It is taken out of `a`.
+fn flag(mut a: Vec<str>, name: str) -> bool {
+    let n = a.len()
+    a.retain(|x| x != "--$name")
+    a.len() < n
+}
+
 fn usage() -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$HELP"); 2 }
 
 /// Asks the daemon and prints its answer as one line.
@@ -55,19 +62,29 @@ fn show(method: str, move p: Option<yobu.base.Params>) -> u8 needs { Sys } fails
     0
 }
 
+/// What `query` finds. A terminal, its scrollback and the logs of a script are no place for a secret.
+fn search(move p: yobu.base.Params, secrets: bool) needs { Sys } fails { yobu.base.Fault } {
+    let line = yobu.base.ask("query", .Some(move p))?
+    if secrets { print(line); return }
+    let r = std.json.decode<yobu.base.QueryResponse>(line) catch { std.json.Bad { .. } => fail fault("invalid answer from the Yobu daemon") }
+    for i in 0..r.items.len() { if r.items[i].sensitive { r.items[i].title = "Hidden content"; r.items[i].preview = "" } }
+    print(std.json.encode(r))
+}
+
 fn command(move a: Vec<str>) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
     if a.is_empty() { return usage() }
     let text = option(mut a, "query") ?? ""
     let limit = option(mut a, "limit")
     let value = option(mut a, "value")
     let minutes = option(mut a, "minutes")
+    let secrets = flag(mut a, "secrets")
     for x in a { if x == "--help" || x == "-h" || a[0] == "help" { print(HELP); return 0 } }
     let name = a[0].clone()
     let n = a.len()
     if n == 1 {
         match name {
             "daemon" => return run()?
-            "query" => return show("query", .Some(yobu.base.Params { query: text, limit: .Some(number(limit ?? "80")?) }))?
+            "query" => { search(yobu.base.Params { query: text, limit: .Some(number(limit ?? "80")?) }, secrets)?; return 0 }
             "clear" => return show("action", .Some(yobu.base.Params { id: .Some("0"), action: "clear" }))?
             "status" => return show("status", .None)?
             "show" | "toggle" | "hide" | "settings" => { let _ = yobu.base.ask(name, .None)?; return 0 }

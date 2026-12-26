@@ -398,6 +398,10 @@ def test():
     ok("opening a link hands over its address", shelf.act(link["id"], "open")["url"] == "https://page.test/a?b=1")
     code_, out, _ = cli("action", note["id"], "copy")
     ok("the command line does the same", code_ == 0 and json.loads(out) == {"action": "copy", "activated": int(note["id"])}, out)
+    told = json.loads(cli("query", "--limit", "200")[1])["items"]
+    covered = [dict(i, title="Hidden content", preview="") if i["sensitive"] else i for i in shelf.items(limit=200)]
+    ok("but does not tell secrets", told == covered and any(i["sensitive"] for i in told), told)
+    ok("unless it is asked to", json.loads(cli("query", "--secrets", "--query", "hunter2")[1])["items"] == shelf.items("hunter2") != [])
     ok("a bad request says little", shelf.refused("action", id="1", action="sing") == "unsupported clipboard action")
     pasting(shelf, note, image)
 

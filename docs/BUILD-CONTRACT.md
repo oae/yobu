@@ -24,6 +24,7 @@ A connection may send several requests; replies come in order. Request lines are
 There is room for 64 connections: when they are all taken a new one replaces the oldest that waits for nothing.
 One that does not take its answer within a minute is let go.
 CLI output stays what it is today (checklist items 3 to 15): the reply's `data` as one compact line.
+Only `yobu query` changes it: without `--secrets` a sensitive clip has the title `Hidden content` and no preview.
 
 Same as today, same shapes: `query`, `action`, `url_source`, `settings_get`,
 `settings_update`, `vision_details`, `vision_command`, `vision_activity`, `status`.
