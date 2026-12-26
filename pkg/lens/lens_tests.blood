@@ -211,8 +211,12 @@ test "looking: a large picture is seen in tiles that overlap, any other in one" 
     assert tiles(960, 960).0.len() == 1 && tiles(672, 640).0.len() == 2 && tiles(2560, 640).0.len() == 5
 }
 
-/// Capital letters as a font of 16 pixels draws them, out of strokes: x, y, width and height of each.
-fn write(mut img: image.Image, x: u32, y: u32, text: str) {
+/// `size` times a font of 16 pixels, and from one letter to the next.
+@derive(Copy)
+struct Pen { size: u32 = 1, step: u32 = 10 }
+
+/// Capital letters out of strokes: x, y, width and height of each.
+fn write(mut img: image.Image, x: u32, y: u32, text: str, pen: Pen) {
     let at = x
     for c in text.chars() {
         let strokes: Vec<[u32; 4]> = match c {
@@ -224,11 +228,11 @@ fn write(mut img: image.Image, x: u32, y: u32, text: str) {
             _ => []
         }
         for s in strokes {
-            for j in y + s[1]..y + s[1] + s[3] {
-                for i in at + s[0]..at + s[0] + s[2] { for k in 0..3u64 { img.pixels[(j.to_u64() * img.w.to_u64() + i.to_u64()) * 4 + k] = 20 } }
+            for j in y + s[1] * pen.size..y + (s[1] + s[3]) * pen.size {
+                for i in at + s[0] * pen.size..at + (s[0] + s[2]) * pen.size { for k in 0..3u64 { img.pixels[(j.to_u64() * img.w.to_u64() + i.to_u64()) * 4 + k] = 20 } }
             }
         }
-        at += 10
+        at += pen.step * pen.size
     }
 }
 
@@ -236,7 +240,7 @@ test "looking: ordinary text is found all over a large screen, and once where tw
     provide { std.sys.Host, Ncnn } {
         let img = solid(5120, 1400, [250, 250, 250, 255])
         // A little further right in every row, so that wherever the tiles meet, some words are in the middle of it.
-        for i in 0..14u32 { for x in 0..12u32 { write(mut img, 40 + x * 400 + i * 40, 30 + i * 100, "LEFT") } }
+        for i in 0..14u32 { for x in 0..12u32 { write(mut img, 40 + x * 400 + i * 40, 30 + i * 100, "LEFT", Pen {}) } }
         assert read_text(img, ALWAYS)? == "LEFT\n".repeat(168).trim()
         // What is late is left out, and that is no failure.
         assert read_text(img, 0)? == ""
@@ -247,12 +251,12 @@ test "looking: a line across the whole of a large screen is read in pieces, and 
     provide { std.sys.Host, Ncnn } {
         let img = solid(5120, 200, [250, 250, 250, 255])
         let words = "FELT THE LEFT ".repeat(36).trim()
-        write(mut img, 40, 90, words)
+        write(mut img, 40, 90, words, Pen {})
         assert read_text(img, ALWAYS)? == words
         // One word as long as an address or a key can be.
         let img = solid(2880, 200, [250, 250, 250, 255])
         let word = "THEFT".repeat(56)
-        write(mut img, 40, 90, word)
+        write(mut img, 40, 90, word, Pen {})
         assert read_text(img, ALWAYS)? == word
     }
     // Letters 8 wide with 2 between them, and one word gap: the cut goes there.
@@ -261,6 +265,28 @@ test "looking: a line across the whole of a large screen is read in pieces, and 
     let got = shorter(img, TextBox { left: 0, top: 0, right: 300, bottom: 4 })
     assert got.len() == 2 && got[0].left == 0 && got[0].right == got[1].left && got[1].right == 300
     assert got[1].left >= 170 && got[1].left < 180 && !got[1].inside && shorter(img, TextBox { left: 0, top: 0, right: 200, bottom: 4 }).len() == 1
+}
+
+test "looking: large lines count as seen from afar, unless they are many small ones" {
+    let title = TextBox { left: 100, top: 100, right: 1900, bottom: 600 }
+    let parts = [TextBox { left: 90, top: 80, right: 900, bottom: 640 }, TextBox { left: 1200, top: 300, right: 1800, bottom: 580 }]
+    let note = TextBox { left: 1920, top: 300, right: 2300, bottom: 340 }
+    let inside = TextBox { left: 1000, top: 500, right: 1100, bottom: 530 }
+    assert with_large([parts[0], note, parts[1], inside], [title, note]) == [title, note, inside]
+    // Ordinary lines are left to the tiles.
+    assert with_large([note], [TextBox { left: 1910, top: 290, right: 2310, bottom: 350 }]) == [note]
+    let page: Vec<TextBox> = []
+    for i in 0..10u32 { page.push(TextBox { left: 100, top: 100 + i * 50, right: 700, bottom: 130 + i * 50 }) }
+    assert with_large(page, [title]) == page
+}
+
+test "looking: letters larger than a tile are read whole, with the small line under them" {
+    provide { std.sys.Host, Ncnn } {
+        let img = solid(2880, 1400, [250, 250, 250, 255])
+        write(mut img, 150, 150, "LEFT", Pen { size: 40, step: 9 })
+        write(mut img, 200, 1200, "FELT THE HEEL", Pen { size: 3 })
+        assert read_text(img, ALWAYS)? == "LEFT\nFELT THE HEEL"
+    }
 }
 
 test "objects: overlapping finds of one name count once, others by name, surest first" {

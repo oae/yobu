@@ -11,6 +11,8 @@ const WHOLE: u32 = 2560
 /// The longest side of a tile of a larger one, and what two tiles share, as the detector sees them.
 const TILE: u64 = 640
 const SEAM: u64 = 96
+/// A line this high in the picture, a sixth of a tile, counts as it is found in the whole picture.
+const LARGE: u32 = 213
 
 @derive(Copy, Eq, Show)
 struct TextBox {
@@ -73,22 +75,19 @@ fn one_colour(img: view image.Image) -> bool {
 
 /// The part of the picture under a tile, as the detector wants it; nothing when it is all one colour.
 fn part(img: view image.Image, b: TextBox, w: u64, h: u64) -> Option<Tensor> fails { Failed } {
-    let own = cut(img, b)
-    if one_colour(own) { return .None }
-    .Some(det_input(resized(own, w.to_u32(), h.to_u32())?))
+    // The whole of a large picture is not copied for this.
+    let all = b.right - b.left == img.w && b.bottom - b.top == img.h
+    let small = if all { resized(img, w.to_u32(), h.to_u32())? } else { resized(cut(img, b), w.to_u32(), h.to_u32())? }
+    if one_colour(small) { .None } else { .Some(det_input(small)) }
 }
 
-/// The detector sees a picture whole, made smaller. A large one would lose its ordinary text by that, so it is only
-/// halved and seen in tiles, whose maps are put together before anything is looked for in them.
-fn find_text(img: view image.Image) -> Vec<TextBox> needs { Ncnn } fails { Failed } {
-    let side = std.num.max(img.w, img.h)
-    let (scale, most) = if side <= WHOLE { (std.f32.min(960.0 / side.to_f32(), 1.0), 960u64) } else { (0.5f32, TILE) }
+/// Where the detector sees text in the picture at `scale`, in tiles of `most`: their maps are put together before anything
+/// is looked for in them.
+fn seen(net: Net, img: view image.Image, scale: f32, most: u64) -> Vec<TextBox> needs { Ncnn } fails { Failed } {
     let (w, h) = (det_side(img.w, scale).to_u64(), det_side(img.h, scale).to_u64())
     let (across, wide) = tiles(w, most)
     let (down, tall) = tiles(h, most)
     let map: Vec<f32> = Vec.filled(w * h, 0.0)
-    let net = Net.open(DET)?
-    defer Net.close(move net)
     for top in down {
         for left in across {
             let under = TextBox {
@@ -111,10 +110,43 @@ fn find_text(img: view image.Image) -> Vec<TextBox> needs { Ncnn } fails { Faile
             }
         }
     }
-    let found = boxes(map, w, h, img.w, img.h)
-    if side <= WHOLE { return found }
+    boxes(map, w, h, img.w, img.h)
+}
+
+/// The detector sees a picture whole, made smaller. A large one would lose its ordinary text by that: it is only halved and
+/// seen in tiles, and then also whole, as small as a tile, for the letters that are too large for one.
+fn find_text(img: view image.Image) -> Vec<TextBox> needs { Ncnn } fails { Failed } {
+    let side = std.num.max(img.w, img.h)
+    let net = Net.open(DET)?
+    defer Net.close(move net)
+    if side <= WHOLE { return seen(net, img, std.f32.min(960.0 / side.to_f32(), 1.0), 960)? }
+    let near = seen(net, img, 0.5, TILE)?
+    let far = seen(net, img, TILE.to_f32() / side.to_f32(), TILE)?
     let out: Vec<TextBox> = []
-    for b in found { for piece in shorter(img, b) { out.push(piece) } }
+    for b in with_large(near, far) { for piece in shorter(img, b) { out.push(piece) } }
+    out
+}
+
+fn size(b: TextBox) -> u64 { (b.right - b.left).to_u64() * (b.bottom - b.top).to_u64() }
+fn shared(a: TextBox, b: TextBox) -> u64 {
+    let (left, right) = (std.num.max(a.left, b.left), std.num.min(a.right, b.right))
+    let (top, bottom) = (std.num.max(a.top, b.top), std.num.min(a.bottom, b.bottom))
+    if left < right && top < bottom { size(TextBox { left, top, right, bottom }) } else { 0 }
+}
+
+/// What the tiles found, with the large lines of the whole picture in place of the parts that the tiles saw of them. From
+/// afar many small lines look like a large one too: those were found by the tiles, and fill an eighth of it or more.
+fn with_large(near: [TextBox], far: [TextBox]) -> Vec<TextBox> {
+    let large: Vec<TextBox> = []
+    for b in far {
+        let small: u64 = 0
+        for p in near { if (p.bottom - p.top) * 4 < b.bottom - b.top { small += shared(p, b) } }
+        if b.bottom - b.top >= LARGE && small * 8 < size(b) { large.push(b) }
+    }
+    let out = large.clone()
+    for p in near {
+        if !large.any(|b| (p.bottom - p.top) * 4 >= b.bottom - b.top && shared(p, b) * 2 > std.num.min(size(p), size(b))) { out.push(p) }
+    }
     out
 }
 
