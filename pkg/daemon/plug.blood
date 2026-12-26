@@ -1,6 +1,7 @@
 /// Plugins, seen from the daemon: a request for `yobu-plug`, the two pipes to it, and what may come back. Nothing here
-/// waits: the loop calls `Run.turn` when a pipe has something or the time has come. The daemon takes nothing apart that
-/// a plugin wrote; plugin.json too is read behind the wall and comes as fields in a fixed order.
+/// waits or works for long: the loop calls `Run.turn` when a pipe has something or the time has come, and each turn does
+/// a piece. The daemon takes nothing apart that a plugin wrote; plugin.json too is read behind the wall and comes as
+/// fields in a fixed order.
 namespace yobu.daemon
 
 /// The limits of plugin.json and main.js.
@@ -10,6 +11,8 @@ pub const PLUG_CODE: u64 = 65536
 const PLUG_TIME: u64 = 2 * SECOND
 /// What a pipe holds.
 const PIECE: u64 = 65536
+/// So long the fields of a plugin.json may be; `yobu-plug` has room for no more.
+const PLUG_CARD: u64 = 8192
 
 /// What `yobu-plug` is to do.
 pub struct Ask {
@@ -28,6 +31,9 @@ fn asked(kind: u8, code: [u8], action: str, text: str) -> Ask {
     b.push_str(text)
     Ask { bytes: b.into_vec(), text: text.len() }
 }
+
+/// Whether it is for a plugin.json.
+fn Ask.reads(a: Ask) -> bool { a.bytes[0] == 'M' }
 
 /// Runs the action of this name in `code` on one text.
 pub fn Ask.run(code: [u8], action: str, text: str) -> Ask fails { yobu.base.Fault } {
@@ -76,42 +82,64 @@ pub enum Reply {
 pub enum RunStep {
     /// Not yet. `turn` wants to be called again at this time at the latest.
     Wait(u64)
-    /// It is over and the process is gone: `to` and `from` are to be forgotten.
+    /// It is over: the process is gone and nothing is watched any more.
     Done(Reply)
 }
 
-/// One run of `yobu-plug`.
+/// One run of `yobu-plug`. It watches its own two pipes and closes them.
 pub struct Run {
-    priv pid: i32
-    /// Our ends of its input and its output. The first is to be watched for writing with `Edge`, or it reports a pipe
-    /// that has room before anything may be sent.
-    pub to: i32
-    pub from: i32
+    /// 0 when the process is gone.
+    priv pid: i32 = 0
+    /// Our ends of its input and its output, -1 when they are closed.
+    priv to: i32
+    priv from: i32
     priv ask: Ask
     priv sent: u64 = 0
     /// Everything that came: `W` when the wall is up, a length, a kind, that many bytes less one.
     priv got: std.bytes.Bytes = std.bytes.Bytes.new()
     /// Its output has ended.
     priv ended: bool = false
-    /// Why it was stopped.
+    /// Its answer is whole and is being looked at.
+    priv looking: bool = false
+    priv door: Door = Door { original: "", answer: "" }
+    /// Why nothing of it counts.
     priv bad: str = ""
     priv until: u64
 }
 
-/// Starts `program` with nothing of the daemon's: no environment, no arguments, no other descriptor.
-pub fn Run.start(program: str, move ask: Ask, now: u64) -> Run needs { yobu.wire.Sock, std.os.Libc, std.sys.ProcSys } fails { yobu.base.Fault } {
+/// Starts `program` with nothing of the daemon's: no environment, no arguments, no other descriptor. `poll` answers with
+/// `token` when `turn` is to be called.
+pub fn Run.start(program: str, move ask: Ask, mut poll: std.sys.Poller, token: std.sys.Token, now: u64) -> Run
+    needs { std.sys.Poll, yobu.wire.Sock, std.os.Libc, std.sys.ProcSys } fails { yobu.base.Fault }
+{
     let no = fault("The plugin could not be started.")
     let (its_in, to) = yobu.wire.pipe() catch { std.os.Errno { .. } => fail no }
     let (from, its_out) = yobu.wire.pipe() catch { std.os.Errno { .. } => { yobu.wire.shut(its_in); yobu.wire.shut(to); fail no } }
-    let pid = try {
+    let r = Run { to, from, ask, until: now + PLUG_TIME }
+    let pid: Option<i32> = try {
         yobu.wire.nonblock(to)?
         yobu.wire.nonblock(from)?
+        std.sys.Poll.register(mut poll, from, token, std.sys.Interest.of(.Readable))?
+        // Only when there is room again: before the wall is up there is, and nothing may be sent.
+        std.sys.Poll.register(mut poll, to, token, std.sys.Interest.of(.Writable).with(.Edge))?
         spawn_plug(program, its_in, its_out)?
     }
     yobu.wire.shut(its_in)
     yobu.wire.shut(its_out)
-    let .Ok(pid) = pid else { yobu.wire.shut(to); yobu.wire.shut(from); fail no }
-    Run { pid, to, from, ask, until: now + PLUG_TIME }
+    let .Some(pid) = pid else { r.hang_up(mut poll); fail no }
+    r.pid = pid
+    r
+}
+
+/// Closes both pipes: nothing more that comes counts, and one that has ended would wake the loop without a pause.
+fn Run.hang_up(mut r: Run, mut poll: std.sys.Poller) needs { std.sys.Poll, std.os.Libc } {
+    if r.to < 0 { return }
+    for fd in [r.to, r.from] {
+        std.sys.Poll.deregister(mut poll, fd) ?? ()
+        yobu.wire.shut(fd)
+    }
+    r.to = -1
+    r.from = -1
 }
 
 fn spawn_plug(program: str, input: i32, output: i32) -> i32 needs { std.sys.ProcSys } fails { std.os.Errno } {
@@ -137,23 +165,32 @@ pub fn Run.stop(mut r: Run, why: str) needs { std.sys.ProcSys } {
     if r.pid != 0 { let _ = std.sys.ProcSys.kill(r.pid, 9) }
 }
 
-/// Moves what the pipes take and hold, and never waits for them.
-pub fn Run.turn(mut r: Run, now: u64) -> RunStep needs { std.os.FdAtSys, std.sys.ProcSys } {
-    // It is over already. Waiting for 0 would collect the lens.
-    if r.pid == 0 { return .Done(.Failed(ENDED)) }
-    if now >= r.until { r.stop("The plugin took too long.") }
-    if r.bad == "" && !r.ended {
-        if (try r.talk()) is .Err(f) { r.stop(f.why) }
-        else if !r.ended { return .Wait(r.until) }
+/// Moves what the pipes take and hold, then looks at a piece of the answer, and never waits.
+pub fn Run.turn(mut r: Run, mut poll: std.sys.Poller, now: u64) -> RunStep needs { std.sys.Poll, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+    if r.pid != 0 {
+        if now >= r.until { r.stop("The plugin took too long.") }
+        if r.bad == "" && !r.ended {
+            if (try r.talk()) is .Err(f) { r.stop(f.why) }
+            else if !r.ended { return .Wait(r.until) }
+        }
+        r.hang_up(mut poll)
+        let status = std.sys.SpawnStatus { value: 0 }
+        let gone = try std.sys.ProcSys.wait(r.pid, mut status, std.sys.WNOHANG)
+        // It closes its pipe a moment before it is gone.
+        if gone is .Ok(0) { return .Wait(now + MS) }
+        // One that somebody else has collected: how it ended is not known, and its number may be another's by now.
+        r.pid = 0
+        if gone is .Err(_) || status.value != 0 { r.stop(ENDED) }
     }
-    let status = std.sys.SpawnStatus { value: 0 }
-    let gone = std.sys.ProcSys.wait(r.pid, mut status, std.sys.WNOHANG) catch { std.os.Errno { .. } => { r.stop(BROKEN); r.pid } }
-    // It closes its pipe a moment before it is gone.
-    if gone == 0 { return .Wait(now + MS) }
-    r.pid = 0
     if r.bad != "" { return .Done(.Failed(r.bad.clone())) }
-    if status.value != 0 { return .Done(.Failed(ENDED)) }
-    .Done(r.reply())
+    let reply = match try r.reply() {
+        .Ok(.None) => return .Wait(now)
+        .Ok(.Some(reply)) => reply
+        .Err(f) => Reply.Failed(f.why)
+    }
+    // Nobody may ask twice.
+    r.stop(ENDED)
+    .Done(reply)
 }
 
 const BROKEN: str = "The plugin's answer is broken."
@@ -165,7 +202,7 @@ fn Run.whole(r: Run) -> u64 fails { yobu.base.Fault } {
     if g.len() > 0 && g[0] != 'W' { fail fault(BROKEN) }
     if g.len() < 5 { return 6 }
     let n = std.bytes.load_u32_le(g, 1).to_u64()
-    if n == 0 { fail fault(BROKEN) }
+    if n == 0 || r.ask.reads() && n > PLUG_CARD + 1 { fail fault(BROKEN) }
     if n > PLUG_ANSWER + 1 { fail fault("The answer is too long.") }
     5 + n
 }
@@ -185,6 +222,9 @@ fn Run.talk(mut r: Run) needs { std.os.FdAtSys } fails { yobu.base.Fault } {
     }
     let whole = r.whole()?
     if r.got.len() > whole { fail fault(BROKEN) }
+    // The length is known: one piece of memory for all of it, instead of a larger one again and again.
+    let more = whole + 1 - r.got.len()
+    if whole > 6 { r.got.reserve(more) }
     if r.ended {
         if r.got.len() < whole { fail fault(ENDED) }
         return
@@ -205,22 +245,25 @@ fn Run.talk(mut r: Run) needs { std.os.FdAtSys } fails { yobu.base.Fault } {
     }
 }
 
-fn Run.reply(r: Run) -> Reply {
-    let body = r.got.view_range(6, r.got.len())
-    let read = r.ask.bytes[0] == 'M'
-    let done: Result<Reply, yobu.base.Fault> = try {
+/// What it answered, none while there is more to look at.
+fn Run.reply(mut r: Run) -> Option<Reply> fails { yobu.base.Fault } {
+    if !r.looking {
+        let body = r.got.view_range(6, r.got.len())
+        let read = r.ask.reads()
         match r.got.view_of()[5] {
-            'T' if !read => {
-                let (text, hosts) = let_in(std.text.from_utf8_lossy(r.ask.bytes[r.ask.bytes.len() - r.ask.text..]), body)?
-                Reply.Text(text, hosts)
-            }
-            'M' if read => Reply.Card(card_of(body)?)
+            'T' if !read => {}
+            'M' if read => return .Some(.Card(card_of(body)?))
             'N' if !read => fail fault("The plugin gave no text.")
             'F' => fail fault(if read { "plugin.json cannot be read." } else { "The plugin failed." })
             _ => fail fault(BROKEN)
         }
+        r.door = Door.new(std.text.from_utf8_lossy(r.ask.bytes[r.ask.bytes.len() - r.ask.text..]), body)?
+        r.looking = true
+        r.ask.bytes = []
+        r.got = std.bytes.Bytes.new()
     }
-    match move done { .Ok(reply) => reply, .Err(f) => .Failed(f.why) }
+    let .Some((text, hosts)) = r.door.turn()? else { return .None }
+    .Some(.Text(text, hosts))
 }
 
 // The fields of plugin.json.

@@ -3,53 +3,129 @@ namespace yobu.daemon
 
 bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock }
 
+/// The time that this thread has worked, to a few milliseconds. What else the computer does is not in it.
+fn worked() -> u64 needs { std.sys.Fs } fails { yobu.base.Fault, std.sys.IoError } {
+    let t = std.text.from_utf8_lossy(std.sys.Fs.read("/proc/thread-self/schedstat")?)
+    std.num.parse_u64(t.split(" ")[0]) catch { _ => fail fault("schedstat") }
+}
+
 /// What `scripts/build-plug.sh` makes.
 const REAL: str = "build/yobu-plug"
 
-/// How a run went: the reply, the longest that one turn took, and how long all of it did.
-struct Went { reply: Reply, longest: u64, all: u64 }
+/// How a run went: the reply, how often the loop had to look after it, the most work in one turn, and how long all took.
+struct Went { reply: Reply, turns: u64, longest: u64, all: u64 }
 
 /// Runs `program` the way the daemon's loop would, but for at most `time`.
 fn went(program: str, move ask: Ask, time: u64) -> Went needs { Machine } fails { yobu.base.Fault, std.sys.IoError } {
     let from = std.sys.Clock.now()
-    let r = Run.start(program, move ask, from)?
-    r.until = from + time
-    let pid = r.pid
     let poll = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poll) ?? ()
+    let r = Run.start(program, move ask, mut poll, std.sys.Token { raw: 1 }, from)?
+    r.until = from + time
+    let pid = r.pid
     let timers = std.sys.TimerHeap.new()
     let ready: Vec<std.sys.PollEvent> = []
-    std.sys.Poll.register(mut poll, r.from, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
-    std.sys.Poll.register(mut poll, r.to, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable).with(.Edge))?
     timers.set(0, .Some(r.until))
     let longest: u64 = 0
+    let turns: u64 = 0
     loop {
         let _ = std.sys.Poll.wait_timers(mut poll, mut timers, mut ready, .None)?
-        let before = std.sys.Clock.now()
-        let step = r.turn(before)
-        longest = std.num.max(longest, std.sys.Clock.now() - before)
+        let before = worked()?
+        let step = r.turn(mut poll, std.sys.Clock.now())
+        longest = std.num.max(longest, worked()? - before)
+        turns += 1
         match move step {
             .Wait(at) => timers.set(0, .Some(at))
             .Done(reply) => {
-                yobu.wire.shut(r.to)
-                yobu.wire.shut(r.from)
-                // Not even a zombie is left.
-                assert !std.sys.Fs.exists("/proc/$pid")? && r.pid == 0
-                return Went { reply, longest, all: std.sys.Clock.now() - from }
+                // Not even a zombie is left, and who asks twice gets nothing.
+                assert !std.sys.Fs.exists("/proc/$pid")? && r.pid == 0 && r.to == -1 && r.from == -1
+                assert r.turn(mut poll, std.sys.Clock.now()) is .Done(.Failed(_))
+                return Went { reply, turns, longest, all: std.sys.Clock.now() - from }
             }
         }
     }
 }
 
-/// The same with a shell script in place of the program. `$0` is its path.
-fn lies(dir: str, script: str, move ask: Ask, time: u64) -> Went needs { Machine } fails { yobu.base.Fault, std.sys.IoError } {
+/// A shell script in place of the program.
+fn liar(dir: str, script: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = "$dir/host"
     std.sys.Fs.remove(path) ?? ()
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, 0o700)?
     let wrote = try std.sys.Fs.write_all(fd, std.bytes.of_str("#!/bin/sh\n$script\n").view_of())
     std.sys.Fs.close_quiet(move fd)
     wrote?
-    went(path, move ask, time)?
+    path
+}
+fn lies(dir: str, script: str, move ask: Ask, time: u64) -> Went needs { Machine } fails { yobu.base.Fault, std.sys.IoError } { went(liar(dir, script)?, move ask, time)? }
+
+test "a plugin: one that somebody else has collected did not finish, and nothing is killed" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
+        std.sys.Process.ignore_sigpipe()
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let poll = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poll) ?? ()
+        let r = Run.start(liar(dir.path(), "$READS printf '\\002\\000\\000\\000Ta'")?, small()?, mut poll, std.sys.Token { raw: 1 }, std.sys.Clock.now())?
+        while r.got.len() < 7 { let _ = r.turn(mut poll, std.sys.Clock.now()) }
+        let status = std.sys.SpawnStatus { value: 0 }
+        assert std.sys.ProcSys.wait(r.pid, mut status, 0)? == r.pid
+        let step = r.turn(mut poll, std.sys.Clock.now())
+        while step is .Wait(_) { step = r.turn(mut poll, std.sys.Clock.now()) }
+        assert step == .Done(failed(ENDED))
+    }
+}
+
+const TURNS: str = "The answer has characters that turn the direction of writing."
+const NEW: str = "The answer has new characters that cannot be seen."
+const EMPTY: str = "The answer is empty."
+
+/// Why the door does not let an answer in, "" when it does.
+fn at_door(original: str, answer: str) -> str {
+    let d = Door.new(original.clone(), std.bytes.of_str(answer).view_of()) catch { yobu.base.Fault { why } => return why }
+    loop {
+        let before = d.at + d.counted
+        let got = d.turn() catch { yobu.base.Fault { why } => return why }
+        // Never far in one turn.
+        assert d.at + d.counted < before + LOOK + 4
+        if move got is .Some((text, hosts)) { assert text == answer && hosts.is_empty(); return "" }
+    }
+}
+
+fn parts(t: str, c: str) -> u64 { t.replace("\r\n", "").split(c).len() }
+
+test "the door: of each character that cannot be seen no more than the original has" {
+    for (original, answer, why) in [
+        ("", "", EMPTY), ("a\u{200d}", " \n\t\r\n", EMPTY), ("a\u{200d}", "\u{200d}", EMPTY), ("", "a \n\tb\r\n", "")
+        ("\u{202e}", "a\u{202e}", TURNS), ("\u{200f}", "a\u{200f}", TURNS), ("", "a\rb", NEW), ("\r", "a\r", ""), ("\r\n", "a\r", NEW)
+        ("\u{200d}", "a\u{200d}", ""), ("\u{200d}", "\u{200d}a\u{200d}", NEW), ("\u{200d}\u{fe0f}", "\u{fe0f}a\u{200d}", ""), ("\u{200d}\u{200d}", "a\u{200d}\u{fe0f}", NEW)
+        ("\u{e000}\u{f0000}\u{10fffd}", "a\u{10fffd}\u{e000}\u{f0000}", ""), ("\u{e000}\u{f0000}", "a\u{f0001}", NEW), ("\u{e000}\u{f0000}", "a\u{e001}", NEW)
+    ] { assert at_door(original, answer) == why }
+    // Where one piece ends and the next begins.
+    for n in LOOK - 5..LOOK + 2 {
+        let a = "a".repeat(n)
+        for (original, answer, why) in [
+            ("", "\r\nb", ""), ("", "\rb", NEW), ("", "\u{f0000}", NEW), ("\u{f0000}ü", "\u{f0000}ü", ""), ("\u{f0000}", "\u{f0000}\u{f0000}", NEW), ("\r\n\r", "\r\r\n", "")
+        ] { for both in ["$a", "$a$a", "$a\u{200d}$a"] { assert at_door("$both$original", "$both$answer") == why } }
+    }
+    // Against the same rule in plain words, with many short texts.
+    let some = ["a", " ", "\n", "\r", "\t", "ü", "\u{200d}", "\u{fe0f}", "\u{e001}", "\u{f0001}", "\u{1}"]
+    let x: u64 = 7
+    let good: u64 = 0
+    for _ in 0..3000 {
+        let texts: Vec<str> = []
+        for _ in 0..2 {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let t = ""
+            for i in 0..(x >> 60) { t = "$t${some[(x >> 8 + i * 3) % some.len()]}" }
+            texts.push(t)
+        }
+        let more = false
+        for c in ["\r", "\u{200d}", "\u{fe0f}", "\u{e001}", "\u{f0001}", "\u{1}"] { if parts(texts[1], c) > parts(texts[0], c) { more = true } }
+        let shows = texts[1].contains("a") || texts[1].contains("ü")
+        assert at_door(texts[0], texts[1]) == if more { NEW } else if shows { "" } else { EMPTY }
+        if shows && !more { good += 1 }
+    }
+    assert good > 200
 }
 
 /// Reads the whole request of `small()` and drops it.
@@ -77,7 +153,7 @@ test "a plugin: only one whole answer and a clean end count" {
             ("printf '\\000\\000\\000\\000'", failed(BROKEN)), ("printf '\\002\\000\\000\\000Xa'", failed(BROKEN)), ("printf '\\002\\000\\000\\000Ma'", failed(BROKEN))
             ("printf '\\002\\000\\000\\000T\\377'", failed("The answer is broken."))
             // Empty and too long.
-            ("printf '\\001\\000\\000\\000T'", failed("The answer is empty.")), ("printf '\\002\\011\\075\\000T'; exec /usr/bin/cat /dev/zero", failed(long)), ("printf '\\377\\377\\377\\377T'", failed(long))
+            ("printf '\\001\\000\\000\\000T'", failed(EMPTY)), ("printf '\\002\\011\\075\\000T'; exec /usr/bin/cat /dev/zero", failed(long)), ("printf '\\377\\377\\377\\377T'", failed(long))
             // More than one: another one, one byte, without an end.
             ("printf '\\002\\000\\000\\000Ta\\002\\000\\000\\000Tb'", failed(BROKEN)), ("printf '\\002\\000\\000\\000Ta'; /usr/bin/sleep 0.05; printf x", failed(BROKEN))
             ("printf '\\002\\000\\000\\000Ta'; exec /usr/bin/yes", failed(BROKEN)), ("exec /usr/bin/cat /dev/zero", failed(BROKEN))
@@ -89,8 +165,25 @@ test "a plugin: only one whole answer and a clean end count" {
         ] {
             let w = lies(dir.path(), "$READS$script", small()?, 400 * MS)?
             assert w.reply == reply
-            assert w.longest < 200 * MS && w.all < 1500 * MS
+            assert w.longest < 20 * MS && w.all < 1500 * MS
+            // One each millisecond at the most while it is waited for, and one for each of its pieces.
+            assert w.turns < 40 + w.all / MS
         }
+        // The fields of a plugin.json are never this long.
+        assert lies(dir.path(), "$READS printf '\\002\\040\\000\\000M'; exec /usr/bin/sleep 9", Ask.card(b"made up one")?, 400 * MS)?.reply == failed(BROKEN)
+    }
+}
+
+test "a plugin: stopped while its answer is looked at, there is no answer" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
+        std.sys.Process.ignore_sigpipe()
+        let poll = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poll) ?? ()
+        let r = Run.start(REAL, Ask.run(b"export const run = (t) => t;", "run", "a".repeat(PLUG_TEXT))?, mut poll, std.sys.Token { raw: 1 }, std.sys.Clock.now())?
+        while !r.looking { assert r.turn(mut poll, std.sys.Clock.now()) is .Wait(_) }
+        assert r.pid == 0
+        r.stop("stopped")
+        assert r.turn(mut poll, std.sys.Clock.now()) == .Done(failed("stopped"))
     }
 }
 
@@ -113,18 +206,19 @@ test "a plugin: nothing is sent before the wall is up, and nothing of the daemon
             let w = lies(dir.path(), script, Ask.run(b"code", "run", large)?, 300 * MS)?
             assert w.reply == failed(reply) && w.longest < 200 * MS
         }
+        let poll = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poll) ?? ()
         // What a program is started with. The shell itself sets PWD and the like, so this looks from outside.
-        let r = Run.start("/bin/sh", small()?, std.sys.Clock.now())?
-        while std.sys.Fs.read("/proc/${r.pid}/cmdline")?.is_empty() {}
-        assert std.sys.Fs.read("/proc/${r.pid}/cmdline")? == b"yobu-plug\0".to_vec()
+        let r = Run.start("/bin/sh", small()?, mut poll, std.sys.Token { raw: 1 }, std.sys.Clock.now())?
+        // For a moment it still shows what this program was started with. When it waits for its input it is itself.
+        while std.sys.Fs.read("/proc/${r.pid}/cmdline")? != b"yobu-plug\0".to_vec() || !std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${r.pid}/status")?).contains("State:\tS") {}
         assert std.sys.Fs.read("/proc/${r.pid}/environ")?.is_empty()
         r.stop("stopped")
         r.stop("another word changes nothing")
-        let step = r.turn(std.sys.Clock.now())
-        while step is .Wait(_) { step = r.turn(std.sys.Clock.now()) }
+        let step = r.turn(mut poll, std.sys.Clock.now())
+        while step is .Wait(_) { step = r.turn(mut poll, std.sys.Clock.now()) }
         assert step == .Done(failed("stopped"))
-        for fd in [r.to, r.from] { yobu.wire.shut(fd) }
-        assert (try Run.start("${dir.path()}/gone", small()?, 0)) is .Err(_)
+        assert (try Run.start("${dir.path()}/gone", small()?, mut poll, std.sys.Token { raw: 1 }, 0)) is .Err(_)
     }
 }
 
@@ -140,6 +234,10 @@ const TOOLS: str = """
     export function full(text) { const all = []; try { for (;;) all.push(new Uint8Array(100000)); } catch { return "caught"; } }
     export const huge = (text) => "a".repeat(4000001);
     export const hidden = (text) => text + "\\u200b";
+    export const blind = (text) => "\\x01".repeat(4000000);
+    export const blinds = (text) => "\\x01\\x02\\x7f\\x0e\\x1f".repeat(800000);
+    export const wide = (text) => "ü".repeat(2000000);
+    export function heavy(text) { globalThis.kept = Array.from({ length: 100 }, () => new Uint8Array(1 << 20).fill(1)); return "a".repeat(4000001); }
     export const half = (text) => "\\ud800";
     """
 
@@ -151,8 +249,8 @@ test "a plugin: the real program" {
             ("format", "{\"a\":[1.0,12345678901234567890],\"b\":\"ü\"}", Reply.Text("{\n  \"a\": [\n    1.0,\n    12345678901234567890\n  ],\n  \"b\": \"ü\"\n}", []))
             ("format", "{", failed("The plugin failed.")), ("nothing", "a", failed("The plugin failed."))
             ("number", "a", failed("The plugin gave no text.")), ("later", "a", failed("The plugin gave no text."))
-            ("same", "", failed("The answer is empty.")), ("same", "a\u{200d}b", Reply.Text("a\u{200d}b", []))
-            ("twice", "a\u{200d}b", failed("The answer has new characters that cannot be seen.")), ("hidden", "a", failed("The answer has new characters that cannot be seen."))
+            ("same", "", failed(EMPTY)), ("same", "a\u{200d}b", Reply.Text("a\u{200d}b", []))
+            ("twice", "a\u{200d}b", failed(NEW)), ("hidden", "a", failed(NEW))
             ("hang", "a", failed(ENDED)), ("deep", "a", failed("The plugin failed.")), ("full", "a", failed("The plugin failed."))
             ("huge", "a", failed("The answer is too long.")), ("half", "a", failed("The answer is broken."))
         ] {
@@ -162,6 +260,17 @@ test "a plugin: the real program" {
         let large = "ü".repeat(PLUG_TEXT / 2)
         assert went(REAL, Ask.run(code, "same", large)?, 5 * SECOND)?.reply == .Text(large, [])
         assert went(REAL, Ask.run(b"syntax error", "run", "a")?, 5 * SECOND)?.reply == failed("The plugin failed.")
+        // No answer holds up the loop, whatever is in it, and once it is stopped nothing wakes that again and again.
+        let hidden = "a${"\u{1}".repeat(PLUG_TEXT - 1)}"
+        for (action, text, reply) in [
+            ("blind", "a", failed(NEW)), ("blinds", "a", failed(NEW)), ("same", hidden.clone(), Reply.Text(hidden.clone(), [])), ("twice", hidden, failed(NEW))
+            ("wide", "a", Reply.Text("ü".repeat(PLUG_ANSWER / 2), [])), ("heavy", "a".repeat(PLUG_TEXT), failed("The answer is too long."))
+        ] {
+            let w = went(REAL, Ask.run(code, action, text)?, 5 * SECOND)?
+            assert w.reply == reply
+            assert w.longest < 20 * MS
+            assert w.turns < 400 + w.all / MS
+        }
         // Nothing of one run is there in the next.
         let keeps = b"globalThis.kept = globalThis.kept || \"new\"; export function run(t) { const had = kept; globalThis.kept = t; return had; }"
         for marker in ["marker-one", "marker-two"] { assert went(REAL, Ask.run(keeps, "run", marker)?, 5 * SECOND)?.reply == .Text("new", []) }

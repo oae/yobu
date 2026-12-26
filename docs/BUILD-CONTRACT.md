@@ -91,8 +91,10 @@ It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes
 
 ## Plugins: `yobu-plug`, one action each
 
-Started by `Run.start` in `pkg/daemon/plug.blood`, with an empty environment and two pipes. `Run.turn` moves the bytes
-and never waits; the daemon takes nothing apart that a plugin wrote.
+Started by `Run.start` in `pkg/daemon/plug.blood`, with an empty environment and two pipes, which `Run` watches and
+closes itself. The loop calls `Run.turn` when the token given to `Run.start` is ready and at the time that `Wait` names,
+until it is `Done`. A turn never waits and does two milliseconds of work at the most: an answer goes through the door
+(`door.blood`) in pieces. The daemon takes nothing apart that a plugin wrote.
 
 - `yobu-plug` says `W` when its wall is up. Before that the daemon sends nothing. Without a wall it exits with 9.
 - Daemon: kind `R` (run) or `M` (read a plugin.json), three lengths as u32 LE, then the code or the JSON, the name of
