@@ -325,7 +325,8 @@ pub fn App.tell_key(mut a: App, words: str, key: str) needs { Sys } fails { std.
     a.note_key = key.clone()
     a.note_until = .Some(std.sys.Clock.now() + 4 * SECOND)
     a.note_show.to = 1.0
-    a.note_aside = false
+    // It keeps the place of one that still shows.
+    if a.note_show.at == 0.0 { a.note_aside = false }
     if a.ready { a.draw_note()? }
     a.dirty = true
 }
@@ -356,13 +357,18 @@ fn App.lay_rest(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
     a.lay_empty(dx, dy, fade * (1.0 - a.report.show.at))?
 
     let note = a.parts.note
-    let away = 1.0 - a.note_show.at
     let (free, room) = a.beside()
     let after = if a.warning == "" || a.spot.lined { 0.0 } else { a.parts.banner.w + 10.0 }
-    // Beside the tabs when it fits, else over the end of the cards. Without cards the middle is taken, and it stays aside.
-    if a.shown.len() == 0 && !a.spot.side { a.note_aside = true }
+    // Beside the tabs when it fits, else over the end of the cards. What stands there without cards takes the middle:
+    // then it goes with the cards, comes in anew at the end, and stays there.
+    let fits = note.w + after <= room
+    if a.empty.says is .Some(_) && !a.spot.side && !a.note_aside {
+        a.note_aside = true
+        if !fits { a.note_show.at = 0.0; a.note_show.speed = 0.0 }
+    }
+    let away = 1.0 - a.note_show.at
     let low = if a.note_aside { list.w - CLEAR - note.w } else { (list.w - note.w) / 2.0 }
-    let (nx, ny) = if note.w + after <= room { (free + after - away * 10.0, a.spot.head.y + 4.0) } else { (list.x + low, list.y + list.h - note.h - 14.0 + away * 8.0) }
+    let (nx, ny) = if fits { (free + after - away * 10.0, a.spot.head.y + 4.0) } else { (list.x + low, list.y + list.h - note.h - 14.0 + away * 8.0) }
     let _ = a.put(mut note, nx + dx, ny + dy, a.note_show.at * fade)
     a.parts.note = note
     a.lay_report(dx, dy, fade)?
