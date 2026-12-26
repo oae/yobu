@@ -23,24 +23,35 @@ plugins are all plausible.
   history file that its key does not open or that is too damaged, triggers
   memory-only mode and a visible warning; the file is left as it is until the
   next start, but for "Clear history".
-- A damaged page of the history file costs the clips on it. Those whose card
-  cannot be read are left out, and the journal says how many; one whose content
-  cannot be read stays in the list but cannot be copied. Copied again, such a
-  clip is saved anew and is still a favourite, or a secret, if it was one. This
-  goes for the pages that hold clips, about four of five in an ordinary
-  history. A page that all clips need, like one of an index, still means
-  memory-only mode, at once or when a change first needs it. A full disk or a
+- A damaged history file is not used any further: as soon as a damaged page is
+  noticed, everything that can be read goes into a new encrypted file, which
+  takes the place of the old one. The journal says so, and how many clips could
+  not be read. They are gone, favourites too, if the page held their card. One
+  that lost only its content stays in the list and cannot be copied; copied
+  again, it is whole, and still a favourite, or a secret, if it was one. Damage
+  to an index, to the search or to what else is made from the clips costs no
+  clip, but some pictures may have to be analyzed again to be found by their text.
+  What was found in a picture and cannot be saved is tried again every few
+  seconds.
+- This needs as much free room as the history has. Without it the damaged file
+  stays in use, if the clips can still be listed, and it is tried again after
+  ten minutes or at the next start. If they cannot, or if more than one clip in
+  eight (and two more) cannot be read, history goes on in memory and the file is
+  left alone. So it is when the damage is in the first page or in the two that
+  describe the tables: such a file cannot be opened at all. A full disk or a
   file that another program holds is no damage: it costs only what was being
-  saved, and nothing moves to memory for it.
-- What was cleared or deleted, or was too old to keep, is not shown or found
-  again, also after a restart. A damaged page can keep SQLite from removing a
-  clip. The clip is then on a list of its own in the file, hidden for good, and
-  overwritten as far as that works. What is left of it stays in the file,
-  encrypted, until the file is deleted. "Clear history" then answers with an
-  error and the number of clips that stay, and deleting one clip says so too;
-  retention does not. In memory-only mode "Clear history" clears the file as
-  well. If it cannot, without the key or with too much damage, it says that only
-  the memory is cleared: then the file still has everything.
+  saved, and nothing moves to memory for it, unless the whole file is held when
+  Yobu starts.
+- What was cleared or deleted, or was too old to keep, is gone from the file,
+  with the text that was found in it, wherever the damage is: if a damaged page
+  keeps it from being removed, the file is written anew without it. If that is
+  not possible, the answer is an error. "Clear history" does this also for a
+  file that is too damaged for anything else, and history then goes back to it;
+  a favourite that cannot be read is lost with it. In memory-only mode with a
+  history file that cannot be used, deleting a clip, clearing the history and
+  forgetting what was found in pictures answer with an error that says that this
+  went for the memory only: the file still has everything, and comes back with
+  it when it can be opened. `uninstall.sh --purge` deletes it.
 - Capture uses streaming limits and never auto-decodes `data:` URLs. Unknown
   binaries are rejected by default. Raw image formats are not requested when a
   bounded compressed representation exists.
@@ -64,9 +75,9 @@ plugins are all plausible.
   the memory-only degraded store) and cascade with their source item. The UI
   receives only bounded summaries until the user opens analysis details. A
   secret-like OCR result is not indexed: the derived result and the previews are
-  deleted and the source item is marked sensitive, or hidden for good if a
-  damaged page keeps it from being marked. Inference errors use static codes so paths
-  and payload fragments cannot enter logs or database error fields.
+  deleted and the source item is marked sensitive. Inference errors use static
+  codes so paths and payload fragments cannot enter logs or database error
+  fields.
 - Source metadata is restricted to application ID, friendly name, icon, and a
   confidence value. Window/document titles are forbidden.
 - Password managers and configured sensitive applications are excluded before
@@ -78,8 +89,9 @@ plugins are all plausible.
   because nobody can tell where it came from. Secret-looking entries are marked sensitive and never
   exposed to plugins without an explicit capability. An update that recognises
   more of them goes once through the first 16 KiB of every text in the history,
-  and the text found in pictures. A text it cannot read, because of a damaged
-  page, stays as it was marked.
+  and the text found in pictures. If a damaged file cannot be replaced, a text
+  that cannot be read stays as it was marked, and all are looked at again at the
+  next start.
 - What looks like a secret is a guess from the first 16 KiB of the text: private keys and the keys of well-known
   services, passwords, PINs and one-time codes that a label gives away, addresses with a password, a token or a key in
   them, card numbers, IBANs, the words that restore a wallet, and a password alone in the clip that looks generated.
