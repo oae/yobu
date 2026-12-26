@@ -404,8 +404,9 @@ def themes(shelf, note):
         shelf.act(item["id"], "delete")
 
 
-def portal(wants):
-    """The settings portal of a made-up desktop. Answers what changes its mind, and a list of what it was asked."""
+def portal(wants, moods):
+    """The settings portal of a made-up desktop. Answers what changes its mind, and a list of what it was asked.
+    `moods` has how many seconds the next answers take, below zero for an error after that time."""
     from gi.repository import Gio, GLib
     name, path, asked, up = "org.freedesktop.portal.Settings", "/org/freedesktop/portal/desktop", [], threading.Event()
     node = Gio.DBusNodeInfo.new_for_xml(f"""<node><interface name="{name}"><method name="Read"><arg type="s" direction="in"/><arg type="s" direction="in"/>
@@ -418,7 +419,11 @@ def portal(wants):
         if os.stat(f"/proc/{pid}/environ").st_uid != os.getuid():
             return call.return_dbus_error("org.freedesktop.DBus.Error.AccessDenied", "Portal operation not allowed")
         asked.append(what.unpack())
-        call.return_value(GLib.Variant("(v)", (GLib.Variant("v", GLib.Variant("u", wants)),)))
+        said, mood = wants, moods.pop(0) if moods else 0
+        time.sleep(abs(mood))
+        if mood < 0:
+            return call.return_dbus_error("org.freedesktop.portal.Error.Failed", "made up")
+        call.return_value(GLib.Variant("(v)", (GLib.Variant("v", GLib.Variant("u", said)),)))
 
     def serve():
         here = GLib.MainContext()
@@ -452,8 +457,10 @@ def desktop(shelf):
         while len(last.wants) == n:
             last.line()
         return last.wants[n]
-    change, asked = portal(1)
-    ok("a portal that comes later is asked", told() is True and set(asked) == {("org.freedesktop.appearance", "color-scheme")}, asked)
+    # Slower than any other answer from the bus is waited for.
+    moods = [3.5, 3.5]
+    change, asked = portal(1, moods)
+    ok("a portal that comes later is asked, and may take its time", told() is True and set(asked) == {("org.freedesktop.appearance", "color-scheme")}, asked)
     change(2)
     ok("the shelf hears of a change", told() is False)
     ok("a new one hears it at once", Shelf().wants == [False])
@@ -468,6 +475,17 @@ def desktop(shelf):
     ok("and back", told() is False)
     time.sleep(0.2)
     ok("another setting is not asked about", len(asked) == before + 3, asked)
+    moods[:] = [-0.1]
+    change(1)
+    time.sleep(0.4)
+    ok("an error is no answer: the last one holds", len(asked) == before + 4 and Shelf().wants == [False], asked)
+    moods[:] = [-0.4]
+    change(1)
+    time.sleep(0.2)
+    change(1)
+    ok("a change during a question that fails is asked about after it", told() is True)
+    change(2)
+    ok("and back again", told() is False)
     asked.clear()
     return asked
 

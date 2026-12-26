@@ -51,7 +51,7 @@ comments, no commas at the end.
 Any other key at the top is ignored, whatever its value, so that programs can keep notes there. A program that checks
 themes should name them. None of the keys in the table may be there twice.
 
-A **name** is text of 1 to 48 characters (Unicode scalar values) after spaces, tabs and line ends around it are cut.
+A **name** is text of 1 to 48 characters (Unicode scalar values) after spaces, tabs, line ends and form feeds around it are cut.
 At least one of them is not a space of any kind (U+0020, U+00A0, U+1680, U+2000 to U+200A, U+202F, U+205F, U+2800,
 U+3000, U+3164) or a joiner.
 These may not be in it, because they cannot be seen or make a name look like another one: U+0000 to U+001F, U+007F to
