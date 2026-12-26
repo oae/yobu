@@ -55,6 +55,12 @@ plugins are all plausible.
   the copy. What is on the clipboard when the daemon starts is never captured,
   because nobody can tell where it came from. Secret-looking entries are marked sensitive and never
   exposed to plugins without an explicit capability.
+- What looks like a secret is a guess from the first 16 KiB of the text: private keys and the keys of well-known
+  services, passwords, PINs and one-time codes that a label gives away, addresses with a password, a token or a key in
+  them, card numbers, IBANs, the words that restore a wallet, and a password alone in the clip that looks generated.
+  Not recognised without a label: words, also several in a row, a code of digits, a list of recovery codes, and
+  passwords a person can remember unless a digit and a mark are in them. Rather covered than shown: the ID of a
+  video, a short random name.
 - The shelf covers a sensitive card, pictures included: a lock and always eight dots, so not even the length is told.
   Only file cards keep their name. No preview is requested for a covered card, and the address of a sensitive link is
   never sent to `yobu-link`. The user can show one card at a time (eye button or Ctrl+H); closing the shelf covers it
