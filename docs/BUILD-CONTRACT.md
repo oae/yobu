@@ -102,6 +102,8 @@ What a plugin without code offers. `docs/LISTS.md` has the format for authors, `
   `text`, `name`, `group` and `forms`. With nothing typed it gives the whole list in its order.
 - `List.used(text, times)` once for each entry that was used before, right after opening it. `text` is the entry's own
   text, also when what was taken is another form of it. Each call goes through the list: a hundred of them are plenty.
+- Only for the emoji: `Fonts.hide_undrawn(list)` in the shelf takes out what the installed font has no picture for. It
+  takes about 2 ms, once, after the fonts are there (`await`) and before the tab is drawn.
 
 ## Rules for the code
 

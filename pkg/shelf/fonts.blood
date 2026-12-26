@@ -98,6 +98,35 @@ pub fn Fonts.came(mut f: Fonts) -> bool needs { Cairo, Posix } {
     true
 }
 
+/// Hides the entries of a list of emoji that the desktop's emoji font has no picture for: they are newer than the
+/// font, and would be drawn as a box or as several pictures. The fonts have to be there (`await`). It takes 1 µs each.
+pub fn Fonts.hide_undrawn(f: Fonts, mut list: yobu.base.List) needs { Cairo, std.Unsafe } {
+    let face = lay(f, "😀", Type {}, [])
+    defer face.drop()
+    let at = Cairo.lines(face.l)
+    defer Cairo.lines_free(at)
+    let run = Cairo.line_run(at)
+    if run == 0 { return }
+    // A run begins with its PangoItem, and that has three numbers before the font and what else shaping needs.
+    let how = std.ffi.Ptr.from_raw<u64>(run).read() + 16
+    let g = Cairo.glyphs()
+    defer Cairo.glyphs_free(g)
+    let one = drawn(g, how, "😀")
+    for i in 0..list.len().to_u32() {
+        let w = drawn(g, how, list.text(i))
+        if w == 0 || w * 2 > one * 3 { list.hide(i) }
+    }
+}
+/// How wide `s` is in the font that `how` names; 0 when that has no picture for it.
+fn drawn(g: u64, how: u64, s: str) -> i32 needs { Cairo, std.Unsafe } {
+    let b = std.bytes.of_str(s)
+    Cairo.shape(b.view_of(), b.len().to_i32(), how, g)
+    // PangoGlyphString: how many, then where they are; the number of a missing one has this bit.
+    let first = std.ffi.Ptr.from_raw<u64>(g + 8).read()
+    if first == 0 || std.ffi.Ptr.from_raw<u32>(first).read() & 0x10000000 != 0 { return 0 }
+    Cairo.glyphs_width(g)
+}
+
 /// An empty layout for `s`, with every installed font behind it unless the kept ones are sure to do.
 fn Fonts.layout(f: Fonts, s: str, t: Type) -> u64 needs { Cairo } {
     if !f.few || f.known(s, t) { return Cairo.layout(f.ctx) }
