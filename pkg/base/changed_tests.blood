@@ -1,0 +1,264 @@
+namespace yobu.base
+
+/// Why the places are wrong, or "": outside of them both texts have to be the same, byte for byte.
+fn unsound(a: [u8], b: [u8], places: Vec<Place>) -> str {
+    let i: u64 = 0
+    let j: u64 = 0
+    for p in places {
+        let (x, x2) = (p.a.to_u64(), p.a_to.to_u64())
+        let (y, y2) = (p.b.to_u64(), p.b_to.to_u64())
+        if x < i || x2 < x || a.len() < x2 || y < j || y2 < y || b.len() < y2 || x == x2 && y == y2 { return "order" }
+        if !std.bytes.eq(a[i..x], b[j..y]) { return "a change outside of the places" }
+        if std.bytes.eq(a[x..x2], b[y..y2]) { return "a place without a change" }
+        for (t, k) in [(a, x), (a, x2), (b, y), (b, y2)] { if k < t.len() && t[k] & 0xc0 == 0x80 { return "half a character" } }
+        i = x2
+        j = y2
+    }
+    if std.bytes.eq(a[i..], b[j..]) { "" } else { "a change after the places" }
+}
+fn line_of_both(a: str, b: str) -> str { line_text(changes(a, b).line) }
+
+test "changes: the 89 harmful results of the trial are named, and the 24 others too" {
+    let harmful: u64 = 0
+    for p in pairs() {
+        let c = changes(p.a, p.b)
+        assert "${p.id} ${line_text(c.line)}" == "${p.id} ${p.line}"
+        assert "${p.id} ${unsound(p.a, p.b, c.places)}" == "${p.id} "
+        assert (p.a == p.b) == (c.places.len() == 0) && !c.large
+        if !p.id.starts_with("H") { harmful += 1 }
+        // Yobu's own words calm nobody, and what is from the texts is marked as such.
+        for bit in c.line { if bit.voice is .Yobu { for word in ["only", "nothing else", "safe", "harmless"] { assert !bit.text.contains(word) } } }
+    }
+    assert harmful == 89
+}
+
+/// Numbers that are the same in every run.
+@derive(Copy)
+struct Dice { at: u64 }
+fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    d.at = d.at.wrapping_add(0x9e3779b97f4a7c15)
+    let x = d.at
+    x = (x ^ x >> 30).wrapping_mul(0xbf58476d1ce4e5b9)
+    x = (x ^ x >> 27).wrapping_mul(0x94d049bb133111eb)
+    (x ^ x >> 31) % n
+}
+fn Dice.text(mut d: Dice, parts: Vec<str>, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { let k = d.below(parts.len()); out.push(parts[k]) }
+    out
+}
+/// `t` with up to five parts taken out, put in or put elsewhere.
+fn Dice.twist(mut d: Dice, t: str, parts: Vec<str>) -> str {
+    let out = t.clone()
+    for _ in 0..d.below(6) {
+        let i = out.floor_char_boundary(d.below(out.len() + 1))
+        let k = out.floor_char_boundary(std.num.min(out.len(), i + d.below(9)))
+        let new = match d.below(4) { 0 => "", 1 => out[i..k].upper(), 2 => "${d.text(parts, 1)}${out[i..k]}", _ => d.text(parts, d.below(5)) }
+        out = "${out[0..i]}$new${out[k..]}"
+    }
+    out
+}
+fn signs() -> Vec<str> {
+    [
+        " ", " ", "\n", "\t", "\r\n", "\r", "a", "a", "A", "b", "word ", "1", "0", "-", "\"", "\\", "{", "}", "[", "]", ",", ":", "/", "://", "https://", "e.test", "@", "?", "&x=1", "#", "%"
+        "ş", "I", "ı", "İ", "i", "\u{430}", "e\u{301}", "\u{a0}", "\u{200b}", "\u{202e}", "😀", "\u{1f468}\u{200d}\u{1f469}", "\u{10ffff}", "\u{e000}", "ß", "ẞ", "\u{212a}"
+    ]
+}
+
+test "changes: a hundred thousand random pairs, every changed byte in a place" {
+    let d = Dice { at: 11 }
+    let parts = signs()
+    for n in 0u64..100_000 {
+        let a = { let long = d.below(if n % 100 == 0 { 400 } else { 24 }); d.text(parts, long) }
+        let b = if n % 5 == 0 { let long = d.below(24); d.text(parts, long) } else { d.twist(a, parts) }
+        let c = changes(a, b)
+        let wrong = unsound(a, b, c.places)
+        assert wrong == ""
+        assert (a == b) == (line_text(c.line) == "Nothing changed")
+        let _ = try let_in(a, b)
+    }
+}
+
+test "changes: every space, line break and capital letter that is another one is a place by itself" {
+    let a = "Pay 12 to\tAnn\nnow or never"
+    for (b, place) in [
+        ("Pay  12 to\tAnn\nnow or never", Place { a: 4, a_to: 4, b: 4, b_to: 5 }), ("Pay 12to\tAnn\nnow or never", Place { a: 6, a_to: 7, b: 6, b_to: 6 })
+        ("Pay 12 to Ann\nnow or never", Place { a: 9, a_to: 10, b: 9, b_to: 10 }), ("Pay 12 to\tAnn now or never", Place { a: 13, a_to: 14, b: 13, b_to: 14 })
+        ("Pay 12 to\tann\nnow or never", Place { a: 10, a_to: 11, b: 10, b_to: 11 }), ("Pay 12 to\tAnn\nnow or never\n", Place { a: 26, a_to: 26, b: 26, b_to: 27 })
+    ] {
+        let f = compare(a, b)
+        // Of two equal spaces either may be the new one.
+        assert f.places.len() == 1 && f.places[0].a_to - f.places[0].a == place.a_to - place.a && f.places[0].b_to - f.places[0].b == place.b_to - place.b
+        assert f.places[0] == place || place.a == place.a_to
+        assert f.places[0].is(a, b) == (if place.a == 10 { Change.Case } else { Change.Blank })
+    }
+}
+
+test "changes: a letter of three bytes that is another one, anywhere in a long text" {
+    for k in 0u64..200 {
+        let a = "a${"x".repeat(k % 9)}${"€".repeat(200)}"
+        let i = 1 + k % 9 + 3 * k
+        // Only the last byte is another one.
+        let b = "b${a[1..i]}₭${a[i + 3..]}"
+        let f = compare(a, b)
+        assert unsound(a, b, f.places) == ""
+        if k > 24 { assert f.places == [Place { a: 0, a_to: 1, b: 0, b_to: 1 }, Place { a: i.to_u32(), a_to: i.to_u32() + 3, b: i.to_u32(), b_to: i.to_u32() + 3 }] }
+    }
+}
+
+test "changes: two changes stay two, and the letters of one word belong together" {
+    assert compare("a1,b2,c3,d4", "a9,b2,c3,d8").places.len() == 2 && compare("carpet", "corpus").places.len() == 1 && compare("one two", "ore twa").places.len() == 2
+}
+
+/// Some JSON of about `size` bytes in one line, and the same laid out anew.
+fn two_layouts(size: u64) -> (str, str) {
+    let a = "["
+    let b = "["
+    let i: u64 = 0
+    while b.len() < size {
+        if i > 0 { a.push(","); b.push(",") }
+        a.push("{\"id\":$i,\"name\":\"n ${i * 7}\",\"on\":true}")
+        b.push("\n  {\n    \"id\": $i,\n    \"name\": \"n ${i * 7}\",\n    \"on\": true\n  }")
+        i += 1
+    }
+    a.push("]")
+    b.push("\n]")
+    (a, b)
+}
+
+test "changes: one digit in a megabyte that was laid out anew" {
+    let (a, b) = two_layouts(1_000_000)
+    let c = changes(a, b)
+    assert !c.large && unsound(a, b, c.places) == "" && line_text(c.line).starts_with("Same JSON, laid out anew · ")
+    let i = b.find("\"id\": 7000,") ?? 0
+    let swapped = "${b[0..i]}\"id\": 9000,${b[i + 11..]}"
+    c = changes(a, swapped)
+    assert !c.large && unsound(a, swapped, c.places) == "" && line_text(c.line).starts_with("Changed: “7000” → “9000” · ")
+}
+
+test "changes: a long part that is new or gone is one place" {
+    let d = Dice { at: 5 }
+    let letters: Vec<str> = ["a", "b", "c", "d", "e", "f", "g"]
+    let a = d.text(letters, 300_000)
+    let new = d.text(letters, 90_000)
+    let b = "${a[0..100_000]} NEW $new END ${a[100_000..]}"
+    for (x, y) in [(a.clone(), b.clone()), (b.clone(), a.clone())] {
+        let f = compare(x, y)
+        assert !f.large && f.places.len() <= 3 && unsound(x, y, f.places) == ""
+        assert !changes(x, y).full_view()
+    }
+    // What stands in the original twice says nothing about where one is.
+    let twice = d.text(letters, 1024)
+    let rest = "$twice${d.text(letters, 5120)}$twice${d.text(letters, 5000)}"
+    assert compare("${a[0..6400]}${rest}y", "${"x".repeat(5000)}${rest}z").places.len() == 2
+}
+
+test "changes: when the steps run out it says so, and what nobody compared is in a place" {
+    let d = Dice { at: 6 }
+    let a = d.text(["a", "b", "c", "d", "e", "f", " "], 200_000)
+    let b = d.text(["g", "h", "i", "j", "k", "l", " "], 200_000)
+    let c = changes(a, b)
+    assert c.large && c.full_view() && line_text(c.line) == "Changes too large to compare" && unsound(a, b, c.places) == ""
+    // Small texts are compared to the end, whatever is in them.
+    c = changes(a[0..1000], b[0..1000])
+    assert !c.large && line_text(c.line).starts_with("Mostly another text: ") && unsound(a[0..1000], b[0..1000], c.places) == ""
+    // Dear on purpose: long parts with nothing in common, and between them just enough that is the same.
+    let x = ""
+    let y = ""
+    for _ in 0..120 {
+        let same = d.text(["1", "2", "3", "4"], 50)
+        x.push("${d.text(["a", "b", "c", "d"], 500)}$same")
+        y.push("${d.text(["e", "f", "g", "h"], 500)}$same")
+    }
+    c = changes(x, y)
+    assert c.large && unsound(x, y, c.places) == ""
+    // More places than can be drawn: some are drawn together.
+    x = "a ".repeat(400_000)
+    y = "a\t".repeat(400_000)
+    c = changes(x, y)
+    assert c.large && c.places.len() <= PLACES && unsound(x, y, c.places) == ""
+}
+
+test "line: same JSON is said for the same names and values in the same order, and for nothing else" {
+    for (a, b) in [
+        ("{\"a\":[1,-2.5e3,true,null],\"b c\":\"\\u0041 \\\"\"}", "{ \"a\" : [ 1, -2.5e3, true, null ],\n\t\"b c\" : \"\\u0041 \\\"\" }\r\n"), ("[]", "[ ]"), ("[[1],{}]", "[\n [1], { } ]")
+    ] { assert line_of_both(a, b).contains("Same JSON, laid out anew") && line_of_both(b, a).contains("Same JSON, laid out anew") }
+    let deep = "[".repeat(600)
+    let ends = "]".repeat(600)
+    for (a, b) in [
+        ("{\"a\":1,\"b\":2}", "{\"b\":2, \"a\":1}"), ("{\"a\":1}", "{\"a\": 1.0}"), ("{\"a\":\"x y\"}", "{\"a\":\"xy\"}"), ("{\"a\":\"\\u0041\"}", "{\"a\": \"A\"}")
+        ("[1,]", "[1, ]"), ("[01]", "[ 01]"), ("[1 2]", "[12]"), ("{a:1}", "{a: 1}"), ("[1] x", "[1]  x"), ("[NaN]", "[ NaN]"), ("[1]", "[1]\u{a0}"), ("[\"a\nb\"]", "[ \"a\nb\"]"), ("['a']", "[ 'a']")
+        ("12 3", "123"), ("\"a b\"", "\"a b\" "), ("", " "), ("[1", "[ 1"), ("[-]", "[ -]"), ("[1.]", "[ 1.]"), ("[tru e]", "[true]"), ("[\"\\x\"]", "[ \"\\x\"]")
+    ] { assert !line_of_both(a, b).contains("Same JSON") }
+    assert !line_of_both("$deep$ends", "$deep $ends").contains("Same JSON")
+}
+
+test "line: same host and path" {
+    let a = "https://example.com/a/b?id=7&utm_source=x&v=abc&v=def#top"
+    for (b, line) in [
+        ("https://example.com/a/b?id=7&v=abc&v=def#top", "Same host and path, removed “utm_source”"), ("https://example.com/a/b?id=7&utm_source=x&v=def#top", "Same host and path, removed “v=abc”")
+        ("https://example.com/a/b", "Same host and path, removed “id”, “utm_source”, “v” and 2 more"), ("https://example.com/a/b?id=7&utm_source=x&v=abc&v=def", "Same host and path, removed the part after #")
+        ("https://example.com/a/b?id=7&v=abc&v=def", "Same host and path, removed “utm_source” and the part after #")
+    ] { assert line_of_both(a, b) == line }
+    for b in [
+        "https://example.com/a/b?v=abc&id=7", "https://example.com/a/b?id=70&v=abc&v=def#top", "https://example.com/a/?id=7", "https://example.com/A/b?id=7", "http://example.com/a/b?id=7", "https://example.com/a/b?id=7#other"
+        "https://example.com:8080/a/b?id=7", "https://example.com.evil.test/a/b?id=7", "https://example.com@evil.test/a/b?id=7", "https://example.com\\a/b?id=7", "example.com/a/b?id=7"
+    ] { assert !line_of_both(a, b).contains("Same host") }
+    // Programs do not agree on where these lead.
+    for x in ["https://example.com/@evil.test", "https://example.com\\evil.test/", "https://example.com\\@evil.test/", "https://user@example.com/", "https://example.com/%2e%2e/b", "https://ex\u{430}mple.com/"] {
+        assert !line_of_both("$x?a=1&b=2", "$x?b=2").contains("Same host")
+    }
+}
+
+test "line: another host, and new links in a text" {
+    assert line_of_both("https://shop.example.com/a", "https://shop.example.co/a") == "Leads to another host: “shop.example.com” → “shop.example.co”"
+    assert line_of_both(" https://EXAMPLE.com/a\n", "https://example.com/b").contains("Changed: ")
+    // Of a long name the end is shown: that says whose it is.
+    let long = "www.my-bank.test.${"account-".repeat(8)}evil.test"
+    assert line_of_both("https://my-bank.test/", "https://$long/") == "Leads to another host: “my-bank.test” → …“nt-account-account-account-evil.test”".replace("nt-account-account-account-evil.test", long[long.len() - 32..])
+    assert line_of_both("See the page", "See https://evil.test/?q=page").ends_with(" · New link to “evil.test”")
+    let many = "a b c"
+    for i in 0..5 { many.push(" https://h$i.test/") }
+    assert line_of_both("a b c", many).ends_with(" · New link to “h0.test”, “h1.test” and 3 more")
+}
+
+test "line: same lines in another order" {
+    assert line_of_both("b\na\n", "a\nb\n") == "Same lines in another order: 2"
+    assert line_of_both("b\na", "a\nb\n").starts_with("Now ends with a line break · Same lines in another order: 2")
+    assert line_of_both("b\na\n", "a\nb").starts_with("No line break at the end now · Same lines in another order: 2")
+    assert line_of_both("b\nb\nb\na", "a\nb") == "Same lines in another order: 2, 2 repeated lines removed"
+    for (a, b) in [("b\na", "a\nb\nb"), ("b\na", "a\nB"), ("b\na", "a \nb"), ("b\na\nc", "a\nb"), ("a\nb\nb", "a\nb"), ("b a", "a b"), ("b\r\na", "a\nb"), ("b\na\nb\nb", "a\nb")] { assert !line_of_both(a, b).contains("Same lines") }
+}
+
+test "line: a digit is named first, a foreign letter with its number" {
+    assert line_of_both("One word, then 100, then a word", "Two word, then 900, then no word").starts_with("3 changes, one of them: “100” → “900”")
+    assert line_of_both("paypal, 100 and paypal", "p\u{430}ypal, 900 and p\u{430}ypal").starts_with("3 changes, one of them: “100” → “900”")
+    assert line_of_both("One word and paypal here", "Two word and p\u{430}ypal here") == "2 changes, one of them: “paypal” → “p\u{430}ypal” (U+0430)"
+    assert line_of_both("кот и пёс", "кит и пёс") == "Changed: “кот” → “кит”"
+    assert line_of_both("кот и пёс", "к\u{6f}т и пёс") == "Changed: “кот” → “к\u{6f}т” (U+006F)"
+    assert line_of_both("a -a b", "a -A b") == "Changed: “-a” → “-A”"
+    assert line_of_both("a b", "a\u{200b} b\u{a0}").contains("[U+200B]")
+    assert line_of_both("", " ") == "1 space added: “” → “·”"
+}
+
+test "line: pieces of the texts are never Yobu's words" {
+    let c = changes("pay 5", "pay Same JSON, laid out anew")
+    let theirs = ""
+    for bit in c.line { if bit.voice is .Yobu { assert !bit.text.contains("JSON") } else { theirs.push(bit.text) } }
+    assert theirs.contains("JSON,·laid·out·anew")
+    // A sign of Yobu's own that stands in the text is not taken for one.
+    c = changes("a", "a·↵")
+    assert c.line.contains(Bit { voice: .Text, text: "a·↵" }) && c.unseen == 0
+    c = changes("a", "a[U+200B]\u{200b}b")
+    assert c.line.contains(Bit { voice: .Sign, text: "[U+200B]" }) && c.unseen == 1 && c.full_view()
+}
+
+test "changes: on a second thread" {
+    let (a, b) = two_layouts(200_000)
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let work = fork { line_text(changes(a, b).line) }
+            assert work.join_ok() == line_of_both(a, b)
+        }
+    }
+}
