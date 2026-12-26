@@ -35,7 +35,6 @@ pub struct Parts {
     pub buttons: Node = Node {}
     pub caret: Node = Node {}
     pub banner: Node = Node {}
-    pub empty: Node = Node {}
     pub note: Node = Node {}
     pub report: Node = Node {}
 }
@@ -96,8 +95,9 @@ pub struct App {
     pub note_key: str = ""
     pub note_until: Option<u64> = .None
     pub note_show: Spring = Spring { pull: FADE, near: 0.004 }
-    pub empty: str = ""
-    pub empty_show: Spring = Spring { pull: QUICK, near: 0.004 }
+    /// There were no cards under it.
+    pub note_aside: bool = false
+    pub empty: Empty = Empty {}
 
     pub slots: Vec<Slot> = []
     /// The cards before this one were looked through for letters the kept fonts lack.
@@ -246,7 +246,7 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     a.ring.node = a.s.node(root)
     a.parts = Parts {
         key: a.s.node(root), bar: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
-        buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), empty: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
+        buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
     }
     a.s.ground(root, 0)?
     a.ready = true
@@ -295,7 +295,7 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.glow_to(true)
     a.draw_banner()?
     a.stale = Stale {}
-    a.empty = ""
+    a.empty.stale = true
     if a.note != "" { a.draw_note()? }
     a.scroll.to = std.num.clamp(a.scroll.to, 0.0, a.most())
     a.dirty = true
@@ -323,12 +323,13 @@ pub fn App.hide(mut a: App) needs { Sys } {
 
 fn App.drop_parts(mut a: App) {
     for x in a.slots { a.s.drop_node(x.card); a.s.drop_node(x.over) }
+    a.drop_empty()
     let p = a.parts
     a.parts = Parts {}
     let panel = a.panel
     if panel.sub != 0 { a.s.leave(mut panel) }
     a.panel = panel
-    for n in [p.key, p.bar, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.empty, p.note, p.report] { a.s.drop_node(n) }
+    for n in [p.key, p.bar, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.note, p.report] { a.s.drop_node(n) }
     a.slots = []
     a.tab_at.clear()
     for n in [a.ring.node, a.ring_was.node, a.edge] { a.s.drop_node(n) }
@@ -372,9 +373,9 @@ fn App.forget(mut a: App) needs { Sys } {
 }
 
 fn App.still(a: App) -> bool {
-    for s in [a.reveal, a.scroll, a.ring.show, a.ring_was.show, a.hot_show, a.note_show, a.empty_show, a.glow_x, a.glow_y, a.report.show] { if !s.still() { return false } }
+    for s in [a.reveal, a.scroll, a.ring.show, a.ring_was.show, a.hot_show, a.note_show, a.glow_x, a.glow_y, a.report.show] { if !s.still() { return false } }
     for s in a.slots { if !s.still() { return false } }
-    true
+    a.empty.still()
 }
 
 /// Prepares one frame, when the compositor is ready for one and something moves.
@@ -408,7 +409,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.ring_was.show.step(dt)
     a.hot_show.step(dt)
     a.note_show.step(dt)
-    a.empty_show.step(dt)
+    a.empty.step(dt)
     a.glow_x.step(dt)
     a.glow_y.step(dt)
     a.report.show.step(dt)

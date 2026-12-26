@@ -325,6 +325,7 @@ pub fn App.tell_key(mut a: App, words: str, key: str) needs { Sys } fails { std.
     a.note_key = key.clone()
     a.note_until = .Some(std.sys.Clock.now() + 4 * SECOND)
     a.note_show.to = 1.0
+    a.note_aside = false
     if a.ready { a.draw_note()? }
     a.dirty = true
 }
@@ -340,14 +341,6 @@ fn App.draw_note(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.parts.note = n
 }
 
-/// What stands in the place of the first card when there is none, and a hint below it.
-fn App.empty_words(a: App) -> (str, str) {
-    if !a.filled || a.shown.len() > 0 { return ("", "") }
-    if a.query.text.trim() != "" { return ("No matches", if a.tab == 0 { "Try a shorter search." } else { "Try a shorter search or another tab." }) }
-    if a.items.len() > 0 || a.tab != 0 { return ("Nothing here yet", "${TABS[a.tab].1} you copy will show here.") }
-    ("Nothing copied yet", "What you copy will show here.")
-}
-
 fn App.lay_rest(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { std.os.Errno } {
     let list = a.spot.list
     let banner = a.parts.banner
@@ -360,33 +353,16 @@ fn App.lay_rest(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
     }
     a.parts.banner = banner
 
-    let (words, hint) = a.empty_words()
-    a.empty_show.to = if words == "" { 0.0 } else { 1.0 }
-    if words != "" && "$words $hint" != a.empty {
-        let l = lay(a.s.fonts, words, Type { px: 22.0, weight: 600, color: a.look.theme.text }, [])
-        let m = lay(a.s.fonts, hint, Type { px: 15.0, color: a.look.theme.muted, width: std.num.min(a.spot.list.w - 72.0, 500.0), lines: 2 }, [])
-        let w = std.num.max(l.w, m.w).ceil() + 2.0
-        let h = (l.h + 4.0 + m.h).ceil()
-        let k = a.s.sketch(w, h, a.scale)?
-        k.pen.show(l, 0.0, 0.0)
-        k.pen.show(m, 0.0, l.h + 4.0)
-        l.drop()
-        m.drop()
-        let n = a.parts.empty
-        a.s.finish(k, mut n, w, h)
-        a.parts.empty = n
-        a.empty = "$words $hint"
-    }
-    let empty = a.parts.empty
-    let _ = a.put(mut empty, list.x + CLEAR + (if a.spot.side { 24.0 } else { 52.0 }) + dx, list.y + CLEAR + 40.0 + dy, a.empty_show.at * fade)
-    a.parts.empty = empty
+    a.lay_empty(dx, dy, fade * (1.0 - a.report.show.at))?
 
     let note = a.parts.note
     let away = 1.0 - a.note_show.at
     let (free, room) = a.beside()
     let after = if a.warning == "" || a.spot.lined { 0.0 } else { a.parts.banner.w + 10.0 }
-    // Beside the tabs when it fits, else over the end of the cards.
-    let (nx, ny) = if note.w + after <= room { (free + after - away * 10.0, a.spot.head.y + 4.0) } else { (list.x + (list.w - note.w) / 2.0, list.y + list.h - note.h - 14.0 + away * 8.0) }
+    // Beside the tabs when it fits, else over the end of the cards. Without cards the middle is taken, and it stays aside.
+    if a.shown.len() == 0 && !a.spot.side { a.note_aside = true }
+    let low = if a.note_aside { list.w - CLEAR - note.w } else { (list.w - note.w) / 2.0 }
+    let (nx, ny) = if note.w + after <= room { (free + after - away * 10.0, a.spot.head.y + 4.0) } else { (list.x + low, list.y + list.h - note.h - 14.0 + away * 8.0) }
     let _ = a.put(mut note, nx + dx, ny + dy, a.note_show.at * fade)
     a.parts.note = note
     a.lay_report(dx, dy, fade)?

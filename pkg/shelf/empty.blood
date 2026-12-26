@@ -1,0 +1,486 @@
+/// What the shelf shows when it has no card to show: a small fan of three cards, what is missing, and a way on.
+namespace yobu.shelf
+
+/// It is in after some 160 ms. It goes at once, with the frame that brings the cards.
+const UNFOLD: f64 = 36.0
+
+const FRONT_W: f64 = 120.0
+const FRONT_H: f64 = 146.0
+/// The two behind it, their tilt in degrees, and how far their middle is from its own.
+const BACK_W: f64 = 112.0
+const BACK_H: f64 = 136.0
+const TILT: f64 = 9.0
+const ASIDE: f64 = 78.0
+const BELOW: f64 = 11.0
+/// The fan's width, and how far the title stands below its top.
+const FAN_W: f64 = 290.0
+const FAN_H: f64 = 174.0
+const TITLE_H: f64 = 36.0
+/// No line of it is longer.
+const WIDEST: f64 = 640.0
+/// One line of the hint, and a second one below a key.
+const HINT_H: f64 = 21.0
+const NEXT_H: f64 = 25.0
+/// The buttons, with the room before them.
+const WAYS_H: f64 = 54.0
+const WAY_H: f64 = 36.0
+/// What a drawing has above and below its line, for scripts with taller letters and for the key.
+const AIR: f64 = 10.0
+
+const ALL_CLIPS: str = "Search all clips"
+const NO_WORDS: str = "Clear search"
+
+/// For each tab: its things, its mark and the two behind it, and how something comes to be there.
+const LACKS: [(str, str, str, str, str); 8] = [
+    ("", "clipboard", "text", "image", "Text, links, pictures and files you copy show up here.")
+    ("favorites", "do-star", "text", "link", "")
+    ("links", "link", "text", "image", "Web addresses you copy show up here.")
+    ("images", "image", "text", "file", "Pictures you copy show up here.")
+    ("code snippets", "code", "text", "link", "Code you copy shows up here.")
+    ("colors", "color", "image", "code", "Copy one, like #a5c9d4, and it shows up here.")
+    ("emoji", "emoji", "text", "image", "Emoji you copy show up here.")
+    ("files", "file", "image", "text", "Files you copy show up here.")
+]
+
+/// Why there may be less here than was copied.
+@derive(Copy, Eq)
+struct Mood {
+    /// The daemon does not answer.
+    away: bool = false
+    /// Nothing is captured for a while.
+    paused: bool = false
+    /// The saved history is not open.
+    unsaved: bool = false
+}
+
+/// Everything it says. `word` is what was searched for; `key` stands between the hint and its `rest`.
+@derive(Eq)
+struct Says {
+    /// In front, on the left, on the right.
+    marks: [str; 3]
+    title: str
+    word: str = ""
+    hint: str
+    key: str = ""
+    rest: str = ""
+    /// The buttons. Enter takes the first.
+    ways: Vec<str> = []
+}
+
+fn says(tab: u64, word: str, m: Mood) -> Says {
+    let (things, front, left, right, how) = LACKS[tab]
+    let marks: [str; 3] = [front.clone(), left.clone(), right.clone()]
+    if m.away { return Says { marks, title: "Waiting for Yobu", hint: "Your clips show up here as soon as it answers." } }
+    let gone = "Clips saved before are not open now."
+    if word != "" {
+        if tab == 0 { marks[0] = "do-search" }
+        return Says {
+            marks
+            title: if tab == 0 { "Nothing found for " } else { "No $things found for " }
+            word: word.clone()
+            hint: if m.unsaved { gone } else if tab == 0 { "Fewer letters often find more." } else { "It may be in another tab." }
+            ways: if tab == 0 { [NO_WORDS.clone()] } else { [ALL_CLIPS.clone(), NO_WORDS.clone()] }
+        }
+    }
+    if m.paused && tab != 1 { return Says { marks, title: if tab == 0 { "Nothing here yet" } else { "No $things here" }, hint: "Yobu is paused: what you copy now is not kept." } }
+    if m.unsaved { return Says { marks, title: if tab == 0 { "Copy something" } else { "No $things here" }, hint: gone } }
+    if tab == 1 { return Says { marks, title: "No favorites yet", hint: "Choose a clip and press", key: "Ctrl+S", rest: "to keep it here for good." } }
+    Says { marks, title: if tab == 0 { "Copy something" } else { "No $things yet" }, hint: how.clone() }
+}
+
+/// Its surfaces, each above the ones before it. They are there only while it shows.
+const GLEAM: u64 = 0
+const BACK_L: u64 = 1
+const BACK_R: u64 = 2
+const SHADE: u64 = 3
+const FRONT: u64 = 4
+const WHAT: u64 = 5
+const HOW: u64 = 6
+const WAYS: u64 = 7
+const PIECES: u64 = 8
+
+pub struct Empty {
+    priv nodes: Vec<Node> = []
+    priv says: Option<Says> = .None
+    /// How far it has come in, how far its buttons have, and where it begins.
+    priv show: Spring = Spring { pull: UNFOLD, near: 0.004 }
+    priv ways: Spring = Spring { pull: UNFOLD, near: 0.004 }
+    priv top: Spring = Spring { pull: UNFOLD }
+    /// How large the fan is drawn, and how tall the hint is.
+    priv size: f64 = 0.0
+    priv hint_h: f64 = 0.0
+    /// The colours, the scale or the panel are others: everything is drawn again.
+    pub stale: bool = true
+    /// Where the buttons are in their drawing, and the one drawn lit.
+    priv spots: Vec<Rect> = []
+    priv lit: Spotted = .Nothing
+    /// Whether nothing is captured now, and the answer after which that was looked up.
+    priv paused: bool = false
+    priv looked: i64 = 0
+}
+fn Empty.still(e: Empty) -> bool { e.show.still() && e.ways.still() && e.top.still() }
+fn Empty.step(mut e: Empty, dt: f64) {
+    e.show.step(dt)
+    e.ways.step(dt)
+    e.top.step(dt)
+}
+
+/// Takes it away, and lets go of what was searched for.
+fn App.drop_empty(mut a: App) {
+    if a.empty.says is .None { return }
+    for n in a.empty.nodes { a.s.drop_node(n) }
+    a.empty = Empty {}
+}
+
+fn paused_now() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let text = std.sys.Fs.read_text(yobu.base.pause_path()) catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
+    (std.num.parse_i64(text.trim()) ?? 0) > wall()
+}
+/// Finds out what to say, once the answer to what was asked last is there. Until then everything stays as it is.
+fn App.look_empty(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let away = a.talk.ask_at is .Some(_)
+    if !a.filled || a.talk.asking || away && a.warning == "" { return }
+    // Every answer sets the time anew, and so does every minute.
+    if a.empty.looked != a.look.now { a.empty.looked = a.look.now; a.empty.paused = paused_now() }
+    let new = says(a.tab, a.query.text.trim(), Mood { away, paused: a.empty.paused, unsaved: a.warning != "" })
+    if !a.empty.stale && a.empty.says == .Some(new.clone()) || a.s.fonts.await(new.word, SAID) { return }
+    let old = std.mem.replace(mut a.empty.says, .Some(new.clone()))
+    if old is .None {
+        for _ in 0..PIECES { let n = a.s.node(a.root); a.empty.nodes.push(n) }
+        a.empty.show.to = 1.0
+    }
+    a.draw_empty(new, old)?
+}
+
+/// The free part of the panel around its middle line, below what stands there. On a wide screen the tabs end far from it.
+fn App.free(a: App) -> Rect {
+    let b = a.spot.body
+    let lined = a.warning != "" && a.spot.lined
+    let clear = !a.spot.side && !lined && a.tabs_at().0 + a.tabs_wide() < b.x + b.w / 2.0 - WIDEST / 2.0
+    let top = if clear { b.y } else if lined { a.spot.banner.y + 36.0 } else if a.spot.side { a.spot.tabs.y + 82.0 } else { a.spot.head.y + 44.0 }
+    rect(b.x, top, b.w, b.y + b.h - top)
+}
+/// How large a fan goes into `wide` by `high`: smaller where there is less room, and none where it would be tiny.
+fn fan_size(wide: f64, high: f64) -> f64 {
+    let k = std.num.min(std.num.min(high / FAN_H, wide / FAN_W), 1.0)
+    if k < 0.4 { 0.0 } else { k }
+}
+/// Whole and even: so every piece stands on the same middle line, pixel for pixel.
+fn even(v: f64) -> f64 { std.num.max((v / 2.0).ceil() * 2.0, 2.0) }
+
+/// Draws what is not as in `old`.
+fn App.draw_empty(mut a: App, now: Says, old: Option<Says>) needs { Sys } fails { std.os.Errno } {
+    let was: Option<Says> = if a.empty.stale { .None } else { old.clone() }
+    a.empty.stale = false
+    let free = a.free()
+    let most = std.num.min(free.w - 40.0, WIDEST)
+    let same = if was is .Some(w) { w.hint == now.hint && w.key == now.key } else { false }
+    if !same { a.draw_how(now, most)? }
+    same = if was is .Some(w) { w.title == now.title && w.word == now.word } else { false }
+    if !same { a.draw_what(now, most)? }
+    same = if was is .Some(w) { w.ways == now.ways } else { false }
+    if !same { a.draw_ways()? }
+
+    let words = TITLE_H + a.empty.hint_h + if now.ways.len() > 0 { WAYS_H } else { 0.0 }
+    let k = fan_size(free.w - 40.0, free.h - words - 32.0)
+    same = if was is .Some(w) { w.marks == now.marks && k == a.empty.size } else { false }
+    a.empty.size = k
+    if !same && k > 0.0 { a.draw_fan(now.marks)? }
+
+    let top = (free.y + (free.h - words - FAN_H * k) / 2.0).round()
+    let ways: f64 = if now.ways.len() > 0 { 1.0 } else { 0.0 }
+    if old is .None { a.empty.top.jump(top); a.empty.ways.jump(ways) } else { a.empty.top.to = top; a.empty.ways.to = ways }
+}
+
+/// Starts a drawing for piece `i`, `w` by `h` before it is made `size` times as large.
+fn App.open_piece(mut a: App, w: f64, h: f64, size: f64, scale: f64) -> (Sketch, f64, f64) needs { Sys } fails { std.os.Errno } {
+    let nw = even(w * size)
+    let nh = even(h * size)
+    let k = a.s.sketch(nw / size, nh / size, scale * size)?
+    k.pen.move_by((nw / size - w) / 2.0, (nh / size - h) / 2.0)
+    (k, nw, nh)
+}
+fn App.close_piece(mut a: App, i: u64, k: Sketch, w: f64, h: f64) needs { Cairo } {
+    let n = a.empty.nodes[i]
+    a.s.finish(k, mut n, w, h)
+    a.empty.nodes[i] = n
+}
+
+/// What the soft ones reach past the front card. Being soft, they are drawn at a quarter of the size.
+const GLEAM_W: f64 = 450.0
+const GLEAM_H: f64 = 218.0
+const DARK: f64 = 40.0
+const COARSE: f64 = 0.25
+
+fn App.draw_fan(mut a: App, marks: [str; 3]) needs { Sys } fails { std.os.Errno } {
+    let t = a.look.theme
+    let size = a.empty.size
+    let (k, w, h) = a.open_piece(GLEAM_W, GLEAM_H, size, a.scale * COARSE)?
+    k.pen.gleam(GLEAM_W, GLEAM_H, alpha(t.primary, 0.16))
+    a.close_piece(GLEAM, k, w, h)
+
+    for (i, turn) in [(BACK_L, -1.0f64), (BACK_R, 1.0)] {
+        // Tilted, it takes 132 by 152.
+        let (k, w, h) = a.open_piece(134.0, 154.0, size, a.scale)?
+        k.pen.move_by(67.0, 77.0)
+        k.pen.turn(turn * TILT)
+        k.pen.move_by(-BACK_W / 2.0, -BACK_H / 2.0)
+        k.pen.back_card(mut a.look.icons, t, marks[i], turn > 0.0)
+        a.close_piece(i, k, w, h)
+    }
+
+    let sw = FRONT_W + DARK * 2.0
+    let sh = FRONT_H + DARK * 2.0
+    let (k, w, h) = a.open_piece(sw, sh, size, a.scale * COARSE)?
+    k.pen.shade(rect(DARK, DARK, FRONT_W, FRONT_H), 17.0, if dim(t.background) { 0.5 } else { 0.16 })
+    a.close_piece(SHADE, k, w, h)
+
+    let (k, w, h) = a.open_piece(FRONT_W, FRONT_H, size, a.scale)?
+    k.pen.front_card(mut a.look.icons, t, marks[0])
+    a.close_piece(FRONT, k, w, h)
+}
+
+/// A soft light over all of `w` by `h`.
+fn Pen.gleam(p: Pen, w: f64, h: f64, color: u32) needs { Cairo } {
+    p.save()
+    Cairo.translate(p.c, w / 2.0, h / 2.0)
+    Cairo.scale(p.c, w / 2.0, h / 2.0)
+    let g = Cairo.radial(0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    for i in 0..9 {
+        let at = i.to_f64() / 8.0
+        let left = 1.0 - at * at
+        Cairo.stop(g, at, channel(color, 24), channel(color, 16), channel(color, 8), channel(color, 0) * left * left)
+    }
+    Cairo.set_source(p.c, g)
+    Cairo.rectangle(p.c, -1.0, -1.0, 2.0, 2.0)
+    Cairo.fill(p.c)
+    Cairo.pattern_destroy(g)
+    p.restore()
+}
+/// The shadow of `r`, `deep` in its middle.
+fn Pen.shade(p: Pen, r: Rect, corner: f64, deep: f64) needs { Cairo } {
+    let there: f64 = 0.0
+    for i in 0..36 {
+        let out = DARK - i.to_f64() * 2.0
+        let now = deep / (1.0 + (out / 10.0).exp())
+        p.fill(r.inset(-out), round(std.num.max(corner + out, 6.0)), alpha(0x000000ff, (now - there) / (1.0 - there)))
+        there = now
+    }
+}
+/// A mark on tilted ground: made at twice the size, it stays sharp.
+fn Pen.fine_mark(p: Pen, mut icons: Icons, name: str, r: Rect, color: u32) needs { Cairo } {
+    let fine = p
+    fine.scale = p.scale * 2.0
+    fine.mark(mut icons, name, r, color)
+}
+fn Pen.back_card(p: Pen, mut icons: Icons, t: Theme, mark: str, right: bool) needs { Cairo } {
+    let all = rect(0.0, 0.0, BACK_W, BACK_H)
+    p.fill(all, round(17.0), t.surface)
+    p.fine_mark(mut icons, mark, rect(if right { BACK_W - 42.0 } else { 16.0 }, 17.0, 26.0, 26.0), t.muted)
+    p.fill(rect(if right { 15.0 } else { BACK_W - 37.0 }, 17.0, 22.0, 6.0), round(3.0), t.high)
+    p.fill(rect(16.0, 96.0, BACK_W - 32.0, 7.0), round(3.5), t.high)
+    p.fill(rect(if right { 45.0 } else { 16.0 }, 111.0, 51.0, 7.0), round(3.5), t.high)
+    p.outline(all, 17.0, t.outline, 1.0)
+}
+fn Pen.front_card(p: Pen, mut icons: Icons, t: Theme, mark: str) needs { Cairo } {
+    let all = rect(0.0, 0.0, FRONT_W, FRONT_H)
+    p.fill(all, round(17.0), t.surface)
+    p.mark(mut icons, mark, rect(41.0, 41.0, 38.0, 38.0), t.primary)
+    p.fill(rect(25.0, 106.0, 70.0, 7.0), round(3.5), t.high)
+    p.fill(rect(25.0, 121.0, 42.0, 7.0), round(3.5), t.high)
+    p.outline(all, 17.0, t.primary, 1.5)
+}
+
+/// All three in one drawing, `size` times as large and `at` of the way unfolded. `y` is the top of the front one.
+fn Pen.fan(p: Pen, mut icons: Icons, t: Theme, marks: [str; 3], x: f64, y: f64, size: f64, at: f64) needs { Cairo } {
+    let far = t
+    far.muted = mix(t.surface, t.muted, 0.75)
+    far.high = mix(t.surface, t.high, 0.75)
+    far.outline = mix(t.surface, t.outline, 0.75)
+    let q = p.sized(x, y + FRONT_H / 2.0 * size, size)
+    for (i, turn) in [(1u64, -1.0f64), (2, 1.0)] {
+        q.save()
+        q.move_by(turn * ASIDE * at, BELOW * at)
+        q.turn(turn * TILT)
+        q.move_by(-BACK_W / 2.0, -BACK_H / 2.0)
+        q.back_card(mut icons, far, marks[i], turn > 0.0)
+        q.restore()
+    }
+    q.move_by(-FRONT_W / 2.0, -FRONT_H / 2.0)
+    q.front_card(mut icons, t, marks[0])
+    q.restore()
+}
+
+const SAID: Type = Type { px: 22.0, weight: 600 }
+const TOLD: Type = Type { px: 15.0 }
+const KEYS: Type = Type { px: 12.0, weight: 500 }
+
+/// Whether light words are seen better on it than dark ones.
+fn dim(c: u32) -> bool { (c >> 24).to_f64() * 0.2126 + (c >> 16 & 255).to_f64() * 0.7152 + (c >> 8 & 255).to_f64() * 0.0722 < 118.0 }
+
+/// Of a text on one line: what stands free left of it, its width, and from its top to the foot of the letters.
+fn Text.line(t: Text) -> (f64, f64, f64) needs { Cairo } {
+    let ink: [i32; 4] = [0; 4]
+    let r: [i32; 4] = [0; 4]
+    Cairo.text_box(t.l, mut ink, mut r)
+    let u = t.k / PANGO
+    // A shortened one fills the room it was given, with nothing behind its dots.
+    (r[0].to_f64() * u, std.num.min(r[2].to_f64() * u, (ink[0] + ink[2] - r[0]).to_f64() * u + 2.0), Cairo.text_base(t.l).to_f64() * u)
+}
+
+/// The title on one line. The word is laid out by itself: whatever is in it, the words around it stay in their places.
+fn App.draw_what(mut a: App, now: Says, most: f64) needs { Sys } fails { std.os.Errno } {
+    let t = SAID.in_color(a.look.theme.text)
+    let parts: Vec<Text> = [lay(a.s.fonts, if now.word == "" { now.title } else { "${now.title}“" }, t, [])]
+    if now.word != "" {
+        let end = lay(a.s.fonts, "”", t, [])
+        parts.push(lay(a.s.fonts, now.word[0..cut_at(now.word, 400)].clone(), t.within(std.num.max(most - parts[0].w - end.w, 60.0), 1), []))
+        parts.push(end)
+    }
+    let wide: f64 = 0.0
+    for x in parts { wide += x.line().1 }
+    let w = even(wide + 2.0)
+    let h = TITLE_H + AIR * 2.0
+    let k = a.s.sketch(w, h, a.scale)?
+    let (_, _, base) = parts[0].line()
+    let x = (w - wide) / 2.0
+    for l in parts {
+        let (left, long, own) = l.line()
+        k.pen.show(l, x - left, AIR + base - own)
+        x += long
+        l.drop()
+    }
+    a.close_piece(WHAT, k, w, h)
+}
+/// The end of a letter, at most `most` bytes into `s`.
+fn cut_at(s: str, most: u64) -> u64 {
+    let at = std.num.min(s.len(), most)
+    while !s.is_char_boundary(at) { at -= 1 }
+    at
+}
+
+/// The hint, on two lines where one is too short for it.
+fn App.draw_how(mut a: App, now: Says, most: f64) needs { Sys } fails { std.os.Errno } {
+    let c = a.look.theme
+    let t = TOLD.in_color(c.muted)
+    let first = lay(a.s.fonts, now.hint, t, [])
+    if now.key == "" {
+        let w = even(std.num.min(first.w + 2.0, most))
+        a.empty.hint_h = HINT_H
+        if first.w > most { first.drop(); first = lay(a.s.fonts, now.hint, Type { px: t.px, color: t.color, width: w, lines: 2, align: .Centre }, []); a.empty.hint_h = first.h.ceil() }
+        let h = even(a.empty.hint_h + AIR * 2.0)
+        let k = a.s.sketch(w, h, a.scale)?
+        k.pen.show(first, if first.w > w - 2.0 { 0.0 } else { (w - first.w) / 2.0 }, AIR)
+        first.drop()
+        a.close_piece(HOW, k, w, h)
+        return
+    }
+    let key = lay(a.s.fonts, now.key, KEYS.in_color(c.muted), [])
+    let rest = lay(a.s.fonts, now.rest, t, [])
+    let chip = key.w + 16.0
+    let head = first.w + 7.0 + chip
+    let one = head + 7.0 + rest.w <= most
+    let w = even(if one { head + 7.0 + rest.w } else { std.num.max(head, rest.w) })
+    a.empty.hint_h = if one { HINT_H } else { HINT_H + NEXT_H }
+    let h = even(a.empty.hint_h + AIR * 2.0)
+    let k = a.s.sketch(w, h, a.scale)?
+    let x = (w - if one { head + 7.0 + rest.w } else { head }) / 2.0
+    k.pen.show(first, x, AIR)
+    k.pen.key(key, x + first.w + 7.0, AIR + first.h / 2.0, c.high)
+    k.pen.show(rest, if one { x + head + 7.0 } else { (w - rest.w) / 2.0 }, if one { AIR } else { AIR + NEXT_H })
+    for l in [first, key, rest] { l.drop() }
+    a.close_piece(HOW, k, w, h)
+}
+/// The name of a key on its small ground, `y` its middle.
+fn Pen.key(p: Pen, l: Text, x: f64, y: f64, ground: u32) needs { Cairo } {
+    p.fill(rect(x, (y - 11.0).round(), l.w + 16.0, 22.0), round(8.0), ground)
+    p.show(l, x + 8.0, (y - 11.0).round() + 11.0 - l.h / 2.0)
+}
+
+fn App.draw_ways(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let .Some(now) = a.empty.says.clone() else { return }
+    a.empty.lit = a.hand.at
+    a.empty.spots.clear()
+    // They fade where they were drawn.
+    if now.ways.len() == 0 { return }
+    let t = a.look.theme
+    let names = [lay(a.s.fonts, x, Type { px: 14.0, weight: 500, color: t.text }, []) for x in now.ways]
+    let key = lay(a.s.fonts, "Enter", KEYS.in_color(t.muted), [])
+    let x: f64 = 0.0
+    for i in 0..names.len() {
+        let w = even(16.0 + names[i].w + if i == 0 { 10.0 + key.w + 16.0 + 7.0 } else { 16.0 })
+        a.empty.spots.push(rect(x, 0.0, w, WAY_H))
+        x += w + 10.0
+    }
+    let w = x - 10.0
+    let k = a.s.sketch(w, WAY_H, a.scale)?
+    for i in 0..names.len() {
+        let r = a.empty.spots[i]
+        let on = a.hand.at == .Way(i)
+        k.pen.fill(r, round(18.0), if on { t.high } else { t.surface })
+        k.pen.outline(r, 18.0, if i == 0 { alpha(t.primary, 0.53) } else { t.outline }, 1.0)
+        k.pen.show(names[i], r.x + 16.0, (WAY_H - names[i].h) / 2.0)
+        if i == 0 { k.pen.key(key, r.x + 26.0 + names[i].w, WAY_H / 2.0, if on { t.container } else { t.high }) }
+        names[i].drop()
+    }
+    key.drop()
+    a.close_piece(WAYS, k, w, WAY_H)
+}
+
+/// Its middle line, and where its title and its buttons begin.
+fn App.empty_at(a: App) -> (f64, f64, f64) {
+    let free = a.free()
+    let title = a.empty.top.at + (FAN_H * a.empty.size).round()
+    ((free.x + free.w / 2.0).round(), title, title + TITLE_H + a.empty.hint_h + WAYS_H - WAY_H)
+}
+/// The button at `x`, `y`.
+fn App.way_at(a: App, x: f64, y: f64) -> Option<u64> {
+    if a.empty.spots.len() == 0 || a.shown.len() > 0 { return .None }
+    let (mid, _, top) = a.empty_at()
+    for i in 0..a.empty.spots.len() { if a.empty.spots[i].has(x - mid + a.empty.nodes[WAYS].w / 2.0, y - top) { return .Some(i) } }
+    .None
+}
+/// Does what button `i` says.
+fn App.go_way(mut a: App, i: u64) needs { Sys } {
+    let .Some(now) = a.empty.says.clone() else { return }
+    if a.shown.len() > 0 || i >= now.ways.len() { return }
+    // An Enter still held down is not for the card that comes.
+    a.s.repeat_at = .None
+    if now.ways[i] == ALL_CLIPS { a.choose_tab(0); return }
+    a.query.set("")
+    a.asked_other()
+}
+
+/// Puts piece `i` with its middle at `mid` and its top at `y`.
+fn App.lay_part(mut a: App, i: u64, mid: f64, y: f64, seen: f64) {
+    let n = a.empty.nodes[i]
+    let _ = a.put(mut n, mid - n.w / 2.0, y, seen)
+    a.empty.nodes[i] = n
+}
+fn part(at: f64, from: f64, to: f64) -> f64 { std.num.clamp((at - from) / (to - from), 0.0, 1.0) }
+
+fn App.lay_empty(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { std.os.Errno } {
+    if a.shown.len() > 0 { a.drop_empty(); return }
+    a.look_empty()?
+    if a.empty.says is .None { return }
+    if a.empty.spots.len() > 0 && a.empty.lit != a.hand.at { a.draw_ways()? }
+    let (mid, title, ways) = a.empty_at()
+    let mid = mid + dx
+    let top = a.empty.top.at.round() + dy
+    let size = a.empty.size
+    let at = a.empty.show.at
+    // The front card is there first, and the two others come out from behind it.
+    let front = if size > 0.0 { fade * part(at, 0.0, 0.4) } else { 0.0 }
+    let back = if size > 0.0 { fade * 0.75 * part(at, 0.15, 0.65) } else { 0.0 }
+    let aside = (ASIDE * size * at).round()
+    let middle = top + a.empty.nodes[FRONT].h / 2.0
+    a.lay_part(GLEAM, mid, middle - a.empty.nodes[GLEAM].h / 2.0, if size > 0.0 { fade * at } else { 0.0 })
+    a.lay_part(BACK_L, mid - aside, middle + (BELOW * size * at).round() - a.empty.nodes[BACK_L].h / 2.0, back)
+    a.lay_part(BACK_R, mid + aside, middle + (BELOW * size * at).round() - a.empty.nodes[BACK_R].h / 2.0, back)
+    a.lay_part(SHADE, mid, middle + (10.0 * size).round() - a.empty.nodes[SHADE].h / 2.0, front)
+    a.lay_part(FRONT, mid, top, front)
+    let words = fade * part(at, 0.3, 1.0)
+    a.lay_part(WHAT, mid, title.round() - AIR + dy, words)
+    a.lay_part(HOW, mid, title.round() + TITLE_H - AIR + dy, words)
+    a.lay_part(WAYS, mid, ways.round() + dy, words * a.empty.ways.at)
+}
