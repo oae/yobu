@@ -1,0 +1,416 @@
+/// Secrets as people jot them down: `pass 1234`, `wifi: kahve1234`, `login bob / hunter2`.
+namespace yobu.base
+
+/// How people call the secret, without accents; the first that fits counts. `.Pass` may be a test or a trip, a `.Pin`
+/// has three to eight digits, a `.Key` eight characters, and with a `.Login` a name comes first.
+const NAMES: [(str, Says); 80] = [
+    ("compass", .Nothing), ("bypass", .Nothing), ("sifrelem", .Nothing), ("sifrelen", .Nothing), ("passwd", .Pin)
+    ("password", .Password), ("passw", .Password), ("pass word", .Password), ("pass-word", .Password), ("passcode", .Password), ("pass code", .Password), ("passphrase", .Password)
+    ("pswd", .Password), ("pwd", .Password), ("pword", .Password), ("pw", .Password), ("p/w", .Password), ("psw", .Password), ("identified by", .Password), ("secret word", .Password)
+    ("sifre", .Password), ("sfr", .Password), ("parola", .Password), ("parol", .Password), ("gizli kelime", .Password), ("guvenlik kelime", .Password), ("kennwort", .Password), ("wachtwoord", .Password), ("ww", .Password)
+    ("mot de passe", .Password), ("mdp", .Password), ("phrase secrete", .Password), ("contrasena", .Password), ("clave secreta", .Password), ("senha", .Password), ("palavra-passe", .Password), ("haslo", .Password), ("пароль", .Password), ("кодовое слово", .Password)
+    ("pass", .Pass), ("pin", .Pin), ("пин", .Pin), ("puk", .Pin), ("tan", .Pin), ("clave", .Pin), ("cvv", .Pin), ("cvc", .Pin), ("security code", .Pin), ("guvenlik kodu", .Pin), ("unlock", .Pin), ("lockbox", .Pin), ("lock", .Pin)
+    ("code", .Code), ("codice", .Code), ("codigo", .Code), ("kod", .Code), ("код", .Code), ("otp", .Code), ("mfa", .Code), ("2fa", .Code), ("combination", .Code), ("combo", .Code)
+    ("api_key", .Secret), ("secret", .Secret), ("token", .Token), ("bearer", .Token)
+    ("key", .Key), ("psk", .Key), ("schlussel", .Key), ("chiave", .Key), ("anahtar", .Key), ("wifi", .Key), ("wi-fi", .Key), ("wi fi", .Key), ("wlan", .Key)
+    ("login", .Login), ("creds", .Login), ("credentials", .Login), ("giris bilgileri", .Login), ("giris", .Login)
+]
+/// These say that a number behind `code` is no secret.
+const NO_CODE: [str; 25] = [
+    "err", "hata", "fehl", "exit", "status", "return", "zip", "post", "tax", "vergi", "product", "urun", "sube", "gumruk", "country", "area", "alan", "pag", "colo", "gener", "unic", "opc", "ncod", "decod", "qr"
+]
+/// `password manager`, `sifre nedir` and `password: hashed` are about passwords.
+const ABOUT: [str; 16] = ["reset", "manage", "polic", "hash", "field", "change", "generat", "strength", "hint", "wrong", "invalid", "yanlis", "degis", "nedir", "verges", "oubli"]
+
+/// A clip that is nothing but a short note: by its size a word like `pass` is about a password, and what stands behind
+/// it needs no more than to be there. In code, a log or an article it does.
+fn jotted(clip: [u8]) -> bool {
+    if clip.len() < 3 || clip.len() > 300 || in_code(clip) { return false }
+    let text = without_accents(clip)
+    let s = text.view_of()
+    let tags = has(s, "</")
+    // Typed without a capital, unlike the title of a page or a button.
+    let small = s.len() < 48 && letter(s[0]) && !upper(s[0]) && !(clip[0] == 0xd0 && clip[1] < 0xb0) && count(s, |b| plain(b) || among(b, " ./-'")) == s.len()
+    if begins(s, "echo ") && has(s, "| sudo -S") && !has(s, "$") { return true }
+    let next: u64 = 0
+    // Whether a `code` here is one of an error or the post, once it matters.
+    let other: Option<bool> = .None
+    for i in 0..s.len() {
+        if i < next || i > 0 && plain(s[i - 1]) { continue }
+        if i == 0 || blank(s[i - 1]) {
+            // The names in a path or an address are no labels.
+            let to = i
+            while to < s.len() && !blank(s[to]) { to += 1 }
+            if to > i && (path(s[i..to]) || has(s[i..to], "://")) { next = to; continue }
+        }
+        if among(s[i], "-/") && typed(s, i) { return true }
+        if !plain(s[i]) || i > 0 && s[i - 1] == '$' { continue }
+        if i > 3 && i + 1 < s.len() && s[i + 1] == ':' && among(s[i], "pPsS") && short_login(s, i) { return true }
+        for w in ["seed", "phrase"] { if begins(s[i..], w) && i + w.len() < s.len() && among(s[i + w.len()], ": \n") && loose_words(s[i + w.len() + 1..]) > 7 { return true } }
+        let word = i + run(s, i, s.len(), false)
+        for name in NAMES {
+            let first = begins(s[i..], name.0)
+            if !first && !(name.1 != .Pin && last_part(s[i..word], name.0)) { continue }
+            let to = if first { i + name.0.len() } else { word }
+            let end = end_of_label(s, to, name)
+            if name.1 == .Nothing || end == 0 || (name.1 == .Code || name.1 == .Pin) && i > 0 && among(s[i - 1], "<._:") || tags && !(i > 0 && s[i - 1] == '<' && end < s.len() && s[end] == '>') { break }
+            if name.1 == .Code {
+                if other is .None { other = .Some(holds_one(s, NO_CODE)) }
+                if other == .Some(true) { break }
+            }
+            if behind(s, end, name.1) || ahead(s[0..i], name.1) || first && (a_word(s, i, end, name.1) || small && last_word(s, i, to, end, name.1)) { return true }
+            if (name.1 == .Login && !(i > 0 && s[i - 1] == '_') || name.1 == .Key && s[i] | 32 == 'w') && pair(s, end, name.1) { return true }
+            break
+        }
+        if i > 0 && !blank(s[i - 1]) && !quote(s[i - 1]) { continue }
+        let who = !(word < s.len() && in_name(s[word])) && (std.bytes.eq_ignore_ascii_case(s, i, word, "admin") || std.bytes.eq_ignore_ascii_case(s, i, word, "root"))
+        if (who || mail(s[i..])) && pair(s, i, .Login) { return true }
+    }
+    false
+}
+
+/// `Handycode`, not `mailPass`, which is from code, and not `1password`.
+fn last_part(word: [u8], name: str) -> bool {
+    let at = word.len() - std.num.min(word.len(), name.len())
+    name.len() > 3 && at > 0 && letter(word[at - 1]) && ends(word, name) && !(upper(word[at]) && lower(word[at - 1]))
+}
+/// Where the label ends that begins with one of `NAMES`: `passwords`, `sifremiz`, `pass1`, `pins`. 0 when the word is
+/// another one: `passport`, `codec`, `PasswordField`, `password_hash`.
+fn end_of_label(s: [u8], to: u64, name: (str, Says)) -> u64 {
+    let long = name.0.len() > 4 || name.1 == .Code || name.1 == .Password && name.0.len() > 2
+    let end = if long { to + run(s, to, 6, false) } else if to < s.len() && (digit(s[to]) || among(s[to], "siSI")) { to + 1 } else { to }
+    if (name.1 == .Secret || name.1 == .Token) && end > to || end > to && (name.1 == .Code && (digit(s[to]) || among(s[to], "cdrx")) || upper(s[to]) && lower(s[to - 1])) { return 0 }
+    if end < s.len() && (plain(s[end]) || end + 1 < s.len() && (among(s[end], "_.-(") && letter(s[end + 1]) || s[end] == '_' && digit(s[end + 1]))) { return 0 }
+    end
+}
+/// `u: bob p: kahve`, and in Turkish `k: bob s: kahve`.
+fn short_login(s: [u8], at: u64) -> bool {
+    (begins(s, "u:") || begins(s, "k:") || begins(s, "ka:")) && (behind(s, at + 1, .Password) || a_word(s, at, at + 1, .Password))
+}
+
+/// `bob@example.org`
+fn mail(s: [u8]) -> bool {
+    let end: u64 = 0
+    while end < s.len() && (in_name(s[end]) || among(s[end], ".@+")) { end += 1 }
+    let host = std.bytes.find_byte(s, 0, end, '@') + 1
+    host < end && letter(s[host]) && has(s[host..end], ".")
+}
+
+/// Brackets, calls, comments and what else is in a line of a program, but hardly in a note.
+fn in_code(s: [u8]) -> bool {
+    for i in 0..s.len() {
+        let next = if i + 1 < s.len() { s[i + 1] } else { ' ' }
+        let last = if i > 0 { s[i - 1] } else { ' ' }
+        if among(s[i], "{}[]\\") || s[i] == '(' && in_name(last) || s[i] == '%' && !blank(next) || s[i] == '/' && next == '/' && last != ':' { return true }
+    }
+    has(s, "::") || has(s, " == ") || has(s, "&&") || has(s, "-----")
+}
+
+/// Is one of the next words, with a digit in it, the secret?
+fn behind(s: [u8], at: u64, says: Says) -> bool {
+    // Behind a colon or an equals sign, on any line and on this one; how many words away.
+    let said = false
+    let here = false
+    let far: u64 = 0
+    // A sentence about it is longer.
+    let long = std.bytes.find_byte(s, at, s.len(), '\n') - (std.bytes.rfind_byte(s[0..at], '\n') ?? 0) > 60
+    let i = at
+    while i < s.len() && far < 6 {
+        let before = i
+        while i < s.len() && !plain(s[i]) {
+            if s[i] == '\n' { here = false }
+            // What follows the next name is about that one.
+            if here && far > 0 && (s[i] == ':' || s[i] == '=') || s[i] == '=' && says == .Code { return false }
+            if among(s[i], ":=|>") || s[i] == '-' && far == 0 && i > 0 && blank(s[i - 1]) && i + 1 < s.len() && blank(s[i + 1]) { said = true; here = true }
+            i += 1
+        }
+        if i > before + 1 && s[before] == '.' && s[before + 1] == ' ' && !(digit(s[before - 1])) || long && (far > 0 || says == .Code) && !said { return false }
+        let from = i
+        while i < s.len() && !blank(s[i]) && !among(s[i], "\"'`<>&|;,)") { i += 1 }
+        while i > from && !plain(s[i - 1]) { i -= 1 }
+        let v = s[from..i]
+        if count(v, |b| digit(b)) == 0 {
+            // `is`, `est`, `lautet` are no words in between.
+            if v.len() < 2 || link(v) { continue }
+            // `ISO 8601`
+            if v.len() > 2 && count(v, |b| upper(b)) == v.len() && !upper(s[at - 1]) && !said { return false }
+            far += 1
+            continue
+        }
+        far += 1
+        // The name of something else.
+        if from > at + 1 && s[from - 1] == '_' { continue }
+        // Below nothing.
+        if !said && from > 1 && s[from - 1] == '-' && (blank(s[from - 2]) || s[from - 2] == '(') { continue }
+        if from > at + 2 && (among(s[from - 1], "#+") || among(s[from - 1], ".,") && digit(s[from - 2])) || i < s.len() && s[i] == '%' { continue }
+        // `PASS: test_login_2` is the result of a test, `password: password2,` a line of code.
+        let word = !(says == .Pass && s[at - 1] == 'S' && s[at] == ':') && !(i < s.len() && s[i] == ',' && names_one(v, false))
+        if number(s, from, i, says, far == 1, said) || word && mixed(v, says, far == 1, said) { return true }
+    }
+    false
+}
+/// A word between the label and the secret that says nothing.
+fn link(v: [u8]) -> bool {
+    for w in ["is", "ist", "lautet", "est", "es", "to", "bu", "su", "are"] { if v.len() == w.len() && begins(v, w) { return true } }
+    false
+}
+
+/// Is `s[from..to]` a number that may be the secret, and no year, date or amount?
+fn number(s: [u8], from: u64, to: u64, says: Says, near: bool, said: bool) -> bool {
+    let v = s[from..to]
+    if count(v, |b| digit(b) || b == '-') < v.len() { return false }
+    let digits = count(v, |b| digit(b))
+    let groups = v.len() - digits + 1
+    // `482 913`
+    let more = if to < s.len() && s[to] == ' ' { run(s, to + 1, 5, false) } else { 0 }
+    if more > 1 && more < 5 && groups == 1 && count(s[to + 1..to + 1 + more], |b| digit(b)) == more && !(to + 2 + more < s.len() && digit(s[to + 2 + more])) { digits += more }
+    let year = v.len() == 4 && std.bytes.starts_with(v, "20")
+    let date = groups == 3 && digits > 5 && (std.bytes.starts_with(v, "20") || v.len() > 4 && std.bytes.starts_with(v[v.len() - 4..], "20"))
+    let years = groups == 2 && v.len() == 9 && (std.bytes.starts_with(v, "19") || std.bytes.starts_with(v, "20"))
+    let of_two = groups == 2 && digits < 5 || to + 3 < s.len() && std.bytes.starts_with(s[to..], " - ") && digit(s[to + 3])
+    if date || years || of_two || year && !(near && said) || says == .Pin && v.len() == 4 && std.bytes.starts_with(v, "19") && !near && !said { return false }
+    // `pass 1200 TL`
+    let unit = to + 1 < s.len() && s[to] == ' ' && to + 1 + run(s, to + 1, 3, false) == s.len()
+    match says {
+        .Password => digits > 3 || digits == 3 && std.bytes.find_byte(s, to, s.len(), '\n') == to
+        .Pass => digits > 3 && groups == 1 && (said || near && !unit)
+        .Pin => digits > 3 && digits < 9 || digits == 3 && near && to == s.len()
+        .Code => digits > 3 && digits < 9 && (digits != 5 && groups == 1 || groups > 2 || near || said)
+        .Key => digits > 7 && (near || said)
+        .Secret => digits > 3 && near && said
+        .Token => digits > 7 || digits > 3 && near && from > 1 && s[from - 1] == '=' && plain(s[from - 2])
+        .Login => near && groups == 1 && digits > 3 && digits < 9 && std.bytes.find_byte(s, to, s.len(), '\n') == to
+        _ => false
+    }
+}
+
+/// Letters and digits in one: a password sooner than the name of a thing?
+fn mixed(v: [u8], says: Says, near: bool, said: bool) -> bool {
+    let digits = count(v, |b| digit(b))
+    let big = count(v, |b| upper(b))
+    let marks = if !said { "-!@$$+" } else { "-_!@#$$%^&*+?~" }
+    // `sifre elma.55`, not `v1.2`.
+    let dot = near && says == .Password && letter(v[0]) && !(v.len() > 1 && digit(v[1]))
+    if count(v, |b| plain(b) || among(b, marks) || dot && b == '.') < v.len() || count(v, |b| letter(b)) == 0 || begins(v, "0x") { return false }
+    for w in ["utf", "sha", "md5", "aes", "base", "pkcs", "x86", "ieee"] { if begins(v, w) { return false } }
+    let head: u64 = 0
+    while digit(v[head]) { head += 1 }
+    // `200Hz`, `128-bit`, and `SOCKSv5` or `CRAM-MD5` in a sentence.
+    if head > 0 && head < 4 && digits == head && count(v, |b| letter(b)) < 4 || !said && (big > 1 || head > 0 || !near) && digits < 2 || !said && !near && big > 1 { return false }
+    if (near || said) && generated(v) { return true }
+    match says {
+        .Password => v.len() > 3
+        .Pass => v.len() > 3 && !(big + digits == v.len() && upper(v[0])) && (near || said)
+        .Code => v.len() > 8 && has(v, "-") && digits > 3 || v.len() > 4 && turns(v) > 1 && !has(v, "-") && (near || said)
+        .Key | .Secret | .Token => v.len() > 7 && !(v.len() == 40 && hash(v)) && (digits > 1 || says == .Key && near && said && lower(v[0])) && (near || said || big == 0) && !(has(v, "-") && count(v, |b| lower(b)) > 0)
+        .Pin => v.len() > 7 && run(v, 0, v.len(), false) == v.len()
+        _ => false
+    }
+}
+/// How often letters turn into digits or back.
+fn turns(v: [u8]) -> u64 {
+    let n: u64 = 0
+    for i in 1..v.len() { if digit(v[i]) != digit(v[i - 1]) { n += 1 } }
+    n
+}
+
+/// Behind `password:` a word is one, unless it says that there is none, or what it has to be.
+fn a_word(s: [u8], start: u64, at: u64, says: Says) -> bool {
+    let pass = says == .Password || says == .Pass
+    if !(pass || says == .Secret || says == .Token) { return false }
+    let whole = start == 0 && says == .Password && at < s.len() && s[at] == ':'
+    // `password: 0`, `sifre: 12`
+    if whole && s.len() - at < 5 && plain(s[s.len() - 1]) && (s.len() - at < 4 || digit(s[s.len() - 1])) { return true }
+    let mark = if pass { behind_words(s, at) } else { at }
+    while mark < s.len() && among(s[mark], " \"'*`") { mark += 1 }
+    if mark + 1 >= s.len() { return false }
+    let line = std.bytes.find_byte(s, mark, s.len(), '\n')
+    let named = says == .Password && lower(s[mark]) && mark > at
+    let end = mark + run(s, mark, 64, true)
+    let by = s[mark]
+    if named && quote(s[mark - 1]) && mark > at + 1 && blank(s[mark - 2]) && end < s.len() && s[end] == s[mark - 1] {
+        // `password "kahve"`
+        return is_word(s[mark..end], true, true)
+    }
+    if named && blank(s[mark - 1]) && start > 1 && s[start - 1] == '-' && s[start - 2] == '-' && end == s.len() {
+        // `--password kahve`
+        return is_word(s[mark..end], true, true)
+    }
+    let arrow = s[mark + 1] == '>'
+    // `password = kahve` is code, `PASS: kahve` the result of a test, and `pass-kahve` a name.
+    let gives = match by {
+        '=' => arrow || mark == at && !blank(s[mark + 1])
+        ':' => says != .Pass || s[at - 1] != 'S'
+        '-' | '|' => mark > at && blank(s[mark - 1]) && (arrow || blank(s[mark + 1]))
+        _ => false
+    }
+    if !gives { return false }
+    let from = mark + (if arrow { 2 } else { 1 })
+    while from < s.len() && among(s[from], " \t") { from += 1 }
+    if from + 1 < s.len() && quote(s[from]) && blank(s[from + 1]) { return false }
+    while from < line && among(s[from], " \t\"'*`") { from += 1 }
+    let to = line
+    // `password: password,` is a line of code, but not `'password' => 'kahve',`.
+    if to > from && s[to - 1] == ',' && !quote(s[from - 1]) { return false }
+    while to > from && !plain(s[to - 1]) { to -= 1 }
+    let v = s[from..to]
+    // `pass=!kahve`
+    if v.len() > 4 && by == '=' && from == at + 1 && among(v[0], "!@") { return run(v, 1, v.len(), false) + 1 == v.len() && !names_one(v, true) }
+    let alone = start == 0 || s[start - 1] == '\n' || says == .Password && !in_name(s[start - 1])
+    (v.len() > 2 || says == .Password) && is_word(v, pass || by == '=', pass && alone && by != '-')
+}
+/// The colon in `password for the zip: kahve` and `sifre su: kahve`, not the one in `password strength: good`.
+fn behind_words(s: [u8], at: u64) -> u64 {
+    let colon = at
+    while colon < s.len() && (letter(s[colon]) || among(s[colon], " ,'()-")) { colon += 1 }
+    if colon == s.len() || s[colon] != ':' || colon < at + 2 { return at }
+    let words = count(s[at..colon], |b| b == ' ')
+    if words > 1 && words < 6 || link(s[at + 1..colon]) { colon } else { at }
+}
+/// A word that may be a password, or, with `more`, a few.
+fn is_word(v: [u8], one: bool, more: bool) -> bool {
+    if v.len() == 0 || !plain(v[0]) || count(v, |b| plain(b) || among(b, " -!?.@")) < v.len() || from_code(v, false, true) { return false }
+    let blanks = count(v, |b| b == ' ')
+    if !(blanks == 0 && one || more && blanks < 5) { return false }
+    if std.bytes.eq_ignore_ascii_case(v, 0, v.len(), "secret") { return true }
+    let word = v[0..run(v, 0, v.len(), false)]
+    // `myVariable`
+    for k in 1..word.len() { if lower(word[k - 1]) && upper(word[k]) { return false } }
+    !(names_one(v, true) || stands_in(word) || about(v) || link(word)) && count(word, |b| digit(b)) == 0
+}
+
+/// `netflix pw kahve`, `the password is kahve`, `user bob password kahve`: in small letters, and nothing behind the word.
+/// What the password `is` may also be `used` or `expired`.
+fn last_word(s: [u8], start: u64, stem: u64, at: u64, says: Says) -> bool {
+    if says != .Password && says != .Pass || count(s[start..at], |b| upper(b)) > 0 { return false }
+    let i = at
+    // `password to the folder is kahve`, `the password's kahve`
+    if begins(s[at..], " to ") || begins(s[at..], " for ") {
+        let is = std.bytes.find(s, at, s.len(), " is ")
+        if is < s.len() { i = is }
+    } else if begins(s[at..], "'s ") { i = at + 1 }
+    while i < s.len() && s[i] == ' ' { i += 1 }
+    let from = i
+    while i < s.len() && letter(s[i]) { i += 1 }
+    let is = i > from && i < s.len() && (link(s[from..i]) || s[from - 1] == '\'')
+    if is { from = i + 1 }
+    if from == at || s.len() < from + 3 { return false }
+    let v = s[from..s.len() - (if s[s.len() - 1] == '.' { 1 } else { 0 })]
+    if count(v, |b| letter(b) && !upper(b)) < v.len() || stands_in(v) || about(v) || is && ends(v, "ed") { return false }
+    // The name of the account, and the word in front of it: `user bob password kahve`, `as bob with password kahve`.
+    let to = start - std.num.min(start, 1)
+    let who = word_before(s, to)
+    for w in ["with", "and", "ve", "und"] { if who > 1 && to - who == w.len() && begins(s[who..], w) { to = who - 1; who = word_before(s, to); break } }
+    if to - who > 2 && who > 1 && ends_in(s[0..who - 1], ["user", "name", "adi", "login", " as"]) || to > who && std.bytes.eq(s[who..to], v) { return true }
+    let own = begins(s[stem..at], "m") || begins(s[stem..at], "si")
+    says == .Password && (own && at - stem < 3 || at == stem && (is || start == 0 || at - start < 5))
+}
+
+fn word_before(s: [u8], to: u64) -> u64 {
+    let from = to
+    while from > 0 && !blank(s[from - 1]) { from -= 1 }
+    from
+}
+
+/// `use 1234 as the password`, `482913 kodunu kullanın`, `visa 1234, amex 5678 (pins)`.
+fn ahead(s: [u8], says: Says) -> bool {
+    if says != .Password && says != .Pin && says != .Code { return false }
+    let i: u64 = 0
+    while i < s.len() {
+        let n = run(s, i, 64, false)
+        if n == 0 { i += 1; continue }
+        let v = s[i..i + n]
+        i += n
+        if n < (if says == .Code { 6 } else { 4 }) || n > 6 || count(v, |b| digit(b)) < n || std.bytes.starts_with(v, "20") || std.bytes.starts_with(v, "19") || s.len() - i > 16 { continue }
+        if (i == n || blank(s[i - n - 1]) || quote(s[i - n - 1])) && (i == s.len() || blank(s[i]) || quote(s[i]) || s[i] == ',') { return true }
+    }
+    false
+}
+
+/// `admin / 1234`, `bob hunter2`, `demo/demo`, and nothing more on the line.
+fn pair(s: [u8], at: u64, says: Says) -> bool {
+    let i = at
+    while i < s.len() && !plain(s[i]) { i += 1 }
+    let from = i
+    while i < s.len() && (in_name(s[i]) || among(s[i], ".@+")) { i += 1 }
+    let name = s[from..i]
+    if link(name) && !begins(name, "to") { return pair(s, i, says) }
+    let gap = i
+    while i < s.len() && (blank(s[i]) || among(s[i], "/:")) { i += 1 }
+    let port = i == gap + 1 && s[gap] == ':'
+    let to = std.bytes.find_byte(s, i, s.len(), '\n')
+    while to > i && !plain(s[to - 1]) { to -= 1 }
+    let v = s[i..to]
+    if name.len() == 0 || i == gap || v.len() < 4 || count(v, |b| plain(b) || among(b, "-_!@#$$%^&*+?~")) < v.len() { return false }
+    let digits = count(v, |b| digit(b))
+    // The password of a wireless network has eight at least.
+    if says == .Key { return v.len() > 7 && s[gap..i].len() == 3 && s[gap + 1] == '/' && count(v, |b| plain(b)) == v.len() && !stands_in(v) }
+    if digits == v.len() { return digits < 9 && !std.bytes.starts_with(v, "20") && !(port && (has(name, ".") || begins(name, "localhost"))) }
+    // `root root` and `root:root` are the owner and the group of a file.
+    digits > 0 && mixed(v, .Password, true, true) || std.bytes.eq(name, v) && (!begins(name, "root") || has(s[gap..i], "/"))
+}
+
+/// An option of a command: `mysql -u root -p1234`, `unzip -P kahve a.zip`, `curl -u bob:hunter2`.
+fn typed(s: [u8], at: u64) -> bool {
+    if at > 0 && !blank(s[at - 1]) || at + 2 >= s.len() { return false }
+    let i = at + 2
+    let short = s[at + 1] | 32 == 'p'
+    let user = has(s, "curl ") && (begins(s[at..], "-u ") || begins(s[at..], "--user "))
+    if user { i = at + std.bytes.find_byte(s[at..], 0, s.len() - at, ' ') }
+    if !short && !user { return false }
+    let tight = !blank(s[i])
+    while i < s.len() && (blank(s[i]) || quote(s[i]) || s[i] == ':') { i += 1 }
+    let to = i
+    while to < s.len() && !blank(s[to]) && !quote(s[to]) { to += 1 }
+    let v = s[i..to]
+    let colon = std.bytes.find_byte(v, 0, v.len(), ':')
+    if v.len() < 3 || from_code(v, false, true) || stands_in(v) { return false }
+    if user { return colon > 0 && colon + 1 < v.len() && count(v, |b| letter(b)) > 0 }
+    if colon < v.len() || has(v, ",") || s[at] == '-' && tight && letter(s[i]) && !has(s, "-u ") { return false }
+    let digits = count(v, |b| digit(b))
+    has(s, "zip ") && s[at + 1] == 'P' || has(s, "sshpass ") || (has(s, "-u ") || has(s, "/u:") || has(s, "useradd ")) && (tight || digits > 0)
+}
+
+fn about(v: [u8]) -> bool {
+    for w in ABOUT { if begins(v, w) { return true } }
+    false
+}
+
+fn holds_one(s: [u8], words: [str]) -> bool {
+    for i in 0..s.len() { for w in words { if begins(s[i..], w) { return true } } }
+    false
+}
+
+/// The letters of Europe as the ones of ASCII below them, those of Russia as small ones, and the quotes and dashes of a book as those of a keyboard.
+fn without_accents(s: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let a = s[i]
+        let b = if i + 1 < s.len() { s[i + 1] } else { 0 }
+        let row = match a {
+            0xc3 => "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy"
+            0xc4 => "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlL"
+            0xc5 => "lLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs"
+            _ => ""
+        }
+        if a == 0xc2 && among(b, "\u{a0}\u{ab}\u{bb}") && b > 0x9f {
+            out.push_byte(if b == 0xa0 { ' ' } else { '"' })
+        } else if row.len() > 0 && b >= 0x80 && b < 0xc0 {
+            out.push_byte(row.byte((b - 0x80).to_u64()))
+        } else if a == 0xd0 && b >= 0x90 && b < 0xb0 {
+            out.push_byte(if b < 0xa0 { 0xd0 } else { 0xd1 })
+            out.push_byte(if b < 0xa0 { b + 0x20 } else { b - 0x20 })
+        } else if a == 0xe2 && (b == 0x80 || b == 0x82) && i + 2 < s.len() {
+            let c = s[i + 2]
+            out.push_byte(if b == 0x82 { '$' } else if c < 0x96 { '-' } else if c < 0xa0 { '"' } else { '*' })
+            i += 1
+        } else {
+            out.push_byte(a)
+            i += 1
+            continue
+        }
+        i += 2
+    }
+    out
+}

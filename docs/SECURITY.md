@@ -65,6 +65,12 @@ plugins are all plausible.
   them, card numbers, IBANs, the words that restore a wallet, and a password alone in the clip that looks generated.
   Behind a label, what looks like code stays visible: a variable, a call, a path, a placeholder like `your-password`,
   and with them a password written that way, like `$ummer2026`.
+  A clip of at most 300 bytes that does not look like code counts as a note, and there almost anything behind a label
+  is covered: `pass 1234`, `password: kahve`, `wifi: kahve1234`, `login bob / hunter2`, `admin:1234`, a door code,
+  `mysql -u root -p1234`. It knows labels in ten languages, with and without accents. In a note these stay visible: what
+  says that there is no password or what it has to be, `password: required`, and a word without a digit behind a label
+  with a capital and a blank, `Password kahve`, or behind the name of a network, `wifi: welcome`. Rather covered than
+  shown: a search like `parola film`, and codes that are no secret, like `course code 5566`.
   Not recognised without a label: a few words in a row, a code of digits, a list of recovery codes, and most passwords
   that a person can remember. `Lighthouse42!` and `Winter@2026` are covered, `Winter-2026`, `Winter.2026` and what looks
   like a tag, `Bug#12345`, are not. Rather covered than shown: random IDs, like that of a video, and short random names.
