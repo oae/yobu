@@ -42,8 +42,8 @@ plugins are all plausible.
 - Derived OCR and object terms are stored only in SQLCipher-backed tables (or
   the memory-only degraded store) and cascade with their source item. The UI
   receives only bounded summaries until the user opens analysis details. A
-  secret-like OCR result is not indexed: the derived result is deleted and the
-  source item is marked sensitive. Inference errors use static codes so paths
+  secret-like OCR result is not indexed: the derived result and the previews are
+  deleted and the source item is marked sensitive. Inference errors use static codes so paths
   and payload fragments cannot enter logs or database error fields.
 - Source metadata is restricted to application ID, friendly name, icon, and a
   confidence value. Window/document titles are forbidden.
@@ -58,7 +58,7 @@ plugins are all plausible.
 - The shelf covers a sensitive card, pictures included: a lock and always eight dots, so not even the length is told.
   Only file cards keep their name. No preview is requested for a covered card, and the address of a sensitive link is
   never sent to `yobu-link`. The user can show one card at a time (eye button or Ctrl+H); closing the shelf covers it
-  again, and showing never marks the item as harmless. Covering guards against onlookers and screen sharing, not
+  again and deletes its preview, and showing never marks the item as harmless. Covering guards against onlookers and screen sharing, not
   against programs of the same user: the text is in the shelf's memory.
 - A sensitive item goes back to the clipboard with the `x-kde-passwordManagerHint` type, so that other clipboard
   managers can leave it out.

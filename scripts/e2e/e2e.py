@@ -94,9 +94,9 @@ class Shelf:
         head = self.ask("payload", id=str(id))
         return head, self.f.read(head["size"])
 
-    def newest(self, test, what):
+    def newest(self, test, what, **more):
         """The newest item, once it is not one of those seen before and `test` holds for it."""
-        item = until(what, lambda: next((i for i in self.items(limit=1) if i["id"] not in self.seen and test(i)), None))
+        item = until(what, lambda: next((i for i in self.items(limit=1, **more) if i["id"] not in self.seen and test(i)), None))
         self.seen.add(item["id"])
         return item
 
@@ -180,6 +180,13 @@ def plugin(name, body):
     open(folder + "/run", "w").write(body)
     os.chmod(folder + "/run", 0o755)
     json.dump({"schema": 1, "id": "dev.test." + name, "name": "T", "version": "1", "executable": "run", "capabilities": ["query"]}, open(folder + "/manifest.json", "w"))
+
+
+def settle(shelf, change):
+    """Changes the settings with `change`, as the settings window does."""
+    now = shelf.ask("settings_get")
+    change(now["config"])
+    shelf.ask("settings_update", config=now["config"], base_revision=now["revision"])
 
 
 def vision_idle(shelf):
@@ -280,6 +287,27 @@ def pasting(shelf, note, image):
     # A listening socket that is only closed keeps its last accept waiting.
     hypr.shutdown(socket.SHUT_RDWR)
     hypr.close()
+
+
+def secret_pictures(shelf, card, known):
+    """The preview of a picture that turns out to hold a secret, and of a secret that was shown for a while."""
+    settle(shelf, lambda c: c["vision"].update(enabled=False))
+    copy(written("password: hunter2hunter2"), "image/png")
+    late = shelf.newest(lambda i: not i["sensitive"], "a picture nobody has looked at yet", kind="image")
+    path = card(late)["path"]
+    settle(shelf, lambda c: c["vision"].update(enabled=True))
+    ok("it has a preview", os.path.exists(path) and shelf.ask("vision_command", action="reanalyze", id=late["id"])["queued"])
+    until("a picture that holds a secret loses its preview", lambda: shelf.items(kind="image", limit=1)[0]["sensitive"] and not os.path.exists(path))
+    path = card(known)["path"]
+    shelf.ask("vision_activity", active=True)
+    ok("a secret that is shown has one", os.path.exists(path))
+    shelf.ask("vision_activity", active=False)
+    ok("until the shelf closes", not os.path.exists(path))
+    other, path = Shelf(), card(known)["path"]
+    other.f.close()
+    other.s.close()
+    until("or is gone", lambda: not os.path.exists(path), 2)
+    shelf.act(late["id"], "delete")
 
 
 def test():
@@ -390,6 +418,8 @@ def test():
     left = os.listdir(RUN + "/yobu/previews")
     ok("a deleted picture takes its preview along", len(left) == 1 and left[0].startswith(file["id"] + "-"), left)
     ok("and has no payload any more", card(image).get("error") == "unavailable")
+    secret_pictures(shelf, card, seen)
+    ok("and only that of a secret", os.listdir(RUN + "/yobu/previews") == left)
     lens.stdin.close()
     ok("the preview helper leaves with the shelf", lens.wait(3) == 0)
 
@@ -399,9 +429,7 @@ def test():
     ok("no permission, no network", refused.returncode == 1 and json.loads(refused.stdout) == {"error": "disabled"} and not os.path.exists(pages), refused.stdout)
     ok("the command line says so too", cli("url-preview", link["id"]) == (1, "", "yobu: remote URL previews are disabled"))
     page()
-    now = shelf.ask("settings_get")
-    now["config"]["providers"]["url_preview"]["network"] = True
-    shelf.ask("settings_update", config=now["config"], base_revision=now["revision"])
+    settle(shelf, lambda c: c["providers"]["url_preview"].update(network=True))
     asked = subprocess.Popen([BIN + "/yobu-link"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     print("https://page.test/a?b=1", file=asked.stdin, flush=True)
     got = json.loads(asked.stdout.readline())

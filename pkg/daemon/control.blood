@@ -182,7 +182,7 @@ fn App.part(mut a: App, i: u64) needs { Sys } {
     a.timers.set(FD_SLOTS + p.fd.to_u64(), .None)
     yobu.wire.shut(p.fd)
     if p.worker { a.lens_left = true }
-    if p.shelf { a.quiet_until = 0 }
+    if p.shelf { a.quiet_until = 0; a.cover() }
     if p.work is .Some(w) { a.job_lost(w) }
 }
 
@@ -236,6 +236,7 @@ fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { y
             // What was copied to be seen on the shelf counts as copied while it is open.
             if on && from >= a.quiet_until { a.quiet_from = now - 5 }
             a.quiet_until = if on { from + hold * SECOND } else { 0 }
+            if !on { a.cover() }
             "{\"active\":$on}"
         }
         "status" => {
@@ -317,9 +318,9 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
         "delete" => {
             let url = if size > 16384 { "" } else { a.link(id) ?? "" }
             a.store.delete(id)?
-            drop_previews("$id-", yobu.base.revision_of(url))
+            drop_previews(id, url)
         }
-        "clear" => { a.store.clear()?; a.store.gone = []; drop_previews("", "") }
+        "clear" => { a.store.clear()?; a.store.gone = []; drop_files("previews", ""); drop_files("url-previews", "") }
         _ => fail yobu.base.Fault { why: "unsupported clipboard action" }
     }
     // The room for a large clip goes once the answer is out; that of a copy, when the clipboard was read.
@@ -328,12 +329,24 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
     .Data("{\"action\":\"${p.action}\",\"activated\":$id$extra}")
 }
 
-/// What was made for a clip goes with it. Its pictures start with `clip`, those of the web page with `page`.
-fn drop_previews(clip: str, page: str) needs { Sys } {
-    for (folder, lead) in [("previews", clip.clone()), ("url-previews", page.clone())] {
-        let dir = "${yobu.base.runtime_dir()}/$folder"
-        let list = std.sys.Fs.list(dir) ?? []
-        for e in list { if e.name.starts_with(lead) { std.sys.Fs.remove("$dir/${e.name}") ?? () } }
+/// What was made for a clip goes with it: its own pictures, and those of the page `link` leads to.
+fn drop_previews(id: i64, link: str) needs { Sys } {
+    drop_files("previews", "$id-")
+    if link != "" { drop_files("url-previews", yobu.base.revision_of(link.trim())) }
+}
+
+/// Removes the files of a preview folder whose names start with `lead`.
+fn drop_files(folder: str, lead: str) needs { Sys } {
+    let dir = "${yobu.base.runtime_dir()}/$folder"
+    let list = std.sys.Fs.list(dir) ?? []
+    for e in list { if e.name.starts_with(lead) { std.sys.Fs.remove("$dir/${e.name}") ?? () } }
+}
+
+/// The shelf covers every secret again when it closes: the pictures of those it had shown go.
+fn App.cover(a: App) needs { Sys } {
+    for e in std.sys.Fs.list("${yobu.base.runtime_dir()}/previews") ?? [] {
+        let id = e.name[0..e.name.find("-") ?? 0].clone()
+        if !(a.store.plain(std.num.parse_i64(id) ?? 0) ?? false) { drop_files("previews", "$id-") }
     }
 }
 

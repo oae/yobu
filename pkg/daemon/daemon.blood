@@ -170,7 +170,7 @@ fn App.settle(mut a: App) needs { Sys } {
     if a.rested { a.rested = false } else { a.timers.set(AT_REST, .Some(std.sys.Clock.now() + LULL)) }
     if a.changed {
         a.changed = false
-        for x in std.mem.replace(mut a.store.gone, []) { drop_previews("${x.0}-", yobu.base.revision_of(x.1.trim())) }
+        for x in std.mem.replace(mut a.store.gone, []) { drop_previews(x.0, x.1) }
         let _ = a.tell(yobu.base.Event { event: "changed" })
     }
     a.flush_peers()
@@ -190,6 +190,8 @@ fn App.deadline(mut a: App, slot: u64) needs { Sys } {
     else if slot == AT_SHELF { a.shelf_late() }
     else if slot == AT_REST {
         a.rested = true
+        // A picture that was still being made when the shelf closed.
+        if std.sys.Clock.now() >= a.quiet_until { a.cover() }
         a.store.rest()
         let _ = yobu.base.Posix.malloc_trim(0)
     }
@@ -313,6 +315,7 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
 fn App.keep(mut a: App, c: yobu.base.Capture, now: i64) -> i64 needs { Sys } fails { yobu.base.Fault } {
     let kept = a.store.insert(c, a.config, now)?
     a.changed = true
+    if c.sensitive && !kept.fresh { drop_previews(kept.id, if c.kind == "url" { std.text.from_utf8_lossy(c.payload ?? []) } else { "" }) }
     if c.sensitive || c.placeholder { return kept.id }
     let waiting = false
     for q in mut a.code { if q.0 == kept.id { q.1 = now; waiting = true } }
