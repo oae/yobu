@@ -140,7 +140,9 @@ def world():
     open("/tmp/bus.conf", "w").write(f"""<busconfig><type>session</type><listen>unix:path={RUN}/bus</listen><auth>EXTERNAL</auth>
         <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
     background(["dbus-daemon", "--config-file=/tmp/bus.conf", "--nofork", "--nopidfile"], lambda: os.path.exists(RUN + "/bus"), "the bus is up")
-    background(["/tmp/work/compositor", "w0"], lambda: os.path.exists(RUN + "/w0"), "the compositor is up")
+    # The key that is V in the first layout has another letter in the second.
+    keys = dict(os.environ, XKB_DEFAULT_LAYOUT="us,us", XKB_DEFAULT_VARIANT="dvorak,")
+    background(["/tmp/work/compositor", "w0"], lambda: os.path.exists(RUN + "/w0"), "the compositor is up", env=keys)
 
 
 def start_keyring():
@@ -258,7 +260,7 @@ def pasting(shelf, note, image):
     hypr = socket.socket(socket.AF_UNIX)
     hypr.bind(RUN + "/hypr/made-up/.socket.sock")
     hypr.listen()
-    front, layout, pressed = [""], ["V"], []
+    front, pressed = [""], []
 
     def answer():
         while True:
@@ -272,26 +274,21 @@ def pasting(shelf, note, image):
             if what.startswith("dispatch"):
                 said = "ok"
             if "send_shortcut" in what:
-                mods, key = what.split('"')[1], what.split('"')[3]
-                if key == "V" and layout[0] != "V":
-                    said = "error: key not found"
-                else:
-                    pressed.append((mods, key, "address:0xa1" in what))
+                pressed.append((what.split('"')[1], what.split('"')[3], "address:0xa1" in what))
             asked.sendall(said.encode())
             asked.close()
     threading.Thread(target=answer, daemon=True).start()
 
-    def into(window, item, keys=layout):
-        front[0], layout[0] = window, keys[0]
+    def into(window, item):
+        front[0] = window
         pressed.clear()
         cli("show")
         shelf.act(item["id"], "paste")
         return pressed[0] if len(pressed) == 1 else pressed
-    ok("text goes into a terminal with its own keys", into("footclient", note) == ("CTRL SHIFT", "V", True), pressed)
-    ok("a picture with those that the program in it takes", into("footclient", image) == ("CTRL", "V", True), pressed)
-    ok("everything else gets Ctrl+V", into("some.app", note) == ("CTRL", "V", True), pressed)
+    ok("text goes into a terminal with its own keys", into("footclient", note) == ("CTRL SHIFT", "code:60", True), pressed)
+    ok("a picture with those that the program in it takes", into("footclient", image) == ("CTRL", "code:60", True), pressed)
+    ok("everything else gets Ctrl and the key that is V in the first layout", into("some.app", note) == ("CTRL", "code:60", True), pressed)
     ok("nothing is pressed where no key pastes", into("XTerm", note) == [], pressed)
-    ok("a layout without a V has the key all the same", into("kitty", note, "M") == ("CTRL SHIFT", "code:55", True), pressed)
     # A listening socket that is only closed keeps its last accept waiting.
     hypr.shutdown(socket.SHUT_RDWR)
     hypr.close()

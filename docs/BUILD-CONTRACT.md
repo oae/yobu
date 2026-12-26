@@ -61,6 +61,10 @@ the application used last on the tool's workspace as its source, and the title `
 there, or the one used last anywhere, is of an excluded application. The selection that a compositor announces right after
 the daemon binds the clipboard is dropped.
 
+A direct paste is Hyprland's `send_shortcut` with the code of a key. Hyprland presses it in the first layout of the keymap,
+whichever one is in use, so the daemon reads from the keymap where V is there (`key_of_v`). A V asked for by name can be
+another key: Hyprland looks it up in the layout in use and remembers the answer.
+
 ## Previews: `yobu-lens preview`, started by the shelf
 
 One JSON line in, one out: `{"id":"12","kind":"image"|"file","w":680,"h":556}` gives
