@@ -52,7 +52,7 @@ desktop, nested Hyprland at 5120x2160 and 165 Hz, made-up history of 1000 clips 
 | Newest 100 of 4,258 clips (206 MB) | 432 ms | 0.8 ms |
 | One letter searched in them | 380 ms | 7.6 ms |
 | A new copy added to them and listed | 1,400 ms | 3.3 ms |
-| Reading the text in a 4K screenshot | 7.2 s | 2.7 s |
+| Reading the text in a 4K screenshot | 7.2 s | 3.5 s |
 | Wrong characters in that text (36 pictures) | 20.9 % | 0.6 % |
 | 5 MB picture back to the clipboard | 22 ms | 16 ms |
 

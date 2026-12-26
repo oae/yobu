@@ -1,13 +1,26 @@
 /// Text (PP-OCRv5: find the lines, then read each) and objects (YOLOX-Nano) in one picture.
 namespace yobu.lens
 
+/// What is read at most: in a picture that is looked at whole, and in every 2560 x 1440 pixels of a larger one.
 const MAX_BOXES: u64 = 256
+const MAX_TEXT: u64 = 8192
 /// Pieces of one line with less than this many heights between them are joined with a space.
 const GAP: u32 = 2
-const MAX_TEXT: u64 = 8192
+/// The longest side of a picture that is looked at whole: ordinary text is still found in it.
+const WHOLE: u32 = 2560
+/// The longest side of a tile of a larger one, and what two tiles share, as the detector sees them.
+const TILE: u64 = 640
+const SEAM: u64 = 96
 
 @derive(Copy, Eq, Show)
-struct TextBox { left: u32, top: u32, right: u32, bottom: u32 }
+struct TextBox {
+    left: u32
+    top: u32
+    right: u32
+    bottom: u32
+    /// It begins inside a word, where a long line was cut.
+    inside: bool = false
+}
 
 /// `a` when it is not a number is false everywhere, so broken model output finds nothing.
 fn row_best(v: [f32], from: u64, n: u64) -> (u64, f32) {
@@ -21,15 +34,13 @@ fn resized(img: view image.Image, w: u32, h: u32) -> image.Image fails { Failed 
     image.resample(img, w, h, .Bilinear) catch { _ => fail Failed { code: "inference_failed" } }
 }
 
-/// One side of the detector's input: at most 960 for the longer side, in steps of 32.
+/// One side of what the detector sees, in steps of 32.
 fn det_side(side: u32, scale: f32) -> u32 {
     (std.num.max(std.f32.round(side.to_f32() * scale).to_u32(), 32) + 31) / 32 * 32
 }
 
-/// The whole picture as the detector wants it: BGR around zero.
-fn det_input(img: view image.Image) -> Tensor fails { Failed } {
-    let scale = std.f32.min(960.0 / std.num.max(img.w, img.h).to_f32(), 1.0)
-    let small = resized(img, det_side(img.w, scale), det_side(img.h, scale))?
+/// A picture as the detector wants it: BGR around zero.
+fn det_input(small: view image.Image) -> Tensor {
     let (w, h) = (small.w.to_u64(), small.h.to_u64())
     let plane = w * h
     let x: Vec<f32> = Vec.filled(plane * 3, 0.0)
@@ -41,14 +52,70 @@ fn det_input(img: view image.Image) -> Tensor fails { Failed } {
     Tensor { w, h, c: 3, data: x }
 }
 
+/// Where the tiles of one side begin, and how long they are: at most `most`, and each reaches SEAM or more into the next.
+fn tiles(side: u64, most: u64) -> (Vec<u64>, u64) {
+    let n = if side <= most { 1 } else { (side - SEAM + most - SEAM - 1) / (most - SEAM) }
+    let long = ((side + (n - 1) * SEAM) / n + 31) / 32 * 32
+    let starts: Vec<u64> = []
+    for i in 0..n { starts.push(i * (side - long) / std.num.max(n - 1, 1)) }
+    (starts, long)
+}
+
+/// Whether `i` of a tile is less than `by` away from an end where the picture goes on.
+fn at_seam(i: u64, start: u64, long: u64, side: u64, by: u64) -> bool {
+    (start > 0 && i < by) || (start + long < side && i + by >= long)
+}
+
+fn one_colour(img: view image.Image) -> bool {
+    for i in 4..img.pixels.len() { if img.pixels[i] != img.pixels[i - 4] { return false } }
+    true
+}
+
+/// The part of the picture under a tile, as the detector wants it; nothing when it is all one colour.
+fn part(img: view image.Image, b: TextBox, w: u64, h: u64) -> Option<Tensor> fails { Failed } {
+    let own = cut(img, b)
+    if one_colour(own) { return .None }
+    .Some(det_input(resized(own, w.to_u32(), h.to_u32())?))
+}
+
+/// The detector sees a picture whole, made smaller. A large one would lose its ordinary text by that, so it is only
+/// halved and seen in tiles, whose maps are put together before anything is looked for in them.
 fn find_text(img: view image.Image) -> Vec<TextBox> needs { Ncnn } fails { Failed } {
-    let x = det_input(img)?
-    let (w, h) = (x.w, x.h)
+    let side = std.num.max(img.w, img.h)
+    let (scale, most) = if side <= WHOLE { (std.f32.min(960.0 / side.to_f32(), 1.0), 960u64) } else { (0.5f32, TILE) }
+    let (w, h) = (det_side(img.w, scale).to_u64(), det_side(img.h, scale).to_u64())
+    let (across, wide) = tiles(w, most)
+    let (down, tall) = tiles(h, most)
+    let map: Vec<f32> = Vec.filled(w * h, 0.0)
     let net = Net.open(DET)?
     defer Net.close(move net)
-    let out = net.run(move x)?
-    if out.w != w || out.h != h || out.c != 1 { fail Failed { code: "inference_failed" } }
-    boxes(out.data, w, h, img.w, img.h)
+    for top in down {
+        for left in across {
+            let under = TextBox {
+                left: (left * img.w.to_u64() / w).to_u32()
+                top: (top * img.h.to_u64() / h).to_u32()
+                right: ((left + wide) * img.w.to_u64() / w).to_u32()
+                bottom: ((top + tall) * img.h.to_u64() / h).to_u32()
+            }
+            let .Some(x) = part(img, under, wide, tall)? else { continue }
+            // The detector overlooks much of a line that runs out of the picture. A blank edge gives it an end.
+            for i in 0..x.data.len() {
+                if at_seam(i % wide, left, wide, w, 8) || at_seam(i / wide % tall, top, tall, h, 8) { x.data[i] = 0.0 }
+            }
+            let out = net.run(move x)?
+            if out.w != wide || out.h != tall || out.c != 1 { fail Failed { code: "inference_failed" } }
+            // Each tile counts up to the middle of what it shares with the next.
+            for i in 0..out.data.len() {
+                if at_seam(i % wide, left, wide, w, SEAM / 2) || at_seam(i / wide % tall, top, tall, h, SEAM / 2) { continue }
+                map[(top + i / wide) * w + left + i % wide] = out.data[i]
+            }
+        }
+    }
+    let found = boxes(map, w, h, img.w, img.h)
+    if side <= WHOLE { return found }
+    let out: Vec<TextBox> = []
+    for b in found { for piece in shorter(img, b) { out.push(piece) } }
+    out
 }
 
 /// Blobs of likely text in the detector's map, grown a little, as boxes on the picture.
@@ -126,6 +193,38 @@ fn cut(img: view image.Image, b: TextBox) -> image.Image {
     image.Image { w: b.right - b.left, h: b.bottom - b.top, pixels: px }
 }
 
+/// The middle of the widest gap in a line between `from` and `to`, or `to` when there is none, and how wide it is.
+fn gap(img: view image.Image, b: TextBox, from: u32, to: u32) -> (u32, u32) {
+    let (best, widest, run) = (to, 0u32, 0u32)
+    for x in from..to {
+        let (low, high) = (255u8, 0u8)
+        for y in b.top..b.bottom {
+            let green = img.pixels[(y.to_u64() * img.w.to_u64() + x.to_u64()) * 4 + 1]
+            low = std.num.min(low, green)
+            high = std.num.max(high, green)
+        }
+        run = if high - low < 32 { run + 1 } else { 0 }
+        if run > widest { widest = run; best = x - run / 2 }
+    }
+    (best, widest)
+}
+
+/// The reader squeezes a line that is more than 66 times as wide as it is high. On a wide screen there are lines much
+/// longer than that: they are cut between two words, or two letters of a very long one.
+fn shorter(img: view image.Image, b: TextBox) -> Vec<TextBox> {
+    let tall = b.bottom - b.top
+    let out: Vec<TextBox> = []
+    let rest = b
+    while rest.right - rest.left > tall * 50 {
+        let (at, wide) = gap(img, b, rest.left + tall * 36, rest.left + tall * 50)
+        out.push(TextBox { left: rest.left, top: b.top, right: at, bottom: b.bottom, inside: rest.inside })
+        rest.left = at
+        rest.inside = wide * 5 < tall
+    }
+    out.push(rest)
+    out
+}
+
 /// How wide a line is once it is 48 pixels high.
 fn line_width(b: TextBox) -> u32 {
     std.num.clamp(std.f32.ceil(48.0 * (b.right - b.left).to_f32() / (b.bottom - b.top).to_f32()).to_u32(), 1, 3200)
@@ -162,15 +261,15 @@ fn read_line(v: [f32], steps: u64, classes: u64, letters: [str]) -> (str, f32) {
 }
 
 /// Whether a piece can be nothing but text. In pictures without any, the reader sees a letter alone here and there, in a
-/// lens or a tree, and is less sure of it.
-fn convincing(piece: str, sure: f32) -> bool {
+/// lens or a tree, and is less sure of it. A large picture is looked at more closely, so there it sees more of them.
+fn convincing(piece: str, sure: f32, large: bool) -> bool {
     let n: u64 = 0
     for c in piece.chars() { if std.text.is_alphanumeric(c) { n += 1 } }
-    n > 0 && sure >= if n == 1 { 0.85 } else { 0.6 }
+    n > 0 && sure >= if large { if n == 1 { 0.95 } else { 0.8 } } else if n == 1 { 0.85 } else { 0.6 }
 }
 
-/// The text of the picture, line by line; what was not read with confidence is left out.
-pub fn read_text(img: view image.Image) -> str needs { Ncnn } fails { Failed } {
+/// The text of the picture, line by line; what was not read with confidence, or not before `until`, is left out.
+pub fn read_text(img: view image.Image, until: u64) -> str needs { std.sys.Clock, Ncnn } fails { Failed } {
     let found = find_text(img)?
     let text = ""
     if found.is_empty() { return text }
@@ -181,26 +280,29 @@ pub fn read_text(img: view image.Image) -> str needs { Ncnn } fails { Failed } {
     defer Net.close(move net)
     let chars: u64 = 0
     let boxes: u64 = 0
+    let large = std.num.max(img.w, img.h) > WHOLE
+    let much = if large { (img.w.to_u64() * img.h.to_u64() + 3_686_399) / 3_686_400 } else { 1 }
     let real = false
     for row in lines(found) {
         // Where the last piece of this line ended.
         let end: Option<u32> = .None
         for b in row {
-            if boxes >= MAX_BOXES { return text }
+            if boxes >= MAX_BOXES * much || std.sys.Clock.now() >= until { return if real { text } else { "" } }
             boxes += 1
             let w = line_width(b)
-            // The reader needs empty room after the line, but not too much: a quarter and 32 pixels read best.
-            let wide = (w.to_u64() * 5 / 4 + 63) / 32 * 32
+            // The reader needs empty room after the line, but not too much: a quarter and 32 pixels read best. The long lines
+            // of a large picture read as well with an eighth, in less time.
+            let wide = (w.to_u64() + w.to_u64() / if large { 8 } else { 4 } + 63) / 32 * 32
             let out = net.run(line_input(resized(cut(img, b), w, 48)?, wide))?
             if out.c != 1 || out.w != letters.len() + 1 { fail Failed { code: "inference_failed" } }
             let (piece, sure) = read_line(out.data, out.h, out.w, letters)
             if !(sure >= 0.5) || piece.trim().is_empty() { continue }
-            if convincing(piece, sure) { real = true }
+            if convincing(piece, sure, large) { real = true }
             // Far apart are columns, not words.
             let near = if end is .Some(x) { b.left < x + (b.bottom - b.top) * GAP } else { false }
-            if !text.is_empty() { text.push(if near { " " } else { "\n" }); chars += 1 }
+            if !text.is_empty() && !(near && b.inside) { text.push(if near { " " } else { "\n" }); chars += 1 }
             for ch in piece.trim().chars() {
-                if chars >= MAX_TEXT { return text }
+                if chars >= MAX_TEXT * much { return text }
                 if !control(ch) { text.push_char(ch); chars += 1 }
             }
             end = .Some(b.right)

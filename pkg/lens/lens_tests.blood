@@ -24,6 +24,8 @@ fn fill(mut p: Vec<f32>, x: u64, y: u64, w: u64, h: u64, v: f32) { for j in y..y
 
 fn at(class: u64, score: f32, x: f32) -> Thing { Thing { class, score, left: x, top: 0.0, right: x + 10.0, bottom: 10.0 } }
 
+const ALWAYS: u64 = 18_446_744_073_709_551_615
+
 fn say(job: str) -> str { "{\"ok\":true,\"data\":$job,\"error\":null}\n" }
 
 /// Answers one client with everything at once, and gives back all it was asked.
@@ -36,7 +38,7 @@ fn daemon(listener: std.os.Fd, replies: [u8]) -> str needs { std.os.Libc, std.sy
     got.into_str_lossy()
 }
 
-fn all_jobs(socket: str) -> bool needs { std.os.Libc, std.sys.Fs, yobu.base.Posix, Ncnn } {
+fn all_jobs(socket: str) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Ncnn } {
     let c = yobu.base.Client.open(socket, 10) catch { yobu.base.Fault { .. } => return false }
     let done = try jobs(mut c)
     c.close()
@@ -177,8 +179,11 @@ test "reading: blanks and repeats go, the score is the mean, broken numbers read
 fn word(left: u32, top: u32, tall: u32) -> TextBox { TextBox { left, top, right: left + 30, bottom: top + tall } }
 
 test "reading: a lens is no bullet point and a tree no 1, but a letter alone can be text" {
-    for (piece, sure) in [("A", 0.85f32), ("7", 0.99), ("ğ", 0.9), ("€5", 0.95), ("OK", 0.6), ("No text here", 0.61)] { assert convincing(piece, sure) }
-    for (piece, sure) in [("•", 0.99f32), ("/", 0.9), ("-", 1.0), ("", 1.0), ("0", 0.81), ("1", 0.71), ("201", 0.5)] { assert !convincing(piece, sure) }
+    for (piece, sure) in [("A", 0.85f32), ("7", 0.99), ("ğ", 0.9), ("€5", 0.95), ("OK", 0.6), ("No text here", 0.61)] { assert convincing(piece, sure, false) }
+    for (piece, sure) in [("•", 0.99f32), ("/", 0.9), ("-", 1.0), ("", 1.0), ("0", 0.81), ("1", 0.71), ("201", 0.5)] { assert !convincing(piece, sure, false) }
+    // In large pictures without text the reader was up to 0.92 sure of a letter and 0.7 of more.
+    for (piece, sure) in [("A", 0.95f32), ("OK", 0.8), ("Invoice", 0.98)] { assert convincing(piece, sure, true) }
+    for (piece, sure) in [("1", 0.92f32), ("4", 0.91), ("000", 0.7), ("ITL", 0.63)] { assert !convincing(piece, sure, true) }
 }
 
 test "reading: boxes grow by their height, stay inside, and come in the order of reading" {
@@ -196,6 +201,68 @@ test "reading: boxes grow by their height, stay inside, and come in the order of
     assert boxes(broken, 64, 32, 128, 64).is_empty()
 }
 
+test "looking: a large picture is seen in tiles that overlap, any other in one" {
+    for side in [32u64, 640] { assert tiles(side, 640) == ([0], side) }
+    for side in [672u64, 1088, 1824, 1920, 2560, 4096] {
+        let (starts, long) = tiles(side, 640)
+        assert starts[0] == 0 && starts[starts.len() - 1] + long == side && long <= 640 && long % 32 == 0
+        for i in 1..starts.len() { assert starts[i] + SEAM <= starts[i - 1] + long }
+    }
+    assert tiles(960, 960).0.len() == 1 && tiles(672, 640).0.len() == 2 && tiles(2560, 640).0.len() == 5
+}
+
+/// Capital letters as a font of 16 pixels draws them, out of strokes: x, y, width and height of each.
+fn write(mut img: image.Image, x: u32, y: u32, text: str) {
+    let at = x
+    for c in text.chars() {
+        let strokes: Vec<[u32; 4]> = match c {
+            'E' => [[0, 0, 2, 12], [2, 0, 5, 2], [2, 5, 4, 2], [2, 10, 5, 2]]
+            'F' => [[0, 0, 2, 12], [2, 0, 5, 2], [2, 5, 4, 2]]
+            'H' => [[0, 0, 2, 12], [2, 5, 3, 2], [5, 0, 2, 12]]
+            'L' => [[0, 0, 2, 12], [2, 10, 5, 2]]
+            'T' => [[0, 0, 7, 2], [2, 2, 2, 10]]
+            _ => []
+        }
+        for s in strokes {
+            for j in y + s[1]..y + s[1] + s[3] {
+                for i in at + s[0]..at + s[0] + s[2] { for k in 0..3u64 { img.pixels[(j.to_u64() * img.w.to_u64() + i.to_u64()) * 4 + k] = 20 } }
+            }
+        }
+        at += 10
+    }
+}
+
+test "looking: ordinary text is found all over a large screen, and once where two tiles meet" {
+    provide { std.sys.Host, Ncnn } {
+        let img = solid(5120, 1400, [250, 250, 250, 255])
+        // A little further right in every row, so that wherever the tiles meet, some words are in the middle of it.
+        for i in 0..14u32 { for x in 0..12u32 { write(mut img, 40 + x * 400 + i * 40, 30 + i * 100, "LEFT") } }
+        assert read_text(img, ALWAYS)? == "LEFT\n".repeat(168).trim()
+        // What is late is left out, and that is no failure.
+        assert read_text(img, 0)? == ""
+    }
+}
+
+test "looking: a line across the whole of a large screen is read in pieces, and its words stay whole" {
+    provide { std.sys.Host, Ncnn } {
+        let img = solid(5120, 200, [250, 250, 250, 255])
+        let words = "FELT THE LEFT ".repeat(36).trim()
+        write(mut img, 40, 90, words)
+        assert read_text(img, ALWAYS)? == words
+        // One word as long as an address or a key can be.
+        let img = solid(2880, 200, [250, 250, 250, 255])
+        let word = "THEFT".repeat(56)
+        write(mut img, 40, 90, word)
+        assert read_text(img, ALWAYS)? == word
+    }
+    // Letters 8 wide with 2 between them, and one word gap: the cut goes there.
+    let img = solid(300, 4, [0, 0, 0, 255])
+    for x in 0..300u64 { if x % 10 < 8 && x / 10 != 17 { img.pixels[x * 4 + 1] = 200 } }
+    let got = shorter(img, TextBox { left: 0, top: 0, right: 300, bottom: 4 })
+    assert got.len() == 2 && got[0].left == 0 && got[0].right == got[1].left && got[1].right == 300
+    assert got[1].left >= 170 && got[1].left < 180 && !got[1].inside && shorter(img, TextBox { left: 0, top: 0, right: 200, bottom: 4 }).len() == 1
+}
+
 test "objects: overlapping finds of one name count once, others by name, surest first" {
     let got = labels([at(16, 0.5, 0.0), at(0, 0.6, 0.0), at(16, 0.9, 1.0), at(16, 0.7, 100.0)])
     assert got.len() == 2 && got[0].label == "dog" && got[0].count == 2 && got[0].confidence == 0.9 && got[1].label == "person"
@@ -205,10 +272,10 @@ test "objects: overlapping finds of one name count once, others by name, surest 
 }
 
 test "looking: blank and extreme pictures have no text and no objects" {
-    provide { Ncnn } {
+    provide { std.sys.Host, Ncnn } {
         for size in [(320u32, 180u32), (1u32, 1u32), (1200u32, 1u32), (1u32, 1200u32)] {
             let img = solid(size.0, size.1, [255, 255, 255, 255])
-            assert read_text(img)? == "" && find_objects(img)?.is_empty()
+            assert read_text(img, ALWAYS)? == "" && find_objects(img)?.is_empty()
         }
     }
 }
