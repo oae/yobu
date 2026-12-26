@@ -371,6 +371,7 @@ def themes(shelf, note):
     hard = json.dumps(dict(look, note=1, dark=dict(look["dark"], colors={"muted": "#304050"})))
     code, said, _ = cli("theme", "check", "-", input=hard)
     ok("names what is ignored and what is hard to read", code == 0 and "ignores: note" in said and "Hard to read on the dark side: muted on card, contrast 1." in said, said)
+    ok("and where Yobu's own colors step in", said.endswith("\nOn the dark side Yobu uses its own colors for: what could not be kept, questions, why something is off"), said)
     ok("and the line of a mistake", cli("theme", "check", input='{ "yobu": 1,\n "name": "" }') == (1, "", 'yobu: Line 2: "name" is empty.'))
     open(THEMES + "/broken.json", "w").write("{")
     ok("a broken file is named, the others are there", cli("theme", "list")[2] == "yobu: broken.json: Line 1: The file ends too early." and len(rows()) == 8, cli("theme", "list"))

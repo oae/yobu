@@ -114,7 +114,9 @@ plugins are all plausible.
   colours: no code, no paths, nothing to fetch. Its file is called after letters
   and digits of its name only. It is written over another one only when the user
   was told the name of that one and says so. What is wrong with a theme is shown
-  and never logged, as it repeats its words.
+  and never logged, as it repeats its words. No theme can hide a warning, a
+  question, that a clip is covered, or why something is off: where its own
+  colours have a contrast below 4.5 to 1, Yobu's own are used.
 - No program leaves a core dump or lets another process of the user attach to
   it, except `yobu ask-portal`: the settings portal does not answer a program
   that it may not look at. It runs for a moment, opens neither the history nor

@@ -127,6 +127,8 @@ may_be_theme(text) -> bool                            // cheap: before reading w
 Theme.card(t) -> ThemeCard                            // for metadata.theme
 Theme.side(t, dark) -> Option<Side>, Side.colors(s) -> Colors       // all 23 colours, about 40 us
 Side.weak(s) -> Vec<Weak { name, on, has, needs }>    // pairs that are hard to read
+Colors.telling(c, what: Telling) -> Colors            // what to draw a warning, a question, a covered clip or a note in: the
+                                                      // theme's colours, or Yobu's where those could not be read
 Colors.small(c) -> SmallShelf, SmallShelf.colors(s) -> Colors       // a tile or a card, and back for drawing
 themes_dir() -> str, Themes.load(dir) -> Themes { all: Vec<Listed { id, own, theme }>, broken: Vec<Broken { file, why }> }
 Themes.called(t, name) -> Option<u64>, theme_called(dir, name) -> Option<Listed>   // by id, else by name; without the list

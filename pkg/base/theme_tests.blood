@@ -91,6 +91,53 @@ test "themes: a wallpaper behind the shelf and a pointer on a button take nothin
     assert grey.panel() == 0x202020ff
 }
 
+/// Whether everything Yobu has to tell can be read in `c`, and what stays as the theme says is just that.
+fn all_told(c: Colors) -> bool {
+    for (what, _) in TELLINGS {
+        let t = c.telling(what)
+        for (words, ground) in t.pairs(what) { if contrast(words, ground) < what.needs() { return false } }
+        if t != c && t.canvas != 0x0b1014ff && luminance(c.canvas) < MIDDLE { return false }
+    }
+    true
+}
+fn unsaid(s: Side) -> str { std.text.join(s.silent(), ", ") }
+test "themes: none can hide a warning, a question or the way to another theme" {
+    for id in BUILT_IN { for dark in [true, false] {
+        let s = some(some(built_in(id))?.side(dark))?
+        assert s.silent().is_empty() && all_told(s.colors())
+    } }
+    // Everything in one colour: Yobu's own colours, for all of it.
+    for color in [BLACK, WHITE, 0x2050c0ff, 0x808080ff] {
+        let flat = Side { canvas: color, accent: color, own: [color; 18] }
+        assert flat.silent().len() == TELLINGS.len() && all_told(flat.colors())
+        assert luminance(flat.colors().telling(.Question).pane) < MIDDLE == flat.is_dark()
+    }
+    // And only for what could not be read. The rest is exactly what the theme says.
+    let s = some(some(built_in("ocean"))?.dark)?
+    s.own[DANGER] = 0x3a2024ff
+    assert unsaid(s) == "warnings, what could not be kept, questions"
+    s.own[DANGER] = 0
+    s.own[TEXT] = s.colors().raised
+    assert unsaid(s) == "what could not be kept, questions, questions on cards, covered clips, notes, why something is off, the names of the themes"
+    assert s.colors().telling(.Warning) == s.colors()
+    // A little under the line is under it; the way to another theme only has to be seen.
+    let edge = Colors { canvas: 0x000000ff, card: 0x000000ff, text: 0x747474ff, soft: 0x747474ff, ..Colors {} }
+    assert contrast(edge.text, edge.card) < 4.5 && contrast(edge.text, edge.card) > 4.4
+    assert edge.telling(.Covered) == Colors {} && edge.telling(.Way) == edge && edge.telling(.Names) == edge
+    let seed: u64 = 11
+    for _ in 0..300 {
+        let s = Side { canvas: 0, accent: 0 }
+        seed = random(seed)
+        s.canvas = (seed >> 20 & 0xffffffff).to_u32() | 255
+        s.accent = (seed >> 32).to_u32() | 255
+        for i in 0..COLOR_NAMES.len() {
+            seed = random(seed)
+            if seed >> 60 < 5 { s.own[i] = (seed >> 24 & 0xffffffff).to_u32() | 255 }
+        }
+        assert all_told(s.colors()) && (!s.weak().is_empty() || s.silent().is_empty())
+    }
+}
+
 test "themes: what a side sets itself stays, and the rest goes around it" {
     let s = read_side("{ \"canvas\": \"#000\", \"accent\": \"#f00\", \"colors\": { \"text\": \"#111\", \"star\": \"oklch(1 0 0)\" }, \"code\": { \"comment\": \"#222\" } }")?
     let c = s.colors()
@@ -462,6 +509,7 @@ test "themes: the specification, the schema and the code name the same things" {
             assert [std.num.parse_f64(r[n])? for n in 2u64..6] == [DARK[i].l, DARK[i].tint, LIGHT[i].l, LIGHT[i].tint]
         }
         for id in BUILT_IN { assert spec.contains("`$id`") }
+        for (_, name) in TELLINGS { assert spec.contains("\n| $name |") }
     }
 }
 
@@ -499,6 +547,7 @@ test "themes: the examples of the guide are themes, and it answers every message
                     let has = std.text.fmt_f64_fixed((w.has * 10.0).floor() / 10.0, 1)
                     assert guide.contains("Hard to read on the ${if dark { "dark" } else { "light" }} side: ${w.name} on ${w.on}, contrast $has instead of ")
                 }
+                if !s.silent().is_empty() { assert guide.contains("On the ${if dark { "dark" } else { "light" }} side Yobu uses its own colors for: ${unsaid(s)}") }
             }
         }
         for (_, why) in mistakes() {

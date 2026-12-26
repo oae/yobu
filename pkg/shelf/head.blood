@@ -39,7 +39,7 @@ fn App.draw_bar(mut a: App) needs { Sys } fails { std.os.Errno } {
     let .Some(index) = a.hot else { return }
     let .Some(at) = a.item_at(index) else { return }
     let list = deeds(a.items[at], a.look.peek)
-    let t = a.look.theme
+    let t = a.look.worn_by(a.items[at])
     let w = bar_wide(list.len())
     let k = a.s.sketch(w, DEED, a.scale)?
     let p = k.pen
@@ -60,7 +60,7 @@ const KEY: f64 = 26.0
 fn App.draw_key(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale.key = false
     let .Some(at) = a.item_at(a.sel) else { return }
-    let t = a.look.theme
+    let t = a.look.worn_by(a.items[at])
     let age = lay(a.s.fonts, ago(std.num.max(a.look.now - a.items[at].created_at, 0)), Type { px: 13.0, weight: 500, color: t.muted }, [])
     let l = lay(a.s.fonts, if a.conf().direct_paste { "Paste" } else { "Copy" }, Type { px: 13.0, weight: 600, color: t.on_accent }, [])
     let chip = (8.0 + 15.0 + 5.0 + l.w + 9.0).ceil()
@@ -237,12 +237,13 @@ pub fn App.glow_to(mut a: App, now: bool) {
 
 fn App.draw_buttons(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale.buttons = false
-    let t = a.look.theme
     let k = a.s.sketch(TOOLS, 44.0, a.scale)?
     for (name, at) in [("do-settings", Spotted.Settings), ("do-close", Spotted.Close)] {
         let r = button_rect(at)
         let on = a.hand.at == at
-        if on { k.pen.fill(r, round(15.0), t.raised) }
+        // The settings lead to another theme.
+        let t = if at == .Settings { a.look.theme.telling(.Way) } else { a.look.theme }
+        if on || t != a.look.theme { k.pen.fill(r, round(15.0), t.raised) }
         k.pen.mark(mut a.look.icons, name, r.inset(12.0), if on { t.text } else { t.soft })
     }
     let n = a.parts.buttons
@@ -285,14 +286,14 @@ fn App.lay_head(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
 
 /// A pill with a few words, and maybe a key that belongs to them.
 fn App.pill(mut a: App, mut n: Node, words: str, key: str, most: f64, bad: bool) needs { Sys } fails { std.os.Errno } {
-    let t = a.look.theme
+    let t = a.look.theme.telling(if bad { .Warning } else { .Note })
     let c: Option<Text> = if key == "" { .None } else { .Some(lay(a.s.fonts, key, Type { px: 12.0, weight: 600, color: t.accent_text }, [])) }
     let extra: f64 = if c is .Some(x) { x.w + 28.0 } else if bad { 26.0 } else { 0.0 }
     let l = lay(a.s.fonts, words, Type { px: 13.5, weight: 500, color: if bad { t.danger } else { t.text }, width: std.num.max(most - 32.0 - extra, 60.0) }, [])
     let w = (l.w + 32.0 + extra).ceil()
     let k = a.s.sketch(w, 36.0, a.scale)?
     let p = k.pen
-    p.fill(rect(0.0, 0.0, w, 36.0), round(16.0), if bad { mix(t.card, t.danger, 0.14) } else { t.raised })
+    p.fill(rect(0.0, 0.0, w, 36.0), round(16.0), if bad { t.alarm() } else { t.raised })
     let x: f64 = 16.0
     if bad { p.mark(mut a.look.icons, "warning", rect(14.0, 9.0, 18.0, 18.0), t.danger); x += 24.0 }
     p.show(l, x, 18.0 - l.h / 2.0)

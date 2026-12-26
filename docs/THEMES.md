@@ -335,6 +335,17 @@ What to do:
 
 Yobu never refuses a theme for this. You may use it anyway.
 
+**Themes can't hide warnings.** Your colours are used exactly as you wrote them, but words that warn or ask can always be
+read: where yours have less than 4.5, Yobu's own colours take their place, for these words and what is behind them only.
+The command says where:
+
+```text
+On the light side Yobu uses its own colors for: what could not be kept, questions, why something is off
+```
+
+The way to another theme cannot be hidden either: the button for the settings, **Themes** in it and the names of the
+themes can be seen even if everything has the same colour. `yobu theme use yobu` in a terminal works too.
+
 `Yobu does not know, and ignores: note` is only a hint. You wrote a name at the top of the file that Yobu does not use.
 
 ## Give a theme to somebody else
@@ -544,9 +555,11 @@ You want brown ink on old paper, and the same by candlelight for the evening.
    Hard to read on the light side: star on card with accent, contrast 2.3 instead of 4.5
    Hard to read on the light side: number on card, contrast 2.9 instead of 4.5
    Hard to read on the light side: comment on card, contrast 2.5 instead of 4.5
+   On the light side Yobu uses its own colors for: what could not be kept, questions, why something is off
    ```
 
-   Nine lines, but only two mistakes: `muted` and `star`. `comment` and `number` follow them.
+   Nine lines, but only two mistakes: `muted` and `star`. `comment` and `number` follow them. The last line names what is
+   shown in Yobu's own colours until that is mended.
 
 3. Make both darker: `muted` from `#a8987c` to `#6f5f45`, `star` from `#b8860b` to `#7d5700`. The left picture is
    before, the right one after.
@@ -816,6 +829,8 @@ After you mend it there may be another one.
 - **My theme is not on the page.** Files that are no themes stand above the pictures, with the reason. If yours is not
   there either, look at whether the file is in `~/.config/yobu/themes` and ends in `.json`.
 - **I changed the file and nothing happens.** Look at whether you use this theme for the side that you see now.
+- **A question or a warning has other colours than the rest.** Those of the theme are too hard to read there:
+  [Can everything be read?](#can-everything-be-read)
 - **The shelf has Yobu's own colours.** The file of your theme is broken, gone, or has no such side.
 - **The shelf does not follow the desktop.** Ask your desktop what it says:
 
