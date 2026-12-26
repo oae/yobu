@@ -109,7 +109,8 @@ Themes says what is wrong and in which line.
   way is good for changing a colour a little: a larger first number makes it lighter and keeps the hue.
 
 Colours cannot be see-through. The shelf itself lets a little of your wallpaper through, so the ground may look a bit
-different there than in your editor.
+different there than in your editor. It lets less through when the words on it would be hard to read over a white or a
+black wallpaper.
 
 To take a colour from your screen, run `hyprpicker -a` and click on it. Yobu keeps the copied colour on a card.
 
@@ -540,13 +541,14 @@ You want brown ink on old paper, and the same by candlelight for the evening.
    Hard to read on the light side: muted on pane, contrast 2.4 instead of 4.5
    Hard to read on the light side: muted on raised, contrast 2.0 instead of 4.5
    Hard to read on the light side: star on card, contrast 2.9 instead of 4.5
+   Hard to read on the light side: star on card with accent, contrast 2.3 instead of 4.5
    Hard to read on the light side: number on card, contrast 2.9 instead of 4.5
    Hard to read on the light side: comment on card, contrast 2.5 instead of 4.5
    ```
 
-   Eight lines, but only two mistakes: `muted` and `star`. `comment` and `number` follow them.
+   Nine lines, but only two mistakes: `muted` and `star`. `comment` and `number` follow them.
 
-3. Make both darker: `muted` from `#a8987c` to `#6f5f45`, `star` from `#b8860b` to `#8a6100`. The left picture is
+3. Make both darker: `muted` from `#a8987c` to `#6f5f45`, `star` from `#b8860b` to `#7d5700`. The left picture is
    before, the right one after.
 
    ![Old Paper with pale hints, and with hints that can be read](../assets/theme-paper-dim.webp)
@@ -566,7 +568,7 @@ You want brown ink on old paper, and the same by candlelight for the evening.
        "colors": {
          "text": "#33261a",
          "muted": "#6f5f45",
-         "star": "#8a6100"
+         "star": "#7d5700"
        },
        "code": {
          "string": "#4f6b1f",
@@ -774,6 +776,7 @@ After you mend it there may be another one.
 | `"string" belongs in "code".` | Put the line between the brackets of `"code": { }`. |
 | `"accent" belongs beside "colors".` | Put `canvas` and `accent` directly into the side, before `"colors"`. |
 | `"red" is not a color. Write #rrggbb, #rgb or oklch(0.62 0.2 25).` | Yobu does not know names of colours, and neither `rgb()` nor `hsl()`. Write it with `#`. |
+| `"#ffd24a" has a space around it. Take it away.` | Nothing may stand between the quotes but the colour. |
 | `"canvas" has to be a color in quotes.` | Write `"canvas": "#15151f"`, with the quotes. |
 | `"#00000080" is see-through. The colors of a theme are solid: write #rrggbb.` | Leave out the last two digits. |
 

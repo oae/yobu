@@ -9,15 +9,15 @@ fn read_side(text: str) -> Side fails { Flaw } { Theme.read("{ \"yobu\": 1, \"na
 fn wrong(text: str) -> str { match try Theme.read(text) { .Ok(_) => "nothing", .Err(f) => f.text() } }
 
 test "colours: how they may be written" {
-    for (text, color) in [("#81b29a", 0x81b29affu32), ("8Ab", 0x88aabbff), ("#81b29a80", 0x81b29a80), ("#1234", 0x11223344), (" #FFF ", 0xffffffff)] { assert parse_color(text) == .Some(color) }
-    for text in ["", "#", "#12", "#12345", "#gggggg", "##fff", "#1234567", "#123456789", "red", "#ñññ"] { assert parse_color(text) == .None }
+    for (text, color) in [("#81b29a", 0x81b29affu32), ("8Ab", 0x88aabbff), ("#81b29a80", 0x81b29a80), ("#1234", 0x11223344), ("#FFF", 0xffffffff)] { assert parse_color(text) == .Some(color) }
+    for text in ["", "#", " #fff", "#fff ", "#ffffff\n", "#12", "#12345", "#gggggg", "##fff", "#1234567", "#123456789", "red", "#ñññ"] { assert parse_color(text) == .None }
     assert color_text(0x01020380) == "#010203" && color_text(0xffffffff) == "#ffffff"
     for (text, color) in [("oklch(0 0 0)", 0x000000ffu32), ("oklch(100% 0 0)", 0xffffffff), ("OKLCH( 62.8%  0.2577 29.23 )", 0xff0000ff), ("oklch(0.628 0.2577 -330.77)", 0xff0000ff)] {
         assert some(Tint.of(text))?.color == color
     }
     let half = some(Tint.of("oklch(1 0 0 / 50%)"))?
     assert half.color == 0xffffffff && half.alpha == .Some(0.5)
-    for text in ["oklch(1.1 0 0)", "oklch(1 0)", "oklch(1 0 0 0)", "oklch(1 2 0)", "oklch(1 0 361)", "oklch(nan 0 0)", "oklch(1e0 0 0)", "oklch(1 0 0", "oklch()", "oklch(1 0 0 / 2)", "oklch(. 0 0)", "oklch(- 0 0)", "rgb(1,2,3)", " #fff", "rgb(1\u{e9}2,3)", "oklch\u{e9}1 0 0)"] {
+    for text in ["oklch(1.1 0 0)", "oklch(1 0)", "oklch(1 0 0 0)", "oklch(1 2 0)", "oklch(1 0 361)", "oklch(nan 0 0)", "oklch(1e0 0 0)", "oklch(1 0 0", "oklch()", "oklch(1 0 0 / 2)", "oklch(. 0 0)", "oklch(- 0 0)", "rgb(1,2,3)", " #fff", "#ffffff\t", "oklch(1\t0 0)", "oklch(1 0 0) ", "oklch(1\u{2003}0 0)", "rgb(1\u{e9}2,3)", "oklch\u{e9}1 0 0)"] {
         assert Tint.of(text) is .None
     }
 }
@@ -68,8 +68,27 @@ test "themes: all that is worked out can be read, whatever the two colours are" 
         let c = s.colors()
         assert contrast(c.text, c.card) >= 4.5 && contrast(c.muted, c.card) >= 4.5 && contrast(c.on_accent, c.accent) >= 4.5 && contrast(c.on_cover, c.cover) >= 4.5 && contrast(c.on_cover, c.cover_deep) >= 4.5
         // The light of a middle ground is too close to both ends for its mixtures, and only for those.
-        for w in s.weak() { assert w.name == "accent" || w.name == "danger" || w.name == "accentText" }
+        for w in s.weak() { assert w.name == "accent" || w.name == "danger" || w.name == "accentText" || w.name == "star" && w.on == "card with accent" }
+        assert contrast(c.on_accent, c.accent_lit()) >= 4.5
     }
+}
+
+test "themes: a wallpaper behind the shelf and a pointer on a button take nothing from the words" {
+    for id in BUILT_IN {
+        for dark in [true, false] {
+            let c = some(some(built_in(id))?.side(dark))?.colors()
+            assert contrast(c.on_accent, c.accent_lit()) >= 4.5 && c.accent_lit() != c.accent
+            let share = channel(c.panel(), 0)
+            assert share >= (if dark { 0.775 } else { 0.895 }) && share < 1.0
+            for wall in [BLACK, WHITE] { for words in [c.text, c.soft, c.muted] { assert contrast(words, mix(wall, c.canvas, share)) >= 4.5 } }
+        }
+    }
+    // T3 Chat has white on pink, which a little more white would wash out.
+    let pink = some(some(built_in("t3-chat"))?.dark)?.colors()
+    assert contrast(pink.on_accent, mix(pink.accent, pink.text, 0.25)) < 4.0 && luminance(pink.accent_lit()) < luminance(pink.accent)
+    // Words that cannot be read on the canvas itself get at least that.
+    let grey = Colors { canvas: 0x202020ff, soft: 0x404040ff, ..Colors {} }
+    assert grey.panel() == 0x202020ff
 }
 
 test "themes: what a side sets itself stays, and the rest goes around it" {
@@ -124,6 +143,7 @@ fn mistakes() -> Vec<(str, str)> {
     for (text, why) in [
         ("\"canvas\": 3", "\"canvas\" has to be a color in quotes.")
         ("\"canvas\": \"red\"", "\"red\" is not a color. Write #rrggbb, #rgb or oklch(0.62 0.2 25).")
+        ("\"canvas\": \"#ffd24a \"", "\"#ffd24a\" has a space around it. Take it away.")
         ("\"canvas\": \"#00000080\"", "\"#00000080\" is see-through. The colors of a theme are solid: write #rrggbb.")
         ("\"canvas\": \"#000\", \"colours\": {}", "There is no \"colours\". Did you mean \"colors\"?")
         ("\"canvas\": \"#000\", \"text\": \"#fff\"", "\"text\" belongs in \"colors\".")
@@ -159,7 +179,9 @@ test "themes: one from T3 Code" {
     assert t.name == "Sea Glass" && dark.canvas == 0x101820ff && light.accent == 0x2672afff
     // Kept: what can be read. The dim grey is not, nothing is known of surfaces, and what is see-through lies on the canvas.
     assert dark.own[TEXT] == 0xfffaffff && dark.own[MUTED] == 0 && dark.own[ON_ACCENT] == 0x102030ff && dark.own[CARD] == 0 && dark.own[STRING] == 0xa0e0c0ff && dark.own[KEYWORD] == 0
-    assert dark.own[STAR] == mix(0x101820ff, 0x5bd0d6ff, 0.8) && dark.weak().is_empty()
+    // On the button of a card the star was a little too dim. It keeps its hue.
+    let (was, now) = (lch_of(mix(0x101820ff, 0x5bd0d6ff, 0.8)), lch_of(dark.own[STAR]))
+    assert now.l > was.l && now.l < was.l + 0.05 && (now.h - was.h).abs() < 1.0 && dark.weak().is_empty()
     // Nothing but the two names is needed, and an accent that cannot be seen is replaced by that of the ring.
     let bare = Theme.read(r##"{ "version": 1, "appearance": "light", "colors": {} }"##)?.theme
     assert bare.name == "T3 Code theme" && bare.dark is .None && bare.light == .Some(Side { canvas: 0xfdf7fdff, accent: 0xdb2777ff })

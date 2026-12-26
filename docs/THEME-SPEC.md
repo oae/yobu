@@ -75,10 +75,11 @@ light ground follows from its canvas alone (section 3.3).
 
 ### 1.3 A colour
 
-A string, with nothing around the colour:
+A string with nothing around the colour, not even a space:
 
 - `#rgb` or `#rrggbb`, in small or capital letters. `#rgb` is `#rrggbb` with every digit twice.
-- `oklch(L C H)`, with `oklch` in small or capital letters and spaces between the three. L is a number from 0 to 1, or
+- `oklch(L C H)`, with `oklch` in small or capital letters and spaces (U+0020, no tabs) between the three; there may be
+  some inside the brackets too. L is a number from 0 to 1, or
   from 0% to 100%; C is a number from 0 to 1; H is degrees from -360 to 360, without a unit. A number has digits, at
   most one point, and a minus in front if it is negative: no exponent, no plus, at most 24 characters. What no screen
   can show loses chroma as in section 3.2.
@@ -217,7 +218,7 @@ white, or black, can always be read on it.
 
 **4. `accentText`** is `readable(accent, its grounds, 4.5, outwards)`: the accent itself wherever that can be read.
 
-**5. `star`** is `readable(x, [card], 4.5, outwards)` with L 0.82 (dark) or 0.55 (light), the C of `hue` but at least
+**5. `star`** is `readable(x, its grounds, 4.5, outwards)` with L 0.82 (dark) or 0.55 (light), the C of `hue` but at least
 0.07 and at most 0.15, and the hue 50 degrees further on; 85 degrees if the C of `hue` is below 0.02, too.
 
 **6. `danger`** has C 0.16 and hue 25 on a dark side, C 0.2 and hue 27 on a light one. It is seen on a little of itself,
@@ -248,9 +249,18 @@ Words and icons need a contrast of 4.5 with everything they are seen on:
 | `onAccent` | `accent` |
 | `accentText` | `canvas`, `card`, `raised`, `hover`, `mix(card, accent, 0.16)`, `mix(raised, accent, 0.17)` |
 | `danger` | `card`, `pane`, `mix(card, danger, 0.24)`, `mix(pane, danger, 0.24)` |
-| `star`, `keyword`, `string`, `number`, `comment` | `card` |
+| `star` | `card`, `mix(card, accent, 0.16)` |
+| `keyword`, `string`, `number`, `comment` | `card` |
 
 `accent` itself needs 3 with `canvas` and `card`, to be seen as a fill and as a line.
+
+Two grounds are chosen so that words on them can be read wherever they can on the plain colour:
+
+- A button filled with `accent` is `mix(accent, text, 0.25)` under the pointer. If `onAccent` has less than 4.5 on that,
+  it is the accent with 0.25 of `#ffffff` or `#000000`, the one that `onAccent` is further from.
+- What is behind the shelf shines through its `canvas`. The canvas is drawn with 78 % on a dark side and 90 % on a light
+  one, or with so many whole percent more that `text`, `soft` and `muted` have 4.5 on it over a white wallpaper, if they
+  are lighter than the canvas, and over a black one, if they are darker.
 
 What is worked out keeps to this wherever it is possible. It is not always: on a canvas of middle lightness, white and
 black are both only just readable, and on the mixtures of the table not even they may be. Then the colour ends at white
@@ -410,9 +420,9 @@ canvas=#0b1014 accent=#a5c9d4
   code     #a5c9d4 #b4cad0 #b1c3f3 #9cafb4
 canvas=#e7eef1 accent=#2a6b7e
   surfaces #eff6f9 #e2eaee #ebf2f5 #d5e0e4 #c1d1d6 #a7b9c0
-  words    #131f23 #2c4d58 #496772 #fffaf8 #185c6f #616f9c #a3000e
+  words    #131f23 #2c4d58 #496772 #fffaf8 #185c6f #53608c #a3000e
   cover    #004a5c #789fad #00303d #fffaf8
-  code     #185c6f #31535d #616f9c #496772
+  code     #185c6f #31535d #53608c #496772
 canvas=#0a0304 accent=#ff2a30
   surfaces #1c0506 #080203 #140506 #2f0609 #4f0009 #5f181a
   words    #f9dad6 #e4bab4 #c3a29e #171313 #ff4d47 #fbb540 #ff7e77
@@ -420,9 +430,9 @@ canvas=#0a0304 accent=#ff2a30
   code     #ff4d47 #ffada3 #fbb540 #c3a29e
 canvas=#fbf3f2 accent=#c4121c
   surfaces #fffdfd #fbeeec #fff7f6 #f5e1de #eecdc9 #dcb2ad
-  words    #2b1614 #603d39 #795b57 #fffaf8 #ae0012 #976700 #ac0010
+  words    #2b1614 #603d39 #795b57 #fffaf8 #ae0012 #855a00 #ac0010
   cover    #81000a #d17e75 #570004 #fffaf8
-  code     #ae0012 #822c27 #976700 #795b57
+  code     #ae0012 #822c27 #855a00 #795b57
 canvas=#17212b accent=#70b9ee
   surfaces #1b2b39 #131d27 #192633 #20374b #244967 #385a76
   words    #d4e5f3 #aacae3 #95afc2 #171313 #77c1f6 #c4b9ff #ffa098
@@ -430,9 +440,9 @@ canvas=#17212b accent=#70b9ee
   code     #77c1f6 #a1cbec #c4b9ff #95afc2
 canvas=#f3f7f4 accent=#1b7d50
   surfaces #fcfffd #edf4ef #f7fbf8 #e0eae3 #ccdbd1 #b0c4b7
-  words    #112118 #2f503d #506a5b #fffaf8 #00683f #00808e #ad0010
+  words    #112118 #2f503d #506a5b #fffaf8 #00683f #00727f #ad0010
   cover    #00502f #79a48a #00351d #fffaf8
-  code     #00683f #29583f #00808e #506a5b
+  code     #00683f #29583f #00727f #506a5b
 canvas=#1f1a24 accent=#db2777
   surfaces #311e2d #1b1620 #281d29 #462438 #682748 #763b59
   words    #f7d9e1 #e2b9c4 #c1a1a9 #ffffff #ff80aa #ffaf80 #ff978f
@@ -445,9 +455,9 @@ canvas=#000000 accent=#ffffff
   code     #ffffff #c5c5c5 #d9c190 #ababab
 canvas=#ffffff accent=#000000
   surfaces #ffffff #f3f3f3 #fbfbfb #e8e8e8 #d7d7d7 #bfbfbf
-  words    #1d1d1d #484848 #636363 #fffaf8 #000000 #846e40 #ae0010
+  words    #1d1d1d #484848 #636363 #fffaf8 #000000 #705a2c #ae0010
   cover    #424242 #989898 #2b2b2b #fffaf8
-  code     #000000 #4d4d4d #846e40 #636363
+  code     #000000 #4d4d4d #705a2c #636363
 canvas=#202020 accent=#808080
   surfaces #292929 #1c1c1c #252525 #353535 #464646 #565656
   words    #e2e2e2 #c5c5c5 #ababab #171313 #b3b3b3 #d9c190 #ffa29a
@@ -455,9 +465,9 @@ canvas=#202020 accent=#808080
   code     #b3b3b3 #c5c5c5 #d9c190 #ababab
 canvas=#ffffff accent=#ffff00
   surfaces #ffffff #f3f3ee #fbfbfb #e8e9de #d8dac4 #c1c2a3
-  words    #1e1e0a #494a2a #64654b #171313 #626200 #008757 #ae0010
+  words    #1e1e0a #494a2a #64654b #171313 #626200 #008657 #ae0010
   cover    #777700 #d1d395 #505000 #fffaf8
-  code     #626200 #515100 #008757 #64654b
+  code     #626200 #515100 #008657 #64654b
 canvas=#000080 accent=#000090
   surfaces #00178b #000d6b #00048c #001fa8 #002ad2 #0740ec
   words    #d7e3fa #b5c6e7 #9eabc5 #fffaf8 #90b5ff #e3aaff #ff8880
@@ -485,14 +495,14 @@ canvas=#ffffff accent=#2a6b7e card=#203040 star=#ffd700
   code     #000000 #000000 #ffd700 #000000
 ```
 
-These were worked out with the functions of T3 Code, not with Yobu's.
+These were worked out by a second program that was written from this text, not with Yobu's code.
 
 ## 9. Themes of other programs
 
 They are turned into this format when they are read, and stored as this format. Only what is listed here is taken over.
 Surfaces are always worked out. A colour other than canvas and accent is taken over only if it has a contrast of 4.5
 with all it is seen on (section 4), given what was taken before it, and differs from what would be worked out. A colour of
-code that has less first becomes `readable(x, [card], 4.5, outwards)`, so that it keeps its hue.
+code and `star` that have less first become `readable(x, its grounds, 4.5, outwards)`, so that they keep their hue.
 
 Colours are read as in 1.3, and `#rgba`, `#rrggbbaa` and `oklch(L C H / A)` as well: a see-through one is mixed into the
 canvas, a see-through canvas into the default of its side. Other ways to write a colour, such as `rgb()` and `var()`,
