@@ -99,7 +99,8 @@ plugins are all plausible.
   cache.
 - No program leaves a core dump or lets another process of the user attach to
   it. The units of the daemon and the shelf keep all of their memory out of swap,
-  and SQLCipher wipes what it frees.
+  and SQLCipher wipes what it frees. A browser that the shelf starts for a link
+  gets a systemd scope of its own, so it is not bound by the unit's limits.
 
 ## Huge and deceptive items
 

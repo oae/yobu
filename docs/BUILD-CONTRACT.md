@@ -141,6 +141,7 @@ change fails once more after it, history goes on in memory (`App.mend`) and the 
 
 The daemon runs in a sandbox, so it never starts a browser. `action open` copies the item and answers
 `{"activated":12,"action":"open","url":"https://.."}`; the client (shelf or CLI) runs `xdg-open` with that URL as one argument.
+As a systemd unit (`SYSTEMD_EXEC_PID` is its own id) the shelf puts `systemd-run --user --scope` before it (`open_link`).
 
 ## Settings window
 
