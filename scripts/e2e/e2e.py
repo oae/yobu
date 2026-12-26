@@ -53,7 +53,8 @@ class Shelf:
         self.s = socket.socket(socket.AF_UNIX)
         self.s.connect(RUN + "/yobu/control.sock")
         self.s.settimeout(8)
-        self.f, self.events, self.seen = self.s.makefile("rb"), [], set()
+        # `wants` is what the desktop wanted, each time it was said: dark, not dark, or None for neither.
+        self.f, self.events, self.wants, self.seen = self.s.makefile("rb"), [], [], set()
         if attach:
             self.ask("attach", role="shelf")
 
@@ -61,6 +62,8 @@ class Shelf:
         got = json.loads(self.f.readline())
         if "event" in got:
             self.events.append(got["event"])
+            if got["event"] == "scheme":
+                self.wants.append(got.get("dark"))
         return got
 
     def reply(self, method, **params):
@@ -136,9 +139,11 @@ def keyring(action, **more):
 
 
 def world():
-    """The bus and the compositor of this sandbox. The bus starts nothing by itself."""
+    """The bus and the compositor of this sandbox. The bus starts nothing by itself; that it should start a portal leaves a file."""
     os.makedirs(HOME + "/.config/yobu")
-    open("/tmp/bus.conf", "w").write(f"""<busconfig><type>session</type><listen>unix:path={RUN}/bus</listen><auth>EXTERNAL</auth>
+    os.makedirs("/tmp/services")
+    open("/tmp/services/portal.service", "w").write("[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/usr/bin/touch /tmp/portal-wanted\n")
+    open("/tmp/bus.conf", "w").write(f"""<busconfig><type>session</type><listen>unix:path={RUN}/bus</listen><auth>EXTERNAL</auth><servicedir>/tmp/services</servicedir>
         <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
     background(["dbus-daemon", "--config-file=/tmp/bus.conf", "--nofork", "--nopidfile"], lambda: os.path.exists(RUN + "/bus"), "the bus is up")
     background(["/tmp/work/compositor", "w0"], lambda: os.path.exists(RUN + "/w0"), "the compositor is up")
@@ -367,6 +372,66 @@ def themes(shelf, note):
     shelf.act(sea["id"], "delete")
 
 
+def portal(wants):
+    """The settings portal of a made-up desktop. Answers what changes its mind, and a list of what it was asked."""
+    from gi.repository import Gio, GLib
+    name, path, asked, up = "org.freedesktop.portal.Settings", "/org/freedesktop/portal/desktop", [], threading.Event()
+    node = Gio.DBusNodeInfo.new_for_xml(f"""<node><interface name="{name}"><method name="Read"><arg type="s" direction="in"/><arg type="s" direction="in"/>
+        <arg type="v" direction="out"/></method></interface></node>""")
+    bus = Gio.DBusConnection.new_for_address_sync(os.environ["DBUS_SESSION_BUS_ADDRESS"], Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+
+    def answer(_bus, _sender, _path, _iface, _method, what, call):
+        asked.append(what.unpack())
+        call.return_value(GLib.Variant("(v)", (GLib.Variant("v", GLib.Variant("u", wants)),)))
+
+    def serve():
+        here = GLib.MainContext()
+        here.push_thread_default()
+        bus.register_object(path, node.interfaces[0], answer, None, None)
+        bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", GLib.Variant("(su)", ("org.freedesktop.portal.Desktop", 0)), None, 0, -1)
+        up.set()
+        GLib.MainLoop.new(here, False).run()
+
+    def change(to, what=("org.freedesktop.appearance", "color-scheme")):
+        nonlocal wants
+        wants = to
+        bus.emit_signal(None, path, name, "SettingChanged", GLib.Variant("(ssv)", (*what, GLib.Variant("u", to))))
+        bus.flush_sync()
+    threading.Thread(target=serve, daemon=True).start()
+    ok("the portal is up", up.wait(5))
+    return change, asked
+
+
+def desktop(shelf):
+    """Whether the desktop wants light or dark."""
+    ok("without a portal the desktop does not say", Shelf().wants == [None] and Shelf().events == ["scheme"])
+    ok("and none is started for somebody who does not follow it", not os.path.exists("/tmp/portal-wanted"))
+    settle(shelf, lambda c: c["theme"].update(mode="desktop"))
+    until("but for somebody who does", lambda: os.path.exists("/tmp/portal-wanted"))
+    last = Shelf()
+
+    def told():
+        """What the open shelf is told next."""
+        n = len(last.wants)
+        while len(last.wants) == n:
+            last.line()
+        return last.wants[n]
+    change, asked = portal(1)
+    ok("a portal that comes later is asked", told() is True and set(asked) == {("org.freedesktop.appearance", "color-scheme")}, asked)
+    change(2)
+    ok("the shelf hears of a change", told() is False)
+    ok("a new one hears it at once", Shelf().wants == [False])
+    last, before = Shelf(), len(asked)
+    change(2, ("org.freedesktop.appearance", "contrast"))
+    change(2)
+    change(0)
+    ok("only when it is one", told() is None and len(asked) == before + 2, asked)
+    change(2)
+    ok("and back", told() is False)
+    asked.clear()
+    return asked
+
+
 def secret_pictures(shelf, card, known):
     """The preview of a picture that turns out to hold a secret, and of a secret that was shown for a while."""
     settle(shelf, lambda c: c["vision"].update(enabled=False))
@@ -500,6 +565,7 @@ def test():
     shelf.refused("settings_update", config=old["config"], base_revision=old["revision"])
     ok("settings are on disk", "retention_days = 9" in open(CONFIG).read())
     themes(shelf, note)
+    questions = desktop(shelf)
 
     # Previews, from the helper the shelf starts.
     lens = subprocess.Popen([BIN + "/yobu-lens", "preview"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -583,6 +649,8 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     again = shelf.items()
     ok("everything is still there", again == kept and shelf.items("needle")[0]["title"] == "My needle", [(a, b) for a, b in zip(kept, again) if a != b] or (len(kept), len(again)))
     ok("with the same key", keyring("lookup") == key)
+    until("what the desktop wants is asked again", lambda: Shelf().wants == [False])
+    ok("once", len(questions) == 1, questions)
     ok("the text found in pictures as well", [i["id"] for i in shelf.items("ocr:krill")] == [file["id"]] and shelf.bytes(program["id"])[1] == code.encode())
     ok("previews do not outlive the daemon", not os.path.exists(RUN + "/yobu/previews") and not os.path.exists(pages))
     shelf.act(0, "clear")

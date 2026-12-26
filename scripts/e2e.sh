@@ -5,7 +5,7 @@
 #   scripts/e2e.sh measure                    memory, wake-ups and times with 1000 clips, about a minute
 # YOBU_BIN: folder with the programs, build/ by default. YOBU_OLD_DB and YOBU_OLD_KEY (hex): also open a copy of
 # a history written by the older Rust program. Needs bubblewrap, dbus, gnome-keyring, libsecret, wl-clipboard,
-# pango, python, curl, openssl, iproute2, and a C compiler with wlroots.
+# pango, python with gobject, curl, openssl, iproute2, and a C compiler with wlroots.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)

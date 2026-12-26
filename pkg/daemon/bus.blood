@@ -152,12 +152,12 @@ fn field(mut h: std.bytes.Bytes, code: u8, sig: str, v: str) {
     if sig == "g" { put_sig(mut h, v) } else { put_str(mut h, v) }
 }
 
-struct Head { kind: u8, reply_to: u32 = 0, dest: str = "", path: str = "", iface: str = "", member: str = "", error: str = "", sig: str = "" }
+struct Head { kind: u8, flags: u8 = 0, reply_to: u32 = 0, dest: str = "", path: str = "", iface: str = "", member: str = "", error: str = "", sig: str = "" }
 
 fn Bus.post(mut b: Bus, x: Head, body: [u8]) -> u32 needs { std.os.FdAtSys } fails { yobu.base.Fault } {
     b.serial += 1
     let h = std.bytes.Bytes.with_capacity(256 + body.len())
-    h.push_bytes(['l', x.kind, 0, 1])
+    h.push_bytes(['l', x.kind, x.flags, 1])
     h.push_u32_le(body.len().to_u32())
     h.push_u32_le(b.serial)
     let a = begin_array(mut h, 8)
@@ -175,15 +175,16 @@ fn Bus.post(mut b: Bus, x: Head, body: [u8]) -> u32 needs { std.os.FdAtSys } fai
     b.serial
 }
 
-/// Whose object a call is for, and which of its interfaces.
-pub struct To { pub dest: str, pub path: str, pub iface: str }
+/// Whose object a call is for, and which of its interfaces. `start`: the bus starts that program if it does not run.
+pub struct To { pub dest: str, pub path: str, pub iface: str, pub start: bool = true }
 pub const THE_BUS: To = To { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS }
 
 /// Sends a method call and answers its serial; the reply arrives later as a message.
 pub fn Bus.call(mut b: Bus, to: To, member: str, sig: str, body: [u8]) -> u32
     needs { std.os.FdAtSys } fails { yobu.base.Fault }
 {
-    b.post(Head { kind: CALL, dest: to.dest.clone(), path: to.path.clone(), iface: to.iface.clone(), member: member.clone(), sig: sig.clone() }, body)?
+    let flags: u8 = if to.start { 0 } else { 2 }
+    b.post(Head { kind: CALL, flags, dest: to.dest.clone(), path: to.path.clone(), iface: to.iface.clone(), member: member.clone(), sig: sig.clone() }, body)?
 }
 pub fn Bus.reply(mut b: Bus, to: Msg, sig: str, body: [u8]) needs { std.os.FdAtSys } fails { yobu.base.Fault } {
     let _ = b.post(Head { kind: RETURN, reply_to: to.serial, dest: to.sender.clone(), sig: sig.clone() }, body)?

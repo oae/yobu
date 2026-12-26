@@ -1,0 +1,53 @@
+/// Whether the desktop wants light or dark, as its settings portal says. It is asked when it starts, or when this program
+/// does, and again only when it says that this changed. Without a portal the desktop does not say.
+namespace yobu.daemon
+
+const PORTAL: str = "org.freedesktop.portal.Desktop"
+const LOOKS: str = "org.freedesktop.appearance"
+const SCHEME: str = "color-scheme"
+const SETTINGS: str = "org.freedesktop.portal.Settings"
+
+fn follows_desktop(c: yobu.base.Config) -> bool { c.theme.mode == "desktop" }
+
+fn App.follow_desktop(mut a: App) needs { Sys } fails { yobu.base.Fault } {
+    a.bus.match_signal("type='signal',sender='$DBUS',member='NameOwnerChanged',arg0='$PORTAL'")?
+    a.bus.match_signal("type='signal',sender='$PORTAL',interface='$SETTINGS',member='SettingChanged',arg0='$LOOKS',arg1='$SCHEME'")?
+    a.ask_desktop()?
+}
+
+/// No portal is started for somebody who does not follow the desktop: one that runs says it all the same.
+fn App.ask_desktop(mut a: App) needs { Sys } fails { yobu.base.Fault } {
+    let b = std.bytes.Bytes.new()
+    put_str(mut b, LOOKS)
+    put_str(mut b, SCHEME)
+    let to = To { dest: PORTAL, path: "/org/freedesktop/portal/desktop", iface: SETTINGS, start: follows_desktop(a.config) }
+    // `ReadOne`, which took its place, is missing in the portals of older distributions.
+    a.asked = a.bus.call(to, "Read", "ss", b.view_of())?
+}
+
+/// Takes a message that is about this, and tells the shelf when something else is wanted now.
+fn App.hear_desktop(mut a: App, m: Msg) -> bool needs { Sys } fails { yobu.base.Fault } {
+    // What the signal says is not read: anyone could have sent it.
+    if m.kind == SIGNAL && m.member == "SettingChanged" { a.ask_desktop()?; return true }
+    if a.asked == 0 || m.reply_to != a.asked { return false }
+    a.asked = 0
+    let dark = wants_dark(m)
+    if dark != a.dark {
+        a.dark = dark
+        let _ = a.tell(a.scheme())
+    }
+    true
+}
+
+fn App.scheme(a: App) -> yobu.base.Event { yobu.base.Event { event: "scheme", dark: a.dark } }
+
+/// The answer to `Read`: a number inside a variant inside a variant. 1 is dark, 2 is light, anything else neither.
+fn wants_dark(m: Msg) -> Option<bool> {
+    if m.kind != RETURN { return .None }
+    let r = Rd {}
+    let v = m.body.view_of()
+    let n = try {
+        if get_sig(mut r, v)? == "v" && get_sig(mut r, v)? == "u" { get_u32(mut r, v)? } else { 0 }
+    }
+    match n { .Ok(1) => .Some(true), .Ok(2) => .Some(false), _ => .None }
+}
