@@ -102,6 +102,8 @@ used by the daemon and the shelf alike. A theme file may come from anywhere: it 
   A theme is recognised when it is copied: one from before that gets its `theme` when it is copied again.
 - The daemon writes and deletes the files in `~/.config/yobu/themes`; the shelf only reads them, and watches the folder.
 - Choosing one is a change of the settings (`theme_source`, `[theme]`), saved with `settings_update` like any other.
+- `yobu theme list`, `show` and `check` read the files themselves; `use`, `add` and `remove` ask the daemon. They exit with
+  0, with 1 and the reason on stderr when it was not done or the file is no theme, and with 2 when there is no such command.
 - `[theme] mode` is `dark` for a config file that does not say, so that no shelf changes with an update. The file of a new
   installation says `desktop`.
 

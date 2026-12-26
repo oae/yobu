@@ -86,6 +86,7 @@ yobu pause --minutes 10
 yobu status
 yobu doctor
 yobu settings
+yobu theme list
 yobu vision status
 ```
 

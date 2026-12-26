@@ -24,7 +24,8 @@ const MAX_PEERS: u64 = 64
 /// Answers that wait for their readers, in bytes, before no more payloads are handed out.
 const UNREAD: u64 = 134217728
 
-enum Answer { Data(str), Raw(str, Vec<u8>), Later }
+/// `Refused` may repeat words of a clip: it goes to the client that asked, and is never logged.
+enum Answer { Data(str), Raw(str, Vec<u8>), Refused(str), Later }
 
 fn App.accept(mut a: App) needs { Sys } {
     let door = std.os.from_raw(a.door)
@@ -92,6 +93,7 @@ fn App.work(mut a: App, i: u64) needs { Sys } {
         match try a.dispatch(i, line) {
             .Ok(.Data(d)) => a.reply(i, d, "")
             .Ok(.Raw(d, bytes)) => { a.reply(i, d, ""); if !bytes.is_empty() { a.peers[i].out.push(bytes) } }
+            .Ok(.Refused(why)) => a.reply(i, "null", why)
             .Ok(.Later) => a.peers[i].busy = true
             .Err(f) => a.reply(i, "null", f.why)
         }
@@ -253,6 +255,8 @@ fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { y
             "null"
         }
         "show" | "toggle" | "hide" | "settings" => { if a.shelf(r.method, a.peers[i].number)? { "null" } else { return .Later } }
+        "theme_add" => return a.theme_add(p)?
+        "theme_remove" => { yobu.base.remove_theme(yobu.base.themes_dir(), p.value ?? "")?; "null" }
         "job_next" => return a.next_job(i)?
         "job_done" => { a.job_done(i, line)?; "null" }
         _ => fail yobu.base.Fault { why: "unsupported request" }

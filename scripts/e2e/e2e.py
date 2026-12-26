@@ -4,6 +4,7 @@ import base64, ctypes, http.server, json, os, socket, ssl, statistics, subproces
 BIN, HOME, RUN = "/tmp/bin", "/tmp/home", "/tmp/run"
 YOBU, DB = BIN + "/yobu", HOME + "/.local/share/yobu/yobu.db"
 CONFIG, PLUGINS = HOME + "/.config/yobu/config.toml", HOME + "/.local/share/yobu/plugins"
+THEMES, SCHEME = HOME + "/.config/yobu/themes", HOME + "/.local/state/caelestia/scheme.json"
 TEXT = "text/plain;charset=utf-8"
 libc = ctypes.CDLL(None)
 began, checks = time.monotonic(), 0
@@ -32,8 +33,8 @@ def until(what, test, seconds=8.0):
     ok(what, False, "still not so after %.0f s" % seconds)
 
 
-def cli(*args):
-    r = subprocess.run([YOBU, *args], capture_output=True, text=True)
+def cli(*args, **more):
+    r = subprocess.run([YOBU, *args], capture_output=True, text=True, **more)
     return r.returncode, r.stdout.rstrip("\n"), r.stderr.rstrip("\n")
 
 
@@ -298,7 +299,7 @@ def pasting(shelf, note, image):
 
 
 def themes(shelf, note):
-    """A copied theme."""
+    """A copied theme, the user's own ones, and the commands for both."""
     look = {"yobu": 1, "name": "Seaglass", "dark": {"canvas": "#0a1420", "accent": "#5bd0d6"}}
     text = json.dumps(look)
     copy(text)
@@ -313,6 +314,56 @@ def themes(shelf, note):
     ok("which hides that it is JSON", noted["title"] == "JSON code" and noted["metadata"]["theme"] == card, noted)
     shelf.act(noted["id"], "delete")
     ok("nothing else is one", [i["id"] for i in shelf.items() if "theme" in i["metadata"]] == [sea["id"]])
+
+    def add(how="", **what):
+        got = shelf.ask("theme_add", action=how, **what)
+        ok("the name is the theme's", got.pop("name").startswith("Seaglass"), got)
+        return got
+    file = THEMES + "/seaglass.json"
+    ok("it is added to the user's own", add(id=sea["id"]) == {"id": "seaglass", "result": "added"} and json.load(open(file)) == look)
+    ok("in a private file", os.stat(file).st_mode & 0o777 == 0o600 and os.stat(THEMES).st_mode & 0o777 == 0o700 and os.listdir(THEMES) == ["seaglass.json"])
+    other = json.dumps(dict(look, dark={"canvas": "#200a14", "accent": "#5bd0d6"}))
+    ok("once", add(id=sea["id"]) == add(value=text) == {"id": "seaglass", "result": "same"})
+    ok("another one with its name replaces nothing unasked", add(value=other) == {"id": "seaglass", "result": "taken"} and json.load(open(file)) == look and len(os.listdir(THEMES)) == 1)
+    ok("but goes beside it", add("both", value=other) == {"id": "seaglass-2", "result": "added"} and json.load(open(file)) == look)
+    ok("or in its place", add("replace", value=json.dumps(dict(look, by="Me"))) == {"id": "seaglass", "result": "added"} and json.load(open(file))["by"] == "Me")
+    ok("what is wrong with a theme is said", shelf.refused("theme_add", value='{\n"yobu": 1, "name": "Seaglass",\n"dark": 3 }') == 'Line 3: "dark" has to start with { and end with }.')
+    ok("and what is none is refused", "needle" in shelf.refused("theme_add", id=note["id"]) and shelf.refused("theme_add", id="999999") == "the theme is no longer in the history")
+    for name in ["../config", "yobu", "nothing", ""]:
+        shelf.refused("theme_remove", value=name)
+    ok("only a theme is removed", shelf.ask("theme_remove", value="seaglass-2") is None and os.listdir(THEMES) == ["seaglass.json"] and os.path.exists(CONFIG))
+
+    # The commands.
+    def rows():
+        return {l.split()[0]: " ".join(l.split()[1:]) for l in cli("theme", "list")[1].splitlines()}
+    ok("yobu theme list", rows()["yobu"] == "dark light Yobu (in use)" and rows()["seaglass"] == "dark Seaglass", rows())
+    ok("yobu theme use", cli("theme", "use", "Seaglass") == (0, "Using Seaglass for dark", ""))
+    chosen = shelf.ask("settings_get")["config"]
+    ok("a theme with one side leaves the other alone", chosen["theme_source"] == "theme" and (chosen["theme"]["dark"], chosen["theme"]["light"]) == ("seaglass", "yobu"), chosen["theme"])
+    ok("and is told apart", rows()["seaglass"] == "dark Seaglass (in use)" and rows()["yobu"] == "dark light Yobu (in use for light)", rows())
+    ok("one side of a theme", cli("theme", "use", "blood", "--light")[1] == "Using Blood for light" and rows()["blood"].endswith("(in use for light)"), rows())
+    ok("that it has to have", cli("theme", "use", "seaglass", "--light") == (1, "", "yobu: Seaglass has no light side"))
+    ok("the wallpaper needs something that makes its colors", cli("theme", "use", "wallpaper")[0] == 1)
+    os.makedirs(os.path.dirname(SCHEME))
+    json.dump({"mode": "dark", "colours": {"primary": "ffb59d"}}, open(SCHEME, "w"))
+    ok("yobu theme use wallpaper", cli("theme", "use", "wallpaper")[0] == 0 and 'theme_source = "auto"' in open(CONFIG).read())
+    ok("is the only one in use then", [n for n, r in rows().items() if "in use" in r] == ["wallpaper"], rows())
+    os.remove(SCHEME)
+    code, blood, _ = cli("theme", "show", "blood")
+    ok("yobu theme show", code == 0 and json.loads(blood)["name"] == "Blood")
+    ok("yobu theme add", cli("theme", "add", input=blood)[1] == "There already: Blood\nTo use it: yobu theme use blood")
+    open("/tmp/theme.json", "w").write("// mine\n" + other)
+    ok("asks when the name is taken", cli("theme", "add", "/tmp/theme.json")[0] == 1 and json.load(open(file))["by"] == "Me")
+    ok("and does as it is told", cli("theme", "add", "/tmp/theme.json", "--replace")[0] == 0 and json.load(open(file)) == json.loads(other))
+    ok("yobu theme check", cli("theme", "check", "/tmp/theme.json") == (0, "Seaglass: dark\nAll colors can be read", ""))
+    hard = json.dumps(dict(look, note=1, dark=dict(look["dark"], colors={"muted": "#304050"})))
+    code, said, _ = cli("theme", "check", "-", input=hard)
+    ok("names what is ignored and what is hard to read", code == 0 and "ignores: note" in said and "Hard to read on the dark side: muted on card, contrast 1." in said, said)
+    ok("and the line of a mistake", cli("theme", "check", input='{ "yobu": 1,\n "name": "" }') == (1, "", 'yobu: Line 2: "name" is empty.'))
+    open(THEMES + "/broken.json", "w").write("{")
+    ok("a broken file is named, the others are there", cli("theme", "list")[2] == "yobu: broken.json: Line 1: The file ends too early." and len(rows()) == 8, cli("theme", "list"))
+    ok("yobu theme remove", cli("theme", "remove", "Seaglass") == (0, "Removed seaglass", "") and cli("theme", "remove", "seaglass")[0] == 1 and os.listdir(THEMES) == ["broken.json"])
+    ok("a wrong command shows the right ones", all(cli("theme", *a)[::2][0] == 2 for a in [(), ("use",), ("add", "x", "--dark"), ("list", "x"), ("paint", "x")]) and "check [FILE]" in cli("theme", "--help")[1])
     shelf.act(sea["id"], "delete")
 
 
