@@ -208,3 +208,19 @@ test "tray: every property can be read, those of the first Yobu among them" {
     let b = std.bytes.Bytes.new()
     assert !put_prop(mut b, "WindowId", 3) && b.len() == 0
 }
+
+test "command line: what secrets say is left out, whatever it is" {
+    provide { yobu.store.Sqlite } {
+        let s = yobu.store.Store.memory("")?
+        defer yobu.store.Store.close(move s)
+        for (words, secret) in [("plain \"sensitive\":true, \\", false), ("}],\"title\":\"x\\", true), ("é\n😀", true), ("last", false)] {
+            let _ = s.insert(capture_of(TEXT, std.bytes.of_str(words), 99, secret, yobu.base.Source {}) ?? return assert false, yobu.base.Config {}, 1)?
+        }
+        let r = yobu.base.QueryResponse { items: s.query("", "", 9, 1)?, query: "\"items\":[", memory_only: false, warning: .None, elapsed_micros: 1 }
+        let line = std.json.encode(r)
+        for i in 0..4 { if r.items[i].sensitive { r.items[i].title = "Hidden content"; r.items[i].preview = "" } }
+        assert covered(line)? == std.json.encode(r) && covered(line)? != line
+        r.items.clear()
+        assert covered(std.json.encode(r))? == std.json.encode(r) && (try covered("null")) is .Err(_)
+    }
+}

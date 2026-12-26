@@ -62,13 +62,24 @@ fn show(method: str, move p: Option<yobu.base.Params>) -> u8 needs { Sys } fails
     0
 }
 
-/// What `query` finds. A terminal, its scrollback and the logs of a script are no place for a secret.
-fn search(move p: yobu.base.Params, secrets: bool) needs { Sys } fails { yobu.base.Fault } {
-    let line = yobu.base.ask("query", .Some(move p))?
-    if secrets { print(line); return }
-    let r = std.json.decode<yobu.base.QueryResponse>(line) catch { std.json.Bad { .. } => fail fault("invalid answer from the Yobu daemon") }
-    for i in 0..r.items.len() { if r.items[i].sensitive { r.items[i].title = "Hidden content"; r.items[i].preview = "" } }
-    print(std.json.encode(r))
+/// The daemon's answer to `query` without the words of secrets: a terminal, its scrollback and the output of a script
+/// are no place for them. There are no blanks in it, and the names of an item come in alphabetical order.
+fn covered(line: str) -> str fails { std.json.Bad } {
+    let out = ""
+    let from: u64 = 0
+    let items = std.json.Cursor.new(line).field("items")?
+    let at = items.offset() + 1
+    while items.next_elem()? is .Some(it) {
+        let secret = it.field("sensitive")?.as_bool()?
+        for (name, words) in [("preview", "\"\""), ("title", "\"Hidden content\"")] {
+            if !secret { break }
+            let old = it.field(name)?
+            out.push("${line[from..at + old.offset()]}$words")
+            from = at + old.offset() + old.raw()?.len
+        }
+        at += it.raw()?.len + 1
+    }
+    "$out${line[from..line.len()]}"
 }
 
 fn command(move a: Vec<str>) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
@@ -84,7 +95,11 @@ fn command(move a: Vec<str>) -> u8 needs { Sys, std.sys.Signals } fails { yobu.b
     if n == 1 {
         match name {
             "daemon" => return run()?
-            "query" => { search(yobu.base.Params { query: text, limit: .Some(number(limit ?? "80")?) }, secrets)?; return 0 }
+            "query" => {
+                let line = yobu.base.ask("query", .Some(yobu.base.Params { query: text, limit: .Some(number(limit ?? "80")?) }))?
+                print(if secrets { line } else { covered(line) catch { _ => fail fault("invalid answer from the Yobu daemon") } })
+                return 0
+            }
             "clear" => return show("action", .Some(yobu.base.Params { id: .Some("0"), action: "clear" }))?
             "status" => return show("status", .None)?
             "show" | "toggle" | "hide" | "settings" => { let _ = yobu.base.ask(name, .None)?; return 0 }
@@ -183,11 +198,12 @@ fn doctor() -> u8 needs { Sys } fails { yobu.base.Fault } {
     let whole = true
     for tool in ["bwrap", "prlimit", "curl", "xdg-open"] { if !line(tool, std.sys.which(tool, .BinaryOnly) is .Some(_)) { whole = false } }
     for part in ["yobu-shelf", "yobu-lens", "yobu-link"] { if !line(part, std.sys.Fs.exists(yobu.base.sibling(part)) ?? false) { whole = false } }
-    let status = try std.json.decode<yobu.base.Status>(yobu.base.ask("status", .None) ?? "")
-    if status is .Ok(s) {
-        print("secret-service ${if (s.warning ?? "").starts_with("Secret Service") { "unavailable" } else { "ok" }}")
-        print("storage      ${if s.memory_only { "memory-only" } else { "SQLCipher" }}")
-    } else { whole = line("daemon", false) }
+    let status = yobu.base.ask("status", .None) ?? ""
+    let warning = std.json.Cursor.new(status).str_or("warning", "") ?? ""
+    if status == "" { whole = line("daemon", false) } else {
+        print("secret-service ${if warning.starts_with("Secret Service") { "unavailable" } else { "ok" }}")
+        print("storage      ${if warning != "" { "memory-only" } else { "SQLCipher" }}")
+    }
     let size: u64 = match try std.sys.Fs.stat(database_path()) { .Ok(st) => st.len, .Err(_) => 0 }
     print("database     $size bytes")
     print("plugins      ${plugins().len()} valid manifest(s)")
