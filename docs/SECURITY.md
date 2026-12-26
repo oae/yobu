@@ -20,8 +20,9 @@ plugins are all plausible.
   number alone. What a copied link of theirs says about who shared it is never
   sent, unless a shortened link leads there.
 - SQLCipher is mandatory for persistent mode. Secret Service failure, or a
-  history file that its key does not open, triggers memory-only mode and a
-  visible warning; the file is left as it is.
+  history file that its key does not open or that is damaged all over, triggers
+  memory-only mode and a visible warning; the file is left as it is. A page
+  that cannot be read costs only the clips on it: the journal says how many.
 - Capture uses streaming limits and never auto-decodes `data:` URLs. Unknown
   binaries are rejected by default. Raw image formats are not requested when a
   bounded compressed representation exists.
@@ -62,9 +63,22 @@ plugins are all plausible.
 - What looks like a secret is a guess from the first 16 KiB of the text: private keys and the keys of well-known
   services, passwords, PINs and one-time codes that a label gives away, addresses with a password, a token or a key in
   them, card numbers, IBANs, the words that restore a wallet, and a password alone in the clip that looks generated.
-  Not recognised without a label: words, also several in a row, a code of digits, a list of recovery codes, and
-  passwords a person can remember unless a digit and a mark are in them. Rather covered than shown: the ID of a
-  video, a short random name.
+  Behind a label, what looks like code stays visible: a variable, a call, a path, a placeholder like `your-password`,
+  and with them a password written that way, like `$ummer2026`.
+  A clip of at most 300 bytes that does not look like code counts as a note, and there almost anything behind a label
+  is covered: `pass 1234`, `pass=123`, `password: kahve`, `My password is kahve`, `wifi: kahve1234`,
+  `login bob / hunter2`, `admin:1234`, a door code, `mysql -u root -p1234`. It knows labels in ten languages, with and
+  without accents, and most typing mistakes in them. In a text of at most 4096 bytes that is no code each short line
+  with a digit in it is judged the same way. For a longer one, and there for a word without a digit behind
+  `password:`, only the stricter rules above count. In a note these stay visible: words that say there is no password
+  or what it has to be, `password: required`, words about passwords, `password settings`, and a word without a digit
+  behind a label with a capital and a blank, `Password kahve`, or, when it has less than eight letters, behind the
+  name of a network, `wifi: welcome`. These words are lists: a password that is one of them, like `password: hidden`,
+  is not covered. Rather covered than shown: a search like `parola film`, and a harmless code whose purpose is not in
+  such a list.
+  Not recognised without a label: a few words in a row, a code of digits, a list of recovery codes, and most passwords
+  that a person can remember. `Lighthouse42!` and `Winter@2026` are covered, `Winter-2026`, `Winter.2026` and what looks
+  like a tag, `Bug#12345`, are not. Rather covered than shown: random IDs, like that of a video, and short random names.
 - The shelf covers a sensitive card, pictures included: a lock and always eight dots, so not even the length is told.
   Only file cards keep their name. No preview is requested for a covered card, and the address of a sensitive link is
   never sent to `yobu-link`. The user can show one card at a time (eye button or Ctrl+H); choosing another card, tab or
@@ -105,7 +119,8 @@ plugins are all plausible.
   that it may not look at. It runs for a moment, opens neither the history nor
   the clipboard, and only learns whether the desktop is dark. The units of the
   daemon and the shelf keep all of their memory out of swap, and SQLCipher wipes
-  what it frees.
+  what it frees. A browser that the shelf starts for a link gets a systemd scope
+  of its own, so it is not bound by the unit's limits.
 
 ## Huge and deceptive items
 

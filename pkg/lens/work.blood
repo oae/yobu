@@ -3,8 +3,10 @@ namespace yobu.lens
 
 /// Twice the address space of the worst picture allowed; a decoder that wants more ends this process only.
 const MEMORY: u64 = 671_088_640
+/// The daemon ends a job after two minutes. On a busy machine a full screen may take that long: then what was read by now is the answer.
+const READING: u64 = 100_000_000_000
 
-fn work(socket: str) -> u8 needs { std.os.Libc, std.sys.Fs, yobu.base.Posix, Ncnn, Limits } {
+fn work(socket: str) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Ncnn, Limits } {
     let _ = Limits.nice(10)
     // The daemon's unit has glibc return every free page at once. The nets ask for the same pages again and again, which
     // was almost half of all the work: here blocks up to 32 MB stay in the heap, and up to 64 MB of it may be free.
@@ -17,7 +19,7 @@ fn work(socket: str) -> u8 needs { std.os.Libc, std.sys.Fs, yobu.base.Posix, Ncn
     if done is .Ok(_) { 0 } else { 1 }
 }
 
-fn jobs(mut c: yobu.base.Client) needs { std.sys.Fs, Ncnn } fails { yobu.base.Fault } {
+fn jobs(mut c: yobu.base.Client) needs { std.sys.Fs, std.sys.Clock, Ncnn } fails { yobu.base.Fault } {
     let weights: Vec<f32> = []
     loop {
         let next = c.call("job_next", .None)?
@@ -43,7 +45,7 @@ fn code_job(job: yobu.base.Job, text: [u8], mut weights: Vec<f32>) -> yobu.base.
 }
 
 /// Text that looks like a secret is never sent, only that it was there: `sensitive`.
-fn vision_job(job: yobu.base.Job, move body: std.bytes.Bytes) -> yobu.base.JobResult needs { std.sys.Fs, Ncnn } {
+fn vision_job(job: yobu.base.Job, move body: std.bytes.Bytes) -> yobu.base.JobResult needs { std.sys.Fs, std.sys.Clock, Ncnn } {
     let out = yobu.base.JobResult {
         job: "vision"
         id: job.id.clone()
@@ -62,11 +64,25 @@ fn vision_job(job: yobu.base.Job, move body: std.bytes.Bytes) -> yobu.base.JobRe
     out
 }
 
-fn look(job: yobu.base.Job, move body: std.bytes.Bytes) -> (str, Vec<yobu.base.Label>) needs { std.sys.Fs, Ncnn } fails { Failed } {
+fn look(job: yobu.base.Job, move body: std.bytes.Bytes) -> (str, Vec<yobu.base.Label>) needs { std.sys.Fs, std.sys.Clock, Ncnn } fails { Failed } {
+    let until = std.sys.Clock.now() + READING
     let img = decode_job(job.mime, move body)?
-    let text = if job.ocr { read_text(img)? } else { "" }
-    if yobu.base.looks_sensitive(text) { fail Failed { code: "sensitive" } }
+    let text = if job.ocr { read_text(img, until)? } else { "" }
+    if any_secret(text) { fail Failed { code: "sensitive" } }
     (text, if job.objects { find_objects(img)? } else { [] })
+}
+
+/// `looks_sensitive` judges a clip by its first 16 KiB, and a large picture may have more text: every part of it is judged,
+/// half of the next one with it. None is so short that a word in it passes for a clip that is one password.
+fn any_secret(text: [u8]) -> bool {
+    let from: u64 = 0
+    loop {
+        if yobu.base.looks_sensitive(text[from..]) { return true }
+        if text.len() - from <= 16384 { return false }
+        from += 8192
+        let end = std.bytes.find_byte(text, from, from + 4096, '\n')
+        if end < from + 4096 { from = end + 1 }
+    }
 }
 
 /// The clip's own picture, or the one its single file link names, without its transparency.

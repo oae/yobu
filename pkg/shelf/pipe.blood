@@ -9,6 +9,7 @@ pub shareable extern service Posix {
     priv fn acts_null(@ptr mut a: [u64], fd: i32, path: std.ffi.CStr, flags: i32, mode: u32) -> i32 = "posix_spawn_file_actions_addopen"
     priv fn acts_drop(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_destroy"
     priv fn spawn(@ptr mut pid: [i32], path: std.ffi.CStr, @ptr a: [u64], attr: u64, argv: std.ffi.MutPtr<u64>, env: std.ffi.MutPtr<u64>) -> i32 = "posix_spawnp"
+    priv fn me() -> i32 = "getpid"
     priv fn wait(pid: i32, status: u64, flags: i32) -> i32 = "waitpid"
     priv fn block(n: u64) -> Option<std.ffi.MutPtr<u8>> = "malloc"
     priv fn unblock(p: std.ffi.MutPtr<u8>) = "free"
@@ -95,6 +96,16 @@ pub fn Pipe.start(words: Vec<str>, talk: bool) -> Pipe needs { Posix, std.Unsafe
         return Pipe {}
     }
     Pipe { fd: ends[0], pid: pid[0] }
+}
+
+/// Opens a web address in the browser. As a service the shelf has no swap, which is not for a browser, so that gets a
+/// scope of its own. Without the description systemd would write the address into the journal.
+pub fn open_link(move url: str) needs { Posix, std.Unsafe, std.os.Libc, std.sys.ProcSys, std.sys.Env } {
+    if std.sys.Env.var_non_empty("SYSTEMD_EXEC_PID") == .Some("${Posix.me()}") {
+        let words: Vec<str> = ["systemd-run", "--user", "--scope", "--collect", "--quiet", "--expand-environment=no", "--description=Link opened from Yobu", "xdg-open", url.clone()]
+        if Pipe.start(words, false).pid > 0 { return }
+    }
+    let _ = Pipe.start(["xdg-open", url], false)
 }
 
 /// Hangs up. A helper sees the end of its input and leaves; one that is `late` is ended.

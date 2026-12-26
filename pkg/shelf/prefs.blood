@@ -10,7 +10,9 @@ const SEARCH: u64 = 10
 const BANNER: u64 = 11
 const RESET: u64 = 12
 const THUMB: u64 = 13
-const LINES: u64 = 14
+/// In the place of the pages when the search shows none.
+const BARE: u64 = 14
+const LINES: u64 = 15
 
 /// One drawing in the window, and the cells of it that can be clicked.
 struct Piece {
@@ -108,6 +110,8 @@ pub struct Prefs {
     priv query: str = ""
     /// The pages the search shows.
     priv found: Vec<bool> = [true, true, true, true, true, true, true]
+    /// What to try when none has it.
+    priv advice: str = ""
     priv roll: Roll = Roll {}
     priv glide: Spring = Spring { pull: 32.0 }
     priv turn: Spring = Spring { pull: 28.0, near: 0.004 }
@@ -482,10 +486,17 @@ fn App.typed(mut a: App) needs { Sys } fails { std.os.Errno } {
         a.try_on()?
     }
 }
+/// What may help when no page has `words`. When none has their first letter, fewer of them do not.
+fn advice_for(words: str) -> str {
+    for i in 0..PAGES.len() { if page_has(i, first_of(words)) { return FEWER.clone() } }
+    OTHERS.clone()
+}
 fn App.find(mut a: App, words: str) {
     a.prefs.query = words.clone()
     a.prefs.found = [page_has(i, words) for i in 0..PAGES.len()]
+    if !a.prefs.found.contains(true) { a.prefs.advice = advice_for(words.trim()) }
     a.prefs.pieces[SEARCH].stale = true
+    a.prefs.pieces[BARE].stale = true
     a.prefs.dirty = true
 }
 /// The caret shows now, and blinks from here on.
@@ -783,6 +794,7 @@ fn App.build_page(mut a: App, now: u64) needs { Sys } {
 fn App.says(mut a: App, piece: u64) -> str {
     if piece >= NAV && piece < CLOSE { return "${piece - NAV == a.prefs.page}" }
     if piece == BANNER { return a.prefs.error.clone() }
+    if piece == BARE { return "${!a.prefs.found.contains(true)}" }
     let kind = a.prefs.kind(piece)
     if kind == .Heading { return "" }
     let line = a.prefs.lines[piece - LINES].clone()

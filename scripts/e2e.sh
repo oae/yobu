@@ -24,7 +24,7 @@ if [[ ! $work/compositor -nt $here/e2e/compositor.c ]]; then
   wlroots=$(pkg-config --list-package-names | grep '^wlroots-' | sort -V | tail -1)
   [[ -n $wlroots ]] || { echo "e2e.sh needs wlroots" >&2; exit 1; }
   # shellcheck disable=SC2046
-  cc -DWLR_USE_UNSTABLE -o "$work/compositor" "$here/e2e/compositor.c" $(pkg-config --cflags --libs "$wlroots" wayland-server)
+  cc -DWLR_USE_UNSTABLE -o "$work/compositor" "$here/e2e/compositor.c" $(pkg-config --cflags --libs "$wlroots" wayland-server xkbcommon)
 fi
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=made-up \
   -addext 'subjectAltName=DNS:page.test' -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null

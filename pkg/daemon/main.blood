@@ -109,7 +109,7 @@ fn command(move a: Vec<str>) -> u8 needs { Sys, std.sys.Signals } fails { yobu.b
             "status" => return show("status", .None)?
             "show" | "toggle" | "hide" | "settings" => { let _ = yobu.base.ask(name, .None)?; return 0 }
             "pause" => { pause(number(minutes ?? "10")?)?; return 0 }
-            "resume" => { std.sys.Fs.remove(pause_file()) ?? (); print("Clipboard capture resumed"); return 0 }
+            "resume" => { std.sys.Fs.remove(yobu.base.pause_path()) ?? (); print("Clipboard capture resumed"); return 0 }
             "doctor" => return doctor()?
             "plugins" => { plugins_on()?; list_plugins(); return 0 }
             "config" => { print(yobu.base.config_path()); return 0 }
@@ -171,12 +171,10 @@ fn url_preview(id: str) -> u8 needs { Sys } fails { yobu.base.Fault } {
     if end is .Code(0) { 0 } else { 1 }
 }
 
-fn pause_file() -> str needs { std.sys.Env } { "${yobu.base.state_dir()}/pause-until" }
-
 fn pause(asked: u64) needs { Sys } fails { yobu.base.Fault } {
     let minutes = std.num.min(asked, 1440)
     yobu.base.secure_dir(yobu.base.state_dir())?
-    yobu.base.write_private(pause_file(), "${wall_seconds() + minutes.to_i64() * 60}")?
+    yobu.base.write_private(yobu.base.pause_path(), "${wall_seconds() + minutes.to_i64() * 60}")?
     print("Clipboard capture paused for $minutes minute(s)")
 }
 
@@ -207,7 +205,7 @@ fn doctor() -> u8 needs { Sys } fails { yobu.base.Fault } {
     let warning = std.json.Cursor.new(status).str_or("warning", "") ?? ""
     if status == "" { whole = line("daemon", false) } else {
         print("secret-service ${if warning.starts_with("Secret Service") { "unavailable" } else { "ok" }}")
-        print("storage      ${if warning != "" { "memory-only" } else { "SQLCipher" }}")
+        print("storage      ${if warning != "" { warning } else { "SQLCipher" }}")
     }
     let size: u64 = match try std.sys.Fs.stat(database_path()) { .Ok(st) => st.len, .Err(_) => 0 }
     print("database     $size bytes")
