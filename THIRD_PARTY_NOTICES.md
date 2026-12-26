@@ -30,6 +30,10 @@ Yobu's programs include the following components:
   `docs/licenses/SIMPLE-ICONS-CC0-1.0.txt` (or the installed copy). Product
   names and logos remain the trademarks of their respective owners; inclusion
   does not imply endorsement.
+- **Unicode 18.0 emoji and CLDR 49 names**, in `plugins/emoji/items.tsv` -
+  Copyright (c) 1991-2026 Unicode, Inc., licensed under Unicode-3.0. See
+  `docs/licenses/UNICODE-3.0.txt` (or the installed copy). `scripts/make-emoji.py`
+  makes the list from checksum-pinned files of Unicode.
 
 The models are converted from checksum-pinned upstream files and embedded in
 `yobu-lens`; `pkg/lens/models/README.md` lists each change.

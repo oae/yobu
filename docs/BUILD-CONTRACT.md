@@ -88,6 +88,18 @@ without what a copied link of theirs says about who shared it, everything else b
 than its site's name counts as none.
 It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes both with the clip.
 
+## Lists: `yobu.base.List`
+
+What a plugin without code offers. `docs/LISTS.md` has the format for authors, `pkg/base/list.blood` every limit.
+
+- `List.open(path)` or `List.read(bytes)` takes the file whole or fails with a sentence that has the line and nothing of
+  the file in it. Only the entries and their words are kept, about 1.5 times the file; reading takes some milliseconds.
+  Whoever opens one lets it go with its tab, and calls `malloc_trim` after both.
+- `List.search(typed, most)` goes through the whole list, in well under a millisecond, and gives entry numbers for
+  `text`, `name`, `group` and `forms`. With nothing typed it gives the whole list in its order.
+- `List.used(text, times)` once for each entry that was used before, right after opening it. `text` is the entry's own
+  text, also when what was taken is another form of it. Each call goes through the list: a hundred of them are plenty.
+
 ## Rules for the code
 
 - Toolchain is pinned to 0.0.22. Every gate uses `BLOOD_QUERY_V2_COLD=1` (stale-object bug #2519) and

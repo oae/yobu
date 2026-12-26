@@ -1,0 +1,175 @@
+namespace yobu.base
+
+fn made(text: str) -> List fails { Fault } { List.read(std.bytes.of_str(text).view_of())? }
+/// What reading `text` fails with, or "".
+fn refusal(text: str) -> str {
+    match try made(text) { .Ok(_) => "", .Err(e) => e.why }
+}
+/// The texts found for `typed`, with blanks between.
+fn found(l: List, typed: str, most: u64) -> str { std.text.join([l.text(i).to_owned() for i in l.search(typed, most)], " ") }
+
+test "letters: one i for all four of the Turkish, no accents, no capitals" {
+    for (typed, compared) in [("ISIRIK", " isirik"), ("ısırık", " isirik"), ("İstanbul", " istanbul"), ("i\u{307}stanbul", " istanbul"), ("KALP kalp", " kalp kalp"), ("Şifre-ÇÖĞÜ", " sifre cogu")
+        , ("Côte d’Ivoire", " cote d ivoire"), ("cafe\u{301}", " cafe"), ("ΣΑΣ σας", " σασ σασ"), ("ẞ ß", " ß ß"), ("日本語 とかな", " 日本語 とかな"), ("🙂 -> !?", ""), ("", ""), ("1st 2.5", " 1st 2 5")] {
+        let out = std.bytes.Bytes.new()
+        push_words(mut out, typed)
+        assert out.to_str()? == compared
+    }
+}
+
+test "letters: what cannot be seen" {
+    for c in [0u32, 9, 10, 13, 27, 0x7f, 0x85, 0xa0, 0xad, 0x34f, 0x61c, 0x115f, 0x1680, 0x17b4, 0x180e, 0x2003, 0x200b, 0x200d, 0x200e, 0x2028, 0x202e, 0x202f, 0x2060, 0x2066, 0x2800, 0x3000, 0x3164, 0xe000, 0xfe00, 0xfe0f, 0xfeff, 0xffa0, 0xfff9, 0x1bca0, 0x1d173, 0xe0001, 0xe0041, 0xe01ef, 0xf0000, 0x10fffd] {
+        assert unseen(c)
+    }
+    for c in [32u32, 33, 126, 0xa1, 0xe7, 0x131, 0x301, 0x5d0, 0x627, 0x915, 0x2019, 0x20ac, 0x2764, 0x3042, 0x4e00, 0xfffd, 0x1f600, 0x1f1f9, 0x1f3fb] { assert !unseen(c) }
+}
+
+test "lists: all fields, some of them, and the marks for a line break, a tab and a backslash" {
+    let l = made("¯\\\\_(ツ)_/¯\tshrug|omuz silkme\twhatever dunno\tFaces\n:-)\tsmile\nfor i in 1; do\\n\\techo\\ndone\tloop\t\tShell\n👋\twave\t\t\t👋🏻 👋🏼")?
+    assert l.len() == 4
+    assert l.text(0) == "¯\\_(ツ)_/¯" && l.name(0) == "shrug" && l.group(0) == "Faces" && l.forms(0).is_empty()
+    assert l.text(1) == ":-)" && l.group(1) == "Faces"
+    assert l.text(2) == "for i in 1; do\n\techo\ndone" && l.group(2) == "Shell"
+    assert l.text(3) == "👋" && l.name(3) == "wave" && l.forms(3).len() == 2 && l.forms(3)[1] == "👋🏼"
+    assert made("a\tb")?.group(0) == "" && made("a\tb\n")?.len() == 1
+}
+
+test "lists: a file that breaks a rule is refused whole, with the line" {
+    let long = "x".repeat(1000)
+    let most = "a\tb\n".repeat(5000)
+    for (text, why) in [
+        ("", "the list is empty"), ("a\tb\n\nc\td", "line 2: a text and a name are needed"), ("a", "line 1: a text and a name are needed"), ("\tb", "line 1: the text is empty, or begins or ends with a space or line break")
+        , ("a\tb\tc\td\te\tf", "line 1: more than five fields"), ("a\tb\n${long}x\tb", "line 2: a field is longer than 1,000 bytes"), ("a\t$long\t${long}\t${long}y", "line 1: a field is longer than 1,000 bytes")
+        , ("ls\\n\tlist", "line 1: the text is empty, or begins or ends with a space or line break"), (" ls\tlist", "line 1: the text is empty, or begins or ends with a space or line break"), ("\\t\\n\tlist", "line 1: the text is empty, or begins or ends with a space or line break")
+        , ("C:\\dir\tfolder", "line 1: a backslash has to stand twice"), ("a\\\tb", "line 1: a backslash has to stand twice")
+        , ("a\t-", "line 1: a name needs a letter or digit"), ("a\t", "line 1: a name needs a letter or digit"), ("a\tb|", "line 1: a name needs a letter or digit"), ("a\tb||c", "line 1: a name needs a letter or digit")
+        , ("a\tb\t\t\tx  y", "line 1: two spaces between other forms"), ("a\tb\t\t\tx ", "line 1: two spaces between other forms"), ("${most}a\tb", "the list has more than 5,000 entries")
+    ] { assert refusal(text) == why }
+    assert made("$long\t$long\t$long\t$long\t$long")?.len() == 1 && made(most)?.len() == 5000
+    assert refusal("a".repeat(LIST_BYTES + 1)) == "the list is larger than 1 MB"
+    for bad in [b"a\tb\xff".to_vec(), b"\xed\xa0\x80\tb".to_vec(), b"a\tb\n\xc3".to_vec(), b"\xf4\x90\x80\x80\tb".to_vec()] {
+        let r = try List.read(bad.view_of())
+        assert r is .Err(e) && e.why == "the list is not UTF-8 text"
+    }
+}
+
+test "lists: a character that cannot be seen is refused wherever it stands" {
+    let why = "line 1: a character that cannot be seen"
+    for c in ["\0", "\r", "\u{1b}", "\u{7f}", "\u{a0}", "\u{ad}", "\u{200b}", "\u{200d}", "\u{202e}", "\u{2066}", "\u{2028}", "\u{2800}", "\u{3164}", "\u{e000}", "\u{fe0f}", "\u{fe0e}", "\u{feff}", "\u{e0061}", "\u{100000}"] {
+        for text in ["a${c}b\tn", "ab${c}c\tn", "${c}ab\tn", "ab$c\tn", "a\tn$c", "a\tn\tw${c}w", "a\tn\tw\tg$c", "a\tn\tw\tg\tb${c}b"] { assert refusal(text) == why }
+    }
+    // Windows ends its lines with one.
+    assert refusal("a\tb\r\nc\td\r\n") == why
+}
+
+test "lists: joiners and styles only where Unicode builds an emoji with them" {
+    for e in ["❤️", "👩‍💻", "👩🏽‍💻", "🏳️‍🌈", "❤️‍🔥", "👨‍👩‍👧‍👦", "🧑🏻‍❤️‍💋‍🧑🏿", "#️⃣", "7️⃣", "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "🏴‍☠️", "🇹🇷", "©️", "(❤️ω❤️)", "rm ❤️\\nls 👩‍💻"] {
+        assert refusal("$e\tn") == "" && refusal("a\tn\t\t\t${e.replace(" ", "")}") == ""
+    }
+    for e in ["a\u{fe0f}", "7\u{fe0f}", "❤\u{fe0e}", "❤\u{fe0f}\u{fe0f}", "❤\u{200d}", "\u{200d}❤", "❤\u{200d}\u{200d}🔥", "a\u{200d}b", "a\u{200d}❤", "❤\u{200d}a", "ك\u{200d}ك", "क\u{94d}\u{200d}ष", "👋🏻\u{fe0f}", "🇹🇷\u{fe0f}", "🇹🇷\u{200d}🇹🇷"
+        , "🏴\u{e0067}\u{e007f}", "🏴\u{e0072}\u{e006d}\u{e007f}", "👋\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}", "🏴󠁧󠁢󠁥󠁮󠁧󠁿\u{e0067}", "❤\u{fe0f}\u{301}\u{200d}🔥"] {
+        assert refusal("x${e}x\tn") == "line 1: a character that cannot be seen"
+    }
+}
+
+test "lists: the whole name first, then its beginning, a word of it, the other words; in each what was used most" {
+    let l = made("1\tred heart|kırmızı kalp\tlove\n6\thearty meal\n2\theart with arrow|kalp\n3\tbeating heart|atan kalp\n4\theart\n5\tlove letter\theart\n7\tsweetheart\n8\tcat\n9\thearth")?
+    assert found(l, "heart", 99) == "4 2 6 9 1 3 5" && found(l, "HEART ", 99) == "4 2 6 9 1 3 5"
+    assert found(l, "kalp", 99) == "2 1 3" && found(l, "KIRMIZI", 99) == "1" && found(l, "kirmizi kalp", 99) == "1"
+    assert found(l, "heart w", 99) == "2" && found(l, "arrow heart", 99) == "2" && found(l, "love heart", 99) == "1 5"
+    assert found(l, "heart", 2) == "4 2" && found(l, "heart", 0) == ""
+    for none in ["eart", "heartx", "heart cat", "->", "❤", "\u{200b}", "red heart love cat"] { assert found(l, none, 99) == "" }
+    // Nothing typed: everything in the order of the list.
+    assert found(l, "", 99) == "1 6 2 3 4 5 7 8 9" && found(l, "  ", 3) == "1 6 2"
+    l.used("3", 5)
+    l.used("6", 9)
+    l.used("gone", 9)
+    assert found(l, "heart", 99) == "4 6 2 9 3 1 5" && found(l, "", 3) == "6 3 1"
+    l.used("6", 0)
+    // An emoji that the font does not have.
+    l.hide(2)
+    assert found(l, "heart", 99) == "4 6 9 3 1 5" && found(l, "", 3) == "3 1 6"
+}
+
+test "lists: long searches are cut and never trap" {
+    let l = made("a\tone two\tthree")?
+    for typed in ["t ".repeat(5000), "ş".repeat(5000), "two ".repeat(5000)] { let _ = l.search(typed, 9) }
+    assert found(l, "t ".repeat(5000), 9) == "a"
+}
+
+test "lists: the examples of docs/LISTS.md are sound" {
+    provide { std.sys.SystemFs } {
+        let guide = std.text.from_utf8_lossy(std.sys.Fs.read("docs/LISTS.md")?.view_of())
+        let from = (guide.find("```\n→") ?? 0) + 4
+        let to = from + (guide[from..].find("\n```") ?? 0)
+        let shown = "${guide[from..to]}"
+        let l = made(shown.replace("⇥", "\t"))?
+        assert l.len() == 5 && l.text(2) == "¯\\_(ツ)_/¯" && l.text(4) == "for f in *.png; do\n\techo \"$$f\"\ndone"
+        assert found(l, "SAG", 9) == "→" && found(l, "404", 9) == "404" && l.group(1) == "Arrows"
+    }
+}
+
+/// The next of a row of numbers that looks random, below `n`.
+fn dice(mut x: u64, n: u64) -> u64 { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 8) % n }
+
+test "lists: whatever is broken in a file, it is refused or can be searched" {
+    let whole = std.bytes.of_str("❤️\tred heart|kırmızı kalp\tlove\tSmileys\n👋\twave\t\t\t👋🏻 👋🏼\n#️⃣\thash\nls \\\\ \\n x\tlist it\t\tShell\n👩‍💻\tcoder").view_of().to_vec()
+    let pieces: Vec<Vec<u8>> = [b"\t".to_vec(), b"\n".to_vec(), b"\\".to_vec(), b"|".to_vec(), b" ".to_vec(), b"\xff".to_vec(), b"\xe2\x80\x8d".to_vec(), b"\xef\xb8\x8f".to_vec(), b"\xf0\x9f\x8f\xbb".to_vec(), b"i".to_vec(), []]
+    let x: u64 = 7
+    let taken: u64 = 0
+    for _ in 0..20000 {
+        // A piece put over some bytes, one to three times.
+        let raw = std.bytes.Bytes.new()
+        raw.push_bytes(whole)
+        for _ in 0..1 + dice(mut x, 3) {
+            let at = dice(mut x, raw.len() + 1)
+            let to = std.num.min(at + dice(mut x, 4), raw.len())
+            let next = std.bytes.Bytes.new()
+            next.push_bytes(raw.view_range(0, at))
+            next.push_bytes(pieces[dice(mut x, pieces.len())])
+            next.push_bytes(raw.view_range(to, raw.len()))
+            raw = next
+        }
+        let .Ok(l) = try List.read(raw.view_of()) else { continue }
+        taken += 1
+        for i in 0..l.len().to_u32() {
+            let _ = l.forms(i)
+            assert l.text(i) != "" && l.search(l.name(i), 99).contains(i)
+        }
+        assert l.search("", 99).len() == l.len()
+    }
+    assert taken > 1000 && taken < 19000
+}
+
+test "the emoji: every line is sound, and people find what they mean" {
+    provide { std.sys.SystemFs } {
+        let l = List.open("assets/plugins/emoji/items.tsv")?
+        assert l.len() > 1900 && l.group(0) == "Smileys & Emotion"
+        for (typed, first) in [("red heart", "❤️"), ("kırmızı kalp", "❤️"), ("KIRMIZI KALP", "❤️"), ("grinning", "😀"), ("cat", "🐈"), ("kedi", "🐈"), ("köpek", "🐕"), ("kopek", "🐕"), ("türkiye", "🇹🇷"), ("TÜRKİYE", "🇹🇷"), ("turkey", "🦃"), ("thumbs up", "👍"), ("öpücük", "💏"), ("ateş", "🔥"), ("1st place", "🥇")] {
+            assert l.text(l.search(typed, 1)[0]) == first
+        }
+        for (typed, one) in [("heart", "❤️"), ("kalp", "❤️"), ("turkey", "🇹🇷"), ("ışık", "🚥"), ("IŞIK", "☀️"), ("love", "❤️"), ("aşk", "❤️"), ("lol", "😂"), ("us", "🇺🇸")] { assert " ${found(l, typed, 99)} ".contains(" $one ") }
+        let forms: u64 = 0
+        for i in 0..l.len() {
+            let n = l.forms(i.to_u32()).len()
+            assert n == 0 || n == 5 || n == 25
+            forms += n + 1
+            assert l.name(i.to_u32()) != ""
+        }
+        assert forms == 3963
+        for i in l.search("waving hand", 1) { assert l.forms(i)[0] == "👋🏻" && l.forms(i)[4] == "👋🏿" }
+    }
+}
+
+test "lists: a file is opened only when it is one, and small enough" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("yobu-list")?
+        defer t.close_quiet()
+        let dir = t.path()
+        std.sys.Fs.write_atomic("$dir/a", std.bytes.of_str("a\tb").view_of())?
+        assert List.open("$dir/a")?.len() == 1
+        std.sys.Fs.write_atomic("$dir/big", std.bytes.of_str("a\tb\n".repeat(LIST_BYTES / 4 + 1)).view_of())?
+        std.os.symlink("$dir/a", "$dir/link")?
+        for name in ["big", "link", "none", "."] { let r = try List.open("$dir/$name"); assert r is .Err(e) && e.why == "the list cannot be read" }
+    }
+}
