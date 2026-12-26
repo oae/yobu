@@ -69,6 +69,9 @@ The window has 35 ms to get its focus. Right before the keys the daemon looks on
 program took or emptied it, nothing is pressed and the request fails, which the shelf says. A program that only keeps the
 clipboard alive offers the same clip again, by its mark or by its content, and that still counts as the chosen one (`held`).
 
+What a key or a click on the shelf means is in `sight.blood`: Ctrl+1 to 9, Enter and the mouse button mean the card that
+stood at that place in the last frame the compositor had drawn when they went down, not the one there in the newest list.
+
 ## Previews: `yobu-lens preview`, started by the shelf
 
 One JSON line in, one out: `{"id":"12","kind":"image"|"file","w":680,"h":556}` gives

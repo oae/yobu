@@ -1,0 +1,89 @@
+/// Which card a key or a click means: the one that stood at that place in the last frame that the compositor had drawn when
+/// the key or the button went down.
+///
+/// Its messages come in order, so a key that stands before the answer to a frame was pressed before that frame. A card that
+/// slides counts at its old place until it is half way out. One that is gone from the history leaves its place empty until
+/// it has faded: it is never taken for its neighbour. A place where nothing was drawn yet keeps the card it had before.
+namespace yobu.shelf
+
+/// The row in one frame.
+pub struct Sight {
+    /// The cards at the places that show and at those that keys reach; "" for one that is gone.
+    cards: Vec<(u64, str)> = []
+    /// How many places there were. Before the first frame nobody has seen anything, and the row counts as it is.
+    many: u64 = AWAY
+    scroll: f64 = 0.0
+    /// The one with the bright line around it, "" when it is gone.
+    chosen: Option<str> = .None
+}
+/// What the button of the mouse went down on: a clip, the name of its button if it was on one, and where that stood. Let
+/// go in there it counts, wherever the row has slid to since.
+pub struct Held { id: str = "", deed: str = "", box: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+/// The place of a clip that is not in the row any more.
+const AWAY: u64 = 0xffffffffffffffff
+/// Ctrl+1 to 9.
+const DIGITS: u64 = 9
+
+fn Sight.card(s: Sight, index: u64) -> Option<str> {
+    for x in s.cards { if x.0 == index { return .Some(x.1.clone()) } }
+    .None
+}
+/// Those that are not in `place` are gone.
+fn Sight.lose(mut s: Sight, place: Map<str, u64>) {
+    for x in mut s.cards { if !place.contains(x.1) { x.1 = "" } }
+    if s.chosen is .Some(id) { if !place.contains(id) { s.chosen = .Some("") } }
+}
+
+/// What the person sees now.
+fn App.seen(a: App) -> view Sight { if a.flying { a.sight_was } else { a.sight } }
+/// The clip whose card is seen at place `index`, "" for none.
+pub fn App.card_seen(a: App, index: u64) -> str { if index < a.seen().many { a.seen().card(index) ?? a.id_at(index) } else { "" } }
+pub fn App.chosen_seen(a: App) -> str { if a.seen().chosen is .Some(id) { id.clone() } else { a.id_at(a.sel) } }
+
+fn id_in(items: Vec<yobu.base.Item>, shown: Vec<u64>, index: u64) -> str { if index < shown.len() { items[shown[index]].id.clone() } else { "" } }
+fn App.id_at(a: App, index: u64) -> str { id_in(a.items, a.shown, index) }
+pub fn App.place_of(a: App, id: str) -> u64 {
+    for i in 0..a.shown.len() { if a.items[a.shown[i]].id == id { return i } }
+    AWAY
+}
+
+/// Where the card at place `index` is seen, and the place that is seen at `x`, `y`.
+fn App.box_of(a: App, index: u64) -> Rect { let (x, y) = a.spot.card(a.start(index) - a.seen().scroll); rect(x, y, a.spot.card_w, a.spot.card_h) }
+fn App.place_under(a: App, x: f64, y: f64) -> u64 {
+    let first = a.box_of(0)
+    let along = if a.spot.side { y - first.y } else { x - first.x }
+    let index = std.num.max(along / a.spot.pitch(), 0.0).to_u64()
+    if a.box_of(index).has(x, y) { index } else { AWAY }
+}
+
+/// The card that covers most of place `index`.
+fn App.card_on(a: App, index: u64) -> Option<str> {
+    let best: Option<u64> = .None
+    for i in 0..a.slots.len() {
+        let s = a.slots[i]
+        if s.id == "" || !s.drawn || (a.start(s.index) + s.off.at - a.start(index)).abs() >= a.spot.pitch() / 2.0 { continue }
+        if s.leaving { return .Some("") }
+        // One that comes in where another still slides away is behind it.
+        if s.show.at > 0.5 && (best is .None || !s.off.still()) { best = .Some(i) }
+    }
+    if best is .Some(i) { .Some(a.slots[i].id.clone()) } else { .None }
+}
+
+/// A frame is about to be shown: keeps what is on it.
+fn App.note_sight(mut a: App) {
+    let s = Sight { many: a.shown.len(), scroll: a.scroll.at }
+    let (from, to) = a.near()
+    for i in 0..std.num.min(std.num.max(to, DIGITS), s.many) {
+        if i >= DIGITS && i < from { continue }
+        let id = a.card_on(i)
+        if id is .None && !a.anew { id = a.sight.card(i) }
+        if id is .Some(x) { s.cards.push((i, x)) }
+    }
+    // The mark is on another card. That one is chosen once it is there to see.
+    let id = a.id_at(a.ring.index)
+    let there = a.anew || a.sight.chosen is .None || (s.card(a.ring.index) ?? "") == id
+    s.chosen = if there { .Some(id) } else { a.sight.chosen.clone() }
+    a.sight_was = std.mem.replace(mut a.sight, s)
+    a.flying = true
+    a.anew = false
+}
