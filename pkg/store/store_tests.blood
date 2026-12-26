@@ -327,6 +327,59 @@ test "vision queue: while the shelf is open only what was asked for since then" 
     }
 }
 
+/// Every fourth is longer than a page: its payload has pages of its own, the last of them half empty.
+fn body(i: i64) -> str { "$i ".repeat(if i % 4 == 0 { 4000 } else { 300 }) }
+
+test "a damaged page costs the clips on it, not the history" {
+    provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("h.db")?
+        let key: Vec<u8> = Vec.filled(32, 7)
+        {
+            let s = Store.open(path, key)?
+            defer Store.close(move s)
+            for i in 10..34i64 { let _ = add(mut s, text(body(i)), i)? }
+        }
+        let good = std.sys.Fs.read(path)?
+        let pages = good.len() / 4096
+        // Pages without which nothing can be read, and without which nothing can be changed.
+        let (lost, frozen, hidden, unread) = (0u64, 0u64, 0u64, 0u64)
+        for page in 1..pages {
+            let bad: Vec<u8> = good.clone()
+            for i in 0..100u64 { bad[page * 4096 + 200 + i] ^= 0x5a }
+            std.sys.Fs.write(path, bad)?
+            for end in ["-wal", "-shm"] { std.sys.Fs.remove("$path$end") ?? () }
+            let s = Store.open(path, key) catch { yobu.base.Fault { .. } => { lost += 1; continue } }
+            defer Store.close(move s)
+            if (try s.trial(99)) is .Err(_) && (try s.mend(99)) is .Err(_) {
+                assert std.bytes.eq(std.sys.Fs.read(path)?, bad)
+                lost += 1
+                continue
+            }
+            let cards = s.query("", "", 99, 99)?
+            assert s.sound() && cards.len() == 24 - s.bad.len() && s.counts()?.items == 24
+            hidden += s.bad.len()
+            for it in cards {
+                match try s.payload(std.num.parse_i64(it.id)?) {
+                    .Ok(got) => { let .Some(p) = got else { return assert false }; assert std.bytes.eq(p.bytes, body(p.created)) && s.sound() }
+                    .Err(f) => {
+                        assert f.why == "clipboard history is damaged" && !s.sound() && (try s.counts()) is .Err(_)
+                        unread += 1
+                        s.again()?
+                    }
+                }
+            }
+            // Retention leaves the damaged ones and goes on with the others.
+            if (try s.prune(yobu.base.Config { max_unpinned_items: 5 }, 99)) is .Err(_) || (try add(mut s, text("new"), 99)) is .Err(_) { frozen += 1; continue }
+            let left = s.query("", "", 99, 99)?
+            assert s.sound() && left[0].title == "new" && s.counts()?.items <= 6 + s.bad.len()
+        }
+        assert pages > 100 && lost < pages / 8 && frozen < pages / 3
+        assert hidden > 0 && hidden < pages && unread > 0 && unread < pages / 4
+    }
+}
+
 test "a new detector goes through the clips with text once" {
     provide { Sqlite } {
         let s = Store.memory("")?

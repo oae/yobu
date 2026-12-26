@@ -253,7 +253,12 @@ fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { y
             "null"
         }
         "show" | "toggle" | "hide" | "settings" => { if a.shelf(r.method, a.peers[i].number)? { "null" } else { return .Later } }
-        "job_next" => return a.next_job(i)?
+        "job_next" => {
+            let job = a.next_job(i)?
+            // One that only gets failures is started less and less often.
+            a.lens_tries = 0
+            return job
+        }
         "job_done" => { a.job_done(i, line)?; "null" }
         _ => fail yobu.base.Fault { why: "unsupported request" }
     }
@@ -268,7 +273,9 @@ fn App.warning(a: App) -> Option<str> {
 fn App.query(mut a: App, p: yobu.base.Params, now: i64) -> str needs { Sys } fails { yobu.base.Fault } {
     let from = std.sys.Clock.now()
     let query = p.query.trim()
-    let items = a.store.query(query, p.kind, p.limit ?? 80, now)?
+    let got = try a.store.query(query, p.kind, p.limit ?? 80, now)
+    if got is .Err(_) && a.mend(true) { got = try a.store.query(query, p.kind, p.limit ?? 80, now) }
+    let items = got?
     std.json.encode(yobu.base.QueryResponse {
         items, query, memory_only: a.store.memory_only(), warning: a.warning(), elapsed_micros: (std.sys.Clock.now() - from) / 1000
     })

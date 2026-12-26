@@ -128,7 +128,14 @@ Store.vision_reindex(s, files: bool, now) -> u64, Store.vision_cancel(s, all: bo
 Store.unjudged(s, detector: i64) -> Option<Vec<i64>>  // clips `looks_sensitive` has to see again; none once Store.judged(s, detector)
 Store.words(s, id, most: i32) -> Vec<u8>, Store.plain(s, id) -> bool   // its text; whether it is there and no secret
 Store.counts(s) -> Counts { items: u64, bytes: u64 }
+Store.sound(s) -> bool, Store.trial(s, now), Store.again(mut s), Store.mend(mut s, now)
 ```
+
+After one page that it cannot read, SQLCipher refuses everything on that connection until the file is opened again
+(`again`), and that page itself comes as zeros. `sound` tells, and what hands out clips asks it. `mend` opens the file
+again and finds the clips whose card is on such a page (`bad`): no list has them from then on, retention passes them by,
+and they stay in the file. The daemon does this after every round of events that hurt the store. When `mend` fails, or a
+change fails once more after it, history goes on in memory (`App.mend`) and the file is left alone until the next start.
 
 ## Opening links
 

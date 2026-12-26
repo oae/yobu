@@ -80,3 +80,42 @@ test "history: secrets that were not known as such are marked, by what they say 
         assert [s.plain(id)? for id in all] == [true, false, false, true]
     }
 }
+
+test "a damaged page does not end the look at older clips" {
+    provide { yobu.store.Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("h.db")?
+        let key: Vec<u8> = Vec.filled(32, 7)
+        {
+            let s = yobu.store.Store.open(path, key)?
+            defer yobu.store.Store.close(move s)
+            for i in 0..8u64 {
+                let words = if i == 0 { "password: hunter2hunter2" } else { "$i ".repeat(3000) }
+                let c = taken(TEXT, std.bytes.of_str(words), 100000) ?? return assert false
+                c.sensitive = false
+                let _ = s.insert(c, yobu.base.Config {}, 100)?
+            }
+        }
+        let good = std.sys.Fs.read(path)?
+        let skipped: u64 = 0
+        for page in 1..good.len() / 4096 {
+            let bad: Vec<u8> = good.clone()
+            for i in 0..100u64 { bad[page * 4096 + 200 + i] ^= 0x5a }
+            std.sys.Fs.write(path, bad)?
+            for end in ["-wal", "-shm"] { std.sys.Fs.remove("$path$end") ?? () }
+            let s = yobu.store.Store.open(path, key) catch { yobu.base.Fault { .. } => continue }
+            defer yobu.store.Store.close(move s)
+            if (try s.trial(100)) is .Err(_) { continue }
+            let ids = s.unjudged(DETECTOR) catch { yobu.base.Fault { .. } => continue }
+            let left = ids ?? []
+            let found = judge(mut s, mut left, std.sys.Clock.now() + 60 * SECOND)?
+            assert left.is_empty() && s.sound() && s.counts()?.items == 8
+            if !s.hurt { assert found.len() == 1; continue }
+            skipped += 1
+            s.judged(DETECTOR)?
+            assert s.unjudged(DETECTOR)? is .None
+        }
+        assert skipped > 8
+    }
+}

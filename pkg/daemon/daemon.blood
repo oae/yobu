@@ -44,6 +44,8 @@ pub linear struct App {
     bus: Bus = Bus {}
     key: Keyring = Keyring {}
     key_tries: u32 = 0
+    /// The history file is too damaged to go on with. It is not opened again before the next start.
+    broken: bool = false
     apps: Apps = Apps {}
     poll: std.sys.Poller
     timers: std.sys.TimerHeap
@@ -170,6 +172,7 @@ fn App.serve(mut a: App) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.
 
 /// What follows from a round of events: answers go out, the shelf hears of changes, helpers start.
 fn App.settle(mut a: App) needs { Sys } {
+    let _ = a.mend(true)
     if a.rested { a.rested = false } else { a.timers.set(AT_REST, .Some(std.sys.Clock.now() + LULL)) }
     if a.changed {
         a.changed = false
@@ -310,7 +313,9 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
         if capture_of(mime, data.into_vec(), limit, secret, from) is .Some(c) {
             if c.kind == "file" && names_local(c.preview) { c.title = "Local file" }
             if c.kind == "image" && shot { c.title = yobu.base.SCREENSHOT.clone() }
-            let _ = a.keep(c, wall_seconds()) catch { yobu.base.Fault { why } => { say(why); 0i64 } }
+            let kept = try a.keep(c, wall_seconds())
+            for file in [true, false] { if kept is .Err(_) && a.mend(file) { kept = try a.keep(c, wall_seconds()) } }
+            if kept is .Err(f) { say(f.why) }
         }
         return
     }
@@ -370,7 +375,7 @@ fn App.join_bus(mut a: App) needs { Sys } {
         a.bus = Bus.open(bus_path())?
         a.bus.match_signal("type='signal',sender='$DBUS',member='NameOwnerChanged',arg0='$SS'")?
         tray_open(mut a.bus)?
-        if a.store.memory_only() { a.seek_key(a.key_tries == 0)? }
+        if a.keyless() { a.seek_key(a.key_tries == 0)? }
     }
     if a.bus.sock >= 0 { a.watch(a.bus.sock, BUS, false) }
     if up is .Err(f) { a.leave_bus(f.why) }
@@ -382,7 +387,7 @@ fn App.leave_bus(mut a: App, why: str) needs { Sys } {
     a.bus = Bus {}
     a.key = Keyring {}
     for s in std.mem.take(mut a.starts) { a.answer_later(s.1, "", NO_SHELF) }
-    if a.store.memory_only() { a.degraded(why) } else { a.look_again() }
+    if a.keyless() { a.degraded(why) } else { a.look_again() }
 }
 
 fn App.on_bus(mut a: App) needs { Sys } {
@@ -409,7 +414,7 @@ fn App.on_message(mut a: App, m: Msg) needs { Sys } fails { yobu.base.Fault } {
     if new_owner(m) is .Some(p) {
         let here = p.1 != ""
         if p.0 == WATCHER { if here { tray_register(mut a.bus)? } }
-        else if here { if a.store.memory_only() && !a.key.busy() { a.seek_key(true)? } }
+        else if here { if a.keyless() && !a.key.busy() { a.seek_key(true)? } }
         else if a.key.busy() { a.key = Keyring {}; a.degraded("the Secret Service went away") }
         return
     }
@@ -430,6 +435,9 @@ fn App.on_message(mut a: App, m: Msg) needs { Sys } fails { yobu.base.Fault } {
 
 fn database_path() -> str needs { std.sys.Env } { "${yobu.base.data_dir()}/yobu.db" }
 
+/// Whether the history file still waits for its key.
+fn App.keyless(a: App) -> bool { a.store.memory_only() && !a.broken }
+
 /// Looks for the key again. Only a database that does not exist yet may get a new one.
 fn App.seek_key(mut a: App, ask: bool) needs { Sys } fails { yobu.base.Fault } {
     let known = std.sys.Fs.exists(database_path()) ?? true
@@ -439,7 +447,7 @@ fn App.seek_key(mut a: App, ask: bool) needs { Sys } fails { yobu.base.Fault } {
 fn App.key_late(mut a: App) needs { Sys } {
     a.open_door()
     if a.bus.sock < 0 { a.join_bus(); return }
-    if !a.store.memory_only() { return }
+    if !a.keyless() { return }
     a.timers.set(AT_KEY, .Some(std.sys.Clock.now() + WHOLE))
     if a.key.asking() { return }
     if (try a.seek_key(false)) is .Err(f) { a.leave_bus(f.why) }
@@ -473,25 +481,55 @@ fn App.open_door(mut a: App) needs { std.sys.Poll } {
 }
 
 /// Opens the database and carries over what was copied before the key was there. One that this key does not open, or
-/// that is damaged, stays as it is.
+/// that is too damaged, stays as it is.
 fn App.unlock(mut a: App, key: [u8]) needs { Sys } {
-    if !a.store.memory_only() { return }
+    if !a.keyless() { return }
     let disk = saved(key) catch { yobu.base.Fault { why } => { a.in_memory("History is memory-only: $why"); return } }
     a.timers.set(AT_KEY, .None)
     let old = std.mem.replace(mut a.store, move disk)
+    let held = unload(mut old) catch { yobu.base.Fault { why } => { say(why); [] } }
+    yobu.store.Store.close(move old)
     a.why = ""
     a.code.clear()
-    let done = try {
-        a.carry(mut old)?
-        a.store.vision_reset()?
-        a.store.prune(a.config, wall_seconds())?
-        a.vision_due = a.store.vision_waits()?
-        if a.store.unjudged(DETECTOR)? is .Some(ids) { a.unjudged = ids; a.timers.set(AT_SCAN, .Some(0)) }
-    }
-    yobu.store.Store.close(move old)
+    let done = try a.begin(held)
+    for file in [true, false] { if done is .Err(_) && a.mend(file) { done = try a.begin(held) } }
     if done is .Err(f) { say(f.why) }
     a.changed = true
     a.open_door()
+}
+
+/// The first steps with a history.
+fn App.begin(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>) needs { Sys } fails { yobu.base.Fault } {
+    a.store.trial(wall_seconds())?
+    a.carry(held)?
+    a.store.vision_reset()?
+    a.store.prune(a.config, wall_seconds())?
+    a.vision_due = a.store.vision_waits()?
+    if a.store.unjudged(DETECTOR)? is .Some(ids) { a.unjudged = ids; a.timers.set(AT_SCAN, .Some(0)) }
+}
+
+/// Does something about a history file that can no longer be used, and answers whether there was one: goes on without the
+/// clips on its damaged pages or, if that does not work or was not enough (`file` is false), in memory. Then it stays as
+/// it is.
+fn App.mend(mut a: App, file: bool) -> bool needs { Sys } {
+    if a.store.sound() && (file || !a.store.hurt) { return false }
+    let known = a.store.hurt
+    let was = a.store.bad.len()
+    if file && (try a.store.mend(wall_seconds())) is .Ok(_) {
+        if !known || a.store.bad.len() > was {
+            say("warning: clipboard history is damaged; clips left out: ${a.store.bad.len()}")
+            a.changed = true
+        }
+        return true
+    }
+    let fresh = yobu.store.Store.memory("") catch { yobu.base.Fault { why } => { say(why); a.out = .Some(1); return false } }
+    yobu.store.Store.close(std.mem.replace(mut a.store, move fresh))
+    a.broken = true
+    a.code.clear()
+    a.unjudged.clear()
+    a.vision_due = false
+    a.in_memory("History is memory-only: clipboard history is damaged")
+    true
 }
 
 fn saved(key: [u8]) -> yobu.store.Store needs { Sys } fails { yobu.base.Fault } {
@@ -515,8 +553,8 @@ fn unload(mut old: yobu.store.Store) -> Vec<(yobu.base.Item, yobu.store.Stored)>
     all
 }
 
-fn App.carry(mut a: App, mut old: yobu.store.Store) needs { Sys } fails { yobu.base.Fault } {
-    for x in unload(mut old)? {
+fn App.carry(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>) needs { Sys } fails { yobu.base.Fault } {
+    for x in held {
         let from = x.0.source ?? yobu.base.Source {}
         let .Some(c) = capture_of(x.1.mime, x.1.bytes.clone(), x.1.bytes.len(), x.1.sensitive, from) else { continue }
         if x.0.title == yobu.base.SCREENSHOT { c.title = yobu.base.SCREENSHOT.clone() }
