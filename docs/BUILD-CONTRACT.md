@@ -174,3 +174,8 @@ Part of `yobu-shelf`. A change applies at once: the shelf wears it right away an
 later, with `base_revision`. A change that keeps less history deletes items at the daemon, so it is asked about
 first, like network permission, deleting the analysis and restoring the defaults. When another program changed the
 file, its settings are loaded and the window says so.
+
+The page Themes shows what `Themes.load` finds, and reads the folder again when a file in it changes. Pasting a theme and
+deleting one go through the daemon; a deleted one keeps its tile and its file for five seconds, for Undo, or until the
+page is left. The shelf and the window change their colours in one frame: `App.dress` marks everything, and nothing is
+shown before all of it is drawn anew.

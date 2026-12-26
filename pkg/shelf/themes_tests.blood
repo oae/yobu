@@ -1,0 +1,66 @@
+namespace yobu.shelf
+
+fn theme_of(id: str) -> yobu.base.Theme { yobu.base.built_in(id) ?? yobu.base.Theme { name: "" } }
+/// Yobu's own, one more of its themes, and a dark one of the user.
+fn three() -> Gallery {
+    Gallery { all: [
+        yobu.base.Listed { id: "yobu", own: false, theme: theme_of("yobu") }, yobu.base.Listed { id: "ocean", own: false, theme: theme_of("ocean") }
+        yobu.base.Listed { id: "night", own: true, theme: yobu.base.Theme { name: "Night", dark: theme_of("blood").dark } }
+    ] }
+}
+
+fn parts_of(g: Gallery, i: u64) -> Vec<u64> { [x for x in 0..PARTS if g.has(i, x)] }
+
+test "a chosen theme shows at once, unless the desktop says which side does" {
+    let ocean = theme_of("ocean")
+    let night = yobu.base.Theme { name: "Night", dark: ocean.dark }
+    let day = yobu.base.Theme { name: "Day", light: ocean.light }
+    let c = yobu.base.Config {}
+    c.theme.mode = "light"
+    put_on(mut c, "ocean", ocean, .None)
+    assert c.theme_source == "theme" && c.theme.dark == "ocean" && c.theme.light == "ocean" && c.theme.mode == "light"
+    put_on(mut c, "night", night, .None)
+    assert c.theme.dark == "night" && c.theme.light == "ocean" && c.theme.mode == "dark"
+    put_on(mut c, "day", day, .None)
+    assert c.theme.dark == "night" && c.theme.light == "day" && c.theme.mode == "light"
+    put_on(mut c, "ocean", ocean, .Some(true))
+    assert c.theme.dark == "ocean" && c.theme.light == "day" && c.theme.mode == "dark"
+    c.theme.mode = "desktop"
+    put_on(mut c, "ocean", ocean, .Some(false))
+    assert c.theme.light == "ocean" && c.theme.mode == "desktop"
+}
+
+test "a tile says whether its theme is worn, and for which side" {
+    let g = three()
+    let c = yobu.base.Config { theme_source: "theme" }
+    c.theme.dark = "night"
+    c.theme.light = "ocean"
+    assert g.uses(c, "night", true) == (true, false, true) && g.uses(c, "night", false) == (false, false, true)
+    assert g.uses(c, "ocean", false) == (true, true, false) && g.uses(c, "yobu", true) == (false, false, false)
+    assert g.name_of(c, true) == "Night" && g.name_of(c, false) == "Ocean"
+    // Yobu's own stands in for a side that a theme has not, and for a theme that is gone.
+    c.theme.light = "night"
+    c.theme.dark = "gone"
+    assert g.uses(c, "yobu", true) == (true, true, true) && g.uses(c, "night", false) == (false, false, false)
+    // The wallpaper's colours are worn while there are some.
+    c.theme_source = "auto"
+    assert g.uses(c, "yobu", true).0 && !g.uses(c, PAPER, true).0
+    g.paper = .Some(yobu.base.Colors {})
+    assert !g.uses(c, "yobu", true).0 && g.uses(c, PAPER, true) == (true, false, false)
+}
+
+test "a tile has the parts that make sense for its theme" {
+    let g = three()
+    g.all.push(yobu.base.Listed { id: PAPER.clone(), own: false, theme: yobu.base.Theme { name: "Wallpaper" } })
+    assert parts_of(g, 1) == [SUN, MOON, COPY, TILE] && parts_of(g, 2) == [MOON, COPY, DROP, TILE] && parts_of(g, 3) == [TILE]
+    let now = yobu.base.ThemeConfig {}
+    g.dropped = .Some(Dropped { id: "night", until: 5, was: now.clone(), now })
+    assert parts_of(g, 2) == [TILE] && g.dropped_until() == .Some(5)
+}
+
+test "three tiles fit beside each other in every window" {
+    for wide in [488.0f64, 500.0, 628.0, 799.5, 1400.0] {
+        let (w, h) = tile_size(wide)
+        assert w * 3.0 + TILE_GAP * 2.0 <= wide - IN * 2.0 && w == w.floor() && h == h.floor() && h > NAME_H * 2.0
+    }
+}

@@ -98,6 +98,14 @@ covers a secret, Alt switches favourites and all, Delete removes the item (while
 cursor at its end) and Ctrl+Z brings it back within five seconds, Ctrl+1 to 9 activates a visible card, Ctrl+Enter or
 Ctrl+click on a link opens it.
 
+## Themes
+
+The page Themes of the settings has seven, each for light and dark, and the wallpaper's colours where Caelestia makes
+them. A click on a tile uses the theme for both; the sun and the moon under it choose it for one. Copy a theme made for
+Yobu, T3 Code or VS Code anywhere and press Ctrl+V on the page to add it, or save it in `~/.config/yobu/themes`: a
+change to a file there shows at once. On a tile Ctrl+C copies its theme, to give it to somebody else, and Delete removes
+one of your own. [The format](docs/THEME-SPEC.md) needs two colours.
+
 ## Configuration
 
 `~/.config/yobu/config.toml`, or the gear button. History keeps 1000 items for 30 days within 256 MiB; favourites
