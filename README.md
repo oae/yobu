@@ -94,8 +94,9 @@ yobu vision status
 `Super+Shift+V` opens the shelf; it is Hyprland's global shortcut `yobu:toggle`, so any other key can be bound to
 it, and `yobu toggle` does the same from a script. Arrows move across cards, typing searches, Enter or a click
 pastes, Tab switches between cards and search, Ctrl+Tab cycles types, Ctrl+S toggles favourite, Ctrl+H shows or
-covers a secret, Alt switches favourites and all, Delete removes the item, Ctrl+1 to 9 activates a visible card,
-Ctrl+Enter or Ctrl+click on a link opens it.
+covers a secret, Alt switches favourites and all, Delete removes the item (while a search is typed, only with the
+cursor at its end) and Ctrl+Z brings it back within five seconds, Ctrl+1 to 9 activates a visible card, Ctrl+Enter or
+Ctrl+click on a link opens it.
 
 ## Configuration
 
