@@ -20,9 +20,57 @@ plugins are all plausible.
   number alone. What a copied link of theirs says about who shared it is never
   sent, unless a shortened link leads there.
 - SQLCipher is mandatory for persistent mode. Secret Service failure, or a
-  history file that its key does not open or that is damaged all over, triggers
-  memory-only mode and a visible warning; the file is left as it is. A page
-  that cannot be read costs only the clips on it: the journal says how many.
+  history file that its key does not open or that is too damaged, triggers
+  memory-only mode and a visible warning. The file is left as it is, but for
+  "Clear history". One that was too damaged is tried again after five seconds,
+  later at most every hour, and history goes back to it by itself, with what was
+  copied meanwhile. One that the key does not open is tried when it is replaced,
+  and at the next start.
+- What cannot be read is first read again: at once, and then for some two
+  seconds, each time from the disk and not from what the machine remembers of
+  it. A fault that passes in that time costs nothing.
+- A history file that stays damaged is not used any further: everything that can
+  be read goes into a new encrypted file, which takes the place of the old one.
+  Clips are gone, favourites too, if the page held their card. One that lost only
+  its content, or the end of its preview, stays in the list and cannot be copied;
+  copied again, it is whole, and still a favourite, or a secret, if it was one.
+  Pictures whose text cannot be read are analyzed again. Damage to an index or to
+  the search costs nothing. Meanwhile, some two seconds and one more for every
+  100 MB, the shelf gets no answer, and what is copied then can be missed.
+- If something was lost, the shelf says what for a day, `yobu status` and the
+  journal say so too, and the damaged file is kept beside the new one as
+  `yobu.db-damaged`: with the same key, for its owner only, and for 14 days. It
+  has everything the history had that moment, also clips that go from the history
+  later because they are too old, or a secret whose time is over. Deleting a clip,
+  clearing the history or forgetting what was found in pictures removes it at
+  once, as does `uninstall.sh --purge`. If there is one already, it stays, and no
+  second one is kept. Nothing in Yobu reads it.
+- A new file needs as much free room as the history has. Without it the damaged
+  file stays in use, if the clips can still be listed, and it is tried again after
+  ten minutes or at the next start. So it is too if more than one clip in eight
+  (and two more) cannot be read, where a short history may lose up to 18 (and two
+  more) but not more than half, if tags or collections would be lost, and if the
+  disk itself fails to read the file. Only when the disk still does after ten
+  minutes is what it cannot read given up. If the clips cannot be listed either,
+  history goes on in memory. So it is when the damage is in the first page, in
+  the two that describe the tables, or in the one from which all clips are found;
+  with one of the first three the file cannot be opened at all. A full disk, too
+  little memory or a file that another program holds is no damage: it costs only
+  what was being saved, and nothing moves to memory for it, unless the whole file
+  is held when Yobu starts.
+- What was cleared or deleted, or was too old to keep, is gone from the file,
+  with the text that was found in it, wherever the damage is: if a damaged page
+  keeps it from being removed, the file is written anew without it. If that is
+  not possible, the answer is an error. "Clear history" does this also for a
+  file that is too damaged for anything else, and history then goes back to it.
+  If favourites or collections cannot be read, it says so first and changes
+  nothing; done again within a minute, it goes on without them. In memory-only
+  mode with a history file that cannot be used, deleting a clip, clearing the
+  history and forgetting what was found in pictures answer with an error that
+  says that this went for the memory only: the file still has everything, and
+  comes back with it when it can be opened. `uninstall.sh --purge` deletes it.
+- What was found in a picture and cannot be saved is tried again every few
+  seconds.
 - Capture uses streaming limits and never auto-decodes `data:` URLs. Unknown
   binaries are rejected by default. Raw image formats are not requested when a
   bounded compressed representation exists.
@@ -46,8 +94,9 @@ plugins are all plausible.
   the memory-only degraded store) and cascade with their source item. The UI
   receives only bounded summaries until the user opens analysis details. A
   secret-like OCR result is not indexed: the derived result and the previews are
-  deleted and the source item is marked sensitive. Inference errors use static codes so paths
-  and payload fragments cannot enter logs or database error fields.
+  deleted and the source item is marked sensitive. Inference errors use static
+  codes so paths and payload fragments cannot enter logs or database error
+  fields.
 - Source metadata is restricted to application ID, friendly name, icon, and a
   confidence value. Window/document titles are forbidden.
 - Password managers and configured sensitive applications are excluded before
@@ -59,7 +108,9 @@ plugins are all plausible.
   because nobody can tell where it came from. Secret-looking entries are marked sensitive and never
   exposed to plugins without an explicit capability. An update that recognises
   more of them goes once through the first 16 KiB of every text in the history,
-  and the text found in pictures.
+  and the text found in pictures. Of a clip that lost its content its preview is
+  looked at. If a damaged file cannot be replaced, a text that cannot be read
+  stays as it was marked, and all are looked at again at the next start.
 - What looks like a secret is a guess from the first 16 KiB of the text: private keys and the keys of well-known
   services, passwords, PINs and one-time codes that a label gives away, addresses with a password, a token or a key in
   them, card numbers, IBANs, the words that restore a wallet, and a password alone in the clip that looks generated.

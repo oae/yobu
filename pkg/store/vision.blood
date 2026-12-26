@@ -12,38 +12,38 @@ const REQUEUE: str = """
       requested_at=excluded.requested_at,error_code=NULL
     """
 
-fn Store.enqueue(s: Store, only: str, id: i64, origin: str, files: bool, now: i64) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
-    let st = s.db.with("$ENQUEUE $only $REQUEUE", [id])?
+fn Db.enqueue(d: Db, only: str, id: i64, origin: str, files: bool, now: i64) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
+    let st = d.with("$ENQUEUE $only $REQUEUE", [id])?
     defer Stmt.close(move st)
     st.text(2, origin)
     st.int(3, now)
     st.int(4, if files { 1 } else { 0 })
-    st.done(s.db)?
+    st.done(d)?
 }
 
 /// Queues one clip; `origin` is `capture` or `manual`. False when it is not an image or a file, or is sensitive.
 pub fn Store.vision_enqueue(s: Store, id: i64, origin: str, now: i64) -> bool needs { Sqlite } fails { yobu.base.Fault } {
-    s.enqueue("AND m.id=?1", id, origin, true, now)? > 0
+    s.db.enqueue("AND m.id=?1", id, origin, true, now)? > 0
 }
 
 /// Queues the whole history, with local files or without.
 pub fn Store.vision_reindex(s: Store, files: bool, now: i64) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
-    s.enqueue("", 0, "bulk", files, now)?
+    s.db.enqueue("", 0, "bulk", files, now)?
 }
 
 /// Takes the next image: new copies first, then what the user asked for, then the history from its newest end. With a
-/// time in `since` only the first two, and only those from then on.
+/// time in `since` only the first two, and only those from then on. Its type and size come with its payload.
 pub fn Store.vision_next(s: Store, since: i64) -> Option<yobu.base.Job> needs { Sqlite } fails { yobu.base.Fault } {
     let st = s.db.with("""
         UPDATE clip_vision SET state='running',error_code=NULL,
           revision=(SELECT created_at FROM clips m INDEXED BY clips_list_idx WHERE m.id=clip_id)
         WHERE clip_id=(SELECT clip_id FROM clip_vision WHERE state='queued' AND (?1=0 OR origin<>'bulk' AND requested_at>=?1*1000)
           ORDER BY CASE origin WHEN 'capture' THEN 0 WHEN 'manual' THEN 1 ELSE 2 END,requested_at,clip_id DESC LIMIT 1)
-        RETURNING clip_id,revision,(SELECT mime FROM clips WHERE id=clip_id),(SELECT length(payload) FROM clips WHERE id=clip_id)
+        RETURNING clip_id,revision
         """, [since])?
     defer Stmt.close(move st)
     if !st.step()? { return .None }
-    let job = yobu.base.Job { job: "vision", id: "${st.int_at(0)}", revision: st.int_at(1), mime: st.text_at(2), size: st.int_at(3).to_u64() }
+    let job = yobu.base.Job { job: "vision", id: "${st.int_at(0)}", revision: st.int_at(1), size: 0 }
     let _ = st.step()?
     .Some(job)
 }

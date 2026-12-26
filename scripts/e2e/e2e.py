@@ -112,10 +112,10 @@ def written(text):
     return open("/tmp/text.png", "rb").read() + b"\n"
 
 
-def start_daemon():
+def start_daemon(**more):
     def like_the_unit():
         libc.prctl(41, 1, 0, 0, 0)  # MemoryTHP=disable
-    env = dict(os.environ, MALLOC_TRIM_THRESHOLD_="131072", BLOOD_THREADS="2", HYPRLAND_INSTANCE_SIGNATURE="made-up")
+    env = dict(os.environ, MALLOC_TRIM_THRESHOLD_="131072", BLOOD_THREADS="2", HYPRLAND_INSTANCE_SIGNATURE="made-up", **more)
     p = subprocess.Popen([YOBU, "daemon"], stderr=open("/tmp/daemon.log", "a"), env=env, preexec_fn=like_the_unit)
     until("the daemon answers", lambda: cli("status")[0] == 0)
     return p
@@ -276,7 +276,7 @@ def pasting(shelf, note, image):
     hypr = socket.socket(socket.AF_UNIX)
     hypr.bind(RUN + "/hypr/made-up/.socket.sock")
     hypr.listen()
-    front, pressed = [""], []
+    front, pressed, focused = [""], [], [0.0]
 
     def answer():
         while True:
@@ -289,6 +289,8 @@ def pasting(shelf, note, image):
                 said = json.dumps({"address": "0xa1", "class": front[0], "title": "made up"})
             if what.startswith("dispatch"):
                 said = "ok"
+            if "dsp.focus" in what:
+                focused[0] = time.monotonic()
             if "send_shortcut" in what:
                 pressed.append((what.split('"')[1], what.split('"')[3], "address:0xa1" in what))
             asked.sendall(said.encode())
@@ -305,6 +307,31 @@ def pasting(shelf, note, image):
     ok("a picture with those that the program in it takes", into("footclient", image) == ("CTRL", "code:60", True), pressed)
     ok("everything else gets Ctrl and the key that is V in the first layout", into("some.app", note) == ("CTRL", "code:60", True), pressed)
     ok("nothing is pressed where no key pastes", into("XTerm", note) == [], pressed)
+
+    def meanwhile(text):
+        """The answer to a paste, when another program copies `text` or clears the clipboard between Yobu's copy and its keys."""
+        for _ in range(20):
+            copy("somewhere to start from")
+            front[0], other, got = "some.app", Shelf(), []
+            pressed.clear()
+            cli("show")
+            paste = threading.Thread(target=lambda: got.append(other.reply("action", id=note["id"], action="paste")))
+            paste.start()
+            while b"x-yobu-clip" not in subprocess.run(["wl-paste", "--list-types"], capture_output=True).stdout:
+                pass
+            copy(text, None, *([] if text else ["--clear"]))
+            late = time.monotonic() - focused[0] > 0.025
+            paste.join()
+            other.s.close()
+            if not late:
+                return got[0]
+        fail("the other program copies in time")
+    got = meanwhile("copied by another program")
+    ok("nothing is pressed when another program took the clipboard", pressed == [], pressed)
+    ok("and the shelf hears why", not got["ok"] and got["error"] == "Another program took the clipboard, so nothing was pasted", got)
+    ok("which keeps what it copied", pasted() == b"copied by another program")
+    ok("nor when it is empty", not meanwhile("")["ok"] and pressed == [], pressed)
+    ok("one that only keeps the clipboard alive is no other", meanwhile("needle in a haystack")["ok"] and len(pressed) == 1, pressed)
     # A listening socket that is only closed keeps its last accept waiting.
     hypr.shutdown(socket.SHUT_RDWR)
     hypr.close()
@@ -728,8 +755,14 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     log = open("/tmp/daemon.log").read()
     log = log.replace("yobu: warning: Secret Service unavailable; clipboard history is memory-only (no Secret Service is running)\n", "", 1)
     log = log.replace("yobu: warning: History is memory-only: clipboard history cannot be opened with this key\n", "", 1)
-    log = log.replace("yobu: warning: clipboard history is damaged; clips left out: 0\n", "", 1)
-    log = log.replace("yobu: warning: History is memory-only: clipboard history is damaged\n", "", 1)
+    log = log.replace("yobu: warning: clipboard history could not be read and is tried again\n", "")
+    log = log.replace("yobu: warning: clipboard history was damaged and has a new file\n", "")
+    log = log.replace("yobu: warning: clipboard history was damaged and has a new file: 2 lost their content; the damaged file is kept for 14 days as yobu.db-damaged\n", "", 2)
+    log = log.replace("yobu: warning: clipboard history was damaged and has a new file: 1 picture is analyzed again; the damaged file is kept for 14 days as yobu.db-damaged\n", "", 1)
+    log = log.replace("yobu: warning: clipboard history is damaged and cannot get a new file: the disk is full\n", "", 1)
+    log = log.replace("yobu: warning: clipboard history is damaged and cannot get a new file: clipboard history is damaged\n", "", 2)
+    log = log.replace("yobu: the disk is full\n", "", 2)
+    log = log.replace("yobu: warning: History is memory-only: clipboard history is damaged\n", "", 2)
     log = log.replace("yobu: Hyprland did not say which window has the focus; a copy was left out\n", "", 1)
     ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault", "Seaglass", "seaglass"]))
     ok("and nothing else went wrong", log == "", log)
@@ -745,6 +778,8 @@ def unreadable_history():
     ok("the daemon says what is wrong with the history", status["memoryOnly"] and "cannot be opened with this key" in status["warning"], status)
     ok("and that it is not the keyring", "secret-service ok" in cli("doctor")[1], cli("doctor"))
     shelf = Shelf()
+    told = cli("clear")
+    ok("clearing tells that the file is not cleared", told == (1, "", "yobu: only the history in memory is cleared: the history file cannot be used now"), told)
     copy("copied beside it")
     shelf.newest(lambda i: i["title"] == "copied beside it", "clips are kept in memory")
     ok("the file stays as it is", open(DB, "rb").read() == bad and not os.path.exists(DB + "-wal"))
@@ -755,48 +790,162 @@ def unreadable_history():
 
 
 def damaged_history():
-    """One damaged page costs the clip on it, many cost the history. Yobu says so and works on."""
+    """Damaged pages cost the clips on them: the others get a new file. Too many of them cost the history."""
     os.remove(DB)
     daemon = start_daemon()
     shelf = Shelf()
     until("a new history begins", lambda: not shelf.ask("status")["memoryOnly"])
     for i in range(9):
         copy(f"small clip {i}")
-    copy("large " * 70000)
-    large = shelf.newest(lambda i: i["size"] == 420000, "a clip of a hundred pages")
+    copy(written("Twelve walnuts") + os.urandom(400000), "image/png")
+    picture = shelf.newest(lambda i: i["kind"] == "image", "a picture of a hundred pages")
+    until("which is looked at", lambda: vision_idle(shelf), 15)
+    text = "large " * 70000
+    copy(text)
+    large = shelf.newest(lambda i: i["size"] == 420000, "a text of a hundred pages")
+    shelf.act(large["id"], "favorite")
     stop(daemon)
 
     good = open(DB, "rb").read()
-    def damage(first, last):
+    pages = len(good) // 4096
+    kept = DB + "-damaged"
+    def damage(*damaged):
         bad = bytearray(good)
-        for page in range(first, last):
+        for page in damaged:
             bad[page * 4096 + 100:page * 4096 + 200] = os.urandom(100)
+        for end in ["-wal", "-shm", "-damaged"]:
+            if os.path.exists(DB + end):
+                os.remove(DB + end)
         open(DB, "wb").write(bad)
         return bad
-    pages = len(good) // 4096
-    damage(pages - 20, pages - 19)
+    def heal(*damaged):
+        with open(DB, "r+b") as f:
+            for page in damaged:
+                f.seek(page * 4096)
+                f.write(good[page * 4096:page * 4096 + 4096])
+    lost = "the content of this clip was lost with a damaged page of the history file"
+    def comes(text, what):
+        copy(text)
+        until(what, lambda: text in [i["title"] for i in shelf.items()])
+
+    # What can be read again a moment later was not damaged.
+    damage(pages - 20, pages - 150)
     daemon = start_daemon()
     shelf = Shelf()
     before = shelf.items()
-    ok("a damaged clip is not handed out", shelf.refused("payload", id=large["id"]) == "clipboard history is damaged")
-    ok("the others are all there", shelf.items() == before and len(before) == 10 and all(shelf.bytes(i["id"])[1] for i in before[1:]), before)
-    copy("copied after the damage")
-    shelf.newest(lambda i: i["title"] == "copied after the damage", "and new ones come")
-    ok("in the file", shelf.ask("status")["items"] == 11 and not shelf.ask("status")["memoryOnly"])
+    later = threading.Timer(0.6, heal, [pages - 20, pages - 150])
+    later.start()
+    ok("a fault that passes costs nothing", shelf.bytes(large["id"])[1] == text.encode() and shelf.items() == before and all(shelf.bytes(i["id"])[1] for i in before), before)
+    ok("and is no reason to warn", shelf.ask("status")["warning"] is None and not os.path.exists(kept), shelf.ask("status"))
+    later.join()
     stop(daemon)
 
-    bad = damage(pages // 8, pages)
-    if os.path.exists(DB + "-wal"):
-        os.remove(DB + "-wal")
+    two = damage(pages - 20, pages - 150)
     daemon = start_daemon()
     shelf = Shelf()
-    status = shelf.ask("status")
+    before = shelf.items()
+    ok("a clip without its content is not handed out", shelf.refused("payload", id=large["id"]) == lost)
+    ok("but stays in the list, and the others are whole", shelf.items() == before and len(before) == 11 and all(shelf.bytes(i["id"])[1] for i in before[2:]), before)
+    ok("the damaged file is kept", os.stat(kept).st_mode & 0o777 == 0o600 and open(kept, "rb").read() == two)
+    ok("and what is lost is said", shelf.ask("status")["warning"] == shelf.ask("query")["warning"] == "Clipboard history was damaged: 2 lost their content", shelf.ask("status"))
+    shelf.ask("vision_command", action="reindex")
+    until("a picture without its content is done with", lambda: vision_idle(shelf), 5)
+    copy(text)
+    whole = shelf.newest(lambda i: i["size"] == 420000 and shelf.reply("payload", id=i["id"])["ok"] and shelf.f.read(420000), "a clip that is copied again is whole")
+    ok("the same one", whole["id"] == large["id"] and whole["favorite"] and [i["id"] for i in shelf.items() if i["size"] == 420000] == [whole["id"]], whole)
+    ok("in the file", shelf.ask("status")["items"] == 11 and not shelf.ask("status")["memoryOnly"], shelf.ask("status"))
+    shelf.act(picture["id"], "delete")
+    ok("the other one can be deleted", picture["id"] not in [i["id"] for i in shelf.items()])
+    ok("and is not in the damaged file either", not os.path.exists(kept))
+    ok("and the rest be cleared", cli("clear")[0] == 0 and [i["id"] for i in shelf.items()] == [large["id"]], shelf.items())
+    stop(daemon)
+    daemon = start_daemon()
+    shelf = Shelf()
+    ok("which does not come back", [i["id"] for i in shelf.items()] == [large["id"]] and shelf.items("clip") == [], shelf.items())
+    stop(daemon)
+
+    # The first pages belong to the tables and indexes that every clip needs, one page each.
+    for page in [3, 4, 13, 14, 15, 18, 19, 20, 24, 25, 26, 28, 29]:
+        damage(page)
+        daemon = start_daemon()
+        shelf = Shelf()
+        small = shelf.items("small")
+        ok(f"with page {page} damaged all clips are there", len(shelf.items()) == 11 and len(small) == 9, shelf.items())
+        shelf.act(small[4]["id"], "copy")
+        ok("an old one can be copied", pasted() == small[4]["title"].encode())
+        if page in (14, 19):
+            copy(written(f"Walnuts and page {page}"), "image/png")
+            until("so can a picture", lambda: len(shelf.items(kind="image")) == 2)
+            until("which is not looked at for ever", lambda: vision_idle(shelf), 15)
+        comes(f"copied with page {page} damaged", "and new ones come")
+        if page in (13, 14, 18):
+            ok("clearing works", cli("clear")[0] == 0 and [i["id"] for i in shelf.items()] == [large["id"]], shelf.items())
+            comes("copied after clearing", "and then a copy")
+        left = [i["id"] for i in shelf.items()]
+        stop(daemon)
+        daemon = start_daemon()
+        shelf = Shelf()
+        ok("all of it in the file", [i["id"] for i in shelf.items()] == left and not shelf.ask("status")["memoryOnly"], shelf.items())
+        stop(daemon)
+
+    # Without room for a new file the old one stays in use. A full disk is no damage. This history has a small disk of its own.
+    os.mkdir("/tmp/small/yobu")
+    open("/tmp/small/yobu/yobu.db", "wb").write(two)
+    daemon = start_daemon(XDG_DATA_HOME="/tmp/small")
+    shelf = Shelf()
+    full = lambda: open("/tmp/daemon.log").read().count("\nyobu: the disk is full\n")
+    copy(written("Walnuts on a full disk"), "image/png")
+    until("a picture is copied while there is room", lambda: len(shelf.items(kind="image")) == 2)
+    room = os.statvfs("/tmp/small")
+    open("/tmp/small/full", "wb").write(bytes(room.f_bavail * room.f_frsize))
+    until("but not for what is in it", lambda: full() == 1, 15)
+    ok("a damaged clip is not handed out", shelf.refused("payload", id=large["id"]) == "clipboard history is damaged")
+    copy("copied to a full disk")
+    until("a copy that finds no room is left out", lambda: full() == 2)
+    ok("the history stays", len(shelf.items()) == 12 and not shelf.ask("status")["memoryOnly"], shelf.ask("status"))
+    os.remove("/tmp/small/full")
+    comes("copied when there is room again", "and takes the next one")
+    until("and what was in the picture", lambda: vision_idle(shelf) and len(shelf.items("walnuts disk")) == 1)
+    stop(daemon)
+    daemon = start_daemon(XDG_DATA_HOME="/tmp/small")
+    shelf = Shelf()
+    ok("then there is a new file too", shelf.refused("payload", id=large["id"]) == lost and len(shelf.items()) == 13, shelf.items())
+    stop(daemon)
+    ok("and nothing is left of making it", sorted(os.listdir("/tmp/small/yobu")) == ["yobu.db", "yobu.db-damaged"], os.listdir("/tmp/small/yobu"))
+
+    bad = damage(*range(pages // 8, pages))
+    daemon = start_daemon()
+    status = json.loads(cli("status")[1])
+    shelf = Shelf()
     ok("a history that is damaged all over is left alone", status["memoryOnly"] and status["warning"] == "History is memory-only: clipboard history is damaged", status)
     ok("the doctor says so too", "storage      History is memory-only: clipboard history is damaged" in cli("doctor")[1], cli("doctor"))
     copy("copied beside it")
-    shelf.newest(lambda i: i["title"] == "copied beside it", "clips are kept in memory")
-    stop(daemon)
+    beside = shelf.newest(lambda i: i["title"] == "copied beside it", "clips are kept in memory")
+    told = shelf.refused("action", id=beside["id"], action="delete")
+    ok("deleting one tells that the file is out of reach", told == "the clip is deleted from memory only: the history file, which cannot be used now, may have it too" and shelf.items() == [], told)
+    told = shelf.refused("vision_command", action="clear")
+    ok("and so does forgetting what is in pictures", told.startswith("this is forgotten in memory only"), told)
     ok("the file stays as it is", open(DB, "rb").read() == bad)
+    told = cli("clear")
+    ok("clearing asks before favourites are lost with it", told == (1, "", "yobu: some favorites cannot be read and would be lost; clear once more within a minute to go on without them") and open(DB, "rb").read() == bad, told)
+    ok("and goes on when it is meant", cli("clear")[0] == 0 and shelf.items() == [], shelf.items())
+    comes("copied after clearing", "then it is used again")
+    stop(daemon)
+    daemon = start_daemon()
+    shelf = Shelf()
+    ok("and nothing else comes back", [i["title"] for i in shelf.items()] == ["copied after clearing"] and shelf.ask("status")["warning"] is None, shelf.items())
+    stop(daemon)
+
+    damage(*range(pages // 8, pages))
+    daemon = start_daemon()
+    shelf = Shelf()
+    ok("it is damaged all over once more", shelf.ask("status")["memoryOnly"])
+    copy("copied beside it")
+    shelf.newest(lambda i: i["title"] == "copied beside it", "and a clip kept in memory")
+    heal(*range(pages // 8, pages))
+    until("a file that can be read again is used again", lambda: not shelf.ask("status")["memoryOnly"], 40)
+    ok("with all that was in it, and what was copied meanwhile", sorted(i["title"] for i in shelf.items()) == sorted([i["title"] for i in before] + ["copied beside it"]), shelf.items())
+    stop(daemon)
     os.remove(DB)
 
 

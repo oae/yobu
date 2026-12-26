@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The four built programs together, cut off from this session: a private home, runtime folder, D-Bus, keyring,
 # network and compositor, made-up clips, wl-clipboard as the other application and a script as the shelf.
-#   scripts/build.sh && scripts/e2e.sh        what has to work, about ten seconds
+#   scripts/build.sh && scripts/e2e.sh        what has to work, less than a minute
 #   scripts/e2e.sh measure                    memory, wake-ups and times with 1000 clips, about a minute
 # YOBU_BIN: folder with the programs, build/ by default. YOBU_OLD_DB and YOBU_OLD_KEY (hex): also open a copy of
 # a history written by the older Rust program. Needs bubblewrap, dbus, gnome-keyring, libsecret, wl-clipboard,
@@ -40,6 +40,6 @@ exec timeout -k 2 180 unshare --map-root-user --net bash -euc "$network" - bwrap
   --ro-bind "$bin" /tmp/bin --ro-bind "$work" /tmp/work --ro-bind "$here/e2e" /tmp/e2e \
   --ro-bind "$work/hosts" /etc/hosts --ro-bind "$work/nsswitch.conf" /etc/nsswitch.conf \
   --ro-bind "$work/cert.pem" "$(readlink -f /etc/ssl/certs/ca-certificates.crt)" \
-  --dir /tmp/run --chmod 0700 /tmp/run --dir /tmp/home --clearenv --setenv PATH /usr/bin --setenv LANG C.UTF-8 \
+  --dir /tmp/run --chmod 0700 /tmp/run --dir /tmp/home --size 8388608 --tmpfs /tmp/small --clearenv --setenv PATH /usr/bin --setenv LANG C.UTF-8 \
   --setenv HOME /tmp/home --setenv XDG_RUNTIME_DIR /tmp/run --setenv WAYLAND_DISPLAY w0 --setenv WLR_BACKENDS headless \
   --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/tmp/run/bus "${old[@]}" --chdir /tmp python3 -I /tmp/e2e/e2e.py "$@"

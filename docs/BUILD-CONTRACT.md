@@ -75,6 +75,21 @@ the daemon binds the clipboard is dropped.
 A direct paste is Hyprland's `send_shortcut` with the code of a key. Hyprland presses it in the first layout of the keymap,
 whichever one is in use, so the daemon reads from the keymap where V is there (`key_of_v`). A V asked for by name can be
 another key: Hyprland looks it up in the layout in use and remembers the answer.
+The window has 35 ms to get its focus. Right before the keys the daemon looks once more whose the clipboard is: if another
+program took or emptied it, nothing is pressed and the request fails, which the shelf says. A program that only keeps the
+clipboard alive offers the same clip again, and that still counts as the chosen one (`held`): by its mark, or by its content
+where that has been read by then. It is not read while capture is paused or an excluded application is in front, and a large
+picture may take longer than the 35 ms. Then it could be anything, and nothing is pressed.
+A shelf that comes back to say that something failed (`unasked`) leaves the keys to the window they are in: the person types on
+there, and an Enter meant for it must not paste what is first in the row now. It goes with its words, unless it is clicked or
+asked for before that.
+
+What a key or a click on the shelf means is in `sight.blood`: Ctrl+1 to 9, Enter and the mouse button mean the card that
+stood at that place in the last frame the compositor had drawn when they went down, not the one there in the newest list.
+Nobody has seen a place that is out of sight, so there the newest list counts. A card is no card where its buttons are, whether
+they show yet or not, nor for the second click of two on what has come to that place after the first, whether that was on a
+card or on a button of the empty shelf. A button of the mouse that is let go after the shelf has closed was no click: the
+compositor does that by itself.
 
 ## Previews: `yobu-lens preview`, started by the shelf
 
@@ -171,10 +186,11 @@ Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fr
 Store.query(s, query: str, kind: str, limit: u64, now: i64) -> Vec<Item>   // complete items: actions, icons, prettified code preview
 Store.payload(s, id: i64) -> Option<Stored { mime: str, kind: str, bytes: Vec<u8>, created: i64, sensitive: bool }>
 Store.touch(s, id, now)                             // copied again from history: created_at and updated_at = now
-Store.set_favorite(s, id, on, now), Store.rename(s, id, title, now), Store.delete(s, id), Store.clear(s)
+Store.set_favorite(s, id, on, now), Store.rename(s, id, title, now)
+Store.delete(s, id), Store.clear(mut s, sure: bool) // also reaches a file that history had to leave; fails with ASKS before it loses favorites
 Store.prune(s, cfg, now)
 Store.classify(s, id, digest_of: i64 /*created*/, detector, language, confidence, title) -> bool
-Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s, since: i64) -> Option<Job>
+Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s, since: i64) -> Option<Job>   // `id` and `revision` only
 Store.vision_finish(s, r: JobResult, now) -> bool   // false when the clip was copied again meanwhile
 Store.vision_drop_sensitive(s, id), Store.vision_reset(s) // running -> queued, at start
 Store.vision_details(s, id) -> VisionDetails, Store.vision_status(s) -> VisionStatus
@@ -182,14 +198,31 @@ Store.vision_reindex(s, files: bool, now) -> u64, Store.vision_cancel(s, all: bo
 Store.unjudged(s, detector: i64) -> Option<Vec<i64>>  // clips `looks_sensitive` has to see again; none once Store.judged(s, detector)
 Store.words(s, id, most: i32) -> Vec<u8>, Store.plain(s, id) -> bool   // its text; whether it is there and no secret
 Store.counts(s) -> Counts { items: u64, bytes: u64 }
-Store.sound(s) -> bool, Store.trial(s, now), Store.again(mut s), Store.mend(mut s, now)
+Store.sound(s) -> bool, Store.trial(s, now), Store.again(mut s), Store.afresh(mut s), Store.leave(mut s)
+Store.mend(mut s, sure: bool) -> Loss               // `sure`: also when the disk fails to read, which is DISK otherwise
+Store.aside(s) -> Option<i64>, Store.age(s, now), Store.drop_aside(s)    // `yobu.db-damaged`: since when, its end, away with it
+damaged(why: str) -> bool                           // whether a Fault with this sentence is the fault of the file
 ```
 
 After one page that it cannot read, SQLCipher refuses everything on that connection until the file is opened again
-(`again`), and that page itself comes as zeros. `sound` tells, and what hands out clips asks it. `mend` opens the file
-again and finds the clips whose card is on such a page (`bad`): no list has them from then on, retention passes them by,
-and they stay in the file. The daemon does this after every round of events that hurt the store. When `mend` fails, or a
-change fails once more after it, history goes on in memory (`App.mend`) and the file is left alone until the next start.
+(`again`), and that page itself comes as zeros. `sound` tells, and what hands out clips asks it.
+
+SQLite cannot delete or change a row whose content is on a damaged page, often not one next to it either, and an index
+or a small table with such a page can stop every new clip. So a damaged file does not stay in use: `mend` writes what
+can be read into `yobu.db-new` and renames that over `yobu.db`. A page counts as damaged only when it could not be read
+after all `PAUSES`, each time from the disk (`read_anew`). `Loss` says what the new file lacks: with any loss, the old one
+first gets a second name, `yobu.db-damaged`. A clip without its card is gone, one without its content has `payload` NULL
+and no `placeholder`. When too much would be lost, or marks that keep clips, or when the disk cannot read the file to its
+end (`legible`), it fails and changes nothing. A fault of the disk and a damaged page come with the same code, so only that
+second look tells them apart. **Every new table has to be copied in `Store.fill`**; the search indexes fill themselves by
+their triggers. What deletes for good has to call `drop_aside` too.
+
+In the daemon, whatever uses the store because of a request, a copy or a timer goes through `App.answer`, `App.tried` or
+`App.surely`: on a fault that is `damaged` they call `App.mend` and try again. The first time within ten seconds that only
+opens the file again (`afresh`), the second time it calls `Store.mend`. Only `damaged` may lead there: a full disk, a lock or
+too little memory costs the one change. When `mend` fails, the old file stays in use as long as `trial` can list it, and the
+next attempt is ten minutes later; otherwise, or when `App.surely` still cannot save a copy, history goes on in memory
+(`App.leave`). `App.go_back` then tries the file after 5 s, after 10 s and so on up to an hour, and `clear` opens it too.
 
 ## Opening links
 

@@ -75,14 +75,18 @@ fn App.theme_at(a: App, index: u64) -> Option<yobu.base.ThemeCard> {
     let .Some(at) = a.item_at(index) else { return .None }
     if covers(a.items[at], a.look.peek) { .None } else { a.items[at].metadata.theme.clone() }
 }
-/// The button of the card at `index` that `x`, `y` is on.
+/// Where the buttons of the card at `index` are, if it has some.
+fn App.offers(a: App, index: u64) -> Vec<Rect> {
+    let .Some(at) = a.item_at(index) else { return [] }
+    let .Some(slot) = a.slot_at(index) else { return [] }
+    if a.theme_at(index) is .None { return [] }
+    let (x, y) = a.card_at(slot)
+    [rect(x + r.x, y + r.y, r.w, r.h) for r in offer_rects(a.spot.card_w, a.spot.card_h, a.look.offer.asks == a.items[at].id)]
+}
+/// The one of them that `x`, `y` is on.
 fn App.offer_at(a: App, index: u64, x: f64, y: f64) -> Option<u64> {
-    let .Some(at) = a.item_at(index) else { return .None }
-    let .Some(slot) = a.slot_at(index) else { return .None }
-    if a.theme_at(index) is .None { return .None }
-    let (cx, cy) = a.card_at(slot)
-    let all = offer_rects(a.spot.card_w, a.spot.card_h, a.look.offer.asks == a.items[at].id)
-    for i in 0..all.len() { if all[i].has(x - cx, y - cy) { return .Some(i) } }
+    let all = a.offers(index)
+    for i in 0..all.len() { if all[i].has(x, y) { return .Some(i) } }
     .None
 }
 /// The card of item `id` is drawn again, or with `turn` fades to what it shows now.
@@ -139,7 +143,8 @@ fn App.press_answer(mut a: App, k: Key) -> bool needs { Sys } fails { std.os.Err
     match k.sym {
         ESCAPE => a.ask_on_card("")
         LEFT | RIGHT => { a.look.offer.mark = if k.sym == LEFT { 0 } else { 1 }; a.stale.key = true; a.renew(a.look.offer.asks.clone(), false) }
-        RETURN | ENTER => a.press_offer(a.sel, a.look.offer.mark)?
+        // The key that brought the question may still be down.
+        RETURN | ENTER => if !k.again { a.press_offer(a.sel, a.look.offer.mark)? }
         _ => return false
     }
     true
