@@ -258,6 +258,8 @@ def test():
     link = shelf.newest(lambda i: i["kind"] == "url", "a copied link is one")
     copy("hunter2hunter2", None, "--sensitive")
     secret = shelf.newest(lambda i: i["sensitive"], "a password manager's copy is marked")
+    copy("kT9#vQ2mLx7pW4z!e")
+    shelf.newest(lambda i: i["sensitive"], "and so is a password that nobody marked")
     code = "#include <stdio.h>\nint main(void) {\n  for (int i = 0; i < 10; i++) {\n    printf(\"%d\\n\", i);\n  }\n  return 0;\n}\n"
     copy(code)
     program = shelf.newest(lambda i: i["kind"] == "code", "copied code is code")
