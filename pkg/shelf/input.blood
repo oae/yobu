@@ -121,6 +121,7 @@ pub fn App.warm(mut a: App) {
 }
 
 fn App.down(mut a: App) needs { Sys } {
+    let twice = std.sys.Clock.now() < a.held.until && a.held.box.has(a.hand.x, a.hand.y)
     a.hand.down = a.hand.at
     a.hand.from_x = a.hand.x
     a.hand.from_y = a.hand.y
@@ -129,8 +130,11 @@ fn App.down(mut a: App) needs { Sys } {
     match a.hand.at {
         .Card(i) => {
             let place = a.place_under(a.hand.x, a.hand.y)
-            a.held = Held { id: a.card_seen(place), box: a.box_of(place) }
-            if a.slot_at(i) is .Some(s) { a.slots[s].press.to = 0.985; a.dirty = true }
+            // Not where a button is about to come, and not what has come to where another card or a button was clicked.
+            let id = a.card_seen(place)
+            if twice || a.by_deeds(id, place, a.hand.x, a.hand.y) { id = "" }
+            a.held = Held { id, box: a.box_of(place) }
+            if a.held.id != "" && a.slot_at(i) is .Some(s) { a.slots[s].press.to = 0.985; a.dirty = true }
         }
         .Deed(n) => a.held = Held { id: a.id_at(a.hot_was), deed: a.bar[n].clone(), box: a.deed_box(n) }
         // The settings window has the keyboard while it is open.
@@ -149,7 +153,8 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
     if began is .Card(_) { for s in mut a.slots { s.press.to = 1.0 }; a.dirty = true }
     if a.hand.dragging { a.hand.dragging = false; a.let_roll(); a.look_under(); return }
     if began != a.hand.at { a.look_under(); return }
-    let Held { id, deed, .. } = std.mem.replace(mut a.held, Held {})
+    let Held { id, deed, box, .. } = std.mem.replace(mut a.held, Held {})
+    a.held = Held { box, until: std.sys.Clock.now() + TWICE }
     let i = a.place_of(id)
     match began {
         .Card(_) => { if i != AWAY { a.pick(i, false) }; a.use_card(id, a.s.pressed_ctrl())? }

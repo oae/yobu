@@ -71,6 +71,8 @@ clipboard alive offers the same clip again, by its mark or by its content, and t
 
 What a key or a click on the shelf means is in `sight.blood`: Ctrl+1 to 9, Enter and the mouse button mean the card that
 stood at that place in the last frame the compositor had drawn when they went down, not the one there in the newest list.
+A card is no card where its buttons are, whether
+they show yet or not, nor for the second click of two on what has come to that place after the first.
 
 ## Previews: `yobu-lens preview`, started by the shelf
 
