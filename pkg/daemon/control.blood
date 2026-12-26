@@ -253,7 +253,12 @@ fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { y
             "null"
         }
         "show" | "toggle" | "hide" | "settings" => { if a.shelf(r.method, a.peers[i].number)? { "null" } else { return .Later } }
-        "job_next" => return a.next_job(i)?
+        "job_next" => {
+            let job = a.next_job(i)?
+            // One that only gets failures is started less and less often.
+            a.lens_tries = 0
+            return job
+        }
         "job_done" => { a.job_done(i, line)?; "null" }
         _ => fail yobu.base.Fault { why: "unsupported request" }
     }
@@ -268,7 +273,9 @@ fn App.warning(a: App) -> Option<str> {
 fn App.query(mut a: App, p: yobu.base.Params, now: i64) -> str needs { Sys } fails { yobu.base.Fault } {
     let from = std.sys.Clock.now()
     let query = p.query.trim()
-    let items = a.store.query(query, p.kind, p.limit ?? 80, now)?
+    let got = try a.store.query(query, p.kind, p.limit ?? 80, now)
+    if got is .Err(_) && a.mend(true) { got = try a.store.query(query, p.kind, p.limit ?? 80, now) }
+    let items = got?
     std.json.encode(yobu.base.QueryResponse {
         items, query, memory_only: a.store.memory_only(), warning: a.warning(), elapsed_micros: (std.sys.Clock.now() - from) / 1000
     })
@@ -297,10 +304,10 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
             let direct = a.config.direct_paste && to.address != "" && focus_window(to.address)
             // The window has this long to get its focus. Meanwhile the clip is read and moves to the top.
             let due = std.sys.Clock.now() + 35 * MS
-            let keys = a.take_out(id, if direct { to.class } else { "" })?
+            let mods = a.take_out(id, if direct { to.class } else { "" })?
             a.used(id)?
             if direct {
-                a.pastes.push((a.peers[i].number, id, to.address.clone(), keys))
+                a.pastes.push((a.peers[i].number, id, to.address.clone(), mods))
                 a.timers.set(AT_PASTE, .Some(due))
                 return .Later
             }
@@ -356,6 +363,7 @@ fn App.cover(a: App) needs { Sys } {
 fn App.shelf(mut a: App, method: str, number: u64) -> bool needs { Sys } fails { yobu.base.Fault } {
     let e = yobu.base.Event { event: method.clone() }
     if method == "hide" { let _ = a.tell(e); return true }
+    a.calm_until = std.sys.Clock.now() + 400 * MS
     a.focus = (active_window() ?? .None) ?? Win.default()
     e.monitor = focused_monitor()
     if a.tell(e) { return true }

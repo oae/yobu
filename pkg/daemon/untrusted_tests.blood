@@ -106,10 +106,27 @@ test "windows: only a plain address reaches Hyprland" {
 
 test "pasting: the keys the window's program takes for it" {
     for t in ["foot", "footclient", "kitty", "Alacritty", "com.mitchellh.ghostty", "org.wezfurlong.wezterm", "org.kde.konsole", "org.gnome.Ptyxis", "kgx", "St-256color"] {
-        assert paste_keys(t, false) == ("CTRL SHIFT", "V") && paste_keys(t, true) == ("CTRL", "V")
+        assert paste_mods(t, false) == "CTRL SHIFT" && paste_mods(t, true) == "CTRL"
     }
-    for t in ["XTerm", "UXTerm", "URxvt"] { assert paste_keys(t, false) == ("", "") && paste_keys(t, true) == ("CTRL", "V") }
-    for w in ["", "firefox", "football", "steam", "org.kde.konsole.settings", "kitty-notes"] { assert paste_keys(w, false) == ("CTRL", "V") }
+    for t in ["XTerm", "UXTerm", "URxvt"] { assert paste_mods(t, false) == "" && paste_mods(t, true) == "CTRL" }
+    for w in ["", "firefox", "football", "steam", "org.kde.konsole.settings", "kitty-notes"] { assert paste_mods(w, false) == "CTRL" }
+}
+
+test "pasting: V is where the first layout has it, or the next one that does" {
+    let codes = "xkb_keymap {\nxkb_keycodes \"evdev\" {\n\t<ESC> = 9;\n\t<AB03> = 54;\n\t<AB04> = 55;\n\t<AB09> = 60;\n\talias <LatV> = <AB04>;\n};\nxkb_symbols \"x\" {\n"
+    // What Hyprland sends for `us`, `us(dvorak)`, `tr,tr(f)`, `us(dvorak),us`, `ru,us(dvorak)` and `ru`; the last lines are from an older libxkbcommon.
+    for (keys, code) in [
+        ("\tkey <ESC> {\t[ 0xff1b ] };\n\tkey <AB04> {\t[ 0x76, 0x56 ] };\n\tkey <AB09> {\t[ 0x2e, 0x3e ] };\n", 55u64)
+        ("\tkey <AB04> {\t[ 0x6b, 0x4b ] };\n\tkey <AB09> {\t[ 0x76, 0x56 ] };\n", 60)
+        ("\tkey <AB03> {\n\t\tsymbols[1]= [ 0x63, 0x43 ],\n\t\tsymbols[2]= [ 0x76, 0x56 ]\n\t};\n\tkey <AB04> {\n\t\ttype= \"FOUR_LEVEL\",\n\t\tsymbols[1]= [ 0x76, 0x56, 0xafe ],\n\t\tsymbols[2]= [ 0x63, 0x43 ]\n\t};\n", 55)
+        ("\tkey <AB04> {\n\t\tsymbols[1]= [ 0x6b, 0x4b ],\n\t\tsymbols[2]= [ 0x76, 0x56 ]\n\t};\n\tkey <AB09> {\n\t\tsymbols[1]= [ 0x76, 0x56 ],\n\t\tsymbols[2]= [ 0x2e, 0x3e ]\n\t};\n", 60)
+        ("\tkey <AB04> {\n\t\tsymbols[1]= [ 0x6cd, 0x6ed ],\n\t\tsymbols[2]= [ 0x6b, 0x4b ]\n\t};\n\tkey <AB09> {\n\t\tsymbols[1]= [ 0x6c0, 0x6e0 ],\n\t\tsymbols[2]= [ 0x76, 0x56 ]\n\t};\n", 60)
+        ("\tkey <AB04> {\t[ 0x6cd, 0x6ed ] };\n", 55)
+        ("    key <AB09>               {\n        type[Group1]= \"ALPHABETIC\",\n        symbols[Group1]= [               v,               V ],\n        symbols[Group2]= [          period,         greater ]\n    };\n", 60)
+        ("    key <AB09>               {         [               v,               V ] };\n", 60)
+        ("key <AB04", 55), ("key <> { [ v ] };", 55), ("key <NONE> { [ v", 55)
+    ] { assert key_of_v("$codes$keys};\n};\n") == code }
+    assert key_of_v("") == 55 && key_of_v("xkb_symbols key <A> { [ v ] }; <A> = x;") == 55
 }
 
 fn below(windows: Vec<str>) -> str fails { std.json.Bad } {

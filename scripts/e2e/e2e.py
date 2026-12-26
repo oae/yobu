@@ -140,7 +140,9 @@ def world():
     open("/tmp/bus.conf", "w").write(f"""<busconfig><type>session</type><listen>unix:path={RUN}/bus</listen><auth>EXTERNAL</auth>
         <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
     background(["dbus-daemon", "--config-file=/tmp/bus.conf", "--nofork", "--nopidfile"], lambda: os.path.exists(RUN + "/bus"), "the bus is up")
-    background(["/tmp/work/compositor", "w0"], lambda: os.path.exists(RUN + "/w0"), "the compositor is up")
+    # The key that is V in the first layout has another letter in the second.
+    keys = dict(os.environ, XKB_DEFAULT_LAYOUT="us,us", XKB_DEFAULT_VARIANT="dvorak,")
+    background(["/tmp/work/compositor", "w0"], lambda: os.path.exists(RUN + "/w0"), "the compositor is up", env=keys)
 
 
 def start_keyring():
@@ -202,6 +204,16 @@ def vision_idle(shelf):
     return v if v["queued"] + v["running"] == 0 else None
 
 
+def lens_state():
+    """What the kernel says about the lens that the daemon started: R, S, or T while it is stopped."""
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if open(f"/proc/{pid}/cmdline").read().endswith("yobu-lens\0work\0"):
+                return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0]
+        except OSError:
+            pass
+
+
 def hostile(daemon, shelf):
     """What another program of the session can do. Each of these once ended, blinded or blocked the daemon."""
     copy("http://\u00e9")
@@ -258,7 +270,7 @@ def pasting(shelf, note, image):
     hypr = socket.socket(socket.AF_UNIX)
     hypr.bind(RUN + "/hypr/made-up/.socket.sock")
     hypr.listen()
-    front, layout, pressed = [""], ["V"], []
+    front, pressed = [""], []
 
     def answer():
         while True:
@@ -272,26 +284,21 @@ def pasting(shelf, note, image):
             if what.startswith("dispatch"):
                 said = "ok"
             if "send_shortcut" in what:
-                mods, key = what.split('"')[1], what.split('"')[3]
-                if key == "V" and layout[0] != "V":
-                    said = "error: key not found"
-                else:
-                    pressed.append((mods, key, "address:0xa1" in what))
+                pressed.append((what.split('"')[1], what.split('"')[3], "address:0xa1" in what))
             asked.sendall(said.encode())
             asked.close()
     threading.Thread(target=answer, daemon=True).start()
 
-    def into(window, item, keys=layout):
-        front[0], layout[0] = window, keys[0]
+    def into(window, item):
+        front[0] = window
         pressed.clear()
         cli("show")
         shelf.act(item["id"], "paste")
         return pressed[0] if len(pressed) == 1 else pressed
-    ok("text goes into a terminal with its own keys", into("footclient", note) == ("CTRL SHIFT", "V", True), pressed)
-    ok("a picture with those that the program in it takes", into("footclient", image) == ("CTRL", "V", True), pressed)
-    ok("everything else gets Ctrl+V", into("some.app", note) == ("CTRL", "V", True), pressed)
+    ok("text goes into a terminal with its own keys", into("footclient", note) == ("CTRL SHIFT", "code:60", True), pressed)
+    ok("a picture with those that the program in it takes", into("footclient", image) == ("CTRL", "code:60", True), pressed)
+    ok("everything else gets Ctrl and the key that is V in the first layout", into("some.app", note) == ("CTRL", "code:60", True), pressed)
     ok("nothing is pressed where no key pastes", into("XTerm", note) == [], pressed)
-    ok("a layout without a V has the key all the same", into("kitty", note, "M") == ("CTRL SHIFT", "code:55", True), pressed)
     # A listening socket that is only closed keeps its last accept waiting.
     hypr.shutdown(socket.SHUT_RDWR)
     hypr.close()
@@ -385,6 +392,11 @@ def test():
     ok("the rest of the history waits until it closes", shelf.ask("vision_command", action="status")["queued"] == backlog > 0, backlog)
     shelf.ask("vision_activity", active=False)
     until("and goes on after", lambda: vision_idle(shelf), 15)
+    shelf.ask("vision_command", action="reindex")
+    until("the lens runs", lens_state)
+    cli("show")
+    until("and stands still while the shelf comes in", lambda: lens_state() == "T", 0.3)
+    until("but not for long", lambda: vision_idle(shelf), 15)
 
     hostile(daemon, shelf)
 
@@ -519,11 +531,14 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     stop(daemon)
 
     unreadable_history()
+    damaged_history()
     if "OLD_KEY" in os.environ:
         old_history()
     log = open("/tmp/daemon.log").read()
     log = log.replace("yobu: warning: Secret Service unavailable; clipboard history is memory-only (no Secret Service is running)\n", "", 1)
     log = log.replace("yobu: warning: History is memory-only: clipboard history cannot be opened with this key\n", "", 1)
+    log = log.replace("yobu: warning: clipboard history is damaged; clips left out: 0\n", "", 1)
+    log = log.replace("yobu: warning: History is memory-only: clipboard history is damaged\n", "", 1)
     log = log.replace("yobu: Hyprland did not say which window has the focus; a copy was left out\n", "", 1)
     ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault"]))
     ok("and nothing else went wrong", log == "", log)
@@ -546,6 +561,52 @@ def unreadable_history():
     until("the right file is opened by itself", lambda: not shelf.ask("status")["memoryOnly"])
     ok("and gets the clips", [i["title"] for i in shelf.items()] == ["My needle", "copied beside it"], shelf.items())
     stop(daemon)
+
+
+def damaged_history():
+    """One damaged page costs the clip on it, many cost the history. Yobu says so and works on."""
+    os.remove(DB)
+    daemon = start_daemon()
+    shelf = Shelf()
+    until("a new history begins", lambda: not shelf.ask("status")["memoryOnly"])
+    for i in range(9):
+        copy(f"small clip {i}")
+    copy("large " * 70000)
+    large = shelf.newest(lambda i: i["size"] == 420000, "a clip of a hundred pages")
+    stop(daemon)
+
+    good = open(DB, "rb").read()
+    def damage(first, last):
+        bad = bytearray(good)
+        for page in range(first, last):
+            bad[page * 4096 + 100:page * 4096 + 200] = os.urandom(100)
+        open(DB, "wb").write(bad)
+        return bad
+    pages = len(good) // 4096
+    damage(pages - 20, pages - 19)
+    daemon = start_daemon()
+    shelf = Shelf()
+    before = shelf.items()
+    ok("a damaged clip is not handed out", shelf.refused("payload", id=large["id"]) == "clipboard history is damaged")
+    ok("the others are all there", shelf.items() == before and len(before) == 10 and all(shelf.bytes(i["id"])[1] for i in before[1:]), before)
+    copy("copied after the damage")
+    shelf.newest(lambda i: i["title"] == "copied after the damage", "and new ones come")
+    ok("in the file", shelf.ask("status")["items"] == 11 and not shelf.ask("status")["memoryOnly"])
+    stop(daemon)
+
+    bad = damage(pages // 8, pages)
+    if os.path.exists(DB + "-wal"):
+        os.remove(DB + "-wal")
+    daemon = start_daemon()
+    shelf = Shelf()
+    status = shelf.ask("status")
+    ok("a history that is damaged all over is left alone", status["memoryOnly"] and status["warning"] == "History is memory-only: clipboard history is damaged", status)
+    ok("the doctor says so too", "storage      History is memory-only: clipboard history is damaged" in cli("doctor")[1], cli("doctor"))
+    copy("copied beside it")
+    shelf.newest(lambda i: i["title"] == "copied beside it", "clips are kept in memory")
+    stop(daemon)
+    ok("the file stays as it is", open(DB, "rb").read() == bad)
+    os.remove(DB)
 
 
 def old_history():

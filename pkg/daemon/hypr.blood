@@ -121,23 +121,43 @@ const TERMINALS: [str; 43] = [
 /// These have no key for what was copied. Their Shift+Insert would paste what was selected last instead.
 const KEYLESS: [str; 4] = ["xterm", "uxterm", "urxvt", "rxvt"]
 
-/// The modifiers and the key that paste into a window of `class`; no key when there is none. Terminals paste nothing
-/// but text: a `picture` is read from the clipboard by the program inside, on Ctrl+V.
-pub fn paste_keys(class: str, picture: bool) -> (str, str) {
+/// The modifiers that paste with V into a window of `class`; none when nothing does. Terminals paste nothing but text: a
+/// `picture` is read from the clipboard by the program inside, on Ctrl+V.
+pub fn paste_mods(class: str, picture: bool) -> str {
     let low = class.lower()
-    if !picture && yobu.base.one_of(TERMINALS, low) { return ("CTRL SHIFT", "V") }
-    if !picture && yobu.base.one_of(KEYLESS, low) { return ("", "") }
-    ("CTRL", "V")
+    if !picture && yobu.base.one_of(TERMINALS, low) { return "CTRL SHIFT" }
+    if !picture && yobu.base.one_of(KEYLESS, low) { return "" }
+    "CTRL"
 }
 
-fn press(address: str, mods: str, key: str) -> bool needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
-    said_ok(hypr("dispatch hl.dsp.send_shortcut({ mods = \"$mods\", key = \"$key\", window = \"address:$address\" })"))
+/// Presses the key with the code `v` in that window. Asked for a V, Hyprland would look it up in the layout in use, or in
+/// the one that was when it first looked, and press it in the first layout, where that key may be a C.
+pub fn paste_into(address: str, mods: str, v: u64) -> bool needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+    mods != "" && plain_address(address) && said_ok(hypr("dispatch hl.dsp.send_shortcut({ mods = \"$mods\", key = \"code:$v\", window = \"address:$address\" })"))
 }
 
-/// Those keys as a key press in that window. Where V is depends on the layout; one without a V, such as a Russian one,
-/// has it on key code 55 all the same.
-pub fn paste_into(address: str, keys: (str, str)) -> bool needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
-    keys.1 != "" && plain_address(address) && (press(address, keys.0, keys.1) || press(address, keys.0, "code:55"))
+/// V on most keyboards.
+pub const USUAL_V: u64 = 55
+
+/// The code of the key with a v, by the text of a keymap: in its first layout, or in the next that has one, because that is
+/// where programs look when the first has none.
+pub fn key_of_v(map: str) -> u64 {
+    let keys = map.split("key <")
+    for layout in 1..5 { for k in keys {
+        if !yobu.base.one_of(["v", "0x76"], letter(k, layout)) { continue }
+        let name = "<${k[0..k.find(">") ?? 0]}> = "
+        let code = map[(map.find(name) catch { std.NotFound { .. } => return USUAL_V }) + name.len()..]
+        return std.num.parse_u64(code[0..code.find(";") ?? 0]) ?? USUAL_V
+    } }
+    USUAL_V
+}
+
+/// The first letter of a key in one layout, from `AB04> { [ v, V ] };` or `AB04> { symbols[1]= [ v, V ], symbols[2]= [ c, C ] };`.
+fn letter(key: str, layout: u64) -> str {
+    let mark = if key.contains("]= [") { "$layout]= [" } else if layout == 1 { "[" } else { return "" }
+    let from = key.find(mark) catch { std.NotFound { .. } => return "" }
+    let list = key[from + mark.len()..]
+    list[0..std.num.min(list.find(",") ?? list.len(), list.find("]") ?? list.len())].trim().clone()
 }
 
 /// Names and icons already looked up, so a copy reads the desktop entries once per application.

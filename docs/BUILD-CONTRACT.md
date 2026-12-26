@@ -52,7 +52,8 @@ New:
 
 The daemon starts `yobu-lens work` when jobs are waiting. While the shelf is open (`vision_activity`) image analysis is
 paused, except for pictures copied since 5 s before it opened. It is restarted at most once per 2 s, for a new picture
-at once. A job whose worker dies is failed with `inference_failed`, never retried by itself.
+at once. A job whose worker dies is failed with `inference_failed`, never retried by itself. For 0.4 s after a request to
+show the shelf the lens is stopped (SIGSTOP, `calm_until`): its niceness means nothing to a program in another unit.
 
 A copy is left out when Hyprland runs but does not say within a second which window has the focus: it may be one of an
 excluded application. Without Hyprland the source is `unknown` and the copy is kept.
@@ -60,6 +61,10 @@ When that window is a screenshot tool (`shot_tool`), a second question, `j/clien
 the application used last on the tool's workspace as its source, and the title `Screenshot`. It is left out when any window
 there, or the one used last anywhere, is of an excluded application. The selection that a compositor announces right after
 the daemon binds the clipboard is dropped.
+
+A direct paste is Hyprland's `send_shortcut` with the code of a key. Hyprland presses it in the first layout of the keymap,
+whichever one is in use, so the daemon reads from the keymap where V is there (`key_of_v`). A V asked for by name can be
+another key: Hyprland looks it up in the layout in use and remembers the answer.
 
 ## Previews: `yobu-lens preview`, started by the shelf
 
@@ -124,12 +129,20 @@ Store.vision_reindex(s, files: bool, now) -> u64, Store.vision_cancel(s, all: bo
 Store.unjudged(s, detector: i64) -> Option<Vec<i64>>  // clips `looks_sensitive` has to see again; none once Store.judged(s, detector)
 Store.words(s, id, most: i32) -> Vec<u8>, Store.plain(s, id) -> bool   // its text; whether it is there and no secret
 Store.counts(s) -> Counts { items: u64, bytes: u64 }
+Store.sound(s) -> bool, Store.trial(s, now), Store.again(mut s), Store.mend(mut s, now)
 ```
+
+After one page that it cannot read, SQLCipher refuses everything on that connection until the file is opened again
+(`again`), and that page itself comes as zeros. `sound` tells, and what hands out clips asks it. `mend` opens the file
+again and finds the clips whose card is on such a page (`bad`): no list has them from then on, retention passes them by,
+and they stay in the file. The daemon does this after every round of events that hurt the store. When `mend` fails, or a
+change fails once more after it, history goes on in memory (`App.mend`) and the file is left alone until the next start.
 
 ## Opening links
 
 The daemon runs in a sandbox, so it never starts a browser. `action open` copies the item and answers
 `{"activated":12,"action":"open","url":"https://.."}`; the client (shelf or CLI) runs `xdg-open` with that URL as one argument.
+As a systemd unit (`SYSTEMD_EXEC_PID` is its own id) the shelf puts `systemd-run --user --scope` before it (`open_link`).
 
 ## Settings window
 

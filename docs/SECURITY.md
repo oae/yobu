@@ -20,8 +20,9 @@ plugins are all plausible.
   number alone. What a copied link of theirs says about who shared it is never
   sent, unless a shortened link leads there.
 - SQLCipher is mandatory for persistent mode. Secret Service failure, or a
-  history file that its key does not open, triggers memory-only mode and a
-  visible warning; the file is left as it is.
+  history file that its key does not open or that is damaged all over, triggers
+  memory-only mode and a visible warning; the file is left as it is. A page
+  that cannot be read costs only the clips on it: the journal says how many.
 - Capture uses streaming limits and never auto-decodes `data:` URLs. Unknown
   binaries are rejected by default. Raw image formats are not requested when a
   bounded compressed representation exists.
@@ -100,7 +101,8 @@ plugins are all plausible.
   cache.
 - No program leaves a core dump or lets another process of the user attach to
   it. The units of the daemon and the shelf keep all of their memory out of swap,
-  and SQLCipher wipes what it frees.
+  and SQLCipher wipes what it frees. A browser that the shelf starts for a link
+  gets a systemd scope of its own, so it is not bound by the unit's limits.
 
 ## Huge and deceptive items
 

@@ -15,7 +15,6 @@ fn App.quiet(a: App) -> bool needs { std.sys.Clock } { a.config.vision.pause_whi
 
 fn App.next_job(mut a: App, i: u64) -> Answer needs { Sys } fails { yobu.base.Fault } {
     if std.mem.take(mut a.peers[i].work) is .Some(w) { a.job_lost(w) }
-    a.lens_tries = 0
     a.peers[i].worker = true
     a.refresh()
     while a.code.len() > 0 {
@@ -141,7 +140,11 @@ fn App.vision_command(mut a: App, p: yobu.base.Params, now: i64) -> str needs { 
 /// Starts `yobu-lens` when something waits for it, and looks after the one that runs.
 fn App.run_lens(mut a: App) needs { Sys } {
     let now = std.sys.Clock.now()
-    if a.lens > 0 && ended(a.lens) { a.lens = 0; a.lens_left = false }
+    if a.lens > 0 && ended(a.lens) { a.lens = 0; a.lens_left = false; a.lens_held = false }
+    // On a busy machine it would cost the shelf frames while it comes in: its low priority counts only within the unit.
+    let calm = now < a.calm_until
+    if a.lens > 0 && a.lens_held != calm { a.hold_lens(calm) }
+    if calm { a.timers.set(AT_LENS, .Some(a.calm_until)); return }
     // It is gone a moment after it hung up.
     let look = now + (if a.lens_left { 20 * MS } else { SECOND })
     let vision = a.vision_due && vision_on(a.config)
@@ -160,6 +163,11 @@ fn App.run_lens(mut a: App) needs { Sys } {
     a.lens_tries += 1
     a.lens = start_lens()
     a.timers.set(AT_LENS, .Some(now + SECOND))
+}
+
+fn App.hold_lens(mut a: App, on: bool) needs { std.sys.ProcSys } {
+    let _ = std.sys.ProcSys.kill(a.lens, if on { 19 } else { 18 })
+    a.lens_held = on
 }
 
 fn start_lens() -> i32 needs { std.sys.Fs, std.sys.Process } {
