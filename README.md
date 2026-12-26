@@ -21,7 +21,9 @@ These are screenshots of the program itself in Hyprland, with made-up clips.
 - Recognises code languages, reads text in images and finds objects offline, with models inside the program.
 - Shows which application a copy came from, never a window or document title. A screenshot that comes through swappy
   or satty is called one and carries the application below that tool.
-- Skips password managers, and turns anything too large into a placeholder that expires after 24 hours.
+- Skips password managers, and whatever a program marks as not to be stored, as KeePassXC, 1Password and Bitwarden do
+  with passwords, and Firefox and Chromium with those and with every copy from a private window.
+- Turns anything too large into a placeholder that expires after 24 hours.
 - Without a key from the Secret Service it keeps history in memory only and says so. It never writes a plain database.
 
 ## Four small programs

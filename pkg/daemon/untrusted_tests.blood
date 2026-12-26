@@ -73,6 +73,11 @@ test "offers: one text type, a file list instead of text, and a picture beside i
     assert wanted(["image/jpeg", "image/webp", "image/png"]) == [("image/png", "image/png")]
     assert wanted(["text/html", "image/webp", "image/jpeg"]) == [("image/jpeg", "image/jpeg")] && wanted(["image/webp"]) == [("image/webp", "image/webp")]
     assert wanted(["application/x-thing", "image/bmp"]).is_empty()
+    // Nothing of what a password manager marks, whatever it is and wherever the mark stands.
+    for kind in [TEXT, "text/plain", "UTF8_STRING", "text/html", "text/uri-list", "image/png"] {
+        assert !wanted([kind.clone()]).is_empty()
+        assert wanted([kind.clone(), SECRET_HINT]).is_empty() && wanted([SECRET_HINT, "text/plain", kind.clone()]).is_empty()
+    }
     assert is_ours([MARK, "text/plain"]) && !is_ours(["text/plain"]) && is_secret(["text/plain", SECRET_HINT])
 }
 
@@ -200,10 +205,29 @@ test "the clipboard: a late password hint, an offer without an end, and an event
         far.u32(offer)
         far.end()
         far.flush()?
-        c.pulls.push(Pull { fd: -1, mime: "", limit: 0, data: std.bytes.Bytes.new(), started: 0, secret: false, from: yobu.base.Source {}, shot: false })
+        c.pulls.push(Pull { fd: -1, mime: "", limit: 0, data: std.bytes.Bytes.new(), started: 0, from: yobu.base.Source {}, shot: false })
         match c.turn()? { .Selection(o) => assert is_secret(o.mimes.view_of()), _ => assert false }
         // What still comes in from the offer before is not what is on the clipboard now.
         assert c.pulls[0].late
+        c.pulls[0].late = false
+
+        // An open copy and a marked one right after it, then a marked primary selection: that one goes unread.
+        for i in 1..4u32 {
+            far.begin(6, 0)
+            far.u32(offer + i)
+            far.end()
+            far.begin(offer + i, 0)
+            far.text(if i == 1 { TEXT } else { SECRET_HINT })
+            far.end()
+            far.begin(6, if i == 3 { 3 } else { 1 })
+            far.u32(offer + i)
+            far.end()
+        }
+        far.flush()?
+        match c.turn()? { .Selection(o) => assert o.id == offer + 2 && is_secret(o.mimes.view_of()), _ => assert false }
+        assert c.offers.is_empty() && c.pulls[0].late
+        assert far.read()?
+        while far.next() is .Some(e) { if e.obj >= offer { assert e.op == 1 && e.obj != offer + 2 } }
 
         c.owned.push(Owned { id: 7, bytes: [1], live: true })
         far.begin(4, 0)
