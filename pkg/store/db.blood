@@ -55,8 +55,8 @@ fn fault(code: i32) -> yobu.base.Fault {
     yobu.base.Fault {
         why: match code & 255 {
             5 | 6 => "clipboard history is in use by another program"
-            // 7 is what SQLCipher says to everything after a page that it could not read.
-            7 | 11 => DAMAGED
+            7 => "there is not enough memory"
+            11 => DAMAGED
             13 => "the disk is full"
             26 => STRANGE
             _ => "clipboard history could not be read or written"
@@ -66,8 +66,12 @@ fn fault(code: i32) -> yobu.base.Fault {
 
 fn check(code: i32) fails { yobu.base.Fault } { if code != 0 { fail fault(code) } }
 
-/// The same after a use of `db`. To the first statement that meets a damaged page SQLCipher only says that something is wrong.
-fn blame(db: std.ffi.MutPtr<u8>, code: i32) -> yobu.base.Fault needs { Sqlite } { fault(if code & 255 == 1 && !sound(db) { 11 } else { code }) }
+/// The same after a use of `db`. To the first statement that meets a damaged page SQLCipher only says that something is wrong,
+/// and to everything after it that there is no memory.
+fn blame(db: std.ffi.MutPtr<u8>, code: i32) -> yobu.base.Fault needs { Sqlite } {
+    let vague = code & 255 == 1 || code & 255 == 7
+    fault(if vague && !sound(db) { 11 } else { code })
+}
 
 /// Whether a file with a key can still be used. After one page that it cannot read, SQLCipher refuses everything on a
 /// connection.
