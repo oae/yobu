@@ -197,13 +197,17 @@ test "line: same host and path" {
     let a = "https://example.com/a/b?id=7&utm_source=x&v=abc&v=def#top"
     for (b, line) in [
         ("https://example.com/a/b?id=7&v=abc&v=def#top", "Same host and path, removed “utm_source”"), ("https://example.com/a/b?id=7&utm_source=x&v=def#top", "Same host and path, removed “v=abc”")
-        ("https://example.com/a/b", "Same host and path, removed “id”, “utm_source”, “v” and 2 more"), ("https://example.com/a/b?id=7&utm_source=x&v=abc&v=def", "Same host and path, removed the part after #")
+        ("https://example.com/a/b", "Same host and path, removed “id”, “utm_source”, “v” and the part after #"), ("https://example.com/a/b?id=7&utm_source=x&v=abc&v=def", "Same host and path, removed the part after #")
         ("https://example.com/a/b?id=7&v=abc&v=def", "Same host and path, removed “utm_source” and the part after #")
     ] { assert line_of_both(a, b) == line }
     for b in [
         "https://example.com/a/b?v=abc&id=7", "https://example.com/a/b?id=70&v=abc&v=def#top", "https://example.com/a/?id=7", "https://example.com/A/b?id=7", "http://example.com/a/b?id=7", "https://example.com/a/b?id=7#other"
         "https://example.com:8080/a/b?id=7", "https://example.com.evil.test/a/b?id=7", "https://example.com@evil.test/a/b?id=7", "https://example.com\\a/b?id=7", "example.com/a/b?id=7"
     ] { assert !line_of_both(a, b).contains("Same host") }
+    // As many are named as new hosts are.
+    let link = "https://a.test/?p1=x"
+    for i in 2..17 { link.push("&p$i=x") }
+    assert line_of_both(link, "https://a.test/").ends_with(", “p15” and “p16”") && line_of_both("$link&p17=x", "https://a.test/").ends_with(", “p15”, “p16” and 1 more")
     // Programs do not agree on where these lead.
     for x in ["https://example.com/@evil.test", "https://example.com\\evil.test/", "https://example.com\\@evil.test/", "https://user@example.com/", "https://example.com/%2e%2e/b", "https://ex\u{430}mple.com/"] {
         assert !line_of_both("$x?a=1&b=2", "$x?b=2").contains("Same host")
@@ -219,7 +223,7 @@ test "line: another host, and new links in a text" {
     assert line_of_both("See the page", "See https://evil.test/?q=page").ends_with(" · New link to “evil.test”")
     let many = "a b c"
     for i in 0..5 { many.push(" https://h$i.test/") }
-    assert line_of_both("a b c", many).ends_with(" · New link to “h0.test”, “h1.test” and 3 more")
+    assert line_of_both("a b c", many).ends_with(" · New link to “h0.test”, “h1.test”, “h2.test”, “h3.test” and “h4.test”")
 }
 
 test "line: same lines in another order" {
@@ -261,4 +265,127 @@ test "changes: on a second thread" {
             assert work.join_ok() == line_of_both(a, b)
         }
     }
+}
+
+test "line: a new link is named where it leads, also when a part of its host is written as numbers" {
+    let evil = "https://github.com%2eevil.test/a"
+    assert line_of_both("docs are here", "docs are here $evil") == "Added “$evil” · New link to “github.com.evil.test”"
+    assert line_of_both("See https://github.com/a for 1.0", "See $evil for 1.1") == "2 changes, one of them: “com” → “com%2eevil.test” · New link to “github.com.evil.test”"
+    assert line_of_both("https://github.com/a", evil) == "Changed: “com” → “com%2eevil.test” · New link to “github.com.evil.test”"
+    assert line_of_both("docs", "docs https://github.com\t.evil.test/a").ends_with(" · New link to “github.com.evil.test” and “github.com”")
+    assert line_of_both("docs and 1", "docs and 2 [x](https://[2001:db8::1])").ends_with(" · New link to “[2001:db8::1]”")
+}
+
+test "line: every new host is named, however many an answer may have" {
+    assert line_of_both("links", "links https://github.com/a https://gitlab.com/b https://evil.test/c") == "Added 61 characters · New link to “github.com”, “gitlab.com” and “evil.test”"
+    let text = "a b c"
+    for i in 1..17 { text.push(" https://h$i.test/") }
+    assert line_of_both("a b c", text).ends_with(", “h15.test” and “h16.test”")
+    assert line_of_both("a b c", "$text https://h17.test/").ends_with(", “h16.test” and many more")
+    // Of a long name the end, also when it is long only here: a browser makes a short one of these letters.
+    let wide = "${"ａ".repeat(60)}.${"ｂ".repeat(30)}.evil.test"
+    assert line_of_both("docs", "docs https://$wide/a").ends_with(".evil.test” (U+FF42)")
+}
+
+test "line: a space in a number or a path is named, whatever else is different" {
+    let code = "pay(1000); // teh fee\nlog(a,b,c);"
+    assert line_of_both(code, "pay( 10 00 ); // the fee\nlog( a, b, c );") == "7 spaces added, in 7 places, one of them: “1000” → “10·00” · Changed: “teh” → “the”"
+    assert line_of_both("10 20 teh a b c d", "1020 the a  b  c  d ") == "4 spaces added, 1 space removed, in 5 places, one of them: “10·20” → “1020” · Changed: “teh” → “the”"
+    assert line_of_both("select a,b from t where id in (1000,2000)", "SELECT a, b\n  FROM t\n  WHERE id IN (10 00, 2000)").starts_with("2 line breaks and 5 spaces added, in 5 places, one of them: “(1000,” → “(10·00,” · 17 letters changed")
+    assert line_of_both("# teh cache\nrm -rf /home/x\ncp a b\ncp c d", "# the cache\n rm -rf / home/x\n cp a b\n cp c d") == "Changed: “teh” → “the” · 4 spaces added, in 4 places, one of them: “/home/x” → “/·home/x”"
+    assert line_of_both("select a from t -- teh -a b", "SELECT A FROM T -- the -A b") == "Changed: “teh” → “the” · 13 letters changed between small and capital, in 5 places, one of them: “-a” → “-A”"
+    // Alone they are shown, however little they part, and never with a long text.
+    assert line_of_both("(a) (b) (c) (d) (e)", "( a) ( b) ( c) ( d) (e)") == "4 spaces added, in 4 places, one of them: “(a)” → “(·a)”"
+    assert line_of_both("\n${"x".repeat(40)}", " ${"y".repeat(40)}") == "Changed: 40 characters → 40 characters · 1 space added, 1 line break removed"
+    // Another digit still comes first, and spaces that part nothing are only counted.
+    assert line_of_both("$code 5", "pay( 10 00 ); // the fee\nlog( a, b, c ); 6").starts_with("2 changes, one of them: “5” → “6” · 7 spaces added, in 7 places, one of them: “1000” → “10·00”")
+    assert line_of_both(code, "pay( 1000 ); // the fee\nlog( a, b, c );") == "Changed: “teh” → “the” · 6 spaces added"
+}
+
+test "line: the one space of a word goes with it, every other one is shown" {
+    // What stands there now is another text each time, so the line is another one too.
+    let cases: Vec<(str, Vec<(str, str)>)> = [
+        ("PASS=abc\nUSER=x", [("PASS=abcd\nUSER=x", "Changed: “abc” → “abcd”"), ("PASS=abcd \nUSER=x", "Changed: “abc” → “abcd·”")])
+        ("cp a\n/home/b", [("cp a\\\n/home/b", "Changed: “a” → “a\\”"), ("cp a\\ \n/home/b", "Changed: “a” → “a\\·”")])
+        ("if ok:\n    log()\npay()", [("if ok:\n    log()\n_pay()", "Changed: “pay()” → “_pay()”"), ("if ok:\n    log()\n _pay()", "Changed: “pay()” → “·_pay()”")])
+        ("pay()", [("pay() x", "Added “x”"), ("pay()x", "Changed: “pay()” → “pay()x”"), ("pay(x)", "Added “x”")]), ("a,b, c", [("a,b, x c", "Added “x”"), ("a,b,x c", "Changed: “a,b,” → “a,b,x”")])
+        ("PASS=abc", [("PASS=abd", "Changed: “abc” → “abd”"), ("PASS=abd ", "Changed: “abc” → “abd” · 1 space added: “PASS=abc” → “PASS=abd·”")]), ("\nfoo", [(" x", "Changed: “foo” → “x” · 1 space added, 1 line break removed: “↵foo” → “·x”")])
+        ("Do not send", [("Do send", "Removed “not”"), ("Do  send", "Changed: “Do·not·send” → “Do··send”")])
+        ("end it", [("end", "Removed “it”"), ("end ", "Changed: “end·it” → “end·”")])
+        ("a y", [("a x\ny", "Changed: “y” → “x↵y”"), ("a x\n y", "Changed: “a” → “a·x↵”"), ("a x\n  y", "Changed: “y” → “x↵··y”"), ("a x y", "Added “x”"), ("a x  y", "Changed: “y” → “x··y”")])
+        ("ab", [("axb", "Changed: “ab” → “axb”"), ("ax b", "Changed: “ab” → “ax·b”"), ("a xb", "Changed: “ab” → “a·xb”")])
+        ("a b", [("a new b", "Added “new”"), ("a b new", "Added “new”"), ("new a b", "Added “new”"), ("a b new ", "Changed: “b” → “b·new·”"), (" new a b", "Changed: “a” → “·new·a”")])
+    ]
+    for (a, all) in cases { for (b, line) in all { assert line_of_both(a, b) == line } }
+}
+
+test "line: a letter that looks like another one is named beside a digit" {
+    assert line_of_both("mail bill@paypal.test 1", "mail bill@p\u{430}ypal.test 2") == "2 changes, one of them: “1” → “2”, another: “paypal” → “p\u{430}ypal” (U+0430)"
+    assert line_of_both("sudo ls for 1", "sudo\u{a0}ls for 2") == "2 changes, one of them: “1” → “2”, another: “sudo·ls” → “sudo[U+00A0]ls”"
+    // It says more than a sign, and that says more than nothing.
+    assert line_of_both("5 a - b for paypal and x", "6 a \u{2013} b for p\u{430}ypal and x") == "3 changes, one of them: “5” → “6”, another: “paypal” → “p\u{430}ypal” (U+0430)"
+    assert line_of_both("one - two", "ore \u{2013} two") == "2 changes, one of them: “-” → “\u{2013}” (U+2013)"
+    // An original with letters of many kinds had them all, and without a letter nothing looks like one.
+    assert line_of_both("ж\u{3b1}あ", "あ\u{3b1}ж") == "Changed: “ж\u{3b1}あ” → “あ\u{3b1}ж”"
+    assert line_of_both("5 €", "5 k€") == "Changed: “€” → “k€”" && line_of_both("5\u{2013}6", "5a6") == "Changed: “5\u{2013}6” → “5a6”"
+    assert line_of_both("costs 5, a cot", "costs 6, a c\u{1}ot") == "2 changes, one of them: “5,” → “6,”, another: “cot” → “c[U+0001]ot”"
+    // A minus says more than a word. The word in front of a digit is no sign.
+    assert line_of_both("teh cost is -5 now", "the cost is 5 now") == "2 changes, one of them: “-5” → “5”" && line_of_both("teh dog, our\n5 men", "the dog, 5 men") == "2 changes, one of them: “teh” → “the”"
+    // The digits of other scripts.
+    for (one, two) in [("١", "٢"), ("۱", "۲"), ("१", "२"), ("১", "২"), ("๑", "๒"), ("１", "２")] { assert line_of_both("one word $one", "two word $two") == "2 changes, one of them: “$one” → “$two”" }
+    // A sign beside a digit is no other digit.
+    assert line_of_both("fee 12. Send 100 to bob", "fee 12, Send 900 to bob") == "2 changes, one of them: “100” → “900”"
+}
+
+test "line: signs that look like others have their number" {
+    for (a, b, line) in [
+        ("pay 5.000 to", "pay 5\u{2024}000 to", "Changed: “5.000” → “5\u{2024}000” (U+2024)"), ("pay 5,000 now", "pay 5\u{201a}000 now", "Changed: “5,000” → “5\u{201a}000” (U+201A)")
+        ("rm a b", "rm a\u{b7}b", "Changed: “a·b” → “a\u{b7}b” (U+00B7)"), ("a\nb", "a\u{21b5}b", "Changed: “a↵b” → “a\u{21b5}b” (U+21B5)"), ("a b", "a\u{d7}b", "Changed: “a·b” → “a\u{d7}b” (U+00D7)")
+        ("a\u{2010}b", "a\u{2011}b", "Changed: “a\u{2010}b” → “a\u{2011}b” (U+2011)"), ("(x)", "\u{2768}x)", "Changed: “(x)” → “\u{2768}x)” (U+2768)"), ("ok 👍", "ok 👎", "Changed: “👍” → “👎”")
+    ] { assert line_of_both(a, b) == line }
+}
+
+test "line: the numbers of characters count spaces too" {
+    assert line_of_both("one two three four five six", "a b c d e f g h i j k l m n o p q r s t u v w x y z") == "Mostly another text: 51 characters, the original has 27"
+    assert line_of_both("docs are here", "docs are here ${"word ".repeat(20)}") == "Mostly another text: 114 characters, the original has 13"
+}
+
+/// How long the comparison takes at best, of five.
+fn best_of(a: str, b: str) -> u64 {
+    let best = std.u64.MAX
+    for _ in 0..5 {
+        let from = std.perf.now_ns()
+        let _ = changes(a, b).large
+        best = std.num.min(best, std.perf.now_ns() - from)
+    }
+    best
+}
+
+test "changes: a foreign letter in each of many places costs no more than another letter" {
+    let d = Dice { at: 8 }
+    let letters: Vec<str> = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+    let (a, b, c) = ("", "", "")
+    while a.len() < 64_000 {
+        let same = d.text(letters, 34)
+        let new = d.text(letters, 120)
+        a.push("${d.text(["!", "@", "#", "$$", "%", "&", "*", "+", "=", "<"], 124)}($same)")
+        b.push("${new}é($same)")
+        c.push("${new}ee($same)")
+    }
+    assert best_of(a, b) < best_of(a, c) * 5 / 2
+}
+
+test "changes: what a huge answer takes in memory" {
+    let a = "https://example.com/?utm_source=1"
+    for part in ["&", "a@", "x"] {
+        let b = "https://example.com/?${part.repeat(3_900_000 / part.len())}"
+        let from = std.perf.heap_bytes()
+        let _ = changes(a, b)
+        assert std.perf.heap_bytes() - from < 12_000_000
+    }
+    // A list that names two hosts again and again keeps each once.
+    let list = "https://a.test https://b.test ".repeat(130_000)
+    let from = std.perf.heap_bytes()
+    let _ = new_hosts(list, "https://c.test")
+    assert dbg(std.perf.heap_bytes() - from) < 1_000_000
 }

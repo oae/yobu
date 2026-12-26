@@ -24,9 +24,12 @@ pub fn Changes.full_view(c: Changes) -> bool { c.large || c.unseen > 0 }
 
 /// The longest piece of a text that the line repeats, in characters.
 const PIECE: u64 = 32
+/// So many new hosts, or parts that a link lost, are named: all that the door lets in. Who only counts them hides the one
+/// that matters behind others.
+const NAMES: u64 = NEW_HOSTS
 
-/// Compares `result` with the text it was made from. The worst texts take some 5 ms at 64 KB and 60 ms at 1 MB: call it on
-/// a second thread for more than 64 KB.
+/// Compares `result` with the text it was made from. The slowest texts anybody found take 2 ms at 1 KB, 3 ms at 4 KB,
+/// 8 ms at 64 KB, 40 ms at 1 MB, and 0.2 s for an answer of 4 MB: from 4 KB on call it on a second thread.
 pub fn changes(original: str, result: str) -> Changes {
     let f = compare(original, result)
     let line = said(original, result, f)
@@ -48,6 +51,9 @@ fn Line.put(mut l: Line, voice: Voice, text: str) {
 fn Line.say(mut l: Line, text: str) { l.put(.Yobu, text) }
 /// Begins the next part of the line.
 fn Line.part(mut l: Line) { if l.bits.len() > 0 { l.say(" · ") } }
+
+/// What stands before the name `i` of `n`.
+fn Line.next(mut l: Line, i: u64, n: u64) { if i > 0 { l.say(if i + 1 == n { " and " } else { ", " }) } }
 
 fn said(x: str, y: str, f: Found) -> Vec<Bit> {
     let l = Line {}
@@ -74,11 +80,8 @@ fn Line.all(mut l: Line, x: str, y: str, a: [u8], b: [u8], f: Found) {
     } else if t.other.n > 0 && link_lost(link, link_b) is .Some(lost) {
         l.part()
         l.say("Same host and path, removed ")
-        for i in 0..std.num.min(lost.len(), 3) {
-            if i > 0 { l.say(if i + 1 == lost.len() { " and " } else { ", " }) }
-            if lost[i] == "#" { l.say("the part after #") } else { l.quote(lost[i], 0, lost[i].len()) }
-        }
-        if lost.len() > 3 { l.say(" and ${lost.len() - 3} more") }
+        for i in 0..std.num.min(lost.len(), NAMES) { l.next(i, lost.len()); if lost[i] == "#" { l.say("the part after #") } else { l.quote(lost[i], 0, lost[i].len()) } }
+        if lost.len() > NAMES { l.say(" and ${lost.len() - NAMES} more") }
     } else if same_json(a, b) {
         l.part()
         l.say("Same JSON, laid out anew")
@@ -94,57 +97,79 @@ fn Line.all(mut l: Line, x: str, y: str, a: [u8], b: [u8], f: Found) {
     if hosts.len() > 0 {
         l.part()
         l.say("New link to ")
-        for i in 0..std.num.min(hosts.len(), 2) { if i > 0 { l.say(if hosts.len() == 2 { " and " } else { ", " }) }; l.host(hosts[i]) }
-        if hosts.len() > 2 { l.say(if hosts.len() > NEW_HOSTS { " and many more" } else { " and ${hosts.len() - 2} more" }) }
+        for i in 0..std.num.min(hosts.len(), NAMES) { l.next(i, hosts.len()); l.host(hosts[i]) }
+        if hosts.len() > NAMES { l.say(" and many more") }
     }
     if !spaced { l.part(); l.spacing(f) }
 }
 /// What changed by its places. True when it told about the spaces too.
 fn Line.changed(mut l: Line, a: [u8], b: [u8], f: Found, t: Tally) -> bool {
-    let (other, case, blank) = (t.other, t.case, t.blank)
+    let (other, strange, case, blank) = (t.other, t.strange, t.case, t.blank)
     let here = seen(a)
     let there = seen(b)
     // With a part that nobody compared only the lengths can prove it.
     let kept = if f.large { std.num.min(here, there) } else { here - t.gone }
     if other.n > 0 && (kept * 2 < here || kept * 2 < there) && (other.n > 2 || t.longest > PIECE * 2) {
         l.part()
-        l.say("Mostly another text: ${many(there, "character")}, the original has ${grouped(here)}")
+        l.say("Mostly another text: ${many(letters_in(b, 0, b.len()), "character")}, the original has ${grouped(letters_in(a, 0, a.len()))}")
         return true
     }
     if f.large { l.part(); l.say("Changes too large to compare"); return true }
+    // What touches a digit comes first, and that can be a space, too: `1000` is another number than `10 00`.
+    let first = blank.weight == 2 && other.weight == 0
+    if first { l.blanks(a, b, f, t) }
     if other.n > 0 {
         l.part()
         if other.n > 1 { l.say("${grouped(other.n)} changes, one of them: ") }
-        l.place(a, b, f.places[other.at], other.n == 1)
+        let shown = f.places[other.at]
+        l.place(a, b, shown, other.n == 1)
+        // A digit must not hide a letter that looks the same as before.
+        if strange.n > 0 && strange.weight > strangers(a, b, shown).weight { l.say(", another: "); l.place(a, b, f.places[strange.at], false) }
     }
     if case.n > 0 {
         l.part()
         if case.n == 1 && other.n == 0 { l.place(a, b, f.places[case.at], true) }
         else {
             l.say("${many(t.letters, "letter")} changed between small and capital")
-            if case.n <= 3 || other.n == 0 {
+            // `-a` can be another option than `-A`.
+            if case.n <= 3 || other.n == 0 || case.weight > 0 {
                 l.say(if case.n == 1 { ": " } else { ", in ${grouped(case.n)} places, one of them: " })
                 l.place(a, b, f.places[case.at], false)
             }
         }
     }
-    if blank.n == 0 { return true }
-    if blank.n > 3 && other.n + case.n > 0 { return false }
+    if first || blank.n == 0 { return true }
+    // Many that part nothing are only counted beside another change.
+    if blank.n > 3 && blank.weight == 0 && other.n + case.n > 0 { return false }
+    l.blanks(a, b, f, t)
+    true
+}
+/// The spaces, tabs and line breaks that changed by themselves, with the place that says most.
+fn Line.blanks(mut l: Line, a: [u8], b: [u8], f: Found, t: Tally) {
+    let blank = t.blank
+    let more = t.other.n + t.case.n > 0
     l.part()
     l.spacing(f)
     let p = f.places[blank.at]
     let whole = blank.n == 1
-    if other.n + case.n == 0 && blank.n <= 3 {
+    if !more && blank.n <= 3 {
         // Places that stand together are shown together.
         let all = Place { a_to: f.places[f.places.len() - 1].a_to, b_to: f.places[f.places.len() - 1].b_to, ..f.places[0] }
         if std.num.max(all.a_to - all.a, all.b_to - all.b).to_u64() <= PIECE / 2 { p = all; whole = true }
     }
     let q = widened(a, b, with_blanks(a, b, p), true, 12)
-    // By itself `“” → “·”` says nothing more.
-    if q == p && other.n + case.n > 0 { return true }
+    if q == p && more {
+        // `“” → “·”` says nothing more: what it stands next to has changed, too, and is shown with it.
+        for i in blank.at - std.num.min(blank.at, 1)..std.num.min(blank.at + 2, f.places.len()) {
+            let o = f.places[i]
+            if o.a_to == p.a && o.b_to == p.b { p.a = o.a; p.b = o.b }
+            if o.a == p.a_to && o.b == p.b_to { p.a_to = o.a_to; p.b_to = o.b_to }
+        }
+        if std.num.max(p.a_to - p.a, p.b_to - p.b).to_u64() > PIECE { return }
+        q = widened(a, b, p, true, 12)
+    }
     l.say(if whole { ": " } else { ", in ${grouped(blank.n)} places, one of them: " })
     l.both(a, b, q)
-    true
 }
 /// `p` with the blanks next to it that both texts have.
 fn with_blanks(a: [u8], b: [u8], p: Place) -> Place {
@@ -164,6 +189,8 @@ fn Pick.add(mut p: Pick, i: u64, weight: u64) {
 /// The places by kind, of each the one that says most.
 struct Tally {
     other: Pick = Pick {}
+    /// Of the others those that bring a character that is not what it looks like.
+    strange: Pick = Pick {}
     case: Pick = Pick {}
     blank: Pick = Pick {}
     /// Letters that went from small to capital or back.
@@ -178,22 +205,19 @@ fn Tally.of(a: [u8], b: [u8], places: Vec<Place>) -> Tally {
         let p = places[i]
         match p.is(a, b) {
             .Blank => t.blank.add(i, blank_weight(a, b, p))
-            .Case => { t.case.add(i, 0); t.letters += cased_in(a, b, p) }
+            .Case => { t.case.add(i, if p.a > 0 && a[p.a.to_u64() - 1] == '-' { 1 } else { 0 }); t.letters += cased_in(a, b, p) }
             .Other => {
-                t.other.add(i, weight(a, b, p, t.other.weight))
+                t.other.add(i, std.num.max(digit_weight(a, p.a.to_u64(), p.a_to.to_u64()), digit_weight(b, p.b.to_u64(), p.b_to.to_u64())))
+                // The first of the heaviest is enough: looking for more takes time.
+                let strange = if t.strange.weight == 2 { 0 } else { strangers(a, b, p).weight }
+                if strange > 0 { t.strange.add(i, strange) }
                 t.gone += seen(a[p.a.to_u64()..p.a_to.to_u64()])
                 t.longest = std.num.max(t.longest, std.num.max(p.a_to - p.a, p.b_to - p.b).to_u64())
             }
         }
     }
+    if t.other.weight == 0 && t.strange.n > 0 { t.other.at = t.strange.at }
     t
-}
-/// A change that touches a digit weighs most, then one that brings a character that is not what it looks like. That is
-/// not asked again when there is one already: `best`.
-fn weight(a: [u8], b: [u8], p: Place, best: u64) -> u64 {
-    if best == 2 { return 0 }
-    if touches_digit(a, p.a.to_u64(), p.a_to.to_u64()) || touches_digit(b, p.b.to_u64(), p.b_to.to_u64()) { return 2 }
-    if best == 0 && (next_unseen_in(b, p) || strangers(a, b, p).len() > 0) { 1 } else { 0 }
 }
 /// Of the spaces first those between two digits, then those that part or join a word, a path or an option.
 fn blank_weight(a: [u8], b: [u8], p: Place) -> u64 {
@@ -206,56 +230,73 @@ fn blank_weight(a: [u8], b: [u8], p: Place) -> u64 {
     if part_of_path(left) && part_of_path(right) { 1 } else { 0 }
 }
 fn part_of_path(c: u8) -> bool { std.text.is_ascii_alnum(c) || c >= 128 || c == '/' || c == '.' || c == '-' || c == '~' || c == '_' || c == '\\' }
-/// A digit is in it, or stands right next to a sign of it: a minus, a point.
-fn touches_digit(t: [u8], from: u64, to: u64) -> bool {
-    if from == to { return false }
-    if from > 0 && !is_blank(t[from]) && std.text.is_ascii_digit(t[from - 1]) || to < t.len() && !is_blank(t[to - 1]) && std.text.is_ascii_digit(t[to]) { return true }
-    for i in from..to { if std.text.is_ascii_digit(t[i]) { return true } }
-    // The digits of other scripts that are in daily use.
+/// 2 with a digit in it or as a sign between two, 1 beside one: a minus, or the full stop of a sentence.
+fn digit_weight(t: [u8], from: u64, to: u64) -> u64 {
     let i = from
     while i < to {
         let (c, n) = char_at(t, i)
-        for zero in [0x660u32, 0x6f0, 0x966, 0x9e6, 0xe50, 0xff10] { if c >= zero && c < zero + 10 { return true } }
+        if c < 128 && std.text.is_ascii_digit(t[i]) { return 2 }
+        // The digits of other scripts that are in daily use.
+        if c >= 128 { for zero in [0x660u32, 0x6f0, 0x966, 0x9e6, 0xe50, 0xff10] { if c >= zero && c < zero + 10 { return 2 } } }
         i += n
     }
-    false
+    if from == to { return 0 }
+    let left = from > 0 && !is_blank(t[from]) && std.text.is_ascii_digit(t[from - 1])
+    let right = to < t.len() && !is_blank(t[to - 1]) && std.text.is_ascii_digit(t[to])
+    if left && right { 2 } else if left || right { 1 } else { 0 }
 }
-fn next_unseen_in(t: [u8], p: Place) -> bool { next_unseen(std.text.from_utf8_lossy(t[p.b.to_u64()..p.b_to.to_u64()]), 0) is .Some(_) }
 
-/// Letters that belong together: 1 for the ones that readers of Latin text tell apart, 0 for signs that stand anywhere.
+/// Every sign outside of ASCII is of a kind of its own.
+const SIGN: u32 = 0x10000
+/// Characters that belong together: 1 for the letters that readers of Latin text tell apart, 2 for the marks on a letter,
+/// 3 for East Asia, one for each other block of letters. 0 for the signs and digits of ASCII and for pictures.
 fn kin(c: u32) -> u32 {
-    if wordy(c) && (c < 0x17f || c >= 0x218 && c < 0x21c) { return if c < 128 && std.text.is_ascii_digit(c.to_u8()) { 0 } else { 1 } }
-    if c < 0xc0 || c == 0xd7 || c == 0xf7 || c >= 0x2018 && c < 0x2027 || c >= 0x20a0 && c < 0x20d0 || c >= 0x2190 && c < 0x2200 || c >= 0x2600 && c < 0x27c0 || c >= 0x1f000 && c < 0x20000 { return 0 }
+    if c < 128 { return if std.text.is_ascii_alpha(c.to_u8()) { 1 } else { 0 } }
     if c >= 0x300 && c < 0x370 { return 2 }
-    if c >= 0x2e80 && c < 0xd800 || c >= 0x20000 { 3 } else { 256 + (c >> 8) }
+    if c >= 0x2e80 && c < 0xd800 || c >= 0x20000 { return 3 }
+    if c >= 0x1f1e6 && c < 0x1fb00 { return 0 }
+    if !wordy(c) { return SIGN + c }
+    if c < 0x17f || c >= 0x218 && c < 0x21c { 1 } else { 256 + (c >> 8) }
 }
-/// New letters whose word has none of their kind in the original: one of another alphabet can look the same. At most
-/// three, and none of a part that is too long to be shown.
-fn strangers(a: [u8], b: [u8], p: Place) -> Vec<u32> {
-    let out: Vec<u32> = []
+/// What a place brings that is not what it looks like: characters whose word has none of their kind in the original,
+/// letters first. It weighs 2 with a letter of another alphabet or a character that cannot be seen, 1 with a sign.
+struct Strangers { all: Vec<u32> = [], weight: u64 = 0 }
+/// At most three, and none of a part that is too long to be shown.
+fn strangers(a: [u8], b: [u8], p: Place) -> Strangers {
+    let out = Strangers {}
     let i = p.b.to_u64()
     if std.num.max(p.a_to - p.a, p.b_to - p.b).to_u64() > PIECE * 4 { return out }
     if plain_around(a, p.a.to_u64(), p.a_to.to_u64()) && plain_around(b, i, p.b_to.to_u64()) { return out }
+    // First what the original has there, so that a long part is gone through once.
     let q = widened(a, b, p, false, PIECE)
-    while i < p.b_to.to_u64() && out.len() < 3 {
+    let had: Vec<u32> = []
+    let latin = false
+    let other = false
+    let k = q.a.to_u64()
+    while k < q.a_to.to_u64() {
+        let (c, n) = char_at(a, k)
+        let kind = kin(c)
+        if kind == 1 { latin = true } else if kind > 1 { had.push(kind); if kind > 2 && kind < SIGN { other = true } }
+        k += n
+    }
+    had.sort_unstable()
+    let signs: Vec<u32> = []
+    while i < p.b_to.to_u64() && out.all.len() < 3 {
         let (c, n) = char_at(b, i)
         i += n
-        if unseen(c) || kin(c) == 0 || out.contains(c) { continue }
+        if unseen(c) { if !blank_sign(c) { out.weight = 2 }; continue }
         // Latin letters are strangers only among others.
-        let known = kin(c) == 1
-        let k = q.a.to_u64()
-        while k < q.a_to.to_u64() {
-            let (d, m) = char_at(a, k)
-            if kin(d) == kin(c) { known = true; break }
-            if kin(d) > 2 { known = false }
-            k += m
-        }
-        if !known { out.push(c) }
+        let kind = kin(c)
+        if kind == 0 || kind == 1 && (latin || !other) || (try had.binary_search(kind)).is_ok() { continue }
+        if kind < SIGN { if !out.all.contains(c) { out.all.push(c) } } else if signs.len() < 3 && !signs.contains(c) { signs.push(c) }
     }
+    if out.all.len() > 0 { out.weight = 2 } else if signs.len() > 0 && out.weight == 0 { out.weight = 1 }
+    for c in signs { if out.all.len() < 3 { out.all.push(c) } }
     out
 }
+fn blank_sign(c: u32) -> bool { c < 128 && is_blank(c.to_u8()) }
 fn plain_around(t: [u8], from: u64, to: u64) -> bool {
-    for i in from - std.num.min(from, 1)..std.num.min(to + 1, t.len()) { if t[i] >= 128 { return false } }
+    for i in from - std.num.min(from, 1)..std.num.min(to + 1, t.len()) { if t[i] >= 127 || t[i] < 32 && !is_blank(t[i]) { return false } }
     true
 }
 
@@ -281,19 +322,26 @@ fn widened(a: [u8], b: [u8], p: Place, all: bool, most: u64) -> Place {
     }
     q
 }
-/// `p` without the one space that goes with a word that is only gone or only new.
-fn alone(a: [u8], b: [u8], p: Place) -> Place {
-    let q = p
-    if p.a == p.a_to && blank_at(a, p.a.to_u64()) && p.b_to > p.b + 1 {
-        if b[p.b_to.to_u64() - 1] == ' ' { q.b_to -= 1 } else if b[p.b.to_u64()] == ' ' { q.b += 1 }
-    }
-    if p.b == p.b_to && blank_at(b, p.b.to_u64()) && p.a_to > p.a + 1 {
-        if a[p.a_to.to_u64() - 1] == ' ' { q.a_to -= 1 } else if a[p.a.to_u64()] == ' ' { q.a += 1 }
-    }
-    q
+/// `from..to`, a part that only one of the texts has, without the one space that comes and goes with words between two
+/// others. A space at the end of a line or at its start belongs to no word.
+fn alone(t: [u8], from: u64, to: u64) -> (u64, u64) {
+    if to < from + 2 { return (from, to) }
+    let left = from == 0 || is_blank(t[from - 1])
+    let right = to == t.len() || is_blank(t[to])
+    if left && !right && t[to - 1] == ' ' && !is_blank(t[from]) && !is_blank(t[to - 2]) { return (from, to - 1) }
+    if right && !left && t[from] == ' ' && !is_blank(t[from + 1]) && !is_blank(t[to - 1]) { return (from + 1, to) }
+    (from, to)
 }
-fn blank_at(t: [u8], i: u64) -> bool { i == 0 || i == t.len() || is_blank(t[i - 1]) || is_blank(t[i]) }
-fn has_word(t: [u8], from: u64, to: u64) -> bool {
+/// Whether at `i`, where a word was taken out of `t`, its space is still there.
+fn space_left(t: [u8], i: u64) -> bool {
+    let left = i > 0 && t[i - 1] == ' '
+    let right = i < t.len() && t[i] == ' '
+    left && (i == t.len() || is_blank(t[i])) || right && (i == 0 || is_blank(t[i - 1]))
+}
+/// Whether `from..to` says enough without what stands next to it: there is a word in it, and no sign on one side only.
+/// `pay()x` is not `pay() x`.
+fn by_itself(t: [u8], from: u64, to: u64) -> bool {
+    if (from == 0 || is_blank(t[from - 1])) != (to == t.len() || is_blank(t[to])) { return false }
     let i = from
     while i < to { let (c, n) = char_at(t, i); if wordy(c) { return true }; i += n }
     false
@@ -306,13 +354,20 @@ fn letters_in(t: [u8], from: u64, to: u64) -> u64 {
 
 /// One place in words: `Changed: “a” → “b”`, `Removed “not”`, or without the capital inside of a sentence.
 fn Line.place(mut l: Line, a: [u8], b: [u8], from: Place, whole: bool) {
-    let p = alone(a, b, from)
+    let p = from
+    if from.a == from.a_to { let (i, to) = alone(b, from.b.to_u64(), from.b_to.to_u64()); p.b = i.to_u32(); p.b_to = to.to_u32() }
+    if from.b == from.b_to {
+        let (i, to) = alone(a, from.a.to_u64(), from.a_to.to_u64())
+        p.a = i.to_u32()
+        p.a_to = to.to_u32()
+        if p == from && space_left(b, from.b.to_u64()) { p = with_blanks(a, b, from) }
+    }
     let long = std.num.max(letters_in(a, p.a.to_u64(), p.a_to.to_u64()), letters_in(b, p.b.to_u64(), p.b_to.to_u64()))
     let room = if long + 2 < PIECE { (PIECE - long) / 2 } else { 0 }
     let q = widened(a, b, p, false, room)
     let new = p.a == p.a_to
     let gone = p.b == p.b_to
-    if q == p && (new && has_word(b, p.b.to_u64(), p.b_to.to_u64()) || gone && has_word(a, p.a.to_u64(), p.a_to.to_u64())) { room = 0 }
+    if q == p && (new && by_itself(b, p.b.to_u64(), p.b_to.to_u64()) || gone && by_itself(a, p.a.to_u64(), p.a_to.to_u64())) { room = 0 }
     // Signs by themselves say little: `>` is removed from `>> log`.
     let edge = !gone && q.b == p.b && !wordy(char_at(b, p.b.to_u64()).0) || !new && q.a == p.a && !wordy(char_at(a, p.a.to_u64()).0)
     if q == p || edge { q = widened(a, b, q, true, std.num.min(room, 8)) }
@@ -322,7 +377,7 @@ fn Line.place(mut l: Line, a: [u8], b: [u8], from: Place, whole: bool) {
         if whole { l.say("Changed: ") }
         l.both(a, b, q)
     }
-    l.numbers(strangers(a, b, p))
+    l.numbers(strangers(a, b, p).all)
 }
 /// What stood there and what stands there now.
 fn Line.both(mut l: Line, a: [u8], b: [u8], q: Place) {
@@ -379,14 +434,10 @@ fn run_of(t: [u8], from: u64, to: u64) -> u64 {
 }
 /// A host in quotes: of a long one the end, which says whose it is, and the numbers of letters outside of ASCII.
 fn Line.host(mut l: Line, h: str) {
-    let from: u64 = 0
+    let from = h.len()
+    for _ in 0..PIECE { if from > 0 { from = h.floor_char_boundary(from - 1) } }
     let odd: Vec<u32> = []
-    let left = h.char_count()
-    for c in h.chars() {
-        if left > PIECE { from += std.text.from_scalar(c).len(); left -= 1 }
-        let k: u32 = c
-        if k >= 128 && !unseen(k) && odd.len() < 3 && !odd.contains(k) { odd.push(k) }
-    }
+    for c in h[from..].chars() { let k: u32 = c; if k >= 128 && !unseen(k) && odd.len() < 3 && !odd.contains(k) { odd.push(k) } }
     if from > 0 { l.say("…") }
     l.quote(h, from, h.len())
     l.numbers(odd)

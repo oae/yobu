@@ -6,8 +6,12 @@ pub fn url_host(text: str) -> Option<str> {
     let from = scheme(text, 0)
     if from == 0 { return .None }
     for i in from..text.len() { if text.byte(i) <= 32 || text.byte(i) == 127 { return .None } }
-    let host: str = text[from..host_end(text, from)].lower()
-    if std.bytes.rfind_byte(host, '@') is .Some(at) { host = host[at + 1..].clone() }
+    host_in(text[from..host_end(text, from)])
+}
+/// The host out of what stands between the scheme and the path of an address.
+fn host_in(part: str) -> Option<str> {
+    let from: u64 = if std.bytes.rfind_byte(part, '@') is .Some(at) { at + 1 } else { 0 }
+    let host = small(part[from..])
     if host.starts_with("[") {
         let close = host.find("]") ?? 0
         if close < 3 || !(host.len() == close + 1 || is_port(host[close + 1..])) { return .None }
@@ -18,10 +22,18 @@ pub fn url_host(text: str) -> Option<str> {
         host = host[0..at].clone()
     }
     if host == "" { return .None }
-    for i in 0..host.len() { for bad in b"%<>[]^|:\"`{}" { if host.byte(i) == bad { return .None } } }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        // Letters, digits and dots need no look at the signs.
+        if in_host(b) { continue }
+        if b <= 32 || b == 127 { return .None }
+        for bad in b"%<>[]^|:\"`{}/\\?#" { if b == bad { return .None } }
+    }
     .Some(host)
 }
 
+/// `host` in small letters. `lower` makes a plain i of \u{130}, but no name service does: that would be another host.
+fn small(host: str) -> str { if host.contains("\u{130}") { host.replace("\u{130}", "i\u{307}").lower() } else { host.lower() } }
 fn is_port(s: str) -> bool {
     if !s.starts_with(":") || s.len() > 6 { return false }
     for b in std.bytes.of_str(s[1..]) { if !std.text.is_ascii_digit(b) { return false } }
@@ -74,49 +86,116 @@ pub const NEW_HOSTS: u64 = 16
 /// changes names them, the door counts them and the daemon keeps them, so all three ask here.
 pub fn new_hosts(original: str, answer: str) -> Vec<str> {
     if next_scheme(answer, 0) is .None { return [] }
-    let known = hosts_in(original, [], std.u64.MAX)
-    known.sort_unstable()
-    hosts_in(answer, known, NEW_HOSTS + 1)
+    let had = Hosts { most: std.u64.MAX }
+    had.all(original)
+    had.found.sort_unstable()
+    had.found.dedup()
+    let new = Hosts { known: move had.found, most: NEW_HOSTS + 1 }
+    new.all(answer)
+    move new.found
 }
-/// The hosts that the links of `t` have and `known`, which is sorted, has not. Also what is left when only a part of a
+struct Hosts {
+    known: Vec<str> = []
+    found: Vec<str> = []
+    most: u64
+    /// With so many the ones that are there twice go.
+    full: u64 = 1024
+}
+/// Every host that the links of `t` have and `known`, which is sorted, has not. Also what is left when only a part of a
 /// link is copied: up to an `@`, or without the signs that stand behind it in a text. Where the whole leads comes first.
-priv fn hosts_in(t: str, known: Vec<str>, most: u64) -> Vec<str> {
-    let out: Vec<str> = []
+priv fn Hosts.all(mut h: Hosts, t: str) {
     let at: u64 = 0
     while next_scheme(t, at) is .Some(link) {
         let from = scheme(t, link)
         at = from
         let to = host_end(t, from)
-        loop {
-            let start = to
-            while start > from && t.byte(start - 1) != '@' { start -= 1 }
-            let cut = start
-            while cut < to && in_host(t.byte(cut)) { cut += 1 }
-            let whole = if cut == to || to - start > 270 { "" } else { url_host("https://${t[start..to]}") ?? "" }
-            for name in [whole, t[start..cut].lower()] {
-                let n = bare(name)
-                if n == 0 { continue }
-                let h: str = name[0..n]
-                if out.len() > 0 && out[out.len() - 1] == h || (try known.binary_search(h)).is_ok() || most <= NEW_HOSTS + 1 && out.contains(h) { continue }
-                out.push(h.clone())
-                if out.len() >= most { return out }
-            }
-            if start == from { break }
-            to = start - 1
-        }
+        if !h.link(joined(t, from, to)) || !h.link(t[from..to]) { return }
     }
-    out
+}
+/// The hosts of what stands between the scheme and the path of one link. False: these are enough.
+priv fn Hosts.link(mut h: Hosts, link: str) -> bool {
+    if std.bytes.find_byte(link, 0, link.len(), '%') < link.len() { h.parts(read(link)) } else { h.parts(link) }
+}
+priv fn Hosts.parts(mut h: Hosts, link: str) -> bool {
+    let to = link.len()
+    loop {
+        let start = to
+        while start > 0 && link.byte(start - 1) != '@' { start -= 1 }
+        let part = link[start..to]
+        let end = name_end(part)
+        let name = small(part[0..end])
+        if end < part.len() && host_in(part) is .Some(whole) && whole != name { h.add(whole) }
+        h.add(name)
+        if h.found.len() >= h.most { return false }
+        if start == 0 { return true }
+        to = start - 1
+    }
+}
+priv fn Hosts.add(mut h: Hosts, name: str) {
+    let n = bare(name)
+    if n == 0 { return }
+    let host: str = name[0..n]
+    if h.most == std.u64.MAX {
+        if h.found.len() == h.full { h.found.sort_unstable(); h.found.dedup(); h.full = std.num.max(h.full, 2 * h.found.len()) }
+        h.found.push(host.clone())
+    } else if !(try h.known.binary_search(host)).is_ok() && !h.found.contains(host) && h.found.len() < h.most { h.found.push(host.clone()) }
+}
+/// `s` with the letters that are written as numbers, `%2e` for a dot. Every browser reads a host this way.
+fn read(s: str) -> str { let out = ""; std.enc.push_percent_decode_lossy(mut out, s); out }
+/// `t[from..to]` and what follows behind a tab or a line break when it goes on with the host: a browser leaves those out
+/// of an address. It has to begin with a sign and to have a name with a dot, like `.evil.test`; else it is the next word.
+/// "" when nothing goes on.
+fn joined(t: str, from: u64, to: u64) -> str {
+    let out = ""
+    let i = to
+    loop {
+        let k = i
+        while k < t.len() && (t.byte(k) == '\t' || t.byte(k) == '\n' || t.byte(k) == '\r') { k += 1 }
+        if k == i || k == t.len() || std.bytes.find_byte(b".-_:@%", 0, 6, t.byte(k)) == 6 { return out }
+        i = host_end(t, k)
+        let more = read(t[k..i])
+        if !dotted(more[(if std.bytes.rfind_byte(more, '@') is .Some(at) { at + 1 } else { 0 })..]) { return out }
+        if out == "" { out = t[from..to].clone() }
+        out.push(t[k..i])
+    }
+}
+/// Whether `s` begins with a name that has a dot with a letter behind it.
+fn dotted(s: str) -> bool {
+    let end = name_end(s)
+    let i: u64 = 0
+    while i + 1 < end {
+        if s.byte(i) == '.' && s.byte(i + 1) != '.' && (i == 0 || s.byte(i - 1) != '.') { return true }
+        i += 1
+    }
+    false
 }
 fn in_host(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '-' || b == '.' || b == '_' || b >= 128 }
+/// Where the name of a host ends that `s` begins with, without the signs that stand behind it in a text.
+fn name_end(s: str) -> u64 {
+    let i: u64 = 0
+    if s.starts_with("[") {
+        i = 1
+        while i < s.len() && (in_host(s.byte(i)) || s.byte(i) == ':') { i += 1 }
+        return if i > 2 && i < s.len() && s.byte(i) == ']' { i + 1 } else { 0 }
+    }
+    // What is still a number after one reading belongs to the name, too: nobody goes to the part in front of it.
+    while i < s.len() && (in_host(s.byte(i)) || s.byte(i) == '%' && i + 2 < s.len() && std.text.is_ascii_hexdigit(s.byte(i + 1)) && std.text.is_ascii_hexdigit(s.byte(i + 2))) { i += 1 }
+    i
+}
 /// How long the host is without the dots behind it, 0 for one that no name service can have.
 fn bare(name: str) -> u64 {
     let end = name.len()
     while end > 0 && name.byte(end - 1) == '.' { end -= 1 }
-    if end == 0 || end > 253 { return 0 }
+    if end == 0 { return 0 }
+    if end > 253 {
+        // Letters outside of ASCII are written with fewer signs there than they have bytes here, some with none.
+        let plain = for i in 0..end { if name.byte(i) >= 128 { break false } } else { true }
+        if plain { return 0 }
+    }
     // A last part with other signs in it is nobody's: `a.test,https` out of `https://a.test,https://b.test`.
     if name.byte(0) != '[' {
         let i = end
-        while i > 0 && name.byte(i - 1) != '.' { i -= 1; if !in_host(name.byte(i)) { return 0 } }
+        while i > 0 && name.byte(i - 1) != '.' { i -= 1; if !in_host(name.byte(i)) && name.byte(i) != '%' { return 0 } }
     }
     end
 }

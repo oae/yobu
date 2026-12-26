@@ -124,7 +124,17 @@ Bit { voice: Voice { Yobu, Text, Sign }, text: str }
 Outside of the places both texts are the same byte for byte: they are all that has to be marked. A `Bit` that is `Text`
 or `Sign` comes from a text and never looks like a sentence of Yobu. The search has a fixed number of steps (`STEPS`);
 when they run out, what nobody compared is one place and `large` is set. After a change in these files run
-`scripts/changes/check.py`: it works out places, sentences and refusals of random texts once more, in Python.
+`scripts/changes/check.py`: it works out places, hosts, sentences and refusals of random texts once more, in Python.
+
+`new_hosts` reads a link as a browser does: the host stands behind the last `@`, `%2e` in it is a dot, and a tab or line
+break in it is left out when a sign and a name with a dot follow (`https://a.test⏎.evil.test`; a word that follows is the
+next word). Parts in front of an `@` are in the list, too: somebody may copy only those. The line names every new host and
+every part that a link lost, 16 at most, so it can be long: whoever draws it cuts nothing off without a sign that there
+is more. Of several changes it shows one or two and counts the others, and all are in `places`.
+
+At worst `changes` takes 2 ms for 1 KB, 3 ms for 4 KB, 8 ms for 64 KB, 40 ms for 1 MB and 0.2 s for an answer of 4 MB, so
+from 4 KB on it belongs on a second thread. `let_in` takes up to 0.15 s for a hostile answer of 4 MB and `new_hosts` the
+same: never on the thread that serves clips.
 
 ## `yobu.store`: what the daemon calls
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Works out for random pairs of texts what the line of changes may say, in another way than pkg/base does it.
 
-    scripts/changes/check.py [SEED] [PAIRS]      pairs of each of the five kinds, 20000 by default
+    scripts/changes/check.py [SEED] [PAIRS]      pairs of each of the six kinds, 20000 by default
 
 Outside of the places both texts have to be the same, byte for byte. Every sentence that claims a proof has to be true,
-and is said whenever it is. The list of characters that cannot be seen is compared with the tables of perl.
-Everything is made up. Needs blood and perl; builds in build/changes.
+and is said whenever it is. Every new link has to be named by where a browser goes with it. The list of characters that
+cannot be seen is compared with the tables of perl. Everything is made up. Needs blood and perl; builds in build/changes.
 """
 import json
 import os
@@ -17,6 +17,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from urllib.parse import unquote
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -138,6 +139,41 @@ def same_path(a, b):
 
 SENTENCES = {"Same JSON": same_json, "Same lines in another order": same_lines, "Same host and path": same_path, "Leads to another host": another_host}
 
+# ---- where the links of a text lead: what stands behind the last `@`, with `%2e` read and without tabs and line breaks
+LINK = re.compile(r"https?://([^/?#\\\x00-\x20\x7f]*(?:[\t\r\n]+[.\-_:@%][^/?#\\\x00-\x20\x7f]*)*)", re.I)
+NAME = re.compile(r"(\[[0-9a-f:.]{2,}\]|[^%<>\[\]^|:\"`{}/\\?#@\x00-\x20\x7f]+)(?::\d{0,5})?")
+
+
+def leads(t):
+    for k in re.finditer("https?://", t, re.I):
+        whole = LINK.match(t, k.start())[1]
+        first, *more = re.split(r"[\t\r\n]+", whole)
+        # A piece behind a break belongs to it when it has a name with a dot.
+        for piece in more:
+            if not re.match(r"[\w\-.]*(?<!\.)\.[\w\-]", unquote(piece).rsplit("@", 1)[-1]):
+                break
+            first += piece
+        name = NAME.fullmatch(unquote(first).rsplit("@", 1)[-1].lower())
+        name = name and name[1].rstrip(".")
+        if name and (name[0] == "[" or re.fullmatch(r"[\w\-\x80-\U0010ffff]+", name.rsplit(".", 1)[-1])) and (len(name) <= 253 or not name.isascii()):
+            yield name
+
+
+def hosts(a, b, o):
+    had = unquote(re.sub(r"[\t\r\n]", "", a)).lower()
+    for name in leads(b):
+        seen["new hosts"] += name not in had
+        if name not in had and name not in o["hosts"] and len(o["hosts"]) < 17:
+            wrong("a new link that nobody names", a, b, name, o["hosts"])
+    text = unquote(re.sub(r"[\t\r\n]", "", b)).lower()
+    for name in o["hosts"]:
+        if name not in text or name in set(leads(a)):
+            wrong("a host that is not new", a, b, name)
+        # Of a long one the end; a blank or something unseen in it has a sign.
+        if not re.search(r"[^\x21-\x7e]", name) and len(o["hosts"]) < 17 and f"{name[-32:]}”" not in o["line"]:
+            wrong("a new host that the line does not name", a, b, name, o["line"])
+
+
 # ---- the door
 TABLES = r"for $c (0..0x10ffff) { next if $c == 32 || $c >= 0xd800 && $c < 0xe000; $_ = chr $c; print qq($c\n) if /\p{DI}|\p{Cc}|\p{Co}|\p{Z}/ }"
 NO_INK = {0x2800, *range(0xFFF9, 0xFFFC), *range(0x13430, 0x13440), 0x13441, 0x13442, 0x16FE4, 0x1D159, *range(0xE0000, 0x110000)}
@@ -149,13 +185,15 @@ def unseen(s):
     return Counter(c for c in map(ord, re.sub("\r\n|\n|\t", "", s)) if c in UNSEEN)
 
 
-def door(a, b):
+def door(a, b, hosts):
     if all(c == " " or ord(c) in UNSEEN for c in b):
         return "The answer is empty."
     had, has = unseen(a), unseen(b)
     if set(has) & TURNING:
         return "The answer has characters that turn the direction of writing."
-    return "The answer has new characters that cannot be seen." if has - had else ""
+    if has - had:
+        return "The answer has new characters that cannot be seen."
+    return "The answer has too many new links." if len(hosts) > 16 else ""
 
 
 def the_list():
@@ -182,9 +220,10 @@ def judge(kind, pairs):
             # Where only blanks are different, or the host too, another sentence says it better.
             if true and not said and not (test is same_lines and (another_host(a, b) or a.translate(NO_BLANKS) == b.translate(NO_BLANKS))):
                 wrong(words + ", and nothing says so", a, b, o["line"])
+        hosts(a, b, o)
         if o["unseen"] != unseen(b).total():
             wrong("the number of characters that cannot be seen", b, o["unseen"])
-        if o["refused"] != door(a, b):
+        if o["refused"] != door(a, b, o["hosts"]):
             wrong("the door", a, b, o["refused"])
         seen["refused by the door"] += o["refused"] != ""
 
@@ -233,6 +272,17 @@ def links():
     else:
         b = scratch(a, 1, "@/\\?#%.\t:&") if k < .8 else link()
     return a + random.choice(["", "", "", "\n", " "]), b
+
+
+WORDS_AT = ["old.test", "github.com", "evil.test", "a.b-c.test", "x", "ev%69l.test", "github.com%2eevil.test", "github.com%252eevil.test", "me@evil.test", "me%40old.test:pw@evil.test", "[2001:db8::1]", "caf%C3%A9.test", "ev\u0456l.test", "a!b.test", "a.test%s", "h%d.test", "G\u0130THUB.com"]
+BEHIND = ["", "/", "/a", "?q", "#x", ")", "),", ".", ",", ":80", ":", "\"", "'>", "\t.evil.test", "\n@evil.test", "\r\n-x.evil.test", "\n- b.test", "\tb.test", "\n---", "\n%2eb.test", "%", "\\@b.test", ",https://b.test", "|x"]
+
+
+def named():
+    def some(n):
+        return " ".join(random.choice(["see", "1", "https://", "HTTP://", "(https://", "xhttp://", "https:/"]) + random.choice(WORDS_AT).replace("%d", str(random.randrange(40))) + random.choice(BEHIND) for _ in range(n))
+    a = some(random.randrange(4))
+    return a, random.choice([a + " ", ""]) + some(random.randrange(1, 30 if random.random() < .1 else 5))
 
 
 def lines():
@@ -296,7 +346,7 @@ def main():
     build()
     start = time.time()
     the_list()
-    for make in (jsons, links, lines, anything, prose):
+    for make in (jsons, links, named, lines, anything, prose):
         judge(make.__name__, [make() for _ in range(n)])
     print(*(f"{k}: {v}" for k, v in seen.items()), f"{time.time() - start:.0f} s", sep="\n")
     print("wrong:", dict(bad) or "nothing")
