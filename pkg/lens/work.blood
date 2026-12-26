@@ -68,8 +68,21 @@ fn look(job: yobu.base.Job, move body: std.bytes.Bytes) -> (str, Vec<yobu.base.L
     let until = std.sys.Clock.now() + READING
     let img = decode_job(job.mime, move body)?
     let text = if job.ocr { read_text(img, until)? } else { "" }
-    if yobu.base.looks_sensitive(text) { fail Failed { code: "sensitive" } }
+    if any_secret(text) { fail Failed { code: "sensitive" } }
     (text, if job.objects { find_objects(img)? } else { [] })
+}
+
+/// `looks_sensitive` judges a clip by its first 16 KiB, and a large picture may have more text: every part of it is judged,
+/// half of the next one with it. None is so short that a word in it passes for a clip that is one password.
+fn any_secret(text: [u8]) -> bool {
+    let from: u64 = 0
+    loop {
+        if yobu.base.looks_sensitive(text[from..]) { return true }
+        if text.len() - from <= 16384 { return false }
+        from += 8192
+        let end = std.bytes.find_byte(text, from, from + 4096, '\n')
+        if end < from + 4096 { from = end + 1 }
+    }
 }
 
 /// The clip's own picture, or the one its single file link names, without its transparency.
