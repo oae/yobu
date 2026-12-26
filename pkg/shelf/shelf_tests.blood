@@ -352,6 +352,18 @@ fn keys_mean_what_was_drawn(dir: str) needs { Sys, std.sys.Clock.TestControl } f
         assert d.digit(1)? == "paste ${d.a.id_at(0)}" && d.digit(9)? == "paste ${d.a.id_at(8)}"
         for by in [5.0f64, -5.0] { d.a.wheel(500.0, 200.0, by); d.pass(0.5)? }
     }
+    // Nor of the row before it was closed, while the cards of the new one are still being drawn.
+    d.a.hide()
+    d.pass(0.05)?
+    d.a.show("made-up", std.sys.Clock.now())?
+    let other = dozen()
+    for x in mut other { x.id = "5${x.id}" }
+    d.say(other)?
+    d.hasty = true
+    d.frame()?
+    d.frame()?
+    for n in 1u32..5 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
+    d.hasty = false
     // It finds nothing any more.
     d.say([])?
     assert d.enter()? == "" && d.digit(1)? == ""
@@ -400,9 +412,6 @@ fn a_click_means_what_was_drawn(dir: str) needs { Sys, std.sys.Clock.TestControl
     d.a.take(.Down { root, button: LEFT_BUTTON, x, y })?
     d.a.take(.Up { root, button: LEFT_BUTTON, x, y })?
     assert d.did() == "paste $there"
-    // The first card was last seen before that one came.
-    d.pass(0.5)?
-    assert d.digit(1)? == "paste 14"
     d.a.wheel(500.0, 200.0, -9.0)
     d.pass(0.5)?
 
@@ -419,6 +428,37 @@ fn a_click_means_what_was_drawn(dir: str) needs { Sys, std.sys.Clock.TestControl
     d.pass(0.08)?
     d.a.take(.Up { root, button: LEFT_BUTTON, x: bx + r.x + 9.0, y: by + 9.0 })?
     assert d.did() == "favorite $id"
+}
+
+/// Places that are not in sight mean the list as it is now, also when they have been in sight before.
+fn far_places_follow_the_list(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.direct_paste = false
+    for how in ["comes", "goes"] {
+        // The whole row has been looked through.
+        for by in [9.0f64, -9.0] { d.a.wheel(500.0, 200.0, by); d.pass(0.5)? }
+        if how == "comes" { d.arrive("13")? } else { d.say(d.without("13"))? }
+        d.frame()?
+        for n in 7u32..10 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
+        d.pass(0.3)?
+        for n in 1u32..10 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
+        // At its other end, the first places.
+        d.a.wheel(500.0, 200.0, 9.0)
+        d.pass(0.5)?
+        if how == "comes" { d.arrive("14")? } else { d.say(d.without("14"))? }
+        assert d.digit(1)? == "paste ${d.a.id_at(0)}"
+        d.pass(0.3)?
+        for n in 1u32..4 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
+        d.a.wheel(500.0, 200.0, -9.0)
+        d.pass(0.5)?
+    }
+    // The chosen one is out of sight when another program deletes it.
+    d.press(Key { sym: HOME })?
+    d.a.wheel(500.0, 200.0, 9.0)
+    d.pass(0.5)?
+    d.say(d.without("12"))?
+    d.pass(0.3)?
+    assert d.enter()? == "paste 11"
 }
 
 /// Presses the button of the mouse at `x`, `y` for a moment.
@@ -505,7 +545,7 @@ fn a_button_is_no_card(dir: str) needs { Sys, std.sys.Clock.TestControl } fails 
     assert d.click(x - DEED / 2.0 - 5.0, y)? == "" && d.a.shown.len() == 12
 }
 
-enum Trial { Anew, Again, Marked, Deleted, Gone, Edge, Keys, Click, Button }
+enum Trial { Anew, Again, Marked, Deleted, Gone, Edge, Keys, Click, Far, Button }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
@@ -522,6 +562,7 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Edge => on_another_edge(dir)?
             .Keys => keys_mean_what_was_drawn(dir)?
             .Click => a_click_means_what_was_drawn(dir)?
+            .Far => far_places_follow_the_list(dir)?
             .Button => a_button_is_no_card(dir)?
         }
     }
@@ -549,6 +590,9 @@ test "Enter and Ctrl+1 to 9 mean the cards that were drawn when the key went dow
 }
 test "a click means the card or the button that was drawn when the button went down" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Click)? }
+}
+test "Ctrl+1 to 9 and Enter mean the list as it is where it is out of sight" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Far)? }
 }
 test "a click where a button of a card stands or comes, and the second click of two, never mean a card" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Button)? }
