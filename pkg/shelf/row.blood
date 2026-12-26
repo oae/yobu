@@ -30,7 +30,7 @@ pub struct Slot {
     pub covered: bool = false
     /// The next drawing shows something else than this one.
     pub turns: bool = false
-    /// The preview is part of the card's own drawing.
+    /// Nothing is missing on it: the preview is there, or it is not to show.
     pub whole: bool = false
     /// The item is gone; the card fades out.
     pub leaving: bool = false
@@ -173,18 +173,18 @@ fn App.paint(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
     if a.item_at(a.slots[i].index) is .Some(at) { a.want_preview(at) }
 }
 
-/// Draws what a slot shows on `n`; true when the preview is part of it.
+/// Draws what a slot shows on `n`; true when no preview is missing on it.
 fn App.draw_on(mut a: App, i: u64, mut n: Node) -> bool needs { Sys } fails { std.os.Errno } {
     let .Some(at) = a.item_at(a.slots[i].index) else { return false }
     let w = a.spot.card_w
     let h = a.spot.card_h
     let item = a.items[at].clone()
-    if item.id == a.look.peek { item.sensitive = false }
-    let extra = a.preview_of(at)
+    item.sensitive = covers(item, a.look.peek)
+    let extra: Option<Extra> = if item.sensitive { .None } else { a.preview_of(at) }
     let k = a.s.sketch(w, h, a.scale)?
     k.pen.card(mut a.look, item, w, h, if extra is .Some(x) { .Some(x) } else { .None })
     a.s.finish(k, mut n, w, h)
-    extra is .Some(_)
+    item.sensitive || extra is .Some(_)
 }
 /// Draws a slot's card anew, in its place or, with `turn`, to fade to it.
 fn App.draw_card(mut a: App, i: u64, turn: bool) needs { Sys } fails { std.os.Errno } {
@@ -388,6 +388,7 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
         let was = a.slots[i].index
         if !a.slots[i].leaving && place.lookup(a.slots[i].id) is .Some(now) {
             if !(old[old_shown[was]] == a.items[a.shown[now]]) { a.slots[i].fresh = false }
+            if old[old_shown[was]].sensitive != a.items[a.shown[now]].sensitive { a.slots[i].turns = true }
             // Copied again, it is still the same clip: its preview stays.
             let made = a.items[a.shown[now]].created_at
             if old[old_shown[was]].created_at != made && a.talk.seen.remove(a.slots[i].id) is .Some(s) { s.created = made; a.talk.seen.insert(a.slots[i].id.clone(), s) }
