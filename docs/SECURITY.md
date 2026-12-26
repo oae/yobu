@@ -20,9 +20,27 @@ plugins are all plausible.
   number alone. What a copied link of theirs says about who shared it is never
   sent, unless a shortened link leads there.
 - SQLCipher is mandatory for persistent mode. Secret Service failure, or a
-  history file that its key does not open or that is damaged all over, triggers
-  memory-only mode and a visible warning; the file is left as it is. A page
-  that cannot be read costs only the clips on it: the journal says how many.
+  history file that its key does not open or that is too damaged, triggers
+  memory-only mode and a visible warning; the file is left as it is until the
+  next start, but for "Clear history".
+- A damaged page of the history file costs the clips on it. Those whose card
+  cannot be read are left out, and the journal says how many; one whose content
+  cannot be read stays in the list but cannot be copied. Copied again, such a
+  clip is saved anew and is still a favourite, or a secret, if it was one. This
+  goes for the pages that hold clips, about four of five in an ordinary
+  history. A page that all clips need, like one of an index, still means
+  memory-only mode, at once or when a change first needs it. A full disk or a
+  file that another program holds is no damage: it costs only what was being
+  saved, and nothing moves to memory for it.
+- What was cleared or deleted, or was too old to keep, is not shown or found
+  again, also after a restart. A damaged page can keep SQLite from removing a
+  clip. The clip is then on a list of its own in the file, hidden for good, and
+  overwritten as far as that works. What is left of it stays in the file,
+  encrypted, until the file is deleted. "Clear history" then answers with an
+  error and the number of clips that stay, and deleting one clip says so too;
+  retention does not. In memory-only mode "Clear history" clears the file as
+  well. If it cannot, without the key or with too much damage, it says that only
+  the memory is cleared: then the file still has everything.
 - Capture uses streaming limits and never auto-decodes `data:` URLs. Unknown
   binaries are rejected by default. Raw image formats are not requested when a
   bounded compressed representation exists.
@@ -46,7 +64,8 @@ plugins are all plausible.
   the memory-only degraded store) and cascade with their source item. The UI
   receives only bounded summaries until the user opens analysis details. A
   secret-like OCR result is not indexed: the derived result and the previews are
-  deleted and the source item is marked sensitive. Inference errors use static codes so paths
+  deleted and the source item is marked sensitive, or hidden for good if a
+  damaged page keeps it from being marked. Inference errors use static codes so paths
   and payload fragments cannot enter logs or database error fields.
 - Source metadata is restricted to application ID, friendly name, icon, and a
   confidence value. Window/document titles are forbidden.
@@ -59,7 +78,8 @@ plugins are all plausible.
   because nobody can tell where it came from. Secret-looking entries are marked sensitive and never
   exposed to plugins without an explicit capability. An update that recognises
   more of them goes once through the first 16 KiB of every text in the history,
-  and the text found in pictures.
+  and the text found in pictures. A text it cannot read, because of a damaged
+  page, stays as it was marked.
 - What looks like a secret is a guess from the first 16 KiB of the text: private keys and the keys of well-known
   services, passwords, PINs and one-time codes that a label gives away, addresses with a password, a token or a key in
   them, card numbers, IBANs, the words that restore a wallet, and a password alone in the clip that looks generated.
