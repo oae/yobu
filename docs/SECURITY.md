@@ -96,9 +96,16 @@ plugins are all plausible.
   have a local parsing fallback. Remote metadata is requested only by the
   separately permissioned URL-preview helper and is kept in the private session
   cache.
+- A theme is text from anywhere. It is read as at most 256 KB of names and
+  colours: no code, no paths, nothing to fetch. Its file is called after letters
+  and digits of its name only, and replaces another one only when the user says
+  so. What is wrong with one is shown and never logged, as it repeats its words.
 - No program leaves a core dump or lets another process of the user attach to
-  it. The units of the daemon and the shelf keep all of their memory out of swap,
-  and SQLCipher wipes what it frees.
+  it, except `yobu ask-portal`: the settings portal does not answer a program
+  that it may not look at. It runs for a moment, opens neither the history nor
+  the clipboard, and only learns whether the desktop is dark. The units of the
+  daemon and the shelf keep all of their memory out of swap, and SQLCipher wipes
+  what it frees.
 
 ## Huge and deceptive items
 
