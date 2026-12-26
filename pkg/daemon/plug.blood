@@ -1,0 +1,318 @@
+/// Plugins, seen from the daemon: a request for `yobu-plug`, the two pipes to it, and what may come back. Nothing here
+/// waits: the loop calls `Run.turn` when a pipe has something or the time has come. The daemon takes nothing apart that
+/// a plugin wrote; plugin.json too is read behind the wall and comes as fields in a fixed order.
+namespace yobu.daemon
+
+/// The limits of plugin.json and main.js.
+pub const PLUG_JSON: u64 = 4096
+pub const PLUG_CODE: u64 = 65536
+/// From the start to the last byte.
+const PLUG_TIME: u64 = 2 * SECOND
+/// What a pipe holds.
+const PIECE: u64 = 65536
+
+/// What `yobu-plug` is to do.
+pub struct Ask {
+    /// The kind, three lengths, then the code, the name of the action and the text.
+    priv bytes: Vec<u8>
+    /// So many of them are the text.
+    priv text: u64
+}
+
+fn asked(kind: u8, code: [u8], action: str, text: str) -> Ask {
+    let b = std.bytes.Bytes.with_capacity(13 + code.len() + action.len() + text.len())
+    b.push_byte(kind)
+    for n in [code.len(), action.len(), text.len()] { b.push_u32_le(n.to_u32()) }
+    b.push_bytes(code)
+    b.push_str(action)
+    b.push_str(text)
+    Ask { bytes: b.into_vec(), text: text.len() }
+}
+
+/// Runs the action of this name in `code` on one text.
+pub fn Ask.run(code: [u8], action: str, text: str) -> Ask fails { yobu.base.Fault } {
+    if code.len() > PLUG_CODE || !is_action(action) { fail fault("This plugin cannot be run.") }
+    if text.len() > PLUG_TEXT { fail fault("The text is too long for a plugin.") }
+    asked('R', code, action, text)
+}
+
+/// Reads a plugin.json.
+pub fn Ask.card(json: [u8]) -> Ask fails { yobu.base.Fault } {
+    if json.len() > PLUG_JSON { fail fault("plugin.json is too long.") }
+    asked('M', json, "", "")
+}
+
+/// What a plugin says about itself. All of it can be seen and is short enough to be shown.
+@derive(Eq, Show)
+pub struct Card {
+    pub id: str
+    pub name: str
+    pub by: str
+    pub version: (u32, u32, u32)
+    pub about: str
+    /// The file its entries are in, "" for a plugin with actions.
+    pub list: str
+    pub actions: Vec<CardAction>
+}
+@derive(Eq, Show)
+pub struct CardAction {
+    /// The function in main.js.
+    pub id: str
+    pub label: str
+    /// The kinds of clips it is offered for.
+    pub kinds: Vec<str>
+}
+
+@derive(Eq, Show)
+pub enum Reply {
+    /// An answer that the door let in, and the hosts of its links that the text did not have.
+    Text(str, Vec<str>)
+    Card(Card)
+    /// A sentence of Yobu's own. The process is gone.
+    Failed(str)
+}
+
+@derive(Eq, Show)
+pub enum RunStep {
+    /// Not yet. `turn` wants to be called again at this time at the latest.
+    Wait(u64)
+    /// It is over and the process is gone: `to` and `from` are to be forgotten.
+    Done(Reply)
+}
+
+/// One run of `yobu-plug`.
+pub struct Run {
+    priv pid: i32
+    /// Our ends of its input and its output. The first is to be watched for writing with `Edge`, or it reports a pipe
+    /// that has room before anything may be sent.
+    pub to: i32
+    pub from: i32
+    priv ask: Ask
+    priv sent: u64 = 0
+    /// Everything that came: `W` when the wall is up, a length, a kind, that many bytes less one.
+    priv got: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// Its output has ended.
+    priv ended: bool = false
+    /// Why it was stopped.
+    priv bad: str = ""
+    priv until: u64
+}
+
+/// Starts `program` with nothing of the daemon's: no environment, no arguments, no other descriptor.
+pub fn Run.start(program: str, move ask: Ask, now: u64) -> Run needs { yobu.wire.Sock, std.os.Libc, std.sys.ProcSys } fails { yobu.base.Fault } {
+    let no = fault("The plugin could not be started.")
+    let (its_in, to) = yobu.wire.pipe() catch { std.os.Errno { .. } => fail no }
+    let (from, its_out) = yobu.wire.pipe() catch { std.os.Errno { .. } => { yobu.wire.shut(its_in); yobu.wire.shut(to); fail no } }
+    let pid = try {
+        yobu.wire.nonblock(to)?
+        yobu.wire.nonblock(from)?
+        spawn_plug(program, its_in, its_out)?
+    }
+    yobu.wire.shut(its_in)
+    yobu.wire.shut(its_out)
+    let .Ok(pid) = pid else { yobu.wire.shut(to); yobu.wire.shut(from); fail no }
+    Run { pid, to, from, ask, until: now + PLUG_TIME }
+}
+
+fn spawn_plug(program: str, input: i32, output: i32) -> i32 needs { std.sys.ProcSys } fails { std.os.Errno } {
+    let acts = std.sys.SpawnActions { words: [0; 12] }
+    let _ = std.sys.ProcSys.actions_init(mut acts)
+    let _ = std.sys.ProcSys.actions_dup(mut acts, input, 0)
+    let _ = std.sys.ProcSys.actions_dup(mut acts, output, 1)
+    let _ = std.sys.ProcSys.actions_open(mut acts, 2, "/dev/null", std.os.O_WRONLY, 0)
+    let pid = std.sys.SpawnPid { value: 0 }
+    // posix_spawn answers its failure, it does not leave it in errno.
+    let code = try std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(acts), .None, ["yobu-plug"], [])
+    let _ = std.sys.ProcSys.actions_destroy(mut acts)
+    let code = code?
+    if code != 0 || pid.value <= 0 { fail std.os.Errno { code } }
+    pid.value
+}
+
+/// Ends it at once. `turn` still has to see it go, and answers with `why`, which says something.
+pub fn Run.stop(mut r: Run, why: str) needs { std.sys.ProcSys } {
+    if r.bad != "" { return }
+    r.bad = why.clone()
+    // 0 would be every process of the daemon's own group.
+    if r.pid != 0 { let _ = std.sys.ProcSys.kill(r.pid, 9) }
+}
+
+/// Moves what the pipes take and hold, and never waits for them.
+pub fn Run.turn(mut r: Run, now: u64) -> RunStep needs { std.os.FdAtSys, std.sys.ProcSys } {
+    // It is over already. Waiting for 0 would collect the lens.
+    if r.pid == 0 { return .Done(.Failed(ENDED)) }
+    if now >= r.until { r.stop("The plugin took too long.") }
+    if r.bad == "" && !r.ended {
+        if (try r.talk()) is .Err(f) { r.stop(f.why) }
+        else if !r.ended { return .Wait(r.until) }
+    }
+    let status = std.sys.SpawnStatus { value: 0 }
+    let gone = std.sys.ProcSys.wait(r.pid, mut status, std.sys.WNOHANG) catch { std.os.Errno { .. } => { r.stop(BROKEN); r.pid } }
+    // It closes its pipe a moment before it is gone.
+    if gone == 0 { return .Wait(now + MS) }
+    r.pid = 0
+    if r.bad != "" { return .Done(.Failed(r.bad.clone())) }
+    if status.value != 0 { return .Done(.Failed(ENDED)) }
+    .Done(r.reply())
+}
+
+const BROKEN: str = "The plugin's answer is broken."
+const ENDED: str = "The plugin did not finish."
+
+/// The length of everything that will have come, as far as is known.
+fn Run.whole(r: Run) -> u64 fails { yobu.base.Fault } {
+    let g = r.got.view_of()
+    if g.len() > 0 && g[0] != 'W' { fail fault(BROKEN) }
+    if g.len() < 5 { return 6 }
+    let n = std.bytes.load_u32_le(g, 1).to_u64()
+    if n == 0 { fail fault(BROKEN) }
+    if n > PLUG_ANSWER + 1 { fail fault("The answer is too long.") }
+    5 + n
+}
+
+fn Run.talk(mut r: Run) needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    // One byte more than there may be, or a second answer would go unseen.
+    let old = r.got.len()
+    let step = std.num.min(r.whole()? + 1 - old, PIECE)
+    r.got.resize(old + step, 0)
+    let came = try std.os.FdAtSys.read(r.from, mut r.got.slice_mut(old, old + step))
+    match came {
+        .Ok(n) => { r.got.truncate(old + n.to_u64()); r.ended = n == 0 }
+        .Err(e) => {
+            r.got.truncate(old)
+            if e.code != std.os.EAGAIN && e.code != std.os.EINTR { fail fault(BROKEN) }
+        }
+    }
+    let whole = r.whole()?
+    if r.got.len() > whole { fail fault(BROKEN) }
+    if r.ended {
+        if r.got.len() < whole { fail fault(ENDED) }
+        return
+    }
+    // Not a byte before the wall is up.
+    if r.got.len() == 0 { return }
+    while r.sent < r.ask.bytes.len() {
+        let went = try std.os.FdAtSys.write(r.to, r.ask.bytes[r.sent..])
+        match went {
+            .Ok(n) => r.sent += n.to_u64()
+            .Err(e) => {
+                if e.code == std.os.EINTR { continue }
+                // It has gone without reading everything. Its output says why.
+                if e.code != std.os.EAGAIN { r.sent = r.ask.bytes.len() }
+                return
+            }
+        }
+    }
+}
+
+fn Run.reply(r: Run) -> Reply {
+    let body = r.got.view_range(6, r.got.len())
+    let read = r.ask.bytes[0] == 'M'
+    let done: Result<Reply, yobu.base.Fault> = try {
+        match r.got.view_of()[5] {
+            'T' if !read => {
+                let (text, hosts) = let_in(std.text.from_utf8_lossy(r.ask.bytes[r.ask.bytes.len() - r.ask.text..]), body)?
+                Reply.Text(text, hosts)
+            }
+            'M' if read => Reply.Card(card_of(body)?)
+            'N' if !read => fail fault("The plugin gave no text.")
+            'F' => fail fault(if read { "plugin.json cannot be read." } else { "The plugin failed." })
+            _ => fail fault(BROKEN)
+        }
+    }
+    match move done { .Ok(reply) => reply, .Err(f) => .Failed(f.why) }
+}
+
+// The fields of plugin.json.
+
+const KINDS: [str; 9] = ["text", "code", "url", "color", "emoji", "html", "email", "phone", "data-url"]
+/// So many actions fit into the menu of a card.
+const ACTIONS: u64 = 16
+
+/// The next text of the answer: two bytes for its length, then at most `most` characters, all of which can be seen.
+fn word(b: [u8], mut at: u64, most: u64) -> str fails { yobu.base.Fault } {
+    if b.len() - at < 2 { fail fault(BROKEN) }
+    let from = at + 2
+    let n = std.bytes.load_u16_le(b, at).to_u64()
+    if n > b.len() - from { fail fault(BROKEN) }
+    let t = std.text.from_utf8_slice(b[from..from + n]) catch { std.Malformed { .. } => fail fault(BROKEN) }
+    let count: u64 = 0
+    for c in t.chars() {
+        if unseen(c) { fail fault("plugin.json has a character that cannot be seen.") }
+        count += 1
+    }
+    if count > most || t.trim_view() != t { fail fault("plugin.json has a text that is too long or begins or ends with a space.") }
+    at = from + n
+    t
+}
+fn byte(b: [u8], mut at: u64) -> u64 fails { yobu.base.Fault } {
+    if at >= b.len() { fail fault(BROKEN) }
+    at += 1
+    b[at - 1].to_u64()
+}
+
+fn is_action(s: str) -> bool {
+    if s == "" || s.len() > 40 || std.text.is_ascii_digit(s.byte(0)) { return false }
+    for i in 0..s.len() { if !(std.text.is_ascii_alnum(s.byte(i)) || s.byte(i) == '_') { return false } }
+    true
+}
+/// Two parts or more of small letters, digits and `-`: `dev.sample.json`.
+fn is_id(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() < 2 { return false }
+    for p in parts {
+        if p == "" { return false }
+        for i in 0..p.len() { let c = p.byte(i); if !(c >= 'a' && c <= 'z' || std.text.is_ascii_digit(c) || c == '-') { return false } }
+    }
+    true
+}
+/// A name in the plugin's own folder.
+fn is_file(s: str) -> bool {
+    if s == "" || s.byte(0) == '.' { return false }
+    for i in 0..s.len() { let c = s.byte(i); if !(std.text.is_ascii_alnum(c) || c == '.' || c == '-' || c == '_') { return false } }
+    true
+}
+fn version_of(s: str) -> Option<(u32, u32, u32)> {
+    let parts = s.split(".")
+    if parts.len() != 3 { return .None }
+    let n: [u32; 3] = [0; 3]
+    for i in 0..3u64 {
+        let p = parts[i].clone()
+        if p == "" || p.len() > 6 || p.len() > 1 && p.byte(0) == '0' { return .None }
+        for k in 0..p.len() {
+            if !std.text.is_ascii_digit(p.byte(k)) { return .None }
+            n[i] = n[i] * 10 + (p.byte(k) - '0').to_u32()
+        }
+    }
+    .Some((n[0], n[1], n[2]))
+}
+
+fn card_of(b: [u8]) -> Card fails { yobu.base.Fault } {
+    let at: u64 = 0
+    let id = word(b, mut at, 64)?
+    let name = word(b, mut at, 40)?
+    let by = word(b, mut at, 40)?
+    let version = word(b, mut at, 20)?
+    let about = word(b, mut at, 200)?
+    let list = word(b, mut at, 64)?
+    let count = byte(b, mut at)?
+    if !is_id(id) { fail fault("plugin.json has an id that is not like dev.sample.json.") }
+    if name == "" || by == "" || about == "" { fail fault("plugin.json has an empty text.") }
+    let .Some(version) = version_of(version) else { fail fault("plugin.json has a version that is not like 1.0.0.") }
+    if list == "" && count == 0 || count > ACTIONS { fail fault("plugin.json has no actions, or too many.") }
+    if list != "" && (!is_file(list) || count > 0) { fail fault("plugin.json has a list that is not a file name.") }
+    let actions: Vec<CardAction> = []
+    for _ in 0..count {
+        let a = CardAction { id: word(b, mut at, 40)?, label: word(b, mut at, 24)?, kinds: [] }
+        for _ in 0..byte(b, mut at)? {
+            let k = word(b, mut at, 20)?
+            if !yobu.base.one_of(KINDS, k) || yobu.base.one_of(a.kinds, k) { fail fault("plugin.json has an action for a kind of clip that does not exist.") }
+            a.kinds.push(k)
+        }
+        if !is_action(a.id) || a.label == "" || a.kinds.is_empty() { fail fault("plugin.json has an action that cannot be used.") }
+        for other in actions { if other.id == a.id || other.label == a.label { fail fault("plugin.json has the same action twice.") } }
+        actions.push(a)
+    }
+    if at != b.len() { fail fault(BROKEN) }
+    Card { id, name, by, version, about, list, actions }
+}

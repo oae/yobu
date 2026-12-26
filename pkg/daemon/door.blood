@@ -1,0 +1,48 @@
+/// STAND-IN for pkg/base/unseen.blood, which another branch writes: the same names, less behind them (it knows no hosts
+/// and not every such character). When that one is there this file goes, and `yobu.base.` stands before the names.
+namespace yobu.daemon
+
+/// The most bytes a plugin gets, and the most it may answer.
+pub const PLUG_TEXT: u64 = 1_000_000
+pub const PLUG_ANSWER: u64 = 4_000_000
+
+fn unseen(c: u32) -> bool {
+    c < 32 || c >= 0x7f && c <= 0xa0 || c == 0xad || c == 0x34f || c == 0x61c || c >= 0x2000 && c <= 0x200f || c >= 0x2028 && c <= 0x202f
+        || c >= 0x205f && c <= 0x206f || c == 0x2800 || c == 0x3000 || c >= 0xe000 && c <= 0xf8ff || c >= 0xfe00 && c <= 0xfe0f || c == 0xfeff || c >= 0xe0000
+}
+/// Characters that turn the direction of writing.
+fn turning(c: u32) -> bool { c == 0x61c || c == 0x200e || c == 0x200f || c >= 0x202a && c <= 0x202e || c >= 0x2066 && c <= 0x2069 }
+
+/// All of them but line breaks and tabs, sorted.
+fn all_unseen(t: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    while i < t.len() {
+        let b = t.byte(i)
+        if b >= ' ' && b < 0x7f || b == '\n' || b == '\t' || b == '\r' && i + 1 < t.len() && t.byte(i + 1) == '\n' { i += 1; continue }
+        let d = std.text.decode_char_bounded(t, i, t.len())
+        let c: u32 = d.c
+        if unseen(c) { out.push(c) }
+        i += d.len
+    }
+    out.sort_unstable()
+    out
+}
+
+/// Takes what a plugin made of `original`, or fails with a sentence of Yobu's own. The second value: hosts of links that
+/// the original did not have.
+pub fn let_in(original: str, answer: [u8]) -> (str, Vec<str>) fails { yobu.base.Fault } {
+    if answer.len() > PLUG_ANSWER { fail yobu.base.Fault { why: "The answer is too long." } }
+    let text = std.text.from_utf8_slice(answer) catch { std.Malformed { .. } => fail yobu.base.Fault { why: "The answer is broken." } }
+    if text.trim_view().is_empty() { fail yobu.base.Fault { why: "The answer is empty." } }
+    let mine = all_unseen(text)
+    for c in mine { if turning(c) { fail yobu.base.Fault { why: "The answer has characters that turn the direction of writing." } } }
+    let had = if mine.is_empty() { [] } else { all_unseen(original) }
+    let k: u64 = 0
+    for c in mine {
+        while k < had.len() && had[k] < c { k += 1 }
+        if k == had.len() || had[k] != c { fail yobu.base.Fault { why: "The answer has new characters that cannot be seen." } }
+        k += 1
+    }
+    (text, [])
+}
