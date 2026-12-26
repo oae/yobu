@@ -66,7 +66,7 @@ def every_call():
     pieces = [jobs[i::8] for i in range(8)]
     def ask(piece):
         got = subprocess.run([WALL, "calls", HOST], input="".join("%d %d %d\n" % j for j in piece), capture_output=True, text=True)
-        ok("the wall can be tried", got.returncode == 0 and got.stdout.count("\n") == len(piece), got.stderr)
+        ok("the wall can be tried", got.returncode == 0 and got.stdout.count("\n") == len(piece), (got.returncode, got.stderr))
         return got.stdout.splitlines()
     came = {job: what for piece, whats in zip(pieces, many.map(ask, pieces)) for job, what in zip(piece, whats)}
     # Number 335 and 336 belong to the kernel's own probes: newer kernels answer them before any filter is asked.

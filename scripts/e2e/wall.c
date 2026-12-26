@@ -23,6 +23,14 @@
 #include <linux/seccomp.h>
 
 static char *none[] = {NULL};
+static char doing[80] = "a dump of its memory\n";
+
+static void late(int s) {
+	(void)s;
+	static const char what[] = "wall: ten seconds went by with ";
+	if (write(2, what, sizeof what - 1) < 0 || write(2, doing, strlen(doing)) < 0) _exit(3);
+	_exit(2);
+}
 
 static void need(int good, const char *what) {
 	if (good) return;
@@ -69,11 +77,13 @@ static void stop(pid_t pid) {
 }
 
 static void call(char *path, int entry, unsigned long nr, unsigned long first) {
+	snprintf(doing, sizeof doing, "call %lu by way %d, first word %lu\n", nr, entry, first);
 #if defined(__x86_64__)
 	char *argv[] = {path, NULL};
 	struct host h = start(argv, none);
-	need(write(h.in, "made up!", 8) == 8, "write");
 	stop(h.pid);
+	// Only now: while it still runs it reads this itself, and then the read tried below has nothing to read.
+	need(write(h.in, "made up!", 8) == 8, "write");
 	struct user_regs_struct r;
 	need(!ptrace(PTRACE_GETREGS, h.pid, 0, &r), "registers");
 	unsigned long to = r.rsp - 4096;
@@ -133,6 +143,7 @@ static const struct { const char *name; int nr; } calls[] = {
 
 int main(int argc, char **argv, char **env) {
 	signal(SIGPIPE, SIG_IGN);
+	signal(SIGALRM, late);
 	if (argc == 3 && !strcmp(argv[1], "calls")) {
 		int entry;
 		unsigned long nr, first;
