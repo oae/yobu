@@ -64,6 +64,21 @@ test "bus: lengths past the end fail instead of reading on" {
     assert (try get_bytes(mut r, [3, 0, 0, 0, 1, 2])) is .Err(_)
 }
 
+/// What the desktop wants when the portal answers with variants of these types inside each other, and a number.
+fn heard_from(kind: u8, types: str, n: u32, cut: u64) -> Option<bool> {
+    let b = std.bytes.Bytes.new()
+    for i in 0..types.len() { put_sig(mut b, types[i..i + 1]) }
+    put_number(mut b, n)
+    wants_dark(Msg { kind, body: b.view_range(0, b.len() - cut).to_vec(), ..Msg.default() })
+}
+test "the desktop: light, dark or neither, whatever the portal says" {
+    assert heard_from(RETURN, "vu", 1, 0) == .Some(true) && heard_from(RETURN, "vu", 2, 0) == .Some(false)
+    for n in [0u32, 3, 0xffffffff] { assert heard_from(RETURN, "vu", n, 0) is .None }
+    for types in ["vs", "s", ""] { assert heard_from(RETURN, types, 1, 0) is .None }
+    for cut in 1u64..12 { assert heard_from(RETURN, "vu", 1, cut) is .None }
+    assert heard_from(ERROR, "vu", 1, 0) is .None
+}
+
 test "offers: one text type, a file list instead of text, and a picture beside it" {
     assert wanted(["TEXT", "STRING", "text/plain", TEXT]) == [(TEXT, TEXT)]
     assert wanted(["text/html", "UTF8_STRING"]) == [("UTF8_STRING", TEXT)]

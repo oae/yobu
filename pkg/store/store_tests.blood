@@ -278,6 +278,29 @@ test "cards: actions, tags, collections and the three surest labels" {
     }
 }
 
+test "themes: a clip that is one says so, from the next copy on, unless it is a secret" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let look = yobu.base.SmallShelf { accent: "#5bd0d6", canvas: "#0a1420", card: "#0f1c2a", line: "#30404e", muted: "#a0b0b8", on_accent: "#171313", text: "#e0f0ff" }
+        let card = yobu.base.ThemeCard { dark: .Some(look), name: "Sea" }
+        let _ = add(mut s, text("plain"), 1)?
+        // It was copied before Yobu knew themes.
+        let sea = add(mut s, yobu.base.Capture { kind: "code", ..text("sea") }, 2)?
+        assert s.query("", "", 9, 3)?[0].metadata.theme is .None
+        for _ in 0..2 { assert add(mut s, yobu.base.Capture { kind: "code", theme: .Some(card.clone()), ..text("sea") }, 3)? == sea }
+        let all = s.query("", "", 9, 3)?
+        assert all[0].metadata.theme == .Some(card.clone()) && all[0].kind == "code" && all[1].metadata.theme is .None
+        assert s.query("sea", "code", 9, 3)?[0].metadata.theme == .Some(card)
+        s.vision_drop_sensitive(sea)?
+        assert s.query("", "", 9, 3)?[0].metadata.theme is .None
+        s.delete(sea)?
+        let left = s.db.prepare("SELECT 1 FROM clip_themes")?
+        defer Stmt.close(move left)
+        assert !left.step()?
+    }
+}
+
 test "vision queue: order, results that came too late, cancelling and secrets" {
     provide { Sqlite } {
         let s = Store.memory("")?

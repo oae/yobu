@@ -71,6 +71,9 @@ pub linear struct App {
     quiet_from: i64 = 0
     /// Clips that `DETECTOR` still has to go through.
     unjudged: Vec<i64> = []
+    /// Whether the desktop wants dark, if it says so, and the question about it that is not answered yet.
+    dark: Option<bool> = .None
+    asked: u32 = 0
     lens: i32 = 0
     lens_after: u64 = 0
     lens_tries: u32 = 0
@@ -216,14 +219,21 @@ fn config_stamp() -> (i64, u64) needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// Reads config.toml again when it changed. A broken edit keeps the settings in use.
-fn App.refresh(mut a: App) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+fn App.refresh(mut a: App) needs { Sys } {
     let now = config_stamp()
     if now == a.stamp { return }
     a.stamp = now
     match try yobu.base.Config.load() {
-        .Ok(c) => a.config = c
+        .Ok(c) => a.adopt(c)
         .Err(f) => say("${f.why}; the previous settings stay in use")
     }
+}
+/// These settings are in use from now on.
+fn App.adopt(mut a: App, move c: yobu.base.Config) needs { Sys } {
+    let follow = follows_desktop(c) && !follows_desktop(a.config)
+    a.config = c
+    // The portal may not have been worth starting before. Without a bus it is asked when there is one.
+    if follow { a.ask_desktop() ?? () }
 }
 
 // The clipboard.
@@ -323,6 +333,8 @@ fn App.keep(mut a: App, c: yobu.base.Capture, now: i64) -> i64 needs { Sys } fai
     a.changed = true
     if c.sensitive && !kept.fresh { drop_previews(kept.id, if c.kind == "url" { std.text.from_utf8_lossy(c.payload ?? []) } else { "" }) }
     if c.sensitive || c.placeholder { return kept.id }
+    // The model would only guess what is known here.
+    if c.theme is .Some(_) { let _ = a.store.classify(kept.id, now, "yobu", "json", 1.0, language_title("json"))?; return kept.id }
     let waiting = false
     for q in mut a.code { if q.0 == kept.id { q.1 = now; waiting = true } }
     if kept.fresh && !waiting && (c.kind == "text" || c.kind == "code") {
@@ -370,6 +382,7 @@ fn App.join_bus(mut a: App) needs { Sys } {
         a.bus = Bus.open(bus_path())?
         a.bus.match_signal("type='signal',sender='$DBUS',member='NameOwnerChanged',arg0='$SS'")?
         tray_open(mut a.bus)?
+        a.follow_desktop()?
         if a.store.memory_only() { a.seek_key(a.key_tries == 0)? }
     }
     if a.bus.sock >= 0 { a.watch(a.bus.sock, BUS, false) }
@@ -409,10 +422,12 @@ fn App.on_message(mut a: App, m: Msg) needs { Sys } fails { yobu.base.Fault } {
     if new_owner(m) is .Some(p) {
         let here = p.1 != ""
         if p.0 == WATCHER { if here { tray_register(mut a.bus)? } }
+        else if p.0 == PORTAL { if here { a.ask_desktop()? } }
         else if here { if a.store.memory_only() && !a.key.busy() { a.seek_key(true)? } }
         else if a.key.busy() { a.key = Keyring {}; a.degraded("the Secret Service went away") }
         return
     }
+    if a.hear_desktop(m)? { return }
     for i in 0..a.starts.len() {
         if a.starts[i].0 != m.reply_to { continue }
         let who = a.starts.swap_remove(i) ?? (0, 0)

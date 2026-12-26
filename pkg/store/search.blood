@@ -10,9 +10,10 @@ const LIGHT: str = "m.size,m.created_at,m.source_id,m.source_name,m.source_icon,
 /// Everything a card shows, for the rows `top` chose. `first` is what comes between favourite and age in the order.
 const CARDS: str = """
     SELECT t.id,c.mime,c.kind,c.title,c.preview,t.size,t.created_at,t.source_id,t.source_name,t.source_icon,t.source_confidence,
-      t.favorite,t.sensitive,t.placeholder,cc.language,v.state,v.ocr_text!=''
+      t.favorite,t.sensitive,t.placeholder,cc.language,v.state,v.ocr_text!='',th.card
     FROM top t CROSS JOIN clips c ON c.id=t.id
     LEFT JOIN clip_classifications cc ON cc.clip_id=t.id LEFT JOIN clip_vision v ON v.clip_id=t.id
+    LEFT JOIN clip_themes th ON th.clip_id=t.id
     ORDER BY t.favorite DESC,t.first,t.created_at DESC,t.id DESC
     """
 
@@ -130,6 +131,9 @@ fn card(st: Stmt) -> yobu.base.Item needs { Sqlite } {
     let vision: Option<yobu.base.VisionSummary> = if st.is_null(15) { .None } else {
         .Some(yobu.base.VisionSummary { state: st.text_at(15), has_text: st.int_at(16) != 0, labels: [] })
     }
+    let sensitive = st.int_at(12) != 0
+    // The name of a theme is part of its text.
+    let theme: Option<yobu.base.ThemeCard> = if sensitive || st.is_null(17) { .None } else { (try std.json.decode<yobu.base.ThemeCard>(st.text_at(17))).ok() }
     let preview = st.text_at(4)
     yobu.base.Item {
         id: "${st.int_at(0)}"
@@ -141,13 +145,13 @@ fn card(st: Stmt) -> yobu.base.Item needs { Sqlite } {
         created_at: st.int_at(6)
         source: .Some(yobu.base.Source { id: st.text_at(7), name: st.text_at(8), icon: st.text_at(9), confidence: st.real_at(10).to_f32() })
         favorite
-        sensitive: st.int_at(12) != 0
+        sensitive
         placeholder
         size: st.int_at(5)
         tags: []
         collections: []
         actions
-        metadata: yobu.base.Metadata { language: st.maybe_text(14), vision }
+        metadata: yobu.base.Metadata { language: st.maybe_text(14), theme, vision }
     }
 }
 

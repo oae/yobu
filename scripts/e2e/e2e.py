@@ -4,6 +4,7 @@ import base64, ctypes, http.server, json, os, socket, ssl, statistics, subproces
 BIN, HOME, RUN = "/tmp/bin", "/tmp/home", "/tmp/run"
 YOBU, DB = BIN + "/yobu", HOME + "/.local/share/yobu/yobu.db"
 CONFIG, PLUGINS = HOME + "/.config/yobu/config.toml", HOME + "/.local/share/yobu/plugins"
+THEMES, SCHEME = HOME + "/.config/yobu/themes", HOME + "/.local/state/caelestia/scheme.json"
 TEXT = "text/plain;charset=utf-8"
 libc = ctypes.CDLL(None)
 began, checks = time.monotonic(), 0
@@ -32,8 +33,8 @@ def until(what, test, seconds=8.0):
     ok(what, False, "still not so after %.0f s" % seconds)
 
 
-def cli(*args):
-    r = subprocess.run([YOBU, *args], capture_output=True, text=True)
+def cli(*args, **more):
+    r = subprocess.run([YOBU, *args], capture_output=True, text=True, **more)
     return r.returncode, r.stdout.rstrip("\n"), r.stderr.rstrip("\n")
 
 
@@ -52,7 +53,8 @@ class Shelf:
         self.s = socket.socket(socket.AF_UNIX)
         self.s.connect(RUN + "/yobu/control.sock")
         self.s.settimeout(8)
-        self.f, self.events, self.seen = self.s.makefile("rb"), [], set()
+        # `wants` is what the desktop wanted, each time it was said: dark, not dark, or None for neither.
+        self.f, self.events, self.wants, self.seen = self.s.makefile("rb"), [], [], set()
         if attach:
             self.ask("attach", role="shelf")
 
@@ -60,6 +62,8 @@ class Shelf:
         got = json.loads(self.f.readline())
         if "event" in got:
             self.events.append(got["event"])
+            if got["event"] == "scheme":
+                self.wants.append(got.get("dark"))
         return got
 
     def reply(self, method, **params):
@@ -135,9 +139,11 @@ def keyring(action, **more):
 
 
 def world():
-    """The bus and the compositor of this sandbox. The bus starts nothing by itself."""
+    """The bus and the compositor of this sandbox. The bus starts nothing by itself; that it should start a portal leaves a file."""
     os.makedirs(HOME + "/.config/yobu")
-    open("/tmp/bus.conf", "w").write(f"""<busconfig><type>session</type><listen>unix:path={RUN}/bus</listen><auth>EXTERNAL</auth>
+    os.makedirs("/tmp/services")
+    open("/tmp/services/portal.service", "w").write("[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/usr/bin/touch /tmp/portal-wanted\n")
+    open("/tmp/bus.conf", "w").write(f"""<busconfig><type>session</type><listen>unix:path={RUN}/bus</listen><auth>EXTERNAL</auth><servicedir>/tmp/services</servicedir>
         <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
     background(["dbus-daemon", "--config-file=/tmp/bus.conf", "--nofork", "--nopidfile"], lambda: os.path.exists(RUN + "/bus"), "the bus is up")
     background(["/tmp/work/compositor", "w0"], lambda: os.path.exists(RUN + "/w0"), "the compositor is up")
@@ -297,6 +303,135 @@ def pasting(shelf, note, image):
     hypr.close()
 
 
+def themes(shelf, note):
+    """A copied theme, the user's own ones, and the commands for both."""
+    look = {"yobu": 1, "name": "Seaglass", "dark": {"canvas": "#0a1420", "accent": "#5bd0d6"}}
+    text = json.dumps(look)
+    copy(text)
+    sea = shelf.newest(lambda i: "theme" in i["metadata"], "a copied theme is recognised", kind="code")
+    card = sea["metadata"]["theme"]
+    ok("by its name and its colors", sorted(card) == ["dark", "name"] and card["name"] == "Seaglass" and card["dark"]["canvas"] == "#0a1420" and card["dark"]["accent"] == "#5bd0d6", card)
+    ok("and is JSON like any other", [(i["title"], i["metadata"]["language"]) for i in shelf.items("seaglass", kind="code")] == [("JSON code", "json")], sea)
+    shelf.act(sea["id"], "copy")
+    ok("that is pasted as it was copied", pasted() == text.encode() == shelf.bytes(sea["id"])[1])
+    copy("/* mine */ " + text)
+    noted = shelf.newest(lambda i: True, "also with a comment on its only line", kind="code")
+    ok("which hides that it is JSON", noted["title"] == "JSON code" and noted["metadata"]["theme"] == card, noted)
+    shelf.act(noted["id"], "delete")
+    ok("nothing else is one", [i["id"] for i in shelf.items() if "theme" in i["metadata"]] == [sea["id"]])
+
+    def add(how="", **what):
+        got = shelf.ask("theme_add", action=how, **what)
+        ok("the name is the theme's", got.pop("name").startswith("Seaglass"), got)
+        return got
+    file = THEMES + "/seaglass.json"
+    ok("it is added to the user's own", add(id=sea["id"]) == {"id": "seaglass", "result": "added"} and json.load(open(file)) == look)
+    ok("in a private file", os.stat(file).st_mode & 0o777 == 0o600 and os.stat(THEMES).st_mode & 0o777 == 0o700 and os.listdir(THEMES) == ["seaglass.json"])
+    other = json.dumps(dict(look, dark={"canvas": "#200a14", "accent": "#5bd0d6"}))
+    ok("once", add(id=sea["id"]) == add(value=text) == {"id": "seaglass", "result": "same"})
+    ok("another one with its name replaces nothing unasked", add(value=other) == {"id": "seaglass", "result": "taken"} and json.load(open(file)) == look and len(os.listdir(THEMES)) == 1)
+    ok("but goes beside it", add("both", value=other) == {"id": "seaglass-2", "result": "added"} and json.load(open(file)) == look)
+    ok("or in its place", add("replace", value=json.dumps(dict(look, by="Me"))) == {"id": "seaglass", "result": "added"} and json.load(open(file))["by"] == "Me")
+    ok("what is wrong with a theme is said", shelf.refused("theme_add", value='{\n"yobu": 1, "name": "Seaglass",\n"dark": 3 }') == 'Line 3: "dark" has to start with { and end with }.')
+    ok("and what is none is refused", "needle" in shelf.refused("theme_add", id=note["id"]) and shelf.refused("theme_add", id="999999") == "the theme is no longer in the history")
+    for name in ["../config", "yobu", "nothing", ""]:
+        shelf.refused("theme_remove", value=name)
+    ok("only a theme is removed", shelf.ask("theme_remove", value="seaglass-2") is None and os.listdir(THEMES) == ["seaglass.json"] and os.path.exists(CONFIG))
+
+    # The commands.
+    def rows():
+        return {l.split()[0]: " ".join(l.split()[1:]) for l in cli("theme", "list")[1].splitlines()}
+    ok("yobu theme list", rows()["yobu"] == "dark light Yobu (in use)" and rows()["seaglass"] == "dark Seaglass", rows())
+    ok("yobu theme use", cli("theme", "use", "Seaglass") == (0, "Using Seaglass for dark", ""))
+    chosen = shelf.ask("settings_get")["config"]
+    ok("a theme with one side leaves the other alone", chosen["theme_source"] == "theme" and (chosen["theme"]["dark"], chosen["theme"]["light"]) == ("seaglass", "yobu"), chosen["theme"])
+    ok("and is told apart", rows()["seaglass"] == "dark Seaglass (in use)" and rows()["yobu"] == "dark light Yobu (in use for light)", rows())
+    ok("one side of a theme", cli("theme", "use", "blood", "--light")[1] == "Using Blood for light" and rows()["blood"].endswith("(in use for light)"), rows())
+    ok("that it has to have", cli("theme", "use", "seaglass", "--light") == (1, "", "yobu: Seaglass has no light side"))
+    ok("the wallpaper needs something that makes its colors", cli("theme", "use", "wallpaper")[0] == 1)
+    os.makedirs(os.path.dirname(SCHEME))
+    json.dump({"mode": "dark", "colours": {"primary": "ffb59d"}}, open(SCHEME, "w"))
+    ok("yobu theme use wallpaper", cli("theme", "use", "wallpaper")[0] == 0 and 'theme_source = "auto"' in open(CONFIG).read())
+    ok("is the only one in use then", [n for n, r in rows().items() if "in use" in r] == ["wallpaper"], rows())
+    os.remove(SCHEME)
+    code, blood, _ = cli("theme", "show", "blood")
+    ok("yobu theme show", code == 0 and json.loads(blood)["name"] == "Blood")
+    ok("yobu theme add", cli("theme", "add", input=blood)[1] == "There already: Blood\nTo use it: yobu theme use blood")
+    open("/tmp/theme.json", "w").write("// mine\n" + other)
+    ok("asks when the name is taken", cli("theme", "add", "/tmp/theme.json")[0] == 1 and json.load(open(file))["by"] == "Me")
+    ok("and does as it is told", cli("theme", "add", "/tmp/theme.json", "--replace")[0] == 0 and json.load(open(file)) == json.loads(other))
+    ok("yobu theme check", cli("theme", "check", "/tmp/theme.json") == (0, "Seaglass: dark\nAll colors can be read", ""))
+    hard = json.dumps(dict(look, note=1, dark=dict(look["dark"], colors={"muted": "#304050"})))
+    code, said, _ = cli("theme", "check", "-", input=hard)
+    ok("names what is ignored and what is hard to read", code == 0 and "ignores: note" in said and "Hard to read on the dark side: muted on card, contrast 1." in said, said)
+    ok("and the line of a mistake", cli("theme", "check", input='{ "yobu": 1,\n "name": "" }') == (1, "", 'yobu: Line 2: "name" is empty.'))
+    open(THEMES + "/broken.json", "w").write("{")
+    ok("a broken file is named, the others are there", cli("theme", "list")[2] == "yobu: broken.json: Line 1: The file ends too early." and len(rows()) == 8, cli("theme", "list"))
+    ok("yobu theme remove", cli("theme", "remove", "Seaglass") == (0, "Removed seaglass", "") and cli("theme", "remove", "seaglass")[0] == 1 and os.listdir(THEMES) == ["broken.json"])
+    ok("a wrong command shows the right ones", all(cli("theme", *a)[::2][0] == 2 for a in [(), ("use",), ("add", "x", "--dark"), ("list", "x"), ("paint", "x")]) and "check [FILE]" in cli("theme", "--help")[1])
+    shelf.act(sea["id"], "delete")
+
+
+def portal(wants):
+    """The settings portal of a made-up desktop. Answers what changes its mind, and a list of what it was asked."""
+    from gi.repository import Gio, GLib
+    name, path, asked, up = "org.freedesktop.portal.Settings", "/org/freedesktop/portal/desktop", [], threading.Event()
+    node = Gio.DBusNodeInfo.new_for_xml(f"""<node><interface name="{name}"><method name="Read"><arg type="s" direction="in"/><arg type="s" direction="in"/>
+        <arg type="v" direction="out"/></method></interface></node>""")
+    bus = Gio.DBusConnection.new_for_address_sync(os.environ["DBUS_SESSION_BUS_ADDRESS"], Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+
+    def answer(_bus, _sender, _path, _iface, _method, what, call):
+        asked.append(what.unpack())
+        call.return_value(GLib.Variant("(v)", (GLib.Variant("v", GLib.Variant("u", wants)),)))
+
+    def serve():
+        here = GLib.MainContext()
+        here.push_thread_default()
+        bus.register_object(path, node.interfaces[0], answer, None, None)
+        bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", GLib.Variant("(su)", ("org.freedesktop.portal.Desktop", 0)), None, 0, -1)
+        up.set()
+        GLib.MainLoop.new(here, False).run()
+
+    def change(to, what=("org.freedesktop.appearance", "color-scheme")):
+        nonlocal wants
+        wants = to
+        bus.emit_signal(None, path, name, "SettingChanged", GLib.Variant("(ssv)", (*what, GLib.Variant("u", to))))
+        bus.flush_sync()
+    threading.Thread(target=serve, daemon=True).start()
+    ok("the portal is up", up.wait(5))
+    return change, asked
+
+
+def desktop(shelf):
+    """Whether the desktop wants light or dark."""
+    ok("without a portal the desktop does not say", Shelf().wants == [None] and Shelf().events == ["scheme"])
+    ok("and none is started for somebody who does not follow it", not os.path.exists("/tmp/portal-wanted"))
+    settle(shelf, lambda c: c["theme"].update(mode="desktop"))
+    until("but for somebody who does", lambda: os.path.exists("/tmp/portal-wanted"))
+    last = Shelf()
+
+    def told():
+        """What the open shelf is told next."""
+        n = len(last.wants)
+        while len(last.wants) == n:
+            last.line()
+        return last.wants[n]
+    change, asked = portal(1)
+    ok("a portal that comes later is asked", told() is True and set(asked) == {("org.freedesktop.appearance", "color-scheme")}, asked)
+    change(2)
+    ok("the shelf hears of a change", told() is False)
+    ok("a new one hears it at once", Shelf().wants == [False])
+    last, before = Shelf(), len(asked)
+    change(2, ("org.freedesktop.appearance", "contrast"))
+    change(2)
+    change(0)
+    ok("only when it is one", told() is None and len(asked) == before + 2, asked)
+    change(2)
+    ok("and back", told() is False)
+    asked.clear()
+    return asked
+
+
 def secret_pictures(shelf, card, known):
     """The preview of a picture that turns out to hold a secret, and of a secret that was shown for a while."""
     settle(shelf, lambda c: c["vision"].update(enabled=False))
@@ -429,6 +564,8 @@ def test():
     shelf.ask("settings_update", config=old["config"], base_revision=old["revision"])
     shelf.refused("settings_update", config=old["config"], base_revision=old["revision"])
     ok("settings are on disk", "retention_days = 9" in open(CONFIG).read())
+    themes(shelf, note)
+    questions = desktop(shelf)
 
     # Previews, from the helper the shelf starts.
     lens = subprocess.Popen([BIN + "/yobu-lens", "preview"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -512,6 +649,8 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     again = shelf.items()
     ok("everything is still there", again == kept and shelf.items("needle")[0]["title"] == "My needle", [(a, b) for a, b in zip(kept, again) if a != b] or (len(kept), len(again)))
     ok("with the same key", keyring("lookup") == key)
+    until("what the desktop wants is asked again", lambda: Shelf().wants == [False])
+    ok("once", len(questions) == 1, questions)
     ok("the text found in pictures as well", [i["id"] for i in shelf.items("ocr:krill")] == [file["id"]] and shelf.bytes(program["id"])[1] == code.encode())
     ok("previews do not outlive the daemon", not os.path.exists(RUN + "/yobu/previews") and not os.path.exists(pages))
     shelf.act(0, "clear")
@@ -525,7 +664,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     log = log.replace("yobu: warning: Secret Service unavailable; clipboard history is memory-only (no Secret Service is running)\n", "", 1)
     log = log.replace("yobu: warning: History is memory-only: clipboard history cannot be opened with this key\n", "", 1)
     log = log.replace("yobu: Hyprland did not say which window has the focus; a copy was left out\n", "", 1)
-    ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault"]))
+    ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault", "Seaglass", "seaglass"]))
     ok("and nothing else went wrong", log == "", log)
     print(f"{checks} checks passed in {time.monotonic() - began:.1f} s")
 
