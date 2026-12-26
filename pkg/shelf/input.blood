@@ -3,7 +3,7 @@ namespace yobu.shelf
 
 /// What is under the pointer.
 @derive(Copy, Eq)
-pub enum Spotted { Nothing, Card(u64), Deed(u64), Tab(u64), Search, Settings, Close, Page(u64) }
+pub enum Spotted { Nothing, Card(u64), Offer(u64, u64), Deed(u64), Tab(u64), Search, Settings, Close, Page(u64) }
 
 @derive(Copy)
 pub struct Hand {
@@ -45,7 +45,7 @@ pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
         .Preedit { text } => if a.s.focus == a.root && a.typing { a.query.half = text.clone(); a.stale.search = true; a.dirty = true }
         .Move { root, x, y } => if root == a.root { a.moved(x, y) }
         .Leave { root } => if root == a.root { a.moved(-1.0, -1.0) }
-        .Down { root, button, x, y } => if root == a.root && button == LEFT_BUTTON { a.moved(x, y); a.down() }
+        .Down { root, button, x, y } => if root == a.root && button == LEFT_BUTTON { a.hand.quiet = false; a.moved(x, y); a.down() }
         .Up { root, button, x, y } => if root == a.root && button == LEFT_BUTTON { a.moved(x, y); a.up()? }
         .Wheel { root, x, y, steps } => if root == a.root { a.wheel(x, y, steps) }
         .Rest { root, moving } => if root == a.root { if !moving { a.drift = 0.0 }; a.let_roll() }
@@ -67,7 +67,8 @@ fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
     let across = if a.spot.side { x - cx } else { y - cy }
     if along < 0.0 || across < 0.0 || across >= (if a.spot.side { a.spot.card_w } else { a.spot.card_h }) || a.shown.len() == 0 { return .Nothing }
     let index = a.index_at(along)
-    if along < a.start(index) + a.spot.pitch() - GAP { .Card(index) } else { .Nothing }
+    if along >= a.start(index) + a.spot.pitch() - GAP { return .Nothing }
+    if a.offer_at(index, x, y) is .Some(n) { .Offer(index, n) } else { .Card(index) }
 }
 
 /// The pointer is at `x`, `y`, or gone.
@@ -95,15 +96,16 @@ pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     if a.hand.dragging { return }
     let at = if a.hand.quiet { Spotted.Nothing } else { a.spotted(a.hand.x, a.hand.y) }
     let was = a.hand.at
-    let hot: Option<u64> = match at { .Card(i) => .Some(i), .Deed(_) => a.hot, _ => .None }
+    let hot: Option<u64> = match at { .Card(i) => .Some(i), .Offer(i, _) => .Some(i), .Deed(_) => a.hot, _ => .None }
     if hot != a.hot {
         a.hot = hot
         a.hot_show.to = 0.0
         a.hot_at = if hot is .Some(_) { .Some(std.sys.Clock.now() + 40000000) } else { .None }
         a.dirty = true
     }
-    if at == was { return }
     a.hand.at = at
+    a.light_offer()
+    if at == was { return }
     if at is .Deed(_) || was is .Deed(_) { a.stale.bar = true }
     if at is .Tab(_) || was is .Tab(_) { a.stale.tabs = true }
     if at == .Settings || at == .Close || was == .Settings || was == .Close { a.stale.buttons = true }
@@ -155,8 +157,7 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
     match began {
         .Card(i) => {
             a.pick(i, false)
-            let link = a.s.pressed_ctrl() && a.kind_at(i) == "url"
-            a.deed(i, if link { "open" } else { "paste" })?
+            a.deed(i, a.main_deed(i, a.s.pressed_ctrl()))?
         }
         .Deed(n) => {
             let .Some(i) = a.hot else { return }
@@ -165,6 +166,7 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
             a.pick(i, false)
             a.deed(i, name)?
         }
+        .Offer(i, n) => { a.pick(i, false); a.press_offer(i, n)? }
         .Tab(i) => a.choose_tab(i)
         .Settings => a.open_prefs()?
         .Close => if a.prefs.root == 0 { a.hide() }
@@ -172,7 +174,11 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
         _ => {}
     }
 }
-fn App.kind_at(a: App, index: u64) -> str { if a.item_at(index) is .Some(at) { a.items[at].kind.clone() } else { "" } }
+/// What Enter or a click does with an item. With Ctrl held a link opens, and a theme is used.
+fn App.main_deed(a: App, index: u64, ctrl: bool) -> str {
+    let kind = if a.item_at(index) is .Some(at) { a.items[at].kind.clone() } else { "" }
+    if ctrl && kind == "url" { "open" } else if ctrl && a.theme_at(index) is .Some(_) { "use" } else { "paste" }
+}
 
 fn App.wheel(mut a: App, x: f64, y: f64, steps: f64) needs { std.sys.Clock } {
     let by = if x.abs() > y.abs() { x } else { y }
@@ -232,6 +238,7 @@ pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
             if !a.send("action", p, .Open) { return }
             if a.prefs.root == 0 { a.hide() }
         }
+        "use" => a.press_offer(index, 1)?
         "scan" => {
             if a.items[at].metadata.vision is .Some(_) { let _ = a.send("vision_details", p, .Details); return }
             p.action = "reanalyze"
@@ -279,6 +286,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         }
         return
     }
+    if a.press_answer(k)? { return }
     let n = a.shown.len()
     if k.sym == ESCAPE { a.hide(); return }
     if k.sym == TAB || k.sym == BACK_TAB {
@@ -297,7 +305,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         if k.sym >= 0x31 && k.sym <= 0x39 { a.deed((k.sym - 0x31).to_u64(), "paste")?; return }
     }
     if k.sym == RETURN || k.sym == ENTER {
-        a.deed(a.sel, if k.ctrl && a.kind_at(a.sel) == "url" { "open" } else { "paste" })?
+        a.deed(a.sel, a.main_deed(a.sel, k.ctrl))?
         return
     }
     if a.typing { a.type_key(k)?; return }
