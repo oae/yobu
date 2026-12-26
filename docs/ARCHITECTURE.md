@@ -49,7 +49,7 @@ membership exempt an item from time, count and budget retention.
 ## Local image understanding
 
 `yobu-lens` contains PP-OCRv5 Mobile detection and recognition and YOLOX-Nano, run by ncnn. Jobs run one at a time, at
-low priority, and wait while the shelf is open. Direct clipboard images and, when enabled, a single verified local
+low priority, and wait while the shelf is open, except for a picture copied meanwhile or just before. Direct clipboard images and, when enabled, a single verified local
 image file are eligible. Directories are never listed and links never followed.
 
 OCR text and object labels are stored in the encrypted database and indexed. `ocr:` and `object:` restrict a search to

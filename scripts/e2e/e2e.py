@@ -327,11 +327,15 @@ def test():
     seen = shelf.newest(lambda i: i["kind"] == "image" and i["sensitive"], "a picture of a key is marked")
     ok("and nothing of its text stays", "unavailable" in shelf.refused("vision_details", id=seen["id"]))
     shelf.ask("vision_activity", active=True)
-    copy(written("tea"), "image/png")
-    time.sleep(0.6)
-    ok("analysis waits while the shelf is open", shelf.ask("vision_command", action="status")["queued"] == 1)
+    backlog = shelf.ask("vision_command", action="reindex")["queued"]
+    for n, word in enumerate(["harpsichord", "tangerine"]):
+        copy(written(word), "image/png")
+        shelf.newest(lambda i: i["kind"] == "image", "a picture is copied while the shelf is open")
+        # The second one right after the first: another start of the lens.
+        until(f"and is looked at, number {n + 1}", lambda: shelf.items("ocr:" + word), 1.9)
+    ok("the rest of the history waits until it closes", shelf.ask("vision_command", action="status")["queued"] == backlog > 0, backlog)
     shelf.ask("vision_activity", active=False)
-    until("and goes on after", lambda: vision_idle(shelf), 6)
+    until("and goes on after", lambda: vision_idle(shelf), 15)
 
     hostile(daemon, shelf)
 

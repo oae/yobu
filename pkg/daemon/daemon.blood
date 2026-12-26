@@ -63,7 +63,11 @@ pub linear struct App {
     /// Text and code clips whose language the model has not seen: id and created time.
     code: Vec<(i64, i64)> = []
     vision_due: bool = false
+    /// Among them may be one that an open shelf does not hold up.
+    vision_new: bool = false
+    /// The shelf is open until then, as far as is known. Meanwhile only images from `quiet_from` on are looked at.
     quiet_until: u64 = 0
+    quiet_from: i64 = 0
     lens: i32 = 0
     lens_after: u64 = 0
     lens_tries: u32 = 0
@@ -319,7 +323,7 @@ fn App.keep(mut a: App, c: yobu.base.Capture, now: i64) -> i64 needs { Sys } fai
     if !vision_on(a.config) { return kept.id }
     let file = c.kind == "file" && a.config.vision.analyze_local_image_files && names_an_image((c.payload ?? []).view_of())
     if c.kind == "image" || file {
-        if a.store.vision_enqueue(kept.id, "capture", now)? { a.vision_due = true }
+        if a.store.vision_enqueue(kept.id, "capture", now)? { a.vision_due = true; a.vision_new = true }
     }
     kept.id
 }
@@ -471,7 +475,7 @@ fn App.unlock(mut a: App, key: [u8]) needs { Sys } fails { yobu.base.Fault } {
     carried?
     a.store.vision_reset()?
     a.store.prune(a.config, wall_seconds())?
-    a.vision_due = a.store.vision_status()?.queued > 0
+    a.vision_due = a.store.vision_waits()?
     a.changed = true
     a.open_door()
 }

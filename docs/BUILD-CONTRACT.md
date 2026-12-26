@@ -49,8 +49,9 @@ New:
   `{"job":"vision","id":"12","revision":R,"ocr_text":..,"labels":[{"label":..,"confidence":..,"count":n}],"ocr_model":..,"object_model":..,"error":..|null}`.
   For text that looks like a secret the error is `sensitive`, nothing of the text is sent, and the clip gets marked.
 
-The daemon starts `yobu-lens work` when jobs are waiting and image analysis is not paused, and restarts it at
-most once per 2 s. A job whose worker dies is failed with `inference_failed`, never retried by itself.
+The daemon starts `yobu-lens work` when jobs are waiting. While the shelf is open (`vision_activity`) image analysis is
+paused, except for pictures copied since 5 s before it opened. It is restarted at most once per 2 s, for a new picture
+at once. A job whose worker dies is failed with `inference_failed`, never retried by itself.
 
 A copy is left out when Hyprland runs but does not say within a second which window has the focus: it may be one of an
 excluded application. Without Hyprland the source is `unknown` and the copy is kept.
@@ -113,7 +114,7 @@ Store.touch(s, id, now)                             // copied again from history
 Store.set_favorite(s, id, on, now), Store.rename(s, id, title, now), Store.delete(s, id), Store.clear(s)
 Store.prune(s, cfg, now)
 Store.classify(s, id, digest_of: i64 /*created*/, detector, language, confidence, title) -> bool
-Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s) -> Option<Job>
+Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s, since: i64) -> Option<Job>
 Store.vision_finish(s, r: JobResult, now) -> bool   // false when the clip was copied again meanwhile
 Store.vision_drop_sensitive(s, id), Store.vision_reset(s) // running -> queued, at start
 Store.vision_details(s, id) -> VisionDetails, Store.vision_status(s) -> VisionStatus
