@@ -393,6 +393,10 @@ def test():
         ok(f"yobu {name}", cli(name)[0] == 0)
         shelf.event(name)
 
+    # By its time the shelf tells a clip that was deleted and copied again from the one it still has to delete.
+    copy("copied before the keyring was there")
+    until("a clip copied again keeps its number and gets a new time", lambda: [i for i in shelf.items("before the keyring") if i["id"] == first[0]["id"] and i["createdAt"] > first[0]["createdAt"]])
+
     # What a card offers.
     head, body = shelf.bytes(image["id"])
     ok("the payload is the copied picture", body == picture and head["mime"] == "image/png")

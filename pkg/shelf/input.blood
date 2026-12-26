@@ -197,6 +197,7 @@ pub fn App.type_on(mut a: App, on: bool) needs { std.sys.Clock } {
 }
 /// The search text is another: ask for its items.
 fn App.asked_other(mut a: App) needs { Sys } {
+    a.peek_at("")
     a.talk.other = true
     a.talk.many = PAGE
     a.type_on(a.typing)
@@ -205,6 +206,7 @@ fn App.asked_other(mut a: App) needs { Sys } {
 
 pub fn App.choose_tab(mut a: App, tab: u64) needs { Sys } {
     if a.tab == tab { return }
+    a.peek_at("")
     a.tab = tab
     a.stale.tabs = true
     a.glow_to(false)
@@ -238,7 +240,6 @@ pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
         "show" | "hide" => {
             a.peek_at(if name == "show" { a.items[at].id.clone() } else { "" })
             a.want_preview(at)
-            a.stale.bar = true
         }
         "star" | "starred" => {
             let on = !a.items[at].favorite
@@ -251,13 +252,12 @@ pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
         }
         "delete" => {
             // Gone from the row at once, from the history when the time to undo it is over.
-            a.really_delete()
             let left = a.items.clone()
-            let gone = left.remove(at) ?? a.items[at].clone()
-            a.talk.undo = .Some((gone, at))
-            a.talk.undo_until = .Some(std.sys.Clock.now() + 5 * SECOND)
+            let item = left.remove(at) ?? a.items[at].clone()
+            a.talk.undo.push(Gone { item, at, until: std.sys.Clock.now() + 5 * SECOND })
             a.fill(left, .Refresh)
             a.tell_key("Deleted", "Ctrl+Z")?
+            a.note_gone()
         }
         _ => {}
     }
@@ -288,7 +288,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     if k.sym == ALT_L || k.sym == ALT_R { a.choose_tab(if a.tab == 1 { 0 } else { 1 }); return }
     if k.ctrl && !k.alt && !k.logo {
         if k.sym == 0x66 { a.type_on(true); return }
-        if k.sym == 0x7a && a.talk.undo is .Some(_) { a.undo(); return }
+        if k.sym == 0x7a && a.talk.undo.len() > 0 { a.undo(); return }
         if k.sym == 0x73 { a.deed(a.sel, "star")?; return }
         if k.sym == 0x68 {
             if a.item_at(a.sel) is .Some(at) && a.items[at].sensitive && !a.items[at].placeholder { a.deed(a.sel, if a.look.peek == a.items[at].id { "hide" } else { "show" })? }
@@ -344,6 +344,7 @@ fn App.type_key(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     let end = a.query.at == a.query.text.len() && a.query.from == a.query.at
     if k.sym == DOWN || k.sym == RIGHT && end && !k.shift { a.type_on(false); return }
     if k.sym == BACKSPACE && a.query.text == "" { a.choose_tab(0); return }
+    if a.query.spare(k) { a.deed(a.sel, "delete")?; return }
     match a.query.press(k) {
         .Changed => a.asked_other()
         .Moved => a.type_on(true)

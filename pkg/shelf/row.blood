@@ -12,7 +12,8 @@ const DIM: f64 = 0.75
 /// A place for one card. Its nodes are used again for the next item that scrolls in.
 pub struct Slot {
     pub card: Node
-    /// The card with its preview: it fades in over the one without, which is hidden after that.
+    /// The same card above it. When a card shows something else, its preview or its cover, that is drawn on the one of
+    /// the two that does not show, and this one fades in or out.
     pub over: Node
     /// The item shown; empty when the slot is free.
     pub id: str = ""
@@ -22,12 +23,14 @@ pub struct Slot {
     pub show: Spring = CARD
     pub press: Spring = Spring { at: 1.0, to: 1.0, pull: 80.0, near: 0.0008 }
     pub over_show: Spring = Spring { pull: 60.0, near: 0.004 }
-    /// The card node holds some drawing of this item, and it is the newest.
+    /// The card holds some drawing of this item, and it is the newest.
     pub drawn: bool = false
     pub fresh: bool = false
-    /// The card with its preview is on `over`.
+    /// It shows on `over`.
     pub covered: bool = false
-    /// The preview is part of the card's own drawing.
+    /// The next drawing shows something else than this one.
+    pub turns: bool = false
+    /// Nothing is missing on it: the preview is there, or it is not to show.
     pub whole: bool = false
     /// The item is gone; the card fades out.
     pub leaving: bool = false
@@ -48,6 +51,7 @@ fn Slot.free(mut s: Slot) {
     s.drawn = false
     s.fresh = false
     s.covered = false
+    s.turns = false
     s.whole = false
     s.leaving = false
     s.waits = false
@@ -57,6 +61,15 @@ fn Slot.free(mut s: Slot) {
     s.show = CARD
     s.press.jump(1.0)
     s.over_show.jump(0.0)
+}
+/// Which surface takes the next drawing, true for the upper one: the one that shows, or to `turn` to it, the other.
+fn Slot.side(mut s: Slot, turn: bool) -> bool {
+    s.covered = s.covered != turn
+    s.over_show.to = if s.covered { 1.0 } else { 0.0 }
+    s.drawn = true
+    s.fresh = true
+    s.turns = false
+    s.covered
 }
 
 /// Where place `index` begins along the row.
@@ -87,11 +100,11 @@ fn App.near(a: App) -> (u64, u64) {
 }
 
 /// Gives every place that shows a slot, and takes back the ones that left.
-fn App.recall(mut a: App) {
+fn App.recall(mut a: App) needs { std.sys.Clock } {
     let (from, to) = a.near()
     for i in 0..a.slots.len() {
         let s = a.slots[i]
-        if s.id != "" && !s.leaving && (s.index < from || s.index >= to) && s.off.at.abs() < 1.0 { a.slots[i].free() }
+        if s.id != "" && !s.leaving && (s.index < from || s.index >= to) && s.off.at.abs() < 1.0 { if s.id == a.look.peek { a.peek_at("") }; a.slots[i].free() }
     }
     for index in from..to {
         if a.slot_at(index) is .Some(_) { continue }
@@ -108,13 +121,16 @@ fn App.recall(mut a: App) {
     }
 }
 
-/// Shows the hidden clip `id`, and hides the one shown before.
-pub fn App.peek_at(mut a: App, id: str) {
+/// Shows the hidden clip `id` for a while, and covers the one shown before.
+pub fn App.peek_at(mut a: App, id: str) needs { std.sys.Clock } {
     let old = std.mem.replace(mut a.look.peek, id.clone())
+    a.peek_until = if id == "" { .None } else { .Some(std.sys.Clock.now() + 30 * SECOND) }
+    if old == id { return }
     for i in 0..a.slots.len() {
         let s = a.slots[i].id
-        if s != "" && old != id && (s == old || s == id) { a.slots[i].fresh = false; a.slots[i].covered = false; a.slots[i].over_show.jump(0.0); a.dirty = true }
+        if s != "" && (s == old || s == id) { a.slots[i].turns = true; a.dirty = true }
     }
+    a.stale.bar = true
 }
 
 /// The slot to draw next: a card that is missing before a preview, and the nearest to the middle first.
@@ -125,7 +141,7 @@ fn App.lacks(a: App) -> Option<u64> needs { Cairo } {
     for i in 0..a.slots.len() {
         let s = a.slots[i]
         if s.id == "" || s.leaving || s.waits && !a.s.fonts.whole() { continue }
-        let cost = (a.start(s.index) + a.spot.pitch() / 2.0 - middle).abs() + if !s.drawn { 0.0 } else if !s.fresh { 100000.0 } else if !s.covered && !s.whole && a.preview_ready(s.index) { 200000.0 } else { continue }
+        let cost = (a.start(s.index) + a.spot.pitch() / 2.0 - middle).abs() + if !s.drawn { 0.0 } else if !s.fresh || s.turns { 100000.0 } else if !s.whole && s.over_show.still() && a.preview_ready(s.index) { 200000.0 } else { continue }
         if cost < rank { rank = cost; best = .Some(i) }
     }
     best
@@ -149,43 +165,33 @@ fn App.paint(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
         if a.slots[i].waits { if !a.slots[i].drawn { a.slots[i].show.at = 0.0 }; return }
     }
     a.dirty = true
-    if a.slots[i].drawn && a.slots[i].fresh { a.draw_over(i)?; return }
     let new = !a.slots[i].drawn
-    a.draw_card(i)?
+    a.draw_card(i, !new && (a.slots[i].fresh || a.slots[i].turns))?
     if !new { return }
     // Cards that come in after the panel fade in; the ones it brought are simply there.
     if a.swap { a.slots[i].show.at = DIM } else if a.reveal.at > 0.3 && a.scroll.still() { a.slots[i].show.at = 0.0 }
     if a.item_at(a.slots[i].index) is .Some(at) { a.want_preview(at) }
 }
 
-/// Draws what a slot shows on `n`; true when the preview is part of it.
+/// Draws what a slot shows on `n`; true when no preview is missing on it.
 fn App.draw_on(mut a: App, i: u64, mut n: Node) -> bool needs { Sys } fails { std.os.Errno } {
     let .Some(at) = a.item_at(a.slots[i].index) else { return false }
     let w = a.spot.card_w
     let h = a.spot.card_h
-    let extra = a.preview_of(at)
-    let k = a.s.sketch(w, h, a.scale)?
     let item = a.items[at].clone()
-    if item.id == a.look.peek { item.sensitive = false }
+    item.sensitive = covers(item, a.look.peek)
+    let extra: Option<Extra> = if item.sensitive { .None } else { a.preview_of(at) }
+    let k = a.s.sketch(w, h, a.scale)?
     k.pen.card(mut a.look, item, w, h, if extra is .Some(x) { .Some(x) } else { .None })
     a.s.finish(k, mut n, w, h)
-    extra is .Some(_)
+    item.sensitive || extra is .Some(_)
 }
-fn App.draw_card(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
-    if a.slots[i].covered { a.draw_over(i)?; a.slots[i].fresh = true; return }
-    let n = a.slots[i].card
+/// Draws a slot's card anew, in its place or, with `turn`, to fade to it.
+fn App.draw_card(mut a: App, i: u64, turn: bool) needs { Sys } fails { std.os.Errno } {
+    let up = a.slots[i].side(turn)
+    let n = if up { a.slots[i].over } else { a.slots[i].card }
     a.slots[i].whole = a.draw_on(i, mut n)?
-    a.slots[i].card = n
-    a.slots[i].drawn = true
-    a.slots[i].fresh = true
-}
-fn App.draw_over(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
-    let n = a.slots[i].over
-    let _ = a.draw_on(i, mut n)?
-    a.slots[i].over = n
-    if !a.slots[i].covered { a.slots[i].over_show.jump(0.0); a.slots[i].over_show.to = 1.0 }
-    a.slots[i].covered = true
-    a.slots[i].whole = true
+    if up { a.slots[i].over = n } else { a.slots[i].card = n }
 }
 
 /// Where a slot's card is in the window now.
@@ -210,9 +216,9 @@ fn App.lay_card(mut a: App, i: u64, dx: f64, dy: f64, fade: f64, row: Rect) need
     }
     a.slots[i].card = card
     let over = a.slots[i].over
-    let seen = if live && a.slots[i].covered { fade * show * a.slots[i].over_show.at } else { 0.0 }
+    let seen = if live { fade * show * a.slots[i].over_show.at } else { 0.0 }
     if !a.s.place(mut over, x, y, size, seen, row) {
-        a.draw_over(i)?
+        a.draw_card(i, !a.slots[i].covered)?
         over = a.slots[i].over
         let _ = a.s.place(mut over, x, y, size, seen, row)
     }
@@ -317,6 +323,11 @@ pub fn App.pick(mut a: App, index: u64, follow: bool) needs { std.sys.Clock } {
     }
     a.ring.show.to = 1.0
     a.stale.key = true
+    // A hidden clip shows only while it is chosen.
+    if a.look.peek != "" {
+        let id = if a.item_at(a.sel) is .Some(at) { a.items[at].id.clone() } else { "" }
+        if id != a.look.peek { a.peek_at("") }
+    }
     if follow {
         let at = a.start(a.sel)
         let low = at + a.spot.pitch() + 48.0 - a.spot.reach()
@@ -377,6 +388,7 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
         let was = a.slots[i].index
         if !a.slots[i].leaving && place.lookup(a.slots[i].id) is .Some(now) {
             if !(old[old_shown[was]] == a.items[a.shown[now]]) { a.slots[i].fresh = false }
+            if old[old_shown[was]].sensitive != a.items[a.shown[now]].sensitive { a.slots[i].turns = true }
             // Copied again, it is still the same clip: its preview stays.
             let made = a.items[a.shown[now]].created_at
             if old[old_shown[was]].created_at != made && a.talk.seen.remove(a.slots[i].id) is .Some(s) { s.created = made; a.talk.seen.insert(a.slots[i].id.clone(), s) }
@@ -397,6 +409,8 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
     a.ring_was.show.jump(0.0)
     if place.contains(chosen) { a.ring.index = index }
     a.pick(index, false)
+    // The field says how many there are.
+    a.stale.search = true
     a.hot_again()
     a.dirty = true
 }

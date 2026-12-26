@@ -67,9 +67,10 @@ plugins are all plausible.
   video, a short random name.
 - The shelf covers a sensitive card, pictures included: a lock and always eight dots, so not even the length is told.
   Only file cards keep their name. No preview is requested for a covered card, and the address of a sensitive link is
-  never sent to `yobu-link`. The user can show one card at a time (eye button or Ctrl+H); closing the shelf covers it
-  again and deletes its preview, and showing never marks the item as harmless. Covering guards against onlookers and screen sharing, not
-  against programs of the same user: the text is in the shelf's memory.
+  never sent to `yobu-link`. The user can show one card at a time (eye button or Ctrl+H); choosing another card, tab or
+  search, scrolling it away, 30 seconds or closing the shelf covers it again, closing also deletes its preview, and
+  showing never marks the item as harmless. Covering guards against onlookers and screen sharing, not against programs
+  of the same user: the text is in the shelf's memory.
 - A sensitive item goes back to the clipboard with the `x-kde-passwordManagerHint` type, so that other clipboard
   managers can leave it out.
 - Plugins start with no network, no home directory, a private `/tmp`, and hard

@@ -124,6 +124,8 @@ pub struct App {
     pub hot_was: u64 = 0
     pub hot_at: Option<u64> = .None
     pub hot_show: Spring = Spring { pull: QUICK, near: 0.004 }
+    /// When the hidden clip that shows itself is covered again.
+    pub peek_until: Option<u64> = .None
     pub hand: Hand = Hand {}
 
     pub tab_at: Vec<Rect> = []
@@ -249,6 +251,8 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     a.s.ground(root, 0)?
     a.ready = true
     a.redraw()?
+    // Cards from before, on another edge or screen: the chosen one keeps its mark and stays in view.
+    if a.shown.len() > 0 { a.pick(a.sel, true); a.scroll.jump(a.scroll.to) }
     // The compositor copies the panel, unseen, while the cards are drawn here.
     a.s.c.flush()?
 }
@@ -281,7 +285,7 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
         a.panel = panel
         a.panel_of = .Some(of)
     }
-    for x in mut a.slots { x.fresh = false; x.covered = false }
+    for x in mut a.slots { x.fresh = false; x.turns = false; x.covered = false; x.over_show.jump(0.0) }
     // Drawn again when they are next placed: the size does not fit any more.
     a.ring.node.w = 0.0
     a.ring_was.node.w = 0.0
@@ -301,7 +305,8 @@ pub fn App.hide(mut a: App) needs { Sys } {
     if !a.open { return }
     a.open = false
     a.blink_at = .None
-    a.really_delete()
+    a.really_delete(0xffffffffffffffff)
+    a.note_gone()
     a.talk.beat_at = .None
     a.tell_active(false)
     if a.root == 0 { return }
@@ -356,7 +361,7 @@ fn App.forget(mut a: App) needs { Sys } {
     a.note = ""
     a.report = Report {}
     a.look.icons = Icons.open(a.look.icons.scale)
-    a.look.peek = ""
+    a.peek_at("")
     a.talk.drop_previews()
     reap()
     a.leave_at = .Some(std.sys.Clock.now() + LINGER)
