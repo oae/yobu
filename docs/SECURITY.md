@@ -16,8 +16,9 @@ plugins are all plausible.
   response bytes, formats, dimensions, and redirect count. One private,
   link-local, documentation, NAT64, 6to4 or otherwise special address among a
   host's answers refuses the host. A YouTube, X or Reddit link is looked up at
-  that site's own oEmbed address, an X post by its number alone, unless a
-  shortened link leads to it.
+  that site's own oEmbed address, a video by its name and an X post by its
+  number alone. What a copied link of theirs says about who shared it is never
+  sent, unless a shortened link leads there.
 - SQLCipher is mandatory for persistent mode. Secret Service failure, or a
   history file that its key does not open, triggers memory-only mode and a
   visible warning; the file is left as it is.

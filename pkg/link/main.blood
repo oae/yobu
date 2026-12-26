@@ -54,32 +54,55 @@ fn cached(path: str) -> Option<yobu.base.UrlPreview> needs { std.sys.Fs } {
 @derive(std.Json)
 struct OEmbed { title: str = "", author_name: str = "", thumbnail_url: str = "", html: str = "" }
 
+const YOUTUBE: [str; 4] = ["youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"]
 const X_HOSTS: [str; 4] = ["x.com", "twitter.com", "mobile.x.com", "mobile.twitter.com"]
 
 /// Some sites say nothing on their own pages without scripts, but tell about one video or post at their oEmbed
-/// address. Empty for everything else.
-fn embed_of(page: std.url.Url) -> str {
+/// address: that address, empty for everything else, and the one of the page. Those sites write into every link they
+/// share who shared it, so of theirs only the path is used, or the name of the video alone.
+fn embed_of(page: std.url.Url) -> (str, str) {
     let host = site(page.host)
+    let reddit = host == "reddit.com" || host.ends_with(".reddit.com")
+    let clean = "https://${page.host}${page.path}"
     let ask = ""
-    let of = page.text.clone()
-    if yobu.base.one_of(["youtube.com", "m.youtube.com", "youtu.be"], host) { ask = "https://www.youtube.com/oembed?format=json&url=" }
-    else if yobu.base.one_of(X_HOSTS, host) {
+    let of = ""
+    if yobu.base.one_of(YOUTUBE, host) {
+        let video = video_of(page, host)
+        let list = if page.path == "/playlist" { name_in(std.url.query_param(page.query ?? "", "list") ?? "") } else { "" }
+        if video == "" && list == "" { return ("", clean) }
+        clean = "https://www.youtube.com/${if video != "" { "watch?v=$video" } else { "playlist?list=$list" }}"
+        ask = "https://www.youtube.com/oembed?format=json&url="
+        of = clean.clone()
+    } else if yobu.base.one_of(X_HOSTS, host) {
         // The number is all it needs, and the only form of the address it always takes.
-        let at = page.path.find("/status/") ?? return ""
+        let at = page.path.find("/status/") ?? return ("", clean)
         let rest = page.path[at + 8..page.path.len()].clone()
         let end: u64 = 0
         while end < rest.len() && rest.byte(end) >= '0' && rest.byte(end) <= '9' { end += 1 }
-        if end == 0 { return "" }
+        if end == 0 { return ("", clean) }
         ask = "https://publish.x.com/oembed?omit_script=1&dnt=1&url="
         of = "https://x.com/i/status/${rest[0..end]}"
-    }
-    else if (host == "reddit.com" || host.ends_with(".reddit.com")) && (page.path.find("/comments/") ?? 0) > 0 {
+    } else if reddit {
+        if (page.path.find("/comments/") ?? 0) == 0 { return ("", clean) }
         ask = "https://www.reddit.com/oembed?url="
         of = "https://www.reddit.com${page.path}"
-    }
-    else { return ask }
+    } else { return ("", page.text.clone()) }
     std.url.encode_component(mut ask, of)
-    ask
+    (ask, clean)
+}
+
+/// The name of the video that a YouTube link leads to, or "".
+fn video_of(page: std.url.Url, host: str) -> str {
+    if host == "youtu.be" { return name_in(page.path[1..page.path.len()]) }
+    if page.path == "/watch" { return name_in(std.url.query_param(page.query ?? "", "v") ?? "") }
+    for lead in ["/shorts/", "/live/", "/embed/"] { if page.path.starts_with(lead) { return name_in(page.path[lead.len()..page.path.len()]) } }
+    ""
+}
+/// What `s` starts with, as far as it can be part of a name.
+fn name_in(s: str) -> str {
+    let end: u64 = 0
+    while end < s.len() && (std.text.is_ascii_alnum(s.byte(end)) || s.byte(end) == '-' || s.byte(end) == '_') { end += 1 }
+    s[0..end].clone()
 }
 
 fn embedded(page: std.url.Url, ask: str, picture_path: str) -> yobu.base.UrlPreview needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } fails { yobu.base.Fault } {
@@ -101,15 +124,15 @@ fn place_of(path: str) -> str {
 }
 
 pub fn look(page: std.url.Url, picture_path: str) -> yobu.base.UrlPreview needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } fails { yobu.base.Fault } {
-    let ask = embed_of(page)
+    let (ask, address) = embed_of(page)
     if ask != "" {
         if (try embedded(page, ask, picture_path)) is .Ok(p) { return p }
-        // The page of a post says nothing without scripts, and its address says who shared it.
+        // The page of a post says nothing without scripts.
         if ask.starts_with("https://publish.x.com/") { fail yobu.base.Fault { why: "not_a_page" } }
     }
-    let got = fetch(page.text, PAGE_LIMIT, "text/html,application/xhtml+xml", 2)?
+    let got = fetch(address, PAGE_LIMIT, "text/html,application/xhtml+xml", 2)?
     // A shortened address led to one of them.
-    let then = embed_of(got.url)
+    let then = embed_of(got.url).0
     if then != "" && then != ask { if (try embedded(got.url, then, picture_path)) is .Ok(p) { return p } }
     // Some forget to say what it is.
     if !yobu.base.one_of(["text/html", "application/xhtml+xml", ""], got.kind) { fail yobu.base.Fault { why: "not_a_page" } }

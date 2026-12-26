@@ -134,12 +134,19 @@ test "a title that only names the site says nothing" {
     for (title, host) in [("X marks it", "x.com"), ("Hacker News", "news.ycombinator.com"), ("com", "x.com"), ("Radiohead", "radiohead.bandcamp.com"), ("Songs - YouTube", "youtube.com")] { assert !only_name(title, host) }
 }
 
-fn asks(url: str) -> str fails { yobu.base.Fault } { embed_of(allowed(url)?) }
-test "posts: the address to ask is the site's own, and only for a post" {
+fn asks(url: str) -> str fails { yobu.base.Fault } { embed_of(allowed(url)?).0 }
+test "posts: the address to ask is the site's own, only for a post or a video, and does not tell who shared it" {
     assert asks("https://x.com/some_one/status/20?s=46")? == "https://publish.x.com/oembed?omit_script=1&dnt=1&url=https%3A%2F%2Fx.com%2Fi%2Fstatus%2F20"
     for u in ["https://twitter.com/a/status/20", "https://www.x.com/a/status/20/photo/1", "https://mobile.twitter.com/a/status/20", "https://x.com/i/web/status/20"] { assert asks(u)?.ends_with("&url=https%3A%2F%2Fx.com%2Fi%2Fstatus%2F20") }
     for u in ["https://www.reddit.com/r/a/comments/b1/c_d/", "https://old.reddit.com/r/a/comments/b1/", "https://reddit.com/user/a/comments/b1/c/?share_id=x"] { assert asks(u)?.starts_with("https://www.reddit.com/oembed?url=https%3A%2F%2Fwww.reddit.com%2F") && !asks(u)?.contains("share") }
-    for u in ["https://youtu.be/a", "https://www.youtube.com/watch?v=a", "https://m.youtube.com/shorts/a"] { assert asks(u)?.starts_with("https://www.youtube.com/oembed?") }
+    for u in ["https://youtu.be/a-b_1?si=x&t=4", "https://www.youtube.com/watch?si=x&v=a-b_1&list=l#t=4", "https://m.youtube.com/shorts/a-b_1?feature=share", "https://music.youtube.com/watch?v=a-b_1", "https://youtube.com/live/a-b_1/?si=x"] {
+        assert embed_of(allowed(u)?) == ("https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Da-b_1", "https://www.youtube.com/watch?v=a-b_1")
+    }
+    assert embed_of(allowed("https://www.youtube.com/playlist?si=x&list=PL-1")?) == ("https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fplaylist%3Flist%3DPL-1", "https://www.youtube.com/playlist?list=PL-1")
+    for (u, page) in [
+        ("https://youtube.com/@a?si=x", "https://youtube.com/@a"), ("https://youtu.be/?si=x", "https://youtu.be/"), ("https://youtu.be", "https://youtu.be/"), ("https://x.com/a?s=20", "https://x.com/a")
+        ("https://www.reddit.com/r/a/s/b1?share_id=x", "https://www.reddit.com/r/a/s/b1"), ("https://a.test/watch?v=a#b", "https://a.test/watch?v=a#b")
+    ] { assert embed_of(allowed(u)?) == ("", page.clone()) }
     for u in ["https://x.com/someone", "https://x.com/", "https://x.com/a/status/", "https://x.com/a/status/b2", "https://reddit.com/r/a/", "https://www.reddit.com/comments/b1", "https://notx.com/a/status/20", "https://x.com.a.test/a/status/20", "https://a.test/status/20/comments/"] { assert asks(u)? == "" }
 }
 
@@ -212,28 +219,27 @@ test "a preview is private, is read back without the network, and a planted link
         Answer { url: "https://www.a.test/i.png", pin: "1.1.1.1", meta: "200\nimage/png\n\n", body: png.clone() }
         Answer { url: "https://b.test/", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>Bee</title><meta property=og:image content='https://inside.test/i.png'>") }
         Answer { url: "https://pdf.test/", pin: "1.1.1.1", meta: "200\napplication/pdf\n\n", body: png.clone() }
-        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fyoutu.be%2Fabc%3Ft%3D1%26x%3D2", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
+        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Da-b_c", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
             body: html_page(r#"{"title":"Clip","author_name":"Someone","thumbnail_url":"https://www.a.test/i.png","height":113}"#) }
-        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2F%40someone", pin: "1.1.1.1", meta: "404\ntext/plain\n\n", done: false }
         Answer { url: "https://www.youtube.com/@someone", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>YouTube</title><meta property=og:description content='What they do'>") }
         Answer { url: "https://publish.x.com/oembed?omit_script=1&dnt=1&url=https%3A%2F%2Fx.com%2Fi%2Fstatus%2F20", pin: "1.1.1.1", meta: "200\napplication/json; charset=utf-8\n\n"
             body: html_page(r#"{"url":"https:\/\/x.com\/some_one\/status\/20","author_name":"Some One","html":"\u003Cblockquote\u003E\u003Cp dir=\"ltr\"\u003EJust setting &amp; up\u003Cbr\u003Ehere \u003C\/p\u003E&mdash; Some One\u003C\/blockquote\u003E","height":null}"#) }
         Answer { url: "https://short.test/a", pin: "1.1.1.1", meta: "301\n\nhttps://x.com/some_one/status/20\n" }
         Answer { url: "https://x.com/some_one/status/20", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>X</title>") }
-        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fyoutu.be%2Fold", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
+        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dold", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
             body: html_page(r#"{"title":"Old","author_name":"Someone","thumbnail_url":"https://www.a.test/old/hqdefault.jpg"}"#) }
         Answer { url: "https://www.a.test/old/hq720.jpg", pin: "1.1.1.1", meta: "404\nimage/jpeg\n\n", done: false }
         Answer { url: "https://www.a.test/old/hqdefault.jpg", pin: "1.1.1.1", meta: "200\nimage/png\n\n", body: png.clone() }
-        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fyoutu.be%2Fnew", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
+        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dnew", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
             body: html_page(r#"{"title":"New","author_name":"Someone","thumbnail_url":"https://www.a.test/new/hqdefault.jpg"}"#) }
         Answer { url: "https://www.a.test/new/hq720.jpg", pin: "1.1.1.1", meta: "200\nimage/png\n\n", body: png.clone() }
-        Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fyoutu.be%2Fgone", pin: "1.1.1.1", meta: "400\n\n\n", done: false }
-        Answer { url: "https://youtu.be/gone", pin: "1.1.1.1", meta: "303\n\nhttps://www.youtube.com/watch?v=gone\n" }
         Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dgone", pin: "1.1.1.1", meta: "400\n\n\n", done: false }
         Answer { url: "https://www.youtube.com/watch?v=gone", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: std.compress.gzip.compress(html_page("<title> - YouTube</title><meta name=description content='Enjoy the videos'>")) }
         Answer { url: "https://plain.a.test/", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: std.compress.gzip.compress(html_page("<title>Plain</title><meta name=description content='What it is about'>")) }
         Answer { url: "https://publish.x.com/oembed?omit_script=1&dnt=1&url=https%3A%2F%2Fx.com%2Fi%2Fstatus%2F21", pin: "1.1.1.1", meta: "404\n\n\n", done: false }
         Answer { url: "https://x.com/some_one/status/21?s=46&t=token", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>Never asked for</title>") }
+        Answer { url: "https://www.reddit.com/oembed?url=https%3A%2F%2Fwww.reddit.com%2Fr%2Fa%2Fcomments%2Fb2%2F", pin: "1.1.1.1", meta: "403\n\n\n", done: false }
+        Answer { url: "https://www.reddit.com/r/a/comments/b2/", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>From the page</title>") }
         Answer { url: "https://mute.test/", pin: "1.1.1.1", meta: "200\n\n\n", body: html_page("<title>Says nothing about itself</title>") }
         Answer { url: "https://x.com/some_one", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>X</title>") }
         Answer { url: "https://www.reddit.com/oembed?url=https%3A%2F%2Fwww.reddit.com%2Fr%2Fmade_up%2Fcomments%2Fb1%2Fc_d%2F", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
@@ -258,19 +264,21 @@ test "a preview is private, is read back without the network, and a planted link
             // A picture on a private address leaves the text; anything but a page is refused.
             assert preview("https://b.test/")? == yobu.base.UrlPreview { title: "Bee", description: "", host: "b.test", image_path: "" }
             assert (try preview("https://pdf.test/")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
-            let y = preview("https://youtu.be/abc?t=1&x=2")?
+            let y = preview("https://youtu.be/a-b_c?si=token&t=1#x")?
             assert y.title == "Clip" && y.description == "Video by Someone" && y.host == "youtube.com" && y.w == 1
             // The wide picture, or the one with bars where that is missing.
             for (u, title) in [("https://youtu.be/old", "Old"), ("https://youtu.be/new", "New")] { let v = preview(u)?; assert v.title == title && v.w == 1 }
             // No video: the page itself is asked, and its bare name is no title.
-            assert preview("https://www.youtube.com/@someone")? == yobu.base.UrlPreview { title: "", description: "What they do", host: "youtube.com", image_path: "" }
+            assert preview("https://www.youtube.com/@someone?si=token")? == yobu.base.UrlPreview { title: "", description: "What they do", host: "youtube.com", image_path: "" }
             for u in ["https://x.com/some_one/status/20", "https://short.test/a"] { assert preview(u)? == yobu.base.UrlPreview { title: "Some One", description: "Just setting & up here", host: "x.com", image_path: "" } }
             assert preview("https://mute.test/")?.title == "Says nothing about itself"
             assert preview("https://plain.a.test/")?.description == "What it is about"
-            assert (try preview("https://youtu.be/gone")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
-            // The address of a post that is gone is not given to the site: it says who shared it.
+            // Where a lookup fails, the page is asked without what tells who shared it, too.
+            assert (try preview("https://youtu.be/gone?si=token")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
+            // The page of a post says nothing without scripts, so it is not asked at all.
             assert (try preview("https://x.com/some_one/status/21?s=46&t=token")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
-            assert (try preview("https://x.com/some_one")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
+            assert preview("https://www.reddit.com/r/a/comments/b2/?share_id=token&utm_source=share")?.title == "From the page"
+            assert (try preview("https://x.com/some_one?s=21")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
             assert preview("https://old.reddit.com/r/made_up/comments/b1/c_d/")? == yobu.base.UrlPreview { title: "A made-up post", description: "r/made_up · u/someone", host: "reddit.com", image_path: "" }
         }
         let none: Vec<Answer> = []
