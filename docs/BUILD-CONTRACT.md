@@ -107,8 +107,9 @@ What a plugin without code offers. `docs/LISTS.md` has the format for authors, `
   that the five are the text in these tones. The card shows the one that gets pasted.
 - `List.used(text, times)` once for each entry that was used before, right after opening it. `text` is the entry's own
   text, also when what was taken is a tone of it. Each call goes through the list: a hundred of them are plenty.
-- Only for the emoji: `Fonts.hide_undrawn(list)` in the shelf takes out what the installed font has no picture for. It
-  takes about 2 ms, once, after the fonts are there (`await`) and before the tab is drawn.
+- Only for the emoji: `Fonts.hide_undrawn(list)` in the shelf takes out what the installed font has no picture for, and
+  the tones of an emoji when only they are too new. It takes about 2 ms, once, after the fonts are there (`await`) and
+  before the tab is drawn.
 - `pkg/base/built.blood` has every emoji that Unicode builds with characters that cannot be seen. `scripts/make-emoji.py`
   writes it together with the list, so both are of the same Unicode version.
 
