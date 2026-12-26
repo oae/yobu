@@ -1,0 +1,290 @@
+/// The shelf as a whole. A test is its compositor and its daemon: it gives the window a size, the row its clips and
+/// every frame its time, and reads what stands on the screen.
+namespace yobu.shelf
+
+struct Desk {
+    a: App
+    /// Where what the shelf says to the two arrives. It is taken off the line and not looked at.
+    ends: Vec<i32> = []
+    /// The surfaces whose drawing has words where a covered card has none.
+    worded: Map<u32, bool> = Map.new()
+    /// The clips whose words stood on the screen with the last frame, if only faintly.
+    read: Vec<str> = []
+    /// The compositor asks for the next frame before the shelf gets to draw a card.
+    hasty: bool = false
+}
+
+/// Twelve clips, the newest first. The first is a secret and a favorite, the fourth a file.
+fn dozen() -> Vec<yobu.base.Item> {
+    let out: Vec<yobu.base.Item> = []
+    for i in 0..12 {
+        let x = clip(if i == 3 { "file" } else { "text" }, i == 0)
+        x.id = "${12 - i}"
+        x.favorite = i == 0
+        x.title = if i == 0 { "password=harbour-otter" } else { "Made-up words $i" }
+        x.preview = if i == 3 { "/a/notes.txt" } else { x.title.clone() }
+        out.push(x)
+    }
+    out
+}
+const SECRET: str = "12"
+const PLAIN_ONE: str = "11"
+const NOTES: str = "9"
+
+fn Desk.open(dir: str) -> Desk needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let path = "$dir/door"
+    let door = std.os.into_raw(std.os.unix_listen(path, 4)?)
+    let s = Stage { c: yobu.wire.Conn.open(path)?, fonts: Fonts.open(), board: Board.open(), viewer: 1, fader: 1, mem: yobu.wire.Shared.open(ROOM)? }
+    s.screens.push(Screen { id: 1, global: 1, name: "made-up", hz: 100.0 })
+    let d = Desk { a: App { s, look: Look { theme: Theme {}, icons: Icons.open(1.0) }, cfg: yobu.base.Config { edge: "bottom" } } }
+    d.a.talk.daemon = Pipe.dial(path)
+    d.ends = [enter(door)?, enter(door)?]
+    // The first cards are drawn between frames too, where `look` finds them.
+    d.a.quick = true
+    d.wait(1)
+    d.a.show("made-up", std.sys.Clock.now())?
+    d.size()?
+    d.say(dozen())?
+    d.pass(0.3)?
+    assert !d.reads(SECRET) && d.reads(PLAIN_ONE) && !d.reads(NOTES)
+    d
+}
+fn enter(door: i32) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    let own = std.os.from_raw(door)
+    let got = try std.os.unix_accept(own)
+    let _ = std.os.into_raw(move own)
+    match got { .Ok(end) => std.os.into_raw(move end), .Err(e) => fail e }
+}
+/// The compositor gives the window its size.
+fn Desk.size(mut d: Desk) needs { Sys } fails { std.os.Errno } {
+    let got: Vec<Input> = []
+    d.a.s.sized(d.a.root, if d.a.spot.side { 936.0 } else { 1920.0 }, if d.a.spot.side { 1080.0 } else { 936.0 }, mut got)
+    for e in got { d.a.take(e)? }
+}
+/// The daemon answers a query.
+fn Desk.say(mut d: Desk, move items: Vec<yobu.base.Item>) needs { Sys } fails { std.os.Errno } { d.answer(.Query, items)? }
+fn Desk.answer(mut d: Desk, want: Want, move items: Vec<yobu.base.Item>) needs { Sys } fails { std.os.Errno } {
+    let data = std.json.encode(yobu.base.QueryResponse { elapsed_micros: 1, items, memory_only: false, query: "", warning: .None })
+    d.a.answer(want, yobu.base.Reply { ok: true, data })?
+}
+fn Desk.press(mut d: Desk, move key: Key) needs { Sys } fails { std.os.Errno } { d.a.s.focus = d.a.root; d.a.take(.Press { key })? }
+fn Desk.show_or_hide(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } { d.press(Key { sym: 0x68, ctrl: true })?; d.pass(0.3)? }
+
+fn Desk.wait(_d: Desk, seconds: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.Duration { ns: seconds * 1000000000 }) }
+/// The next frame, and the time after it, in which one card is drawn: a machine with much to do.
+fn Desk.frame(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    std.sys.Clock.Test.advance(std.time.Duration { ns: 10000000 })
+    let none: Option<u64> = .None
+    let _ = d.a.due(mut none, std.sys.Clock.now())?
+    if d.a.swap { d.a.recall(); while d.a.lacks() is .Some(i) && !d.a.slots[i].drawn { d.a.paint(i)?; d.look() } }
+    d.a.s.c.flush()?
+    let part: [u8; 65536] = [0; 65536]
+    for end in d.ends { while (Posix.recv(end, mut part, 65536, 0x40) ?? 0) > 0 {} }
+    d.step(false)?
+    d.look()
+    d.read = []
+    for x in d.a.slots { if d.words_on(x.over) || x.over.strength() != OPAQUE && d.words_on(x.card) { d.read.push(x.id.clone()) } }
+    if !d.hasty { d.step(true)?; d.look() }
+}
+fn Desk.step(mut d: Desk, waiting: bool) needs { Sys } fails { std.os.Errno } {
+    for i in 0..d.a.s.sheets.len() { d.a.s.sheets[i].waiting = waiting; d.a.s.sheets[i].asked = std.sys.Clock.now() }
+    d.a.step(std.sys.Clock.now())?
+}
+fn Desk.pass(mut d: Desk, seconds: f64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } { for _ in 0..(seconds * 100.0).to_u64() { d.frame()? } }
+
+/// Looks at the drawings made since the last time. The compositor has its copies: their memory is free.
+fn Desk.look(mut d: Desk) needs { std.Unsafe } {
+    for x in d.a.slots { for n in [x.card, x.over] { if d.a.s.slab_of(n.buffer) is .Some(i) && n.buffer != 0 { d.worded.insert(n.surface, worded(d.a.s.mem.at + d.a.s.slabs[i].at, n.pixels_w.to_u64(), n.pixels_h.to_u64())) } } }
+    for i in 0..d.a.s.slabs.len() { d.a.s.slabs[i].lent = false }
+}
+/// Whether something stands at the left side of a card, between its head and its foot.
+fn worded(at: u64, wide: u64, high: u64) -> bool needs { std.Unsafe } {
+    let ground = std.ffi.MutPtr.from_raw<u32>(at + (110 * wide + 14) * 4).read()
+    for y in 110..high - 80 { for x in 14u64..70 { if std.ffi.MutPtr.from_raw<u32>(at + (y * wide + x) * 4).read() != ground { return true } } }
+    false
+}
+fn Desk.words_on(d: Desk, n: Node) -> bool { n.strength() > 0 && (d.worded.lookup(n.surface) ?? false) }
+const OPAQUE: u32 = 0xffffffff
+/// How much of it is to see. A narrow strip has none of its words.
+fn Node.strength(n: Node) -> u32 { if n.pixels_w == 0 || n.cut.w < 18 || n.cut.h < 18 { 0 } else { n.shade } }
+fn Desk.reads(d: Desk, id: str) -> bool { for x in d.read { if x == id { return true } }; false }
+/// Whether the words of `id` can be read at any moment of the next 0.3 seconds.
+fn Desk.glimpse(mut d: Desk, id: str) -> bool needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let read = false
+    for _ in 0..30 { d.frame()?; if d.reads(id) { read = true } }
+    read
+}
+
+/// All that draws every card anew while the shelf is open.
+const ANEW: [str; 4] = ["colours", "settings", "warning", "scale"]
+fn Desk.redress(mut d: Desk, how: str) needs { Sys } fails { std.os.Errno } {
+    match how {
+        "colours" => {
+            let path = scheme_path()
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? "") ?? ()
+            std.sys.Fs.write_atomic(path, std.bytes.of_str("{\"colours\":{\"primary\":\"d0c0a0\"}}").view_of()) ?? ()
+            d.a.dress()?
+        }
+        "settings" => { d.a.cfg.url_preview.show_raw_url = !d.a.cfg.url_preview.show_raw_url; d.a.dress()? }
+        "warning" => d.a.warn("Made-up warning")
+        _ => { d.a.s.sheets[0].scale = 1.05; d.a.take(.Screens)? }
+    }
+    for x in d.a.slots { assert !x.fresh }
+}
+fn covered_while_drawn_anew(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    // One that was shown and covered again has its words on the upper surface still, one marked late on the lower.
+    d.show_or_hide()?
+    assert d.reads(SECRET)
+    d.show_or_hide()?
+    let items = dozen()
+    for i in 0..ANEW.len() {
+        let at = [1u64, 2, 4, 5][i]
+        let late = items[at].id.clone()
+        assert d.reads(late)
+        items[at].sensitive = true
+        d.say(items.clone())?
+        d.pass(0.3)?
+        assert !d.reads(late)
+        d.redress(ANEW[i])?
+        for _ in 0..30 { d.frame()?; assert !d.reads(late) && !d.reads(SECRET) }
+    }
+}
+
+/// What covers a shown clip again. After each of them, and back again, its words may not have come back.
+const ENDS: [str; 7] = ["another card", "tab", "time", "one notch", "notches", "search", "closing"]
+fn Desk.leave(mut d: Desk, how: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    match how {
+        "another card" => { d.press(Key { sym: RIGHT })?; d.pass(0.3)?; d.press(Key { sym: LEFT })? }
+        "tab" => { d.press(Key { sym: ALT_L })?; d.pass(0.3)?; assert !d.glimpse(SECRET)? && d.a.shown.len() == 1; d.press(Key { sym: ALT_L })?; d.say(dozen())? }
+        "search" => { d.press(Key { sym: 0x6f, text: "o" })?; d.say(dozen())? }
+        "time" => d.wait(30)
+        "closing" => { d.a.hide(); d.pass(0.05)?; d.a.show("made-up", std.sys.Clock.now())?; d.say(dozen())? }
+        _ => { let n: f64 = if how == "notches" { 3.0 } else { 1.0 }; d.a.wheel(500.0, 200.0, n); d.pass(0.3)?; assert !d.glimpse(SECRET)?; d.a.wheel(500.0, 200.0, -n) }
+    }
+}
+fn covered_again(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for how in ENDS {
+        d.show_or_hide()?
+        d.pass(1.0)?
+        assert d.reads(SECRET)
+        d.leave(how)?
+        // The cover needs a moment to come.
+        d.pass(0.2)?
+        assert !d.glimpse(SECRET)? && d.a.look.peek == ""
+        assert d.reads(PLAIN_ONE)
+    }
+    // Also when no time is left between the frames.
+    d.show_or_hide()?
+    assert d.reads(SECRET)
+    d.hasty = true
+    d.show_or_hide()?
+    d.hasty = false
+    assert !d.reads(SECRET)
+    // The key shows it wherever the row stands: the card comes into sight.
+    d.a.wheel(500.0, 200.0, 3.0)
+    d.pass(0.3)?
+    d.show_or_hide()?
+    assert d.reads(SECRET)
+}
+
+fn marked_late(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.settle_preview(NOTES, .Ready, yobu.base.Preview { preview_kind: "text", excerpt: .Some("password=harbour-otter") }, .None)
+    d.redress("settings")?
+    d.pass(0.3)?
+    assert d.reads(NOTES)
+    let items = dozen()
+    items[1].sensitive = true
+    items[3].sensitive = true
+    d.say(items)?
+    let half = false
+    for _ in 0..30 {
+        d.frame()?
+        for x in d.a.slots { if x.id == PLAIN_ONE && x.over.strength() > 0 && x.over.strength() != OPAQUE { half = true } }
+    }
+    assert half && !d.reads(PLAIN_ONE) && !d.reads(NOTES)
+}
+
+fn deleted_in_a_search(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.press(Key { sym: 0x6f, text: "o" })?
+    d.say(dozen())?
+    d.press(Key { sym: DELETE })?
+    d.press(Key { sym: DELETE })?
+    assert !d.holds(SECRET) && !d.holds(PLAIN_ONE) && d.a.shown.len() == 10
+    // The daemon has them until they cannot be brought back any more.
+    d.say(dozen())?
+    assert !d.holds(SECRET) && !d.holds(PLAIN_ONE)
+    // One is copied again. The search does not list it, so the newest clips are asked for as well.
+    d.a.obey(yobu.base.Event { event: "changed" })?
+    assert d.a.talk.wants.contains(.Back)
+    let items = dozen()
+    items[1].created_at = 1
+    d.answer(.Back, items.clone())?
+    d.say(items)?
+    assert !d.holds(SECRET) && d.holds(PLAIN_ONE)
+}
+fn Desk.holds(d: Desk, id: str) -> bool { for at in d.a.shown { if d.a.items[at].id == id { return true } }; false }
+
+fn gone_as_it_was(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    // Its place in the row already belongs to the next one, which has words to read.
+    d.press(Key { sym: DELETE })?
+    let faint = false
+    for _ in 0..30 {
+        d.frame()?
+        assert !d.reads(SECRET)
+        for x in d.a.slots { if x.id == SECRET && x.leaving && x.card.strength() > 0 && x.card.strength() < OPAQUE / 2 { faint = true } }
+    }
+    assert faint && d.reads(PLAIN_ONE)
+}
+
+fn on_another_edge(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for _ in 0..8 { d.press(Key { sym: RIGHT })? }
+    d.pass(0.5)?
+    d.a.cfg.edge = "left"
+    d.a.dress()?
+    d.size()?
+    d.pass(0.3)?
+    assert d.a.sel == 8 && d.a.slot_at(8) is .Some(_) && d.a.ring.index == 8 && d.a.ring.node.strength() == OPAQUE
+}
+
+enum Trial { Anew, Again, Marked, Deleted, Gone, Edge }
+/// With a home and a clock of its own. A function that `needs` something cannot be handed over.
+fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which {
+            .Anew => covered_while_drawn_anew(dir)?
+            .Again => covered_again(dir)?
+            .Marked => marked_late(dir)?
+            .Deleted => deleted_in_a_search(dir)?
+            .Gone => gone_as_it_was(dir)?
+            .Edge => on_another_edge(dir)?
+        }
+    }
+}
+test "a covered clip stays covered while the whole row is drawn anew" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Anew)? }
+}
+test "a shown clip is covered again when it is left" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Again)? }
+}
+test "a mark that comes late covers a clip softly, and what was found out about it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Marked)? }
+}
+test "Delete in a search deletes the chosen card, until it is copied again" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Deleted)? }
+}
+test "a deleted card fades out as it was" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Gone)? }
+}
+test "the chosen card stays chosen and in sight on another edge" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Edge)? }
+}

@@ -99,12 +99,20 @@ fn App.near(a: App) -> (u64, u64) {
     (if from > 0 { from - 1 } else { 0 }, std.num.min(a.index_at(std.num.max(a.scroll.at, next) + a.spot.reach()) + 2, n))
 }
 
+/// Whether a card at `index` is to see, if only its edge, when the row has been scrolled to `at`.
+fn App.in_sight(a: App, index: u64, at: f64) -> bool {
+    let from = a.start(index) - at + CLEAR
+    from < a.spot.reach() && from + a.spot.pitch() - GAP > 0.0
+}
+
 /// Gives every place that shows a slot, and takes back the ones that left.
 fn App.recall(mut a: App) needs { std.sys.Clock } {
+    // Scrolled away, the shown clip, which is the chosen one, is covered.
+    if a.look.peek != "" && !a.in_sight(a.sel, a.scroll.at) && !a.in_sight(a.sel, a.scroll.to) { a.peek_at("") }
     let (from, to) = a.near()
     for i in 0..a.slots.len() {
         let s = a.slots[i]
-        if s.id != "" && !s.leaving && (s.index < from || s.index >= to) && s.off.at.abs() < 1.0 { if s.id == a.look.peek { a.peek_at("") }; a.slots[i].free() }
+        if s.id != "" && !s.leaving && (s.index < from || s.index >= to) && s.off.at.abs() < 1.0 { a.slots[i].free() }
     }
     for index in from..to {
         if a.slot_at(index) is .Some(_) { continue }
@@ -206,20 +214,24 @@ fn App.lay_card(mut a: App, i: u64, dx: f64, dy: f64, fade: f64, row: Rect) need
     let y = cy + dy
     let show = std.num.clamp(a.slots[i].show.at, 0.0, 1.0)
     let live = a.slots[i].id != "" && a.slots[i].drawn
-    let size = a.slots[i].press.at * (0.96 + 0.04 * std.num.min(show / DIM, 1.0))
+    // Its place belongs to another item already, so one that leaves keeps the drawing it has, and its size.
+    let gone = a.slots[i].leaving
+    let size = a.slots[i].press.at * if gone { 1.0 } else { 0.96 + 0.04 * std.num.min(show / DIM, 1.0) }
     let covered = a.slots[i].covered && a.slots[i].over_show.still()
     let card = a.slots[i].card
-    if !a.s.place(mut card, x, y, size, if live && !covered { fade * show } else { 0.0 }, row) {
-        let whole = a.draw_on(i, mut card)?
-        if !a.slots[i].covered { a.slots[i].whole = whole; a.slots[i].fresh = true }
-        let _ = a.s.place(mut card, x, y, size, fade * show, row)
+    let low = if live && !covered { fade * show } else { 0.0 }
+    if !a.s.place(mut card, x, y, size, low, row) {
+        if gone { low = 0.0 } else {
+            let whole = a.draw_on(i, mut card)?
+            if !a.slots[i].covered { a.slots[i].whole = whole; a.slots[i].fresh = true }
+        }
+        let _ = a.s.place(mut card, x, y, size, low, row)
     }
     a.slots[i].card = card
     let over = a.slots[i].over
     let seen = if live { fade * show * a.slots[i].over_show.at } else { 0.0 }
     if !a.s.place(mut over, x, y, size, seen, row) {
-        a.draw_card(i, !a.slots[i].covered)?
-        over = a.slots[i].over
+        if gone { seen = 0.0 } else { a.draw_card(i, !a.slots[i].covered)?; over = a.slots[i].over }
         let _ = a.s.place(mut over, x, y, size, seen, row)
     }
     a.slots[i].over = over
