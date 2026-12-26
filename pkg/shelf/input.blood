@@ -26,7 +26,7 @@ const LEFT_BUTTON: u32 = 272
 pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
     match e {
         .Ready { root, w, h } => if root == a.root { a.furnish(w, h)? }
-        .Frame { root: _ } => {}
+        .Frame { root } => if root == a.root { a.flying = false; a.look_under() }
         .Closed { root } => if root == a.root {
             // Its monitor went away.
             a.tear_down()
@@ -64,12 +64,8 @@ fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
     if a.way_at(x, y) is .Some(i) { return .Way(i) }
     if !a.spot.list.has(x, y) { return .Nothing }
     if a.deed_at(x, y) is .Some(i) { return .Deed(i) }
-    let (cx, cy) = a.spot.card(-a.scroll.at)
-    let along = if a.spot.side { y - cy } else { x - cx }
-    let across = if a.spot.side { x - cx } else { y - cy }
-    if along < 0.0 || across < 0.0 || across >= (if a.spot.side { a.spot.card_w } else { a.spot.card_h }) || a.shown.len() == 0 { return .Nothing }
-    let index = a.index_at(along)
-    if along < a.start(index) + a.spot.pitch() - GAP { .Card(index) } else { .Nothing }
+    let id = a.card_seen(a.place_under(x, y))
+    if id == "" { .Nothing } else { .Card(a.place_of(id)) }
 }
 
 /// The pointer is at `x`, `y`, or gone.
@@ -80,12 +76,12 @@ fn App.moved(mut a: App, x: f64, y: f64) needs { std.sys.Clock } {
     a.hand.y = y
     if dx != 0.0 || dy != 0.0 { a.hand.quiet = false }
     if a.hand.down == .Search && x >= 0.0 { a.stale.search = true; a.dirty = true; return }
-    if a.hand.down is .Card(i) {
+    if a.hand.down is .Card(_) {
         if x < 0.0 { return }
         let gone = if a.spot.side { y - a.hand.from_y } else { x - a.hand.from_x }
         if !a.hand.dragging && gone.abs() > 8.0 {
             a.hand.dragging = true
-            if a.slot_at(i) is .Some(s) { a.slots[s].press.to = 1.0 }
+            for s in mut a.slots { s.press.to = 1.0 }
         }
         if a.hand.dragging { a.pull(if a.spot.side { -dy } else { -dx }); return }
     }
@@ -98,6 +94,7 @@ pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     let at = if a.hand.quiet { Spotted.Nothing } else { a.spotted(a.hand.x, a.hand.y) }
     let was = a.hand.at
     let hot: Option<u64> = match at { .Card(i) => .Some(i), .Deed(_) => a.hot, _ => .None }
+    if a.hand.down is .Card(_) || a.hand.down is .Deed(_) { at = if a.held.box.has(a.hand.x, a.hand.y) { a.hand.down } else { .Nothing }; hot = a.hot }
     if hot != a.hot {
         a.hot = hot
         a.hot_show.to = 0.0
@@ -123,21 +120,25 @@ pub fn App.warm(mut a: App) {
     a.stale.bar = true
     a.dirty = true
 }
-/// The row holds other items than before: what was under the pointer may be another card.
-pub fn App.hot_again(mut a: App) needs { std.sys.Clock } {
-    a.stale.bar = true
-    if a.hot is .Some(i) { if i >= a.shown.len() { a.hot = .None; a.hot_show.to = 0.0 } }
-    a.look_under()
-}
 
 fn App.down(mut a: App) needs { Sys } {
+    let twice = std.sys.Clock.now() < a.held.until && a.held.box.has(a.hand.x, a.hand.y)
+    if !twice { a.attend() }
     a.hand.down = a.hand.at
     a.hand.from_x = a.hand.x
     a.hand.from_y = a.hand.y
     a.hand.dragging = false
     if a.scroll.pull < 20.0 && !a.scroll.still() { a.scroll.jump(a.scroll.at) }
     match a.hand.at {
-        .Card(i) => if a.slot_at(i) is .Some(s) { a.slots[s].press.to = 0.985; a.dirty = true }
+        .Card(i) => {
+            let place = a.place_under(a.hand.x, a.hand.y)
+            // Not where a button is about to come, and not what has come to where another card or a button was clicked.
+            let id = a.card_seen(place)
+            if twice || a.by_deeds(id, place, a.hand.x, a.hand.y) { id = "" }
+            a.held = Held { id, box: a.box_of(place) }
+            if a.held.id != "" && a.slot_at(i) is .Some(s) { a.slots[s].press.to = 0.985; a.dirty = true }
+        }
+        .Deed(n) => a.held = Held { id: a.id_at(a.hot_was), deed: a.bar[n].clone(), box: a.deed_box(n) }
         // The settings window has the keyboard while it is open.
         .Search => if a.prefs.root == 0 {
             let was = a.typing
@@ -151,22 +152,15 @@ fn App.down(mut a: App) needs { Sys } {
 fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
     let began = a.hand.down
     a.hand.down = .Nothing
-    if began is .Card(i) { if a.slot_at(i) is .Some(s) { a.slots[s].press.to = 1.0; a.dirty = true } }
+    if began is .Card(_) { for s in mut a.slots { s.press.to = 1.0 }; a.dirty = true }
     if a.hand.dragging { a.hand.dragging = false; a.let_roll(); a.look_under(); return }
-    if began != a.hand.at { return }
+    if began != a.hand.at { a.look_under(); return }
+    let Held { id, deed, box, .. } = std.mem.replace(mut a.held, Held {})
+    a.held = Held { box, until: std.sys.Clock.now() + TWICE }
+    let i = a.place_of(id)
     match began {
-        .Card(i) => {
-            a.pick(i, false)
-            let link = a.s.pressed_ctrl() && a.kind_at(i) == "url"
-            a.deed(i, if link { "open" } else { "paste" })?
-        }
-        .Deed(n) => {
-            let .Some(i) = a.hot else { return }
-            let .Some(at) = a.item_at(i) else { return }
-            let name = deeds(a.items[at], a.look.peek).get_cloned(n) ?? ""
-            a.pick(i, false)
-            a.deed(i, name)?
-        }
+        .Card(_) => { if i != AWAY { a.pick(i, false) }; a.use_card(id, a.s.pressed_ctrl())? }
+        .Deed(_) => if i != AWAY { a.pick(i, false); a.deed(i, deed)? }
         .Tab(i) => a.choose_tab(i)
         .Settings => a.open_prefs()?
         .Close => if a.prefs.root == 0 { a.hide() }
@@ -175,7 +169,13 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
         _ => {}
     }
 }
-fn App.kind_at(a: App, index: u64) -> str { if a.item_at(index) is .Some(at) { a.items[at].kind.clone() } else { "" } }
+/// What Enter or a click does with the clip whose card it means. With Ctrl held a link opens.
+fn App.use_card(mut a: App, id: str, ctrl: bool) needs { Sys } fails { std.os.Errno } {
+    let i = a.place_of(id)
+    if a.item_at(i) is .Some(at) { a.deed(i, if ctrl && a.items[at].kind == "url" { "open" } else { "paste" })?; return }
+    // The answer to a search has taken its place, and is not to see yet.
+    if id != "" { a.paste(yobu.base.Params { id: .Some(id.clone()), action: "paste" })? }
+}
 
 fn App.wheel(mut a: App, x: f64, y: f64, steps: f64) needs { std.sys.Clock } {
     let by = if x.abs() > y.abs() { x } else { y }
@@ -219,17 +219,19 @@ pub fn App.choose_tab(mut a: App, tab: u64) needs { Sys } {
     a.ask()
 }
 
+fn App.paste(mut a: App, move p: yobu.base.Params) needs { Sys } fails { std.os.Errno } {
+    let stays = !a.conf().direct_paste
+    if !a.send("action", p, .Act) { a.tell("Unable to connect to the Yobu daemon")?; return }
+    if stays || a.prefs.root != 0 { a.tell("Copied")? } else { a.hide() }
+}
+
 /// Does `name` with the item at `index` of the row.
 pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.Errno } {
     let .Some(at) = a.item_at(index) else { return }
     let p = yobu.base.Params { id: .Some(a.items[at].id.clone()), action: name.clone() }
     if a.items[at].placeholder && (name == "paste" || name == "copy") { a.tell("This one was too large to keep, so it cannot be pasted")?; return }
     match name {
-        "paste" => {
-            let stays = !a.conf().direct_paste
-            if !a.send("action", p, .Act) { a.tell("Unable to connect to the Yobu daemon")?; return }
-            if stays || a.prefs.root != 0 { a.tell("Copied")? } else { a.hide() }
-        }
+        "paste" => a.paste(p)?
         "copy" => if a.send("action", p, .Act) { a.tell("Copied")? }
         "open" => {
             if !a.send("action", p, .Open) { return }
@@ -301,11 +303,12 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
             }
             return
         }
-        if k.sym >= 0x31 && k.sym <= 0x39 { a.deed((k.sym - 0x31).to_u64(), "paste")?; return }
+        if k.sym >= 0x31 && k.sym <= 0x39 { let id = a.card_seen((k.sym - 0x31).to_u64()); a.use_card(id, false)?; return }
     }
     if k.sym == RETURN || k.sym == ENTER {
-        if n == 0 && !a.talk.asking { a.go_way(0); return }
-        a.deed(a.sel, if k.ctrl && a.kind_at(a.sel) == "url" { "open" } else { "paste" })?
+        if n == 0 && !a.talk.asking && a.seen().many == 0 { a.go_way(0); return }
+        let id = a.chosen_seen()
+        a.use_card(id, k.ctrl)?
         return
     }
     if a.typing { a.type_key(k)?; return }

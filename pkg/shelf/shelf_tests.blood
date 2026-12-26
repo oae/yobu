@@ -12,6 +12,8 @@ struct Desk {
     read: Vec<str> = []
     /// The compositor asks for the next frame before the shelf gets to draw a card.
     hasty: bool = false
+    /// The last that the shelf said of the keyboard: whether it may have it.
+    keys: bool = false
 }
 
 /// Twelve clips, the newest first. The first is a secret and a favorite, the fourth a file.
@@ -78,15 +80,36 @@ fn Desk.frame(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.
     let _ = d.a.due(mut none, std.sys.Clock.now())?
     if d.a.swap { d.a.recall(); while d.a.lacks() is .Some(i) && !d.a.slots[i].drawn { d.a.paint(i)?; d.look() } }
     d.a.s.c.flush()?
-    let part: [u8; 65536] = [0; 65536]
-    for end in d.ends { while (Posix.recv(end, mut part, 65536, 0x40) ?? 0) > 0 {} }
+    d.heed()
     d.step(false)?
     d.look()
     d.read = []
     for x in d.a.slots { if d.words_on(x.over) || x.over.strength() != OPAQUE && d.words_on(x.card) { d.read.push(x.id.clone()) } }
     if !d.hasty { d.step(true)?; d.look() }
 }
+/// Takes what the shelf said to the two off the line.
+fn Desk.heed(mut d: Desk) needs { std.os.Libc, Posix } {
+    let part: [u8; 65536] = [0; 65536]
+    let said: Vec<u8> = []
+    for end in d.ends {
+        loop {
+            let n = std.num.max(Posix.recv(end, mut part, 65536, 0x40) ?? 0, 0).to_u64()
+            if n == 0 { break }
+            if end == d.ends[0] { for i in 0..n { said.push(part[i]) } }
+        }
+    }
+    let role = if d.a.s.sheet(d.a.root) is .Some(w) { w.role } else { 0 }
+    let at: u64 = 0
+    while at + 12 <= said.len() {
+        let size = said[at + 6].to_u64() + said[at + 7].to_u64() * 256
+        // The object, the request, and what it says.
+        if role != 0 && said[at].to_u32() + said[at + 1].to_u32() * 256 == role && said[at + 4] == 4 && size == 12 { d.keys = said[at + 8] == 2 }
+        at += std.num.max(size, 8)
+    }
+}
 fn Desk.step(mut d: Desk, waiting: bool) needs { Sys } fails { std.os.Errno } {
+    // The compositor has drawn the last one.
+    if !waiting { d.a.take(.Frame { root: d.a.root })? }
     for i in 0..d.a.s.sheets.len() { d.a.s.sheets[i].waiting = waiting; d.a.s.sheets[i].asked = std.sys.Clock.now() }
     d.a.step(std.sys.Clock.now())?
 }
@@ -257,7 +280,8 @@ fn Desk.way(d: Desk, i: u64) -> (f64, f64) {
     let (mid, _, top) = d.a.empty_at()
     (mid - d.a.empty.nodes[WAYS].w / 2.0 + d.a.empty.spots[i].x + 12.0, top + 18.0)
 }
-fn Desk.click(mut d: Desk, at: (f64, f64)) needs { Sys } fails { std.os.Errno } {
+/// A click of a pointer that did not move before it.
+fn Desk.tap(mut d: Desk, at: (f64, f64)) needs { Sys } fails { std.os.Errno } {
     let root = d.a.root
     d.a.take(.Down { root, button: LEFT_BUTTON, x: at.0, y: at.1 })?
     d.a.take(.Up { root, button: LEFT_BUTTON, x: at.0, y: at.1 })?
@@ -276,7 +300,7 @@ fn on_the_empty_shelf(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     d.a.take(.Move { root: d.a.root, x: at.0, y: at.1 })?
     assert d.a.hand.at == .Way(0) && d.a.empty.spots.len() == 2
     // The button that comes is narrower: the pointer is not on it.
-    d.click(at)?
+    d.tap(at)?
     d.say([])?
     d.pass(0.3)?
     assert d.a.tab == 0 && d.a.empty.spots.len() == 1 && d.a.hand.at == .Nothing && d.a.empty.lit == .Nothing
@@ -285,7 +309,7 @@ fn on_the_empty_shelf(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     d.a.take(.Move { root: d.a.root, x: on.0, y: on.1 })?
     d.type_q()?
     assert d.a.hand.at == .Nothing
-    d.click(on)?
+    d.tap(on)?
     assert d.a.query.text == ""
     d.say(dozen())?
     d.pass(0.3)?
@@ -302,7 +326,337 @@ fn on_the_empty_shelf(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     assert d.a.parts.note.strength() == OPAQUE && d.a.parts.note.at_x > was + 300
 }
 
-enum Trial { Anew, Again, Marked, Deleted, Gone, Edge, Bare }
+/// What the shelf asked the daemon to do since the last time, as `paste 12`.
+fn Desk.did(mut d: Desk) -> str needs { Sys } {
+    let part: [u8; 65536] = [0; 65536]
+    let n = std.num.max(Posix.recv(d.ends[1], mut part, 65536, 0x40) ?? 0, 0).to_u64()
+    let out = ""
+    for line in std.text.from_utf8_lossy(part[0..n]).split("\n") {
+        let r = std.json.decode<yobu.base.Request>(line) catch { std.json.Bad { .. } => continue }
+        if r.method == "action" && r.params is .Some(p) { out.push("${if out == "" { "" } else { ", " }}${p.action} ${p.id ?? ""}") }
+    }
+    out
+}
+fn Desk.digit(mut d: Desk, n: u32) -> str needs { Sys } fails { std.os.Errno } { d.press(Key { sym: 0x30 + n, ctrl: true })?; d.did() }
+fn Desk.enter(mut d: Desk) -> str needs { Sys } fails { std.os.Errno } { d.press(Key { sym: RETURN })?; d.did() }
+/// The daemon tells of a clip `id`, copied by another program just now.
+fn Desk.arrive(mut d: Desk, id: str) needs { Sys } fails { std.os.Errno } {
+    let x = clip("text", false)
+    x.id = id.clone()
+    x.title = "Made-up words $id"
+    x.preview = x.title.clone()
+    let items = d.a.items.clone()
+    items.insert(0, x) ?? ()
+    d.say(items)?
+}
+fn Desk.without(d: Desk, id: str) -> Vec<yobu.base.Item> { let items = d.a.items.clone(); items.retain(|x| x.id != id); items }
+
+fn keys_mean_what_was_drawn(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.direct_paste = false
+    let _ = d.did()
+    assert d.digit(1)? == "paste 12" && d.digit(3)? == "paste 10" && d.enter()? == "paste 12"
+    // A clip comes between the last frame and the key.
+    d.arrive("13")?
+    assert d.digit(1)? == "paste 12" && d.digit(2)? == "paste 11" && d.enter()? == "paste 12"
+    // Then the row slides, and there is one moment at which its places change hands. The new card is drawn before the first
+    // frame of that, and shows before the others are out of the way.
+    d.step(true)?
+    let came = false
+    for _ in 0..30 {
+        d.frame()?
+        let first = d.digit(1)?
+        assert first == "paste 13" || first == "paste 12" && !came
+        came = first == "paste 13"
+        assert d.digit(2)? == (if came { "paste 12" } else { "paste 11" }) && d.enter()? == "paste 12"
+    }
+    assert came
+    // Three at once: nothing is pasted before it is to see.
+    let items = d.a.items.clone()
+    for id in ["14", "15", "16"] { let x = items[1].clone(); x.id = id.clone(); items.insert(0, x) ?? () }
+    d.say(items)?
+    for _ in 0..30 {
+        let clear: Vec<str> = []
+        for s in d.a.slots { if s.show.at > 0.5 { clear.push("paste ${s.id}") } }
+        d.frame()?
+        for n in 1u32..4 { let what = d.digit(n)?; assert yobu.base.one_of(clear, what) }
+    }
+    assert d.digit(1)? == "paste 16" && d.digit(3)? == "paste 14"
+    for id in ["14", "15", "16"] { d.say(d.without(id))? }
+    d.pass(0.3)?
+
+    // Another program deletes the chosen clip: nothing, until it has faded and the mark is on the next one.
+    d.say(d.without("12"))?
+    assert d.enter()? == "" && d.digit(2)? == "" && d.digit(1)? == "paste 13" && d.digit(3)? == "paste 11"
+    d.frame()?
+    assert d.enter()? == "" && d.digit(2)? == ""
+    d.pass(0.3)?
+    assert d.enter()? == "paste 11" && d.digit(2)? == "paste 11"
+    // So does the person.
+    d.press(Key { sym: DELETE })?
+    assert d.enter()? == "" && d.digit(2)? == ""
+    d.pass(0.05)?
+    assert d.enter()? == "" && d.digit(2)? == ""
+    d.pass(0.3)?
+    assert d.enter()? == "paste 10" && d.digit(2)? == "paste 10"
+    // A choice by hand counts at once.
+    d.press(Key { sym: RIGHT })?
+    assert d.enter()? == "paste 9"
+
+    // The answer to a search has come, but its cards have not been seen.
+    d.press(Key { sym: 0x6f, text: "o" })?
+    assert d.enter()? == "paste 9"
+    let found = d.a.items.clone()
+    found.retain(|x| x.id == "3" || x.id == "2")
+    d.say(found)?
+    assert d.enter()? == "paste 9" && d.digit(1)? == "paste 13" && d.digit(2)? == "paste 10"
+    d.frame()?
+    assert d.enter()? == "paste 9" && d.digit(1)? == "paste 13"
+    d.frame()?
+    assert d.enter()? == "paste 3" && d.digit(1)? == "paste 3" && d.digit(2)? == "paste 2" && d.digit(3)? == ""
+    // Nothing is left of an older row at the places on the right, which were in sight a while ago.
+    let turned = dozen()
+    turned.reverse()
+    for items in [dozen(), turned] {
+        d.press(Key { sym: 0x6f, text: "o" })?
+        d.say(items.clone())?
+        d.pass(0.3)?
+        assert d.digit(1)? == "paste ${d.a.id_at(0)}" && d.digit(9)? == "paste ${d.a.id_at(8)}"
+        for by in [5.0f64, -5.0] { d.a.wheel(500.0, 200.0, by); d.pass(0.5)? }
+    }
+    // Nor of the row before it was closed, while the cards of the new one are still being drawn.
+    d.a.hide()
+    d.pass(0.05)?
+    d.a.show("made-up", std.sys.Clock.now())?
+    let other = dozen()
+    for x in mut other { x.id = "5${x.id}" }
+    d.say(other)?
+    d.hasty = true
+    d.frame()?
+    d.frame()?
+    for n in 1u32..5 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
+    d.hasty = false
+    // It finds nothing any more.
+    d.say([])?
+    assert d.enter()? == "" && d.digit(1)? == ""
+}
+
+fn a_click_means_what_was_drawn(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.direct_paste = false
+    let root = d.a.root
+    let (x, y) = d.a.spot.card(d.a.start(1) + 100.0)
+    let y = y + 100.0
+    let _ = d.did()
+    // The row moves before the button goes down, while it is down, and both.
+    d.arrive("13")?
+    d.a.take(.Down { root, button: LEFT_BUTTON, x, y })?
+    d.pass(0.08)?
+    d.arrive("14")?
+    d.a.take(.Up { root, button: LEFT_BUTTON, x, y })?
+    assert d.did() == "paste 11"
+    d.pass(0.3)?
+    assert d.a.sel == 3
+    // Its card is not pressed any more.
+    for s in d.a.slots { assert s.press.at == 1.0 }
+    // After a key too, when the pointer has not moved since.
+    d.press(Key { sym: RIGHT })?
+    d.pass(0.3)?
+    d.a.take(.Down { root, button: LEFT_BUTTON, x, y })?
+    d.a.take(.Up { root, button: LEFT_BUTTON, x, y })?
+    assert d.did() == "paste 13"
+    // Let go elsewhere, it does nothing.
+    d.pass(0.5)?
+    d.a.take(.Down { root, button: LEFT_BUTTON, x, y })?
+    d.a.take(.Up { root, button: LEFT_BUTTON, x, y: y + 400.0 })?
+    assert d.did() == ""
+    // The clip under the button is deleted.
+    d.a.take(.Down { root, button: LEFT_BUTTON, x, y })?
+    d.say(d.without("13"))?
+    d.pass(0.3)?
+    d.a.take(.Up { root, button: LEFT_BUTTON, x, y })?
+    assert d.did() == ""
+    // The row had been scrolled.
+    d.a.wheel(500.0, 200.0, 3.0)
+    d.pass(0.5)?
+    let there = d.a.items[d.a.shown[d.a.index_at(d.a.scroll.at + x - d.a.spot.list.x)]].id.clone()
+    d.arrive("15")?
+    d.a.take(.Down { root, button: LEFT_BUTTON, x, y })?
+    d.a.take(.Up { root, button: LEFT_BUTTON, x, y })?
+    assert d.did() == "paste $there"
+    d.a.wheel(500.0, 200.0, -9.0)
+    d.pass(0.5)?
+
+    // The star of the second card. Delete would be next to it, and the next card has more buttons.
+    d.a.take(.Move { root, x, y })?
+    d.pass(0.3)?
+    let id = d.a.items[1].id.clone()
+    let n = deeds(d.a.items[1], "").len()
+    let r = deed_rect(n - 2, n)
+    let (bx, by) = d.a.foot_at(d.a.slot_at(1) ?? 0, bar_wide(n))
+    d.arrive("16")?
+    assert d.a.hot_show.to == 1.0
+    d.a.take(.Down { root, button: LEFT_BUTTON, x: bx + r.x + 9.0, y: by + 9.0 })?
+    d.pass(0.08)?
+    d.a.take(.Up { root, button: LEFT_BUTTON, x: bx + r.x + 9.0, y: by + 9.0 })?
+    assert d.did() == "favorite $id"
+}
+
+/// Places that are not in sight mean the list as it is now, also when they have been in sight before.
+fn far_places_follow_the_list(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.direct_paste = false
+    for how in ["comes", "goes"] {
+        // The whole row has been looked through.
+        for by in [9.0f64, -9.0] { d.a.wheel(500.0, 200.0, by); d.pass(0.5)? }
+        if how == "comes" { d.arrive("13")? } else { d.say(d.without("13"))? }
+        d.frame()?
+        for n in 7u32..10 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
+        d.pass(0.3)?
+        for n in 1u32..10 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
+        // At its other end, the first places.
+        d.a.wheel(500.0, 200.0, 9.0)
+        d.pass(0.5)?
+        if how == "comes" { d.arrive("14")? } else { d.say(d.without("14"))? }
+        assert d.digit(1)? == "paste ${d.a.id_at(0)}"
+        d.pass(0.3)?
+        for n in 1u32..4 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
+        d.a.wheel(500.0, 200.0, -9.0)
+        d.pass(0.5)?
+    }
+    // The chosen one is out of sight when another program deletes it.
+    d.press(Key { sym: HOME })?
+    d.a.wheel(500.0, 200.0, 9.0)
+    d.pass(0.5)?
+    d.say(d.without("12"))?
+    d.pass(0.3)?
+    assert d.enter()? == "paste 11"
+}
+
+/// Presses the button of the mouse at `x`, `y` for a moment.
+fn Desk.click(mut d: Desk, x: f64, y: f64) -> str needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let root = d.a.root
+    d.a.take(.Move { root, x, y })?
+    d.a.take(.Down { root, button: LEFT_BUTTON, x, y })?
+    d.frame()?
+    d.a.take(.Up { root, button: LEFT_BUTTON, x, y })?
+    d.did()
+}
+/// The middle of a button of the third card, a link.
+fn Desk.button(d: Desk, name: str) -> (f64, f64) {
+    let list = deeds(d.a.items[2], "")
+    let at: u64 = 0
+    while list[at] != name { at += 1 }
+    let r = deed_rect(at, list.len())
+    let (x, y) = d.a.spot.card(d.a.start(2))
+    (x + d.a.spot.card_w - 7.0 - bar_wide(list.len()) + r.x + r.w / 2.0, y + d.a.spot.card_h - FOOT / 2.0)
+}
+fn a_button_is_no_card(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.direct_paste = false
+    // It has a button more than the texts beside it.
+    let row = dozen()
+    row[2].kind = "url"
+    row[2].preview = "https://example.org/a-made-up-page"
+    let moved = row.clone()
+    moved.insert(0, moved.remove(2) ?? row[2].clone()) ?? ()
+    let less = row.clone()
+    less.retain(|x| x.id != "10")
+    let (middle, high) = (d.a.spot.card(d.a.start(2)).0 + 100.0, d.a.spot.list.y + 100.0)
+    for name in ["delete", "copy", "star", "card"] { for gap in 0..36 {
+        d.a.talk.undo.clear()
+        d.say(row.clone())?
+        let (x, y) = if name == "card" { (middle, high) } else { d.button(name) }
+        d.a.take(.Move { root: d.a.root, x, y })?
+        d.pass(0.6)?
+        // The clip leaves its place, for the front or, as one without its star does under Favorites, for good.
+        let first = d.click(x, y)?
+        match name {
+            "delete" => assert first == "" && d.a.shown.len() == 11
+            "star" => { assert first == "favorite 10"; d.say(less.clone())? }
+            _ => { assert first == (if name == "card" { "paste 10" } else { "copy 10" }); d.say(moved.clone())? }
+        }
+        // The second click of two is not for the card that has come there.
+        for _ in 0..gap { d.frame()? }
+        assert !(d.click(x, y)?).contains("paste")
+    } }
+    // Any later one is, and one elsewhere.
+    d.pass(0.6)?
+    assert d.click(middle, high)? == "paste 11" && d.click(middle + 700.0, high)? == "paste 8"
+
+    // The pointer comes to the button from another card. It does nothing before it is there to see.
+    let (x, y) = d.button("delete")
+    let deleted = false
+    for gap in 0..20 {
+        d.a.talk.undo.clear()
+        d.say(row.clone())?
+        d.a.take(.Move { root: d.a.root, x: middle + 700.0, y: high })?
+        d.pass(0.6)?
+        d.a.take(.Move { root: d.a.root, x, y })?
+        for _ in 0..gap { d.frame()? }
+        assert d.click(x, y)? == ""
+        assert !deleted || d.a.shown.len() == 11
+        deleted = d.a.shown.len() == 11
+    }
+    assert deleted
+    // Nor any other button.
+    let (copy, _) = d.button("copy")
+    d.a.take(.Move { root: d.a.root, x: middle + 700.0, y: high })?
+    d.pass(0.6)?
+    assert d.click(copy, y)? == ""
+    d.pass(0.6)?
+    assert d.click(copy - DEED / 2.0 - 5.0, y)? == "paste ${d.a.id_at(2)}"
+    // Nor when the pointer lies there since a key was pressed, nor beside it, before the star.
+    d.a.talk.undo.clear()
+    d.say(row.clone())?
+    d.pass(0.6)?
+    d.press(Key { sym: RIGHT })?
+    d.pass(0.6)?
+    assert d.click(x, y)? == "" && d.a.shown.len() == 12
+    d.pass(0.6)?
+    assert d.click(x - DEED / 2.0 - 5.0, y)? == "" && d.a.shown.len() == 12
+}
+
+/// A paste was refused after the shelf had closed.
+fn it_says_so_and_goes(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.s.grabs = 1
+    d.a.s.screens.push(Screen { id: 2, global: 2, name: "another", hz: 100.0 })
+    // It is still on its way out, or gone.
+    for after in [0.04f64, 0.4] { for then in ["nothing", "click", "toggle", "show", "elsewhere"] {
+        d.a.obey(yobu.base.Event { event: "show", monitor: "made-up" })?
+        if !d.a.ready { d.size()? }
+        d.say(dozen())?
+        d.pass(0.3)?
+        assert d.a.open && d.keys && d.a.s.holding()
+        assert d.enter()? == "paste 12"
+        d.pass(after)?
+        assert !d.a.open
+        d.a.answer(.Act, yobu.base.Reply { ok: false, error: .Some("A made-up reason") })?
+        if !d.a.ready { d.size()? }
+        d.say(dozen())?
+        d.pass(0.3)?
+        // The keys still go to the window that the person is in.
+        assert d.a.open && d.a.reveal.at == 1.0 && d.a.note == "A made-up reason" && d.a.note_show.at == 1.0
+        assert !d.keys && !d.a.s.holding() && d.a.ring.node.strength() == 0
+        match then {
+            "nothing" => {}
+            "click" => { let f = d.a.field_at(); let _ = d.click(f.x + 9.0, f.y + 9.0)?; assert d.a.typing }
+            "elsewhere" => { d.a.obey(yobu.base.Event { event: "toggle", monitor: "another" })?; d.size()?; d.say(dozen())? }
+            _ => d.a.obey(yobu.base.Event { event: then.clone(), monitor: "made-up" })?
+        }
+        d.pass(0.1)?
+        assert d.a.open && d.keys == (then != "nothing") && d.a.s.holding() == d.keys
+        d.wait(4)
+        for _ in 0..40 { d.frame()?; assert (d.a.ring.node.strength() == 0) == (then == "nothing") }
+        // It goes when there is nothing to read any more, unless it is in use now.
+        assert d.a.open == (then != "nothing")
+        d.a.obey(yobu.base.Event { event: "hide" })?
+        d.pass(0.4)?
+    } }
+}
+
+enum Trial { Anew, Again, Marked, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
@@ -318,6 +672,11 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Gone => gone_as_it_was(dir)?
             .Edge => on_another_edge(dir)?
             .Bare => on_the_empty_shelf(dir)?
+            .Keys => keys_mean_what_was_drawn(dir)?
+            .Click => a_click_means_what_was_drawn(dir)?
+            .Far => far_places_follow_the_list(dir)?
+            .Button => a_button_is_no_card(dir)?
+            .Refused => it_says_so_and_goes(dir)?
         }
     }
 }
@@ -341,4 +700,19 @@ test "the chosen card stays chosen and in sight on another edge" {
 }
 test "the empty shelf's buttons are lit and clicked where they are, and a note makes room for it" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Bare)? }
+}
+test "Enter and Ctrl+1 to 9 mean the cards that were drawn when the key went down" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Keys)? }
+}
+test "a click means the card or the button that was drawn when the button went down" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Click)? }
+}
+test "Ctrl+1 to 9 and Enter mean the list as it is where it is out of sight" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Far)? }
+}
+test "a click where a button of a card stands or comes, and the second click of two, never mean a card" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Button)? }
+}
+test "a closed shelf comes back to say what went wrong without taking the keys, and goes again" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Refused)? }
 }

@@ -61,11 +61,12 @@ pub fn Clip.open(path: str) -> Clip needs { yobu.wire.Sock, std.os.Libc, std.Uns
 
 pub enum Turn { Quiet, Gone, Blind, Selection(Offer) }
 
-/// Handles everything that has arrived. Answers the clipboard's newest owner, if it changed; `Blind` when
-/// the compositor turns out to let nobody at the clipboard.
+/// Handles everything that has arrived. Answers the clipboard's newest owner, if it changed, or an offer numbered 0 when
+/// it is empty now; `Blind` when the compositor turns out to let nobody at the clipboard.
 pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, std.os.FdAtSys } fails { std.os.Errno } {
     if !c.conn.read()? { return .Gone }
     let newest: u32 = 0
+    let empty = false
     while c.conn.next() is .Some(e) {
         if e.obj == yobu.wire.DISPLAY {
             if e.op == 0 { return .Gone }
@@ -88,7 +89,7 @@ pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os
             match e.op {
                 0 => c.offers.push(Offer { id, mimes: [] })
                 1 if !c.caught_up => if id != 0 { c.drop_offer(id) }
-                1 => { if newest != 0 { c.drop_offer(newest) }; newest = id }
+                1 => { if newest != 0 { c.drop_offer(newest) }; newest = id; empty = id == 0 }
                 2 => return .Gone
                 _ => if id != 0 { c.drop_offer(id) }
             }
@@ -108,7 +109,7 @@ pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os
     for i in 0..c.offers.len() {
         if c.offers[i].id == newest && newest != 0 { return .Selection(c.offers.swap_remove(i) ?? Offer { id: 0, mimes: [] }) }
     }
-    .Quiet
+    if empty { .Selection(Offer { id: 0, mimes: [] }) } else { .Quiet }
 }
 
 fn Clip.learn(mut c: Clip, e: yobu.wire.Ev) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc } {

@@ -62,6 +62,10 @@ pub linear struct App {
     focus: Win = Win { class: "", address: "", place: "" }
     /// Pastes waiting for that window to get its focus back: client, clip, window, modifiers.
     pastes: Vec<(u64, i64, str, str)> = []
+    /// The clip that was made the clipboard last, and the one that is on it now: 0 when another program has copied
+    /// something, until that is read. A program that keeps the clipboard alive copies the same clip once more.
+    taken: i64 = 0
+    held: i64 = 0
     /// An event for a shelf that is still starting, and when to give up on it.
     pending: Option<yobu.base.Event> = .None
     pending_until: u64 = 0
@@ -256,6 +260,7 @@ fn App.on_wayland(mut a: App) needs { Sys } {
         .Gone => { say("the Wayland compositor hung up"); a.out = .Some(1) }
         .Selection(o) => {
             a.on_selection(o)
+            if o.id == 0 { return }
             a.clip.drop_offer(o.id)
             a.clip.conn.flush() ?? ()
         }
@@ -279,7 +284,8 @@ fn App.excluded(a: App, from: yobu.base.Source) -> bool {
 
 /// Someone copied something: decides from the types and the focused application alone what to read.
 fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
-    if is_ours(o.mimes.view_of()) { return }
+    if is_ours(o.mimes.view_of()) { a.held = a.taken; return }
+    a.held = 0
     let ways = wanted(o.mimes.view_of())
     if ways.is_empty() || paused() { return }
     a.refresh()
@@ -324,7 +330,7 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
             if c.kind == "file" && names_local(c.preview) { c.title = "Local file" }
             if c.kind == "image" && shot { c.title = yobu.base.SCREENSHOT.clone() }
             let kept = try a.surely<i64> { x => try x.keep(c, wall_seconds()) }
-            if kept is .Err(f) { say(f.why) }
+            match kept { .Ok(id) => if a.held == 0 { a.held = id }, .Err(f) => say(f.why) }
         }
         return
     }
@@ -357,6 +363,8 @@ pub fn vision_on(c: yobu.base.Config) -> bool { c.vision.enabled && (c.vision.oc
 fn App.take_out(mut a: App, id: i64, class: str) -> str needs { Sys } fails { yobu.base.Fault } {
     let .Some(st) = a.store.payload(id)? else { fail yobu.base.Fault { why: "item has no pasteable payload" } }
     a.clip.own(st.mime, st.bytes, st.sensitive)?
+    a.taken = id
+    a.held = id
     paste_mods(class, st.mime.starts_with("image/"))
 }
 
@@ -368,7 +376,11 @@ fn App.used(mut a: App, id: i64) needs { Sys } {
 }
 
 fn App.paste_now(mut a: App) needs { Sys } {
+    // The compositor may have told of another owner since the last look.
+    let news = std.os.poll_batch(a.clip.conn.sock, std.os.POLLIN)
+    if (std.os.Libc.poll(mut news, std.ffi.CNfds.from_u64(1), 0) ?? 0) > 0 { a.on_wayland() }
     for p in std.mem.take(mut a.pastes) {
+        if a.held != p.1 { a.answer_later(p.0, "", "Another program took the clipboard, so nothing was pasted"); continue }
         // A refusal still leaves the clip on the clipboard, which is all a copy would do.
         let _ = paste_into(p.2, p.3, a.clip.v)
         a.answer_later(p.0, "{\"action\":\"paste\",\"activated\":${p.1}}", "")
