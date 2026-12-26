@@ -14,7 +14,7 @@ fn run() needs { Sys } fails { std.os.Errno } {
     let cfg = yobu.base.Config.load() catch { yobu.base.Fault { .. } => yobu.base.Config {} }
     let a = App { s, look: Look { theme: yobu.base.Colors {}, icons: Icons.open(1.0) }, cfg, leave_at: .Some(std.sys.Clock.now() + LINGER) }
     a.dress()?
-    let files = Pipe.watch([yobu.base.config_dir(), std.path.parent(yobu.base.scheme_path()) ?? "/nonexistent"])
+    let files = Pipe.watch([yobu.base.config_dir(), yobu.base.themes_dir(), std.path.parent(yobu.base.scheme_path()) ?? "/nonexistent"])
     let files_at: Option<u64> = .None
     // The daemon answers with what it started us for. Without one there is nothing to show.
     if !a.dial() { return }
@@ -44,7 +44,12 @@ fn run() needs { Sys } fails { std.os.Errno } {
             if !a.hear()? && !a.open && a.prefs.root == 0 && a.root == 0 { return }
         }
         if fds.items[2].revents != 0 { a.hear_lens() }
-        if fds.items[3].revents != 0 { files.drain(); files_at = .Some(std.sys.Clock.now() + 40000000) }
+        if fds.items[3].revents != 0 {
+            files.drain()
+            // The first theme of the user's own brings the folder with it.
+            files.watch_too(yobu.base.themes_dir())
+            files_at = .Some(std.sys.Clock.now() + 40000000)
+        }
         if fds.items[4].revents != 0 { if a.s.fetched() is .Some(text) { a.pasted(text)? } }
         for i in 0..a.talk.lookups.len() { if fds.items[5 + i].revents != 0 { a.hear_link(i) } }
     }
@@ -56,8 +61,9 @@ fn past(at: Option<u64>, now: u64) -> bool { if at is .Some(t) { t <= now } else
 fn App.due(mut a: App, mut files_at: Option<u64>, now: u64) -> bool needs { Sys } fails { std.os.Errno } {
     if past(files_at, now) {
         files_at = .None
-        if (try yobu.base.Config.load()) is .Ok(c) { a.cfg = c }
+        if (try yobu.base.Config.load()) is .Ok(c) { a.look_again(c); a.cfg = c }
         a.dress()?
+        a.look_at_themes()
     }
     if past(a.talk.beat_at, now) {
         a.tell_active(true)

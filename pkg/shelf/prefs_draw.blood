@@ -56,8 +56,8 @@ fn Prefs.spot(p: Prefs, i: u64) -> (Rect, Rect, f64) {
         // Its cross, not its box, ends where the page does.
         CLOSE => (rect(p.w - EDGE - 32.0, 20.0, 44.0, 44.0), ALL, 1.0)
         SEARCH => (rect(p.w - EDGE - 40.0 - FIND_W, 20.0, FIND_W, 44.0), ALL, 1.0)
-        BANNER => (rect(EDGE, p.h - 16.0 - NAV_H - p.error_h, NAV_W, p.error_h), ALL, if p.h > BODY + NAV_STEP * 6.0 + NAV_H + p.error_h + 16.0 { 1.0 } else { 0.0 })
-        RESET => (rect(EDGE, p.h - 16.0 - NAV_H, NAV_W, NAV_H), ALL, if p.h > BODY + NAV_STEP * 6.0 + NAV_H + 16.0 { 1.0 } else { 0.0 })
+        BANNER => (rect(EDGE, p.h - 16.0 - NAV_H - p.error_h, NAV_W, p.error_h), ALL, if p.h > BODY + NAV_STEP * PAGES.len().to_f64() + NAV_H + p.error_h + 16.0 { 1.0 } else { 0.0 })
+        RESET => (rect(EDGE, p.h - 16.0 - NAV_H, NAV_W, NAV_H), ALL, if p.h > BODY + NAV_STEP * PAGES.len().to_f64() + NAV_H + 16.0 { 1.0 } else { 0.0 })
         _ => {
             let all = std.num.max(p.page_h(), 1.0)
             (rect(v.x + v.w + 3.0, v.y + p.roll.way.at / all * v.h, 4.0, std.num.max(v.h * v.h / all, 30.0).round()), rect(v.x, v.y, v.w + IN, v.h - 4.0), if p.most() == 0.0 { 0.0 } else { 1.0 })
@@ -70,7 +70,7 @@ fn App.measure(mut a: App) needs { Sys } {
     let error = lay(a.s.fonts, a.prefs.error, ERROR, [])
     a.prefs.error_h = if a.prefs.error == "" { 26.0 } else { (error.h + 32.0).ceil() }
     error.drop()
-    let words = lay(a.s.fonts, question(a.prefs.ask).1, question_type(a.prefs.w), [])
+    let words = lay(a.s.fonts, question(a.prefs.ask, "").1, question_type(a.prefs.w), [])
     a.prefs.ask_h = (words.h + 154.0).ceil()
     words.drop()
 }
@@ -141,9 +141,10 @@ fn App.draw_piece(mut a: App, i: u64, r: Rect) needs { Sys } fails { std.os.Errn
             _ => p.fill(all, round(2.0), alpha(t.muted, 0.5))
         }
     }
-    if a.prefs.focus.piece == i && a.prefs.focus.cell < cells.len() {
+    let tiles = a.prefs.kind(i) == .Tiles
+    if a.prefs.focus.piece == i && a.prefs.focus.cell < cells.len() && !(tiles && a.prefs.focus.cell % PARTS == TILE) {
         let on = cells[a.prefs.focus.cell]
-        p.outline(on, std.num.min(on.h / 2.0, 16.0), if a.prefs.kind(i).is_choice() { t.text } else { t.accent }, 2.0)
+        p.outline(on, std.num.min(on.h / 2.0, 16.0), if tiles || a.prefs.kind(i).is_choice() { t.text } else { t.accent }, 2.0)
     }
     let n = a.prefs.pieces[i].node
     a.s.finish(k, mut n, r.w, r.h)
@@ -164,11 +165,12 @@ fn App.draw_nav(mut a: App, p: Pen, i: u64, all: Rect) needs { Sys } {
     p.beside(PAGES[i - NAV].label, all, 16.0, NAME.in_color(mix(t.soft, t.accent_text, on)))
 }
 /// Two texts, one under the other, in the middle of the height of `r`.
-fn Pen.pair(p: Pen, t: yobu.base.Colors, first: str, second: str, r: Rect) needs { Cairo, std.Unsafe } {
+fn Pen.pair(p: Pen, t: yobu.base.Colors, first: str, second: str, r: Rect) needs { Cairo, std.Unsafe } { p.pair_of(t, first, second, NOTE.in_color(t.muted), r) }
+fn Pen.pair_of(p: Pen, t: yobu.base.Colors, first: str, second: str, small: Type, r: Rect) needs { Cairo, std.Unsafe } {
     let width = std.num.max(r.w, 20.0)
     let a = p.lay(first, Type { px: NAME.px, weight: NAME.weight, color: t.text, width }, [])
     if second == "" { p.show(a, r.x, r.y + (r.h - a.h) / 2.0); a.drop(); return }
-    let b = p.lay(second, Type { px: NOTE.px, color: t.muted, width }, [])
+    let b = p.lay(second, small.within(width, small.lines), [])
     let y = r.y + (r.h - a.h - 3.0 - b.h) / 2.0
     p.show(a, r.x, y)
     p.show(b, r.x, y + a.h + 3.0)
@@ -238,7 +240,7 @@ fn App.draw_line(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys }
     let line = a.prefs.lines[i - LINES].clone()
     let says = a.prefs.pieces[i].says.clone()
     let words = rect(IN, 1.0, r.w - IN * 2.0, r.h - 1.0)
-    if line.kind != .Heading && line.kind != .Edges && line.kind != .Deeds { p.fill(rect(IN, 0.0, words.w, 1.0), round(0.0), alpha(t.line, 0.5)) }
+    if line.kind != .Heading && line.kind != .Edges && line.kind != .Deeds && line.kind != .Tiles { p.fill(rect(IN, 0.0, words.w, 1.0), round(0.0), alpha(t.line, 0.5)) }
     match line.kind {
         .Heading => {
             let page = PAGES[a.prefs.page]
@@ -262,6 +264,10 @@ fn App.draw_line(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys }
         .Number => a.draw_number(p, i, r)
         .Choice => a.draw_chips(p, i, r, a.choices(line.key))
         .Apps => a.draw_apps(p, i, r)
+        .Tiles => a.draw_tiles(p, i, r)
+        .Add => a.draw_add(p, i, r)
+        .Broken => a.draw_broken(p, i, r)
+        .Grid => a.draw_grid(p, i, r)
         .Tally => {
             let y: f64 = 17.0
             let lines = says.lines()
@@ -348,7 +354,7 @@ fn App.draw_chips(a: App, p: Pen, i: u64, r: Rect, values: Vec<str>) -> Vec<Rect
     let texts = [p.lay(choice_name(line.key, x), Type { px: 14.0, weight: 500 }, []) for x in values]
     let x = r.w - IN + 6.0
     for l in texts { x -= (l.w + 32.0).ceil() + 6.0 }
-    p.pair(t, line.label, line.about, rect(IN, 1.0, x - IN - 16.0, r.h - 1.0))
+    p.pair(t, line.label, if line.key == "mode" { a.sides_text() } else { line.about }, rect(IN, 1.0, x - IN - 16.0, r.h - 1.0))
     let cells: Vec<Rect> = []
     for n in 0..values.len() {
         let cell = rect(x, ((r.h - 35.0) / 2.0).round(), (texts[n].w + 32.0).ceil(), 36.0)
@@ -450,9 +456,10 @@ fn App.field_hit(a: App) -> u64 needs { Cairo, std.Unsafe } {
 }
 
 const ASK_W: f64 = 480.0
-/// Title, text and the words that do it.
-fn question(ask: Ask) -> (str, str, str) {
+/// Title, text and the words that do it. `name` is the theme's.
+fn question(ask: Ask, name: str) -> (str, str, str) {
     match ask {
+        .Taken => ("You already have “$name”", "The new one looks different. Replace the old one, or keep both? The new one then gets a number.", "Keep both")
         .Wipe => ("Delete all image analysis?", "The text and the objects found in your images are deleted, and search no longer finds images by them. The images themselves stay.", "Delete analysis")
         .Network => ("Look links up on the network?", "Yobu will ask the sites of the links you copy for their title and picture, over HTTPS and at public addresses only. Nothing else you copy leaves this computer.", "Allow")
         .Less => ("Keep less of the history?", "Items beyond the new limits are deleted now and cannot be brought back. Favorites and collections stay.", "Delete older items")
@@ -462,13 +469,14 @@ fn question(ask: Ask) -> (str, str, str) {
 fn question_type(w: f64) -> Type { Type { px: 15.0, leading: 1.1, width: std.num.max(std.num.min(ASK_W, w - 64.0) - 48.0, 40.0), lines: 8 } }
 fn App.draw_question(a: App, p: Pen, all: Rect) -> Vec<Rect> needs { Sys } {
     let t = a.look.theme
-    let (title, text, yes) = question(a.prefs.ask)
+    let (title, text, yes) = question(a.prefs.ask, a.prefs.gallery.taken)
     let card = LINES + a.prefs.lines.len() + 1
     p.fill(all, round(26.0), t.pane)
     p.outline(all, 26.0, t.line, 1.0)
     let _ = p.text(title, 24.0, 22.0, Type { px: 20.0, weight: 600, color: t.text, width: all.w - 48.0 })
     let _ = p.text(text, 24.0, 62.0, question_type(a.prefs.w).in_color(t.muted))
-    let go = p.button(t, yes, all.w - 24.0, all.h - 64.0, if a.prefs.ask == .Wipe || a.prefs.ask == .Less { .Danger } else { .Filled }, a.prefs.lit(card, 1), true)
-    let no = p.button(t, "Cancel", go.x - 8.0, go.y, .Plain, a.prefs.lit(card, 0), true)
-    [no, go]
+    let go = p.button(t, yes, all.w - 24.0, all.h - 64.0, if a.prefs.ask == .Wipe || a.prefs.ask == .Less { .Danger } else { .Filled }, a.prefs.lit(card, if a.prefs.ask == .Taken { 2 } else { 1 }), true)
+    if a.prefs.ask != .Taken { return [p.button(t, "Cancel", go.x - 8.0, go.y, .Plain, a.prefs.lit(card, 0), true), go] }
+    let other = p.button(t, "Replace", go.x - 8.0, go.y, .Plain, a.prefs.lit(card, 1), true)
+    [p.button(t, "Cancel", other.x - 8.0, go.y, .Plain, a.prefs.lit(card, 0), true), other, go]
 }

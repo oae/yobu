@@ -178,4 +178,15 @@ The daemon runs in a sandbox, so it never starts a browser. `action open` copies
 Part of `yobu-shelf`. A change applies at once: the shelf wears it right away and `settings_update` follows 0.4 s
 later, with `base_revision`. A change that keeps less history deletes items at the daemon, so it is asked about
 first, like network permission, deleting the analysis and restoring the defaults. When another program changed the
-file, its settings are loaded and the window says so.
+file, the window shows its settings, and says so when a change made in the window was lost by that.
+
+The page Themes shows what `Themes.load` finds, and reads the folder again when a file in it changes. Pasting a theme and
+deleting one go through the daemon; a deleted one keeps its tile and its file for five seconds, for Undo, or until the
+page is left.
+
+The card of a copied theme sends `theme_add` with the item's id; `taken` makes the card ask. Once the theme is with the
+others the settings follow: through the window when it is open, else with `settings_get` and `settings_update`, and the
+shelf wears them when the daemon has saved them.
+
+The shelf and the window change their colours in one frame: `App.dress` marks everything, and nothing is shown before
+all of it is drawn anew.

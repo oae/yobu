@@ -87,9 +87,10 @@ pub fn Stage.give(mut s: Stage, text: str) {
     s.clips.source = id
     s.clips.mine = text.clone()
 }
+pub fn Stage.has_text(s: Stage) -> bool { s.clips.offer != 0 && (s.clips.texts.lookup(s.clips.offer) ?? false) }
 /// Asks for the clipboard's text; `inflow` can be read from when it comes.
 pub fn Stage.fetch(mut s: Stage) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc } fails { std.os.Errno } {
-    if s.clips.offer == 0 || !(s.clips.texts.lookup(s.clips.offer) ?? false) { return }
+    if !s.has_text() { return }
     // Whoever was asked before and did not answer is not waited for any longer.
     if s.clips.inflow >= 0 { yobu.wire.shut(s.clips.inflow); s.clips.inflow = -1 }
     let (out, into) = yobu.wire.pipe()?
@@ -108,7 +109,8 @@ pub fn Stage.fetch(mut s: Stage) needs { yobu.wire.Sock, std.Unsafe, std.os.Libc
 pub fn Stage.fetched(mut s: Stage) -> Option<str> needs { std.os.Libc } {
     let part: [u8; 16384] = [0; 16384]
     let n = std.os.Libc.read(s.clips.inflow, mut part) catch { std.os.Errno { code } => { if code == std.os.EAGAIN || code == std.os.EINTR { return .None }; -1 } }
-    if n > 0 && s.clips.got.len() < LONGEST { s.clips.got.push_bytes(part[0..n.to_u64()]); return .None }
+    // Nothing takes more than a theme does.
+    if n > 0 && s.clips.got.len() <= yobu.base.THEME_BYTES { s.clips.got.push_bytes(part[0..n.to_u64()]); return .None }
     yobu.wire.shut(s.clips.inflow)
     s.clips.inflow = -1
     let text = std.text.from_utf8_lossy(s.clips.got.view_of())

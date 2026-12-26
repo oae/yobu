@@ -1,0 +1,283 @@
+/// The page Themes of the settings: which themes there are, and choosing, adding, copying and deleting them.
+namespace yobu.shelf
+
+/// What the tile of the wallpaper's colours is called; no theme can have this id.
+const PAPER: str = "wallpaper"
+/// Tiles beside each other, and the cells of each. The small ones come first, for they lie on the whole tile.
+const ACROSS: u64 = 3
+const SUN: u64 = 0
+const MOON: u64 = 1
+const COPY: u64 = 2
+const DROP: u64 = 3
+const TILE: u64 = 4
+const PARTS: u64 = 5
+
+/// A theme that will be deleted when the time to undo it is over, with what was chosen before and since.
+struct Dropped { id: str, until: u64, sent: bool = false, was: yobu.base.ThemeConfig, now: yobu.base.ThemeConfig }
+
+pub struct Gallery {
+    /// The wallpaper's colours come first, where there are some.
+    priv all: Vec<yobu.base.Listed> = []
+    priv broken: Vec<yobu.base.Broken> = []
+    priv paper: Option<yobu.base.Colors> = .None
+    /// The clipboard's text is on its way here, was sent to the daemon, or waits for the answer to a question.
+    priv pasting: bool = false
+    priv text: str = ""
+    /// Why it was no theme, or the name that another one has already.
+    priv flaw: str = ""
+    priv taken: str = ""
+    priv copied: str = ""
+    pub copied_until: Option<u64> = .None
+    priv dropped: Option<Dropped> = .None
+}
+
+/// Reads the themes again; true when there is something new.
+fn Gallery.look(mut g: Gallery) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let paper = yobu.base.scheme_colors(yobu.base.scheme_text())
+    let there = yobu.base.Themes.load(yobu.base.themes_dir())
+    let all: Vec<yobu.base.Listed> = if paper is .Some(_) { [yobu.base.Listed { id: PAPER.clone(), own: false, theme: yobu.base.Theme { name: "Wallpaper" } }] } else { [] }
+    for x in there.all { all.push(x.clone()) }
+    if paper == g.paper && all == g.all && there.broken == g.broken { return false }
+    g.paper = paper
+    g.all = all
+    g.broken = there.broken.clone()
+    true
+}
+fn Gallery.place(g: Gallery, id: str) -> Option<u64> {
+    for i in 0..g.all.len() { if g.all[i].id == id { return .Some(i) } }
+    .None
+}
+/// Whether the wallpaper's colours are worn, and no theme.
+fn Gallery.on_paper(g: Gallery, c: yobu.base.Config) -> bool { (g.paper is .Some(_)) && (c.theme_source == "auto" || c.theme_source == "caelestia") }
+/// The theme one side has. For one that is gone, broken or without this side Yobu's own stands in.
+fn Gallery.side_of(g: Gallery, c: yobu.base.Config, dark: bool) -> str {
+    let id = if c.theme_source == "builtin" { "yobu" } else if dark { c.theme.dark.clone() } else { c.theme.light.clone() }
+    if g.place(id) is .Some(i) && g.all[i].theme.side(dark) is .Some(_) { id } else { "yobu" }
+}
+/// Whether a theme is worn now, used for light and used for dark. `dark` is the side that shows.
+fn Gallery.uses(g: Gallery, c: yobu.base.Config, id: str, dark: bool) -> (bool, bool, bool) {
+    if g.on_paper(c) { return (id == PAPER, false, false) }
+    let light = g.side_of(c, false) == id
+    let night = g.side_of(c, true) == id
+    (if dark { night } else { light }, light, night)
+}
+fn Gallery.is_dropped(g: Gallery, id: str) -> bool { if g.dropped is .Some(d) { d.id == id } else { false } }
+/// Whether a tile has this part now.
+fn Gallery.has(g: Gallery, i: u64, part: u64) -> bool {
+    let x = g.all[i]
+    if part == TILE { return true }
+    if x.id == PAPER || g.is_dropped(x.id) { return false }
+    match part { SUN => x.theme.light is .Some(_), MOON => x.theme.dark is .Some(_), COPY => true, _ => x.own }
+}
+
+/// When a deleted theme cannot be brought back any more.
+pub fn Gallery.dropped_until(g: Gallery) -> Option<u64> { if g.dropped is .Some(d) && !d.sent { .Some(d.until) } else { .None } }
+
+/// Chooses a theme for every side it has, or for one, and turns to that side if the desktop does not decide.
+fn put_on(mut c: yobu.base.Config, id: str, t: yobu.base.Theme, only: Option<bool>) {
+    c.choose(id, t, only)
+    let both = (t.dark is .Some(_)) && (t.light is .Some(_))
+    if c.theme.mode == "desktop" || both && only is .None { return }
+    c.theme.mode = if only ?? (t.dark is .Some(_)) { "dark" } else { "light" }
+}
+
+/// The rows of the page stand below each other.
+fn stack(mut lines: Vec<Line>) {
+    let y: f64 = 0.0
+    for x in mut lines {
+        x.y = y
+        y += x.h
+    }
+}
+/// The lines of the page: the files that are no themes, and the tiles, stand before the last one.
+fn App.theme_lines(a: App) -> Vec<Line> needs { Cairo, std.Unsafe } {
+    let g = a.prefs.gallery
+    let wide = a.prefs.view().w
+    let out: Vec<Line> = []
+    for x in lines_of(THEMES) {
+        let line = x.clone()
+        if line.kind == .Add { line.h = std.num.max(line.h, 54.0 + a.tall_words(if g.flaw == "" { line.about } else { g.flaw }, wide - PASTE_W - IN)) }
+        if line.kind == .Grid {
+            for n in 0..g.broken.len() { out.push(Line { kind: .Broken, first: n, h: 54.0 + a.tall_words(g.broken[n].why, wide - IN * 2.0 - BAD_X) }) }
+            let first: u64 = 0
+            while first < g.all.len() {
+                out.push(Line { kind: .Tiles, first, h: tile_size(wide).1 + TILE_TOP + TILE_FOOT })
+                first += ACROSS
+            }
+        }
+        out.push(line)
+    }
+    stack(mut out)
+    out
+}
+/// How tall a small text of a few lines is.
+fn App.tall_words(a: App, words: str, wide: f64) -> f64 needs { Cairo, std.Unsafe } {
+    let l = lay(a.s.fonts, words, NOTE.within(wide, FEW), [])
+    l.drop()
+    l.h.ceil()
+}
+/// Lays the page out anew: it has other themes or words, or another width.
+fn App.relay(mut a: App) needs { Sys } {
+    if a.prefs.built != .Some(THEMES) { return }
+    if !a.prefs.asking { a.end_question() }
+    let lines = a.theme_lines()
+    if lines.len() != a.prefs.lines.len() {
+        a.no_focus()
+        a.cut_pieces(LINES)
+        for _ in 0..lines.len() + if a.prefs.asking { 2 } else { 0 } { let node = a.s.node(a.prefs.root); a.prefs.pieces.push(Piece { node }) }
+        a.prefs.at = NOWHERE
+        a.prefs.down = NOWHERE
+    }
+    a.prefs.lines = lines
+    // Nothing fades from one theme to another that took its place.
+    for i in LINES..a.prefs.pieces.len() { a.prefs.pieces[i].says = ""; a.prefs.pieces[i].stale = true }
+    a.prefs.dirty = true
+}
+/// A file changed: the page shows what there is now.
+pub fn App.look_at_themes(mut a: App) needs { Sys } {
+    if a.prefs.built != .Some(THEMES) || !a.prefs.gallery.look() { return }
+    if a.prefs.gallery.dropped is .Some(d) && a.prefs.gallery.place(d.id) is .None { a.prefs.gallery.dropped = .None }
+    a.relay()
+}
+/// Every line of the page is drawn again: what they say of the settings is another.
+fn App.themes_changed(mut a: App) { if a.prefs.built == .Some(THEMES) { for i in LINES..a.prefs.pieces.len() { a.prefs.pieces[i].stale = true } } }
+
+/// What a row of tiles says: for each of its themes whether it is worn, used for light, for dark, copied, deleted.
+fn App.tiles_say(a: App, first: u64) -> str {
+    let g = a.prefs.gallery
+    let out = ""
+    for i in first..std.num.min(first + ACROSS, g.all.len()) {
+        let id = g.all[i].id
+        let (worn, light, dark) = g.uses(a.prefs.conf, id, a.dark)
+        for x in [worn, light, dark, g.copied == id, g.is_dropped(id)] { out.push(if x { "1" } else { "0" }) }
+    }
+    out
+}
+/// Which themes each side has.
+fn App.sides_text(a: App) -> str {
+    let g = a.prefs.gallery
+    if g.on_paper(a.prefs.conf) { return "The wallpaper decides." }
+    "Light: ${g.name_of(a.prefs.conf, false)}  ·  Dark: ${g.name_of(a.prefs.conf, true)}"
+}
+fn Gallery.name_of(g: Gallery, c: yobu.base.Config, dark: bool) -> str { if g.place(g.side_of(c, dark)) is .Some(i) { g.all[i].theme.name.clone() } else { "" } }
+
+fn App.click_tile(mut a: App, i: u64, part: u64) needs { Sys } fails { std.os.Errno } {
+    if i >= a.prefs.gallery.all.len() || !a.prefs.gallery.has(i, part) { return }
+    if a.prefs.gallery.flaw != "" { a.prefs.gallery.flaw = ""; a.relay() }
+    let x = a.prefs.gallery.all[i].clone()
+    match part {
+        COPY => {
+            a.s.give(x.theme.write())
+            a.prefs.gallery.copied = x.id.clone()
+            a.prefs.gallery.copied_until = .Some(std.sys.Clock.now() + 1500000000)
+            a.prefs.dirty = true
+        }
+        DROP => a.drop_theme(x.id)?
+        _ => if a.prefs.gallery.is_dropped(x.id) { a.undo_drop()? } else { a.use_theme(x, match part { SUN => .Some(false), MOON => .Some(true), _ => .None })? }
+    }
+}
+fn App.use_theme(mut a: App, x: yobu.base.Listed, only: Option<bool>) needs { Sys } fails { std.os.Errno } {
+    if x.id == PAPER { a.prefs.conf.theme_source = "auto" } else { put_on(mut a.prefs.conf, x.id, x.theme, only) }
+    a.try_on()?
+}
+
+/// Takes one of the user's own themes away. It stays in its place, and in its file, for as long as this can be undone.
+fn App.drop_theme(mut a: App, id: str) needs { Sys } fails { std.os.Errno } {
+    a.really_drop()
+    let was = a.prefs.conf.theme.clone()
+    if was.dark == id { a.prefs.conf.theme.dark = "yobu" }
+    if was.light == id { a.prefs.conf.theme.light = "yobu" }
+    a.prefs.gallery.dropped = .Some(Dropped { id: id.clone(), until: std.sys.Clock.now() + 5 * SECOND, was, now: a.prefs.conf.theme.clone() })
+    a.try_on()?
+}
+fn App.undo_drop(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let .Some(d) = a.prefs.gallery.dropped.clone() else { return }
+    if d.sent { return }
+    a.prefs.gallery.dropped = .None
+    // Another one may have been chosen since.
+    if a.prefs.conf.theme == d.now { a.prefs.conf.theme = d.was.clone() }
+    a.try_on()?
+}
+/// The time to undo it is over.
+fn App.really_drop(mut a: App) needs { Sys } {
+    let .Some(d) = a.prefs.gallery.dropped.clone() else { return }
+    if d.sent { return }
+    d.sent = true
+    if !a.send("theme_remove", yobu.base.Params { value: .Some(d.id.clone()) }, .Removed) { a.prefs.gallery.dropped = .None; a.blame(NO_DAEMON); return }
+    a.prefs.gallery.dropped = .Some(d)
+}
+fn App.removed(mut a: App, r: yobu.base.Reply) needs { Sys } {
+    a.prefs.gallery.dropped = .None
+    a.prefs.dirty = true
+    if !r.ok { a.blame(r.error ?? "Request failed") }
+    a.look_at_themes()
+}
+
+/// Asks for the text on the clipboard, to add it as a theme.
+fn App.paste_theme(mut a: App) needs { Sys } fails { std.os.Errno } {
+    a.flawed(if a.s.has_text() { "" } else { "There is no text on the clipboard." })
+    a.prefs.gallery.pasting = a.prefs.gallery.flaw == ""
+    if a.prefs.gallery.pasting { a.s.fetch()? }
+}
+/// Says why there is no new theme.
+fn App.flawed(mut a: App, why: str) needs { Sys } {
+    if a.prefs.gallery.flaw == why { return }
+    a.prefs.gallery.flaw = why.clone()
+    a.relay()
+}
+/// The clipboard's text, for a theme if that was asked for. The daemon says whether it is one.
+pub fn App.took_theme(mut a: App, text: str) -> bool needs { Sys } {
+    if !a.prefs.gallery.pasting { return false }
+    a.prefs.gallery.pasting = false
+    if text.trim() == "" { a.flawed("There is no text on the clipboard.") } else { a.add_theme(text, "") }
+    true
+}
+/// `how` is what to do with another theme of the same name.
+fn App.add_theme(mut a: App, text: str, how: str) needs { Sys } {
+    // What was deleted before does not stand in the way of its name.
+    a.really_drop()
+    a.prefs.gallery.text = text.clone()
+    if !a.send("theme_add", yobu.base.Params { value: .Some(text.clone()), action: how.clone() }, .Added) { a.prefs.gallery.text = ""; a.blame(NO_DAEMON) }
+}
+/// The daemon has put the theme with the others, or not: a new one is used at once.
+fn App.added(mut a: App, r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } {
+    let got = std.json.decode<yobu.base.Added>(r.data) catch { std.json.Bad { .. } => { a.prefs.gallery.text = ""; a.flawed(r.error ?? "Request failed"); return } }
+    if got.result == "taken" { a.prefs.gallery.taken = got.name.clone(); a.ask_about(.Taken); return }
+    a.prefs.gallery.text = ""
+    a.look_at_themes()
+    let .Some(i) = a.prefs.gallery.place(got.id) else { return }
+    a.use_theme(a.prefs.gallery.all[i].clone(), .None)?
+    if a.prefs.tile_piece(i) is .Some(piece) { a.show_line(piece) }
+}
+
+/// The line with the tile of theme `i`, and the theme whose tile a cell belongs to.
+fn Prefs.tile_piece(p: Prefs, i: u64) -> Option<u64> {
+    for n in 0..p.lines.len() { if p.lines[n].kind == .Tiles && i >= p.lines[n].first && i < p.lines[n].first + ACROSS { return .Some(LINES + n) } }
+    .None
+}
+fn Prefs.tile_at(p: Prefs, at: Place) -> Option<u64> { if p.kind(at.piece) == .Tiles { .Some(p.lines[at.piece - LINES].first + at.cell / PARTS) } else { .None } }
+/// Of all tiles the Tab key stops at one, the last one used or the one that is worn, and at its parts.
+fn App.tile_stops(a: App, piece: u64) -> Vec<Place> {
+    let g = a.prefs.gallery
+    let i = a.prefs.tile_at(a.prefs.focus) ?? 0
+    if a.prefs.tile_at(a.prefs.focus) is .None {
+        for n in 0..g.all.len() { if g.uses(a.prefs.conf, g.all[n].id, a.dark).0 { i = n; break } }
+    }
+    if a.prefs.tile_piece(i) != .Some(piece) { return [] }
+    let from = i % ACROSS * PARTS
+    [Place { piece, cell: from + part } for part in [TILE, SUN, MOON, COPY, DROP] if g.has(i, part)]
+}
+/// The keys of this page. False when it is none of them.
+fn App.press_theme(mut a: App, k: Key) -> bool needs { Sys } fails { std.os.Errno } {
+    if a.prefs.built != .Some(THEMES) || a.prefs.asking || a.prefs.typing != NOWHERE { return false }
+    if k.ctrl && k.sym == 0x76 { a.paste_theme()?; return true }
+    if k.ctrl && k.sym == 0x7a { a.undo_drop()?; return true }
+    let .Some(i) = a.prefs.tile_at(a.prefs.focus) else { return false }
+    if k.ctrl && k.sym == 0x63 { a.click_tile(i, COPY)?; return true }
+    if k.sym == DELETE { a.click_tile(i, DROP)?; return true }
+    let by: i64 = match k.sym { LEFT => -1, RIGHT => 1, UP => -3, DOWN => 3, _ => return false }
+    let to = i.to_i64() + by
+    if to < 0 || to >= a.prefs.gallery.all.len().to_i64() { return true }
+    if a.prefs.tile_piece(to.to_u64()) is .Some(piece) { a.focus_on(Place { piece, cell: to.to_u64() % ACROSS * PARTS + TILE })? }
+    true
+}
