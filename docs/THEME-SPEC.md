@@ -326,9 +326,10 @@ lllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs
   **lost**.
 
 A hyphen at the end is cut. If nothing is lost and there are 1 to 48 characters, that is the id. Otherwise it is the
-first 39 of them (or `theme` if there are none), without a hyphen at the end, then a hyphen and the first 8 digits of
-the BLAKE3 of the name in UTF-8, in small hexadecimal: two such names do not meet in one file. `T3 Chat` is `t3-chat`,
-`Grün & Blau` is `grun-blau`, `海` is `theme-8b87ecaa`.
+first 39 of them (or `theme` if there are none), without a hyphen at the end, then a hyphen and the 32-bit FNV-1a of the
+name, cut as in 1.1 and in UTF-8, as 8 small hexadecimal digits: two such names do not meet in one file. (Start with
+`0x811c9dc5`; for each byte, xor it in and multiply by `0x01000193`, modulo 2^32.) `T3 Chat` is `t3-chat`, `Grün & Blau`
+is `grun-blau`, `海` is `theme-ff1f4d09`.
 
 ### 7.3 Adding a theme
 

@@ -109,7 +109,7 @@ Theme.read(text) -> Reading { theme, strays } fails { Flaw { line, why } }   // 
 Theme.write(t) -> str                                 // our format, tidy
 may_be_theme(text) -> bool                            // cheap: before reading what was copied
 Theme.card(t) -> ThemeCard                            // for metadata.theme
-Theme.side(t, dark) -> Option<Side>, Side.colors(s) -> Colors       // all 23 colours, about 20 us
+Theme.side(t, dark) -> Option<Side>, Side.colors(s) -> Colors       // all 23 colours, about 40 us
 Side.weak(s) -> Vec<Weak { name, on, has, needs }>    // pairs that are hard to read
 Colors.small(c) -> SmallShelf, SmallShelf.colors(s) -> Colors       // a tile or a card, and back for drawing
 themes_dir() -> str, Themes.load(dir) -> Themes { all: Vec<Listed { id, own, theme }>, broken: Vec<Broken { file, why }> }
