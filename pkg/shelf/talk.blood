@@ -3,7 +3,7 @@ namespace yobu.shelf
 
 /// What a request to the daemon was for; its answers come in the same order.
 @derive(Copy, Eq)
-pub enum Want { Nothing, Query, Act, Open, Details, Scan, Settings, Save, Tally, Count }
+pub enum Want { Nothing, Query, Back, Act, Open, Details, Scan, Settings, Save, Tally, Count }
 
 @derive(Copy, Eq)
 enum Stand { Asked, Ready, Failed }
@@ -12,6 +12,9 @@ struct Seen { created: i64, stand: Stand = .Asked, preview: yobu.base.Preview = 
 
 /// A program that asks a site about one link, so a slow site holds up nothing but itself.
 pub struct Lookup { pub pipe: Pipe = Pipe {}, priv id: str = "", pub end: Option<u64> = .None }
+
+/// A deleted item, its place, and until when it can be brought back.
+pub struct Gone { pub item: yobu.base.Item, pub at: u64, pub until: u64 }
 
 pub struct Talk {
     pub daemon: Pipe = Pipe {}
@@ -36,9 +39,8 @@ pub struct Talk {
     pub lookups: Vec<Lookup> = [Lookup {}, Lookup {}, Lookup {}]
     /// Links that wait for one of them.
     pub links: Vec<str> = []
-    /// A deleted item that can still be brought back, and its place.
-    pub undo: Option<(yobu.base.Item, u64)> = .None
-    pub undo_until: Option<u64> = .None
+    /// What was deleted from the row, but not from the history yet, the last one at the end.
+    pub undo: Vec<Gone> = []
     /// How many items the next answer may bring, and whether there may be more.
     pub many: u64 = PAGE
     pub more: bool = false
@@ -73,22 +75,37 @@ pub fn App.ask_more(mut a: App) needs { Sys } {
     a.ask()
 }
 
-/// The time to bring a deleted item back is over.
-pub fn App.really_delete(mut a: App) needs { Sys } {
-    let gone = std.mem.take(mut a.talk.undo)
-    a.talk.undo_until = .None
-    if gone is .Some(g) { let _ = a.send("action", yobu.base.Params { id: .Some(g.0.id.clone()), action: "delete" }, .Act) }
+/// When the next deleted item cannot be brought back any more.
+pub fn Talk.undo_at(t: Talk) -> Option<u64> { if t.undo.len() == 0 { .None } else { .Some(t.undo[0].until) } }
+/// Deletes for good what could be brought back until `now`.
+pub fn App.really_delete(mut a: App, now: u64) needs { Sys } {
+    while a.talk.undo.len() > 0 && a.talk.undo[0].until <= now {
+        if (try a.talk.undo.remove(0)) is .Ok(g) { let _ = a.send("action", yobu.base.Params { id: .Some(g.item.id), action: "delete" }, .Act) }
+    }
 }
 fn App.undo(mut a: App) needs { Sys } {
-    let gone = std.mem.take(mut a.talk.undo)
-    a.talk.undo_until = .None
-    let .Some(g) = gone else { return }
+    let g = a.talk.undo.pop() catch { std.NotFound { .. } => return }
     let back = a.items.clone()
-    let at = std.num.min(g.1, back.len())
-    back.insert(at, g.0) ?? ()
+    let at = std.num.min(g.at, back.len())
+    back.insert(at, g.item) ?? ()
     a.fill(back, .Refresh)
     for i in 0..a.shown.len() { if a.shown[i] == at { a.pick(i, true); break } }
-    a.note_until = .Some(0)
+    a.note_gone()
+}
+/// Leaves out what was deleted a moment ago, unless it was copied again since: then that copy stays.
+fn Talk.leave_out(mut t: Talk, mut items: Vec<yobu.base.Item>) {
+    if t.undo.len() == 0 { return }
+    for x in items { t.undo.retain(|g| g.item.id != x.id || g.item.created_at == x.created_at) }
+    for g in t.undo { items.retain(|x| x.id != g.item.id) }
+}
+fn App.leave_out(mut a: App, mut items: Vec<yobu.base.Item>) {
+    let n = a.talk.undo.len()
+    a.talk.leave_out(mut items)
+    if a.talk.undo.len() != n { a.note_gone() }
+}
+/// Another tab or a search need not list what was copied again: looks for it among the newest.
+fn App.look_back(mut a: App) needs { Sys } {
+    if a.talk.undo.len() > 0 && (a.tab != 0 || a.query.text != "") { let _ = a.send("query", yobu.base.Params { limit: .Some(PAGE) }, .Back) }
 }
 
 /// Asks for the items that match the search text, now or when the answer on its way is in.
@@ -148,7 +165,7 @@ fn App.obey(mut a: App, e: yobu.base.Event) needs { Sys } fails { std.os.Errno }
         "toggle" => if a.open { a.hide() } else { a.show(e.monitor, now)? }
         "hide" => a.hide()
         "settings" => { a.show(e.monitor, now)?; a.open_prefs()? }
-        "changed" => if a.open { a.ask() }
+        "changed" => if a.open { a.ask(); a.look_back() }
         _ => {}
     }
 }
@@ -170,7 +187,7 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
             a.look.now = wall()
             a.talk.more = q.items.len() >= a.talk.many && a.talk.many < MOST
             let items = q.items
-            if a.talk.undo is .Some(gone) { items.retain(|x| x.id != gone.0.id) }
+            a.leave_out(mut items)
             a.fill(items, how)
             // Those in view may have lost theirs with the daemon before.
             for i in 0..a.slots.len() {
@@ -182,8 +199,12 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
                 a.look.words = words
                 for i in 0..a.slots.len() { a.slots[i].fresh = false }
             }
-            a.stale.search = true
             a.warn(q.warning ?? "")
+        }
+        .Back => {
+            let q = std.json.decode<yobu.base.QueryResponse>(r.data) catch { std.json.Bad { .. } => return }
+            let items = q.items
+            a.leave_out(mut items)
         }
         .Act => if !r.ok { a.complain(why)? }
         .Open => {
