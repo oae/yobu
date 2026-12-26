@@ -1,0 +1,327 @@
+/// Reading and writing theme files. The text may come from the clipboard: it is bounded, and what is wrong with
+/// it is said with its line.
+namespace yobu.base
+
+/// What is wrong with a theme, and in which line; 0 is the whole of it. `why` may repeat words of the file: it is
+/// for the user's eyes, never for a log.
+@derive(Eq, Show)
+pub struct Flaw { pub line: u64 = 0, pub why: str }
+pub fn Flaw.text(f: Flaw) -> str { if f.line == 0 { f.why.clone() } else { "Line ${f.line}: ${f.why}" } }
+
+/// `strays` are names at the top of the file that mean nothing to this version.
+@derive(Eq, Show)
+pub struct Reading { pub theme: Theme, pub strays: Vec<str> = [] }
+
+pub const THEME_BYTES: u64 = 262144
+const FORMAT: u64 = 1
+const TOP: [str; 7] = ["yobu", "name", "by", "motion", "dark", "light", "$$schema"]
+const SIDE: [str; 4] = ["canvas", "accent", "colors", "code"]
+
+/// A value in the text and the name it has there, all as places in the text.
+@derive(Copy)
+struct Entry { key: u64 = 0, key_end: u64 = 0, at: u64 = 0, end: u64 = 0 }
+
+/// A theme in our own format, or in one of those of T3 Code and VS Code.
+pub fn Theme.read(text: str) -> Reading fails { Flaw } {
+    if text.len() > THEME_BYTES { fail Flaw { why: "A theme has at most 256 KB." } }
+    let src = without_comments(std.bytes.of_str(text).view_of())?
+    let c = std.json.Cursor.new(src)
+    c.skip_value() catch { bad => fail not_json(src, bad.at) }
+    if !c.at_end() { fail not_json(src, c.offset()) }
+    let root = Entry { end: c.offset() }
+    while src[root.at] <= 32 { root.at += 1 }
+    if src[root.at] != '{' { fail Flaw { line: line_at(src, root.at), why: "A theme starts with { and ends with }." } }
+    let top = root.entries(src)
+    if named(top, src, "yobu") is .Some(v) { return ours(src, root, v)? }
+    if named(top, src, "version") is .Some(_) && named(top, src, "appearance") is .Some(_) { return Reading { theme: from_t3(src, top)? } }
+    if is_vscode(src, top) { return Reading { theme: from_vscode(src, top)? } }
+    fail Flaw { why: "This is not a theme: \"yobu\": 1 is missing." }
+}
+
+/// Whether it is worth reading `text` as a theme: most copied text is told apart by its first byte.
+pub fn may_be_theme(text: str) -> bool {
+    if text.len() > THEME_BYTES { return false }
+    let t = text.trim_start()
+    if !(t.starts_with("{") || t.starts_with("/") || t.starts_with("\u{feff}")) { return false }
+    t.contains("\"yobu\"") || t.contains("\"appearance\"") || t.contains("\"tokenColors\"") || t.contains("\"editor.background\"")
+}
+
+fn ours(src: [u8], root: Entry, version: Entry) -> Reading fails { Flaw } {
+    let n = version.value(src).as_u64() ?? 0
+    if n == 0 { fail flaw(src, version.at, "\"yobu\" has to be 1, the version of the format.") }
+    if n > FORMAT { fail flaw(src, version.at, "This theme needs a newer Yobu.") }
+    let strays: Vec<Entry> = []
+    let top = root.pick(src, TOP, mut strays)?
+    let .Some(name) = top[1] else { fail Flaw { why: "The theme has no \"name\"." } }
+    let t = Theme { name: name.name_in(src)? }
+    if top[2] is .Some(by) { t.by = by.name_in(src)? }
+    if top[3] is .Some(m) {
+        let .Some(motion) = Motion.of(m.text_in(src)?) else { fail flaw(src, m.at, "There is no motion ${m.said(src)}. There are: ${listed(MOTIONS)}.") }
+        t.motion = motion
+    }
+    if top[4] is .Some(s) { t.dark = .Some(s.side_in(src)?) }
+    if top[5] is .Some(s) { t.light = .Some(s.side_in(src)?) }
+    if (t.dark is .None) && (t.light is .None) { fail Flaw { why: "The theme has neither \"dark\" nor \"light\"." } }
+    Reading { theme: move t, strays: [shortened(src[e.key..e.key_end]) for e in strays] }
+}
+
+fn Entry.side_in(e: Entry, src: [u8]) -> Side fails { Flaw } {
+    let strays: Vec<Entry> = []
+    let parts = e.pick(src, SIDE, mut strays)?
+    if strays.len() > 0 { fail strays[0].stray(src, SIDE) }
+    let .Some(canvas) = parts[0] else { fail flaw(src, e.at, "${e.said_key(src)} needs a \"canvas\".") }
+    let .Some(accent) = parts[1] else { fail flaw(src, e.at, "${e.said_key(src)} needs an \"accent\".") }
+    let side = Side { canvas: canvas.color_in(src)?, accent: accent.color_in(src)? }
+    for part in 2u64..4 {
+        let .Some(table) = parts[part] else { continue }
+        let first = if part == 2 { 0 } else { KEYWORD }
+        let names = if part == 2 { NAMES[0..KEYWORD] } else { NAMES[KEYWORD..] }
+        let set = table.pick(src, names, mut strays)?
+        if strays.len() > 0 { fail strays[0].stray(src, names) }
+        for i in 0..set.len() {
+            if set[i] is .Some(c) { side.own[first + i] = c.color_in(src)? }
+        }
+    }
+    side
+}
+
+/// What to say about a name that is not one of `names`.
+fn Entry.stray(e: Entry, src: [u8], names: [str]) -> Flaw {
+    let raw = src[e.key..e.key_end]
+    let key = std.json.key_str(raw) ?? ""
+    let home = if one_of(SIDE[0..2], key) { "beside \"colors\"" }
+        else if one_of(NAMES[0..KEYWORD], key) { "in \"colors\"" }
+        else if one_of(NAMES[KEYWORD..], key) { "in \"code\"" }
+        else { "" }
+    if home != "" { return flaw(src, e.at, "${e.said_key(src)} belongs $home.") }
+    let near = ""
+    let least: u64 = 4
+    let small = shortened(raw).lower()
+    for name in names {
+        let far = std.text.damerau_levenshtein(small, name.lower(), least) ?? least
+        // Another word of the same length is not a slip of the finger.
+        if far < least && far * 2 <= name.len() {
+            least = far
+            near = name.clone()
+        }
+    }
+    flaw(src, e.at, if near == "" { "There is no ${e.said_key(src)}. There are: ${listed(names)}." } else { "There is no ${e.said_key(src)}. Did you mean \"$near\"?" })
+}
+
+fn Entry.text_in(e: Entry, src: [u8]) -> str fails { Flaw } {
+    e.value(src).as_str() catch { _ => fail flaw(src, e.at, "${e.said_key(src)} has to be text in quotes.") }
+}
+
+/// 1 to 48 characters, and none that cannot be seen: they could make a name look like another one.
+fn Entry.name_in(e: Entry, src: [u8]) -> str fails { Flaw } {
+    let s = e.text_in(src)?
+    let t = s.trim()
+    let n: u64 = 0
+    for c in t.chars() {
+        if unseen(c) { fail flaw(src, e.at, "${e.said_key(src)} has a character that cannot be seen.") }
+        n += 1
+    }
+    if n == 0 { fail flaw(src, e.at, "${e.said_key(src)} is empty.") }
+    if n > NAME_LETTERS { fail flaw(src, e.at, "${e.said_key(src)} is longer than $NAME_LETTERS characters.") }
+    t.clone()
+}
+const NAME_LETTERS: u64 = 48
+/// Control characters, line and paragraph ends, and marks that turn the direction or have no width. The two that
+/// join letters stay: some scripts, and some emoji, cannot be written without them.
+fn unseen(c: u32) -> bool {
+    c < 32 || c >= 127 && c < 160 || c == 0xad || c == 0x61c || c == 0x200b || c == 0x200e || c == 0x200f
+        || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff
+}
+
+fn Entry.color_in(e: Entry, src: [u8]) -> u32 fails { Flaw } {
+    let s = e.value(src).as_str() catch { _ => fail flaw(src, e.at, "${e.said_key(src)} has to be a color in quotes.") }
+    let .Some(c) = Tint.of(s) else { fail flaw(src, e.at, "${e.said(src)} is not a color. Write #rrggbb, #rgb or oklch(0.62 0.2 25).") }
+    if c.alpha is .Some(_) { fail flaw(src, e.at, "${e.said(src)} is see-through. The colors of a theme are solid: write #rrggbb.") }
+    c.color
+}
+
+/// A colour as other programs write them too: with how much of it is seen, when that is said.
+@derive(Copy)
+struct Tint { color: u32, alpha: Option<f64> = .None }
+/// `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `oklch(L C H)` or `oklch(L C H / A)`.
+fn Tint.of(s: str) -> Option<Tint> {
+    if s.starts_with("#") {
+        let c = parse_color(s)?
+        return .Some(Tint { color: c | 255, alpha: if s.len() == 5 || s.len() == 9 { .Some(channel(c, 0)) } else { .None } })
+    }
+    if s.len() < 7 || !s[0..6].eq_ignore_ascii_case("oklch(") || !s.ends_with(")") { return .None }
+    let body = s[6..s.len() - 1]
+    let cut = body.find("/") ?? body.len()
+    let parts = body[0..cut].split_whitespace()
+    if parts.len() != 3 { return .None }
+    let l = share(parts[0])?
+    let c = decimal(parts[1])?
+    let h = decimal(parts[2])?
+    let alpha: Option<f64> = if cut < body.len() { .Some(share(body[cut + 1..].trim())?) } else { .None }
+    if l > 1.0 || c < 0.0 || c > 1.0 || h < -360.0 || h > 360.0 || (alpha ?? 1.0) > 1.0 { return .None }
+    .Some(Tint { color: Lch { l, c, h }.color(), alpha })
+}
+/// 0.62 or 62%.
+fn share(s: str) -> Option<f64> {
+    let v = if s.ends_with("%") { decimal(s[0..s.len() - 1])? / 100.0 } else { decimal(s)? }
+    if v < 0.0 { .None } else { .Some(v) }
+}
+/// Digits, at most one point among them, and a minus in front: no exponent, no infinity.
+fn decimal(s: str) -> Option<f64> {
+    if s.len() > 24 { return .None }
+    let digits: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 48 && b <= 57 { digits += 1 } else if !(b == 46 || b == 45 && i == 0) { return .None }
+    }
+    if digits == 0 { return .None }
+    (try std.num.parse_f64(s)).ok()
+}
+
+fn Entry.value(e: Entry, src: [u8]) -> std.json.Cursor from { src } { std.json.Cursor.new(src[e.at..e.end]) }
+fn Entry.called(e: Entry, src: [u8], name: str) -> bool { std.json.key_eq(src[e.key..e.key_end], name) }
+
+/// What is in an object or a list, and nothing for any other value. The text was found to be valid before.
+fn Entry.entries(e: Entry, src: [u8]) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let list = src[e.at] == '['
+    if !list && src[e.at] != '{' { return out }
+    let c = e.value(src)
+    loop {
+        let key = e.at + c.offset()
+        let .Some((name, size)) = next_part(mut c, list) else { return out }
+        let end = e.at + c.offset()
+        // Before a name there are only spaces and a comma or a bracket.
+        while !list && src[key] != '"' { key += 1 }
+        out.push(Entry { key: key + 1, key_end: key + 1 + name, at: end - size, end })
+    }
+}
+/// How long the name and the value of the next part are.
+fn next_part(mut c: std.json.Cursor, list: bool) -> Option<(u64, u64)> {
+    if list {
+        let x = (c.next_elem() ?? .None)?
+        return .Some((0, (x.raw() ?? b"").len()))
+    }
+    let f = (c.next_field() ?? .None)?
+    .Some((f.key_raw.len(), (f.value.raw() ?? b"").len()))
+}
+/// The entry called `name`; the last one when there are several, as JavaScript does it.
+fn named(list: Vec<Entry>, src: [u8], name: str) -> Option<Entry> {
+    let found: Option<Entry> = .None
+    for x in list { if x.called(src, name) { found = .Some(x) } }
+    found
+}
+/// The entries of `e` called `names`, in that order, and the first few with other names. No name may come twice.
+fn Entry.pick(e: Entry, src: [u8], names: [str], mut strays: Vec<Entry>) -> Vec<Option<Entry>> fails { Flaw } {
+    if src[e.at] != '{' { fail flaw(src, e.at, "${e.said_key(src)} has to start with { and end with }.") }
+    let found: Vec<Option<Entry>> = [.None for _ in names]
+    for x in e.entries(src) {
+        let known = false
+        for i in 0..names.len() {
+            if !x.called(src, names[i]) { continue }
+            if found[i] is .Some(_) { fail flaw(src, x.at, "${x.said_key(src)} is there twice.") }
+            found[i] = .Some(x)
+            known = true
+        }
+        if !known && strays.len() < 16 { strays.push(x) }
+    }
+    found
+}
+
+fn flaw(src: [u8], at: u64, why: str) -> Flaw { Flaw { line: line_at(src, at), why: why.clone() } }
+fn line_at(src: [u8], at: u64) -> u64 {
+    let n: u64 = 1
+    for i in 0..std.num.min(at, src.len()) { if src[i] == '\n' { n += 1 } }
+    n
+}
+fn not_json(src: [u8], at: u64) -> Flaw {
+    let from = at
+    while from < src.len() && src[from] <= 32 { from += 1 }
+    if from >= src.len() { return flaw(src, src.len(), "The file ends too early.") }
+    flaw(src, from, "This is not valid JSON from ${shortened(src[from..])} on.")
+}
+fn listed(names: [str]) -> str { std.text.join([n.clone() for n in names], ", ") }
+fn Entry.said_key(e: Entry, src: [u8]) -> str { "\"${shortened(src[e.key..e.key_end])}\"" }
+fn Entry.said(e: Entry, src: [u8]) -> str { "\"${shortened(std.bytes.of_str(e.value(src).as_str() ?? "").view_of())}\"" }
+/// The start of the first line, for a message.
+fn shortened(b: [u8]) -> str {
+    let s = std.text.from_utf8_lossy(b[0..std.num.min(b.len(), 160)])
+    let out = ""
+    let n: u64 = 0
+    for c in s.trim().chars() {
+        if c == 10 || n == 32 { return "$out…" }
+        out.push_scalar(if unseen(c) { 32 } else { c })
+        n += 1
+    }
+    out
+}
+
+/// Comments, commas before a closing bracket and a byte order mark become spaces: every line stays where it is.
+fn without_comments(text: [u8]) -> Vec<u8> fails { Flaw } {
+    let out = text.to_vec()
+    let n = text.len()
+    let i: u64 = if n >= 3 && text[0] == 0xef && text[1] == 0xbb && text[2] == 0xbf { cleared(mut out, 0, 3) } else { 0 }
+    // The last two bytes that are neither space nor comment, and where the last comma is.
+    let last: u8 = 0
+    let before: u8 = 0
+    let comma: u64 = 0
+    while i < n {
+        let b = text[i]
+        let next = if i + 1 < n { text[i + 1] } else { 0 }
+        if b == '/' && next == '/' {
+            let end = i
+            while end < n && text[end] != '\n' { end += 1 }
+            i = cleared(mut out, i, end)
+        } else if b == '/' && next == '*' {
+            let end = i + 2
+            while end + 1 < n && !(text[end] == '*' && text[end + 1] == '/') { end += 1 }
+            if end + 1 >= n { fail flaw(text, i, "This comment never ends.") }
+            i = cleared(mut out, i, end + 2)
+        } else if b <= 32 {
+            i += 1
+        } else {
+            if (b == '}' || b == ']') && last == ',' && before != ',' && before != '{' && before != '[' { out[comma] = 32 }
+            if b == ',' { comma = i }
+            before = last
+            last = b
+            i += 1
+            if b == '"' {
+                while i < n && text[i] != '"' { i += if text[i] == '\\' { 2 } else { 1 } }
+                i += 1
+            }
+        }
+    }
+    out
+}
+fn cleared(mut b: Vec<u8>, from: u64, end: u64) -> u64 {
+    for i in from..end { if b[i] != '\n' { b[i] = 32 } }
+    end
+}
+
+/// The theme as a tidy file: only what it sets itself, in our own format.
+pub fn Theme.write(t: Theme) -> str {
+    let s = "{\n  \"yobu\": $FORMAT,\n  \"name\": ${std.json.encode(t.name)}"
+    if t.by != "" { s.push(",\n  \"by\": ${std.json.encode(t.by)}") }
+    if t.motion != .Plain { s.push(",\n  \"motion\": \"${t.motion.name()}\"") }
+    if t.dark is .Some(side) { s.push(side.written("dark")) }
+    if t.light is .Some(side) { s.push(side.written("light")) }
+    s.push("\n}\n")
+    s
+}
+fn Side.written(side: Side, name: str) -> str {
+    let s = ",\n  \"$name\": {\n    \"canvas\": \"${color_text(side.canvas)}\",\n    \"accent\": \"${color_text(side.accent)}\""
+    for part in 0u64..2 {
+        let first = if part == 0 { 0 } else { KEYWORD }
+        let end = if part == 0 { KEYWORD } else { NAMES.len() }
+        let some = false
+        for i in first..end {
+            if side.own[i] == 0 { continue }
+            s.push(if some { "," } else if part == 0 { ",\n    \"colors\": {" } else { ",\n    \"code\": {" })
+            s.push("\n      \"${NAMES[i]}\": \"${color_text(side.own[i])}\"")
+            some = true
+        }
+        if some { s.push("\n    }") }
+    }
+    s.push("\n  }")
+    s
+}

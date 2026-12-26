@@ -34,6 +34,17 @@ pub struct CaptureConfig {
 @derive(std.Json, Copy, Eq, Show, std.Default)
 pub struct PluginConfig { pub enabled: bool = true, pub network: bool = false }
 
+/// Which theme each side has, and which side is worn. `mode` is dark when a file does not say, so that a shelf
+/// from before there were themes stays as it was; a new installation's file says `desktop`.
+@derive(std.Json, Eq, Show, std.Default)
+pub struct ThemeConfig {
+    pub light: str = "yobu"
+    pub dark: str = "yobu"
+    pub mode: str = "dark"
+    /// `theme`, or one of `MOTIONS`.
+    pub motion: str = "theme"
+}
+
 @derive(std.Json, Eq, Show, std.Default)
 pub struct Config {
     pub edge: str = "right"
@@ -44,7 +55,10 @@ pub struct Config {
     pub max_unpinned_items: u64 = 1000
     pub soft_budget_mib: u64 = 256
     pub oversize_expiry_hours: u64 = 24
+    /// `auto` (and `caelestia`, which means the same): the wallpaper's colours, and the themes where there are none.
+    /// `theme`: always the themes. `builtin`: the Yobu theme.
     pub theme_source: str = "auto"
+    pub theme: ThemeConfig = ThemeConfig {}
     pub vision: VisionConfig = VisionConfig {}
     pub url_preview: UrlPreviewConfig = UrlPreviewConfig {}
     pub providers: Providers = Providers {}
@@ -67,7 +81,10 @@ fn has_control(s: str) -> bool {
 pub fn Config.validate(c: Config) fails { Fault } {
     if !one_of(["left", "right", "top", "bottom"], c.edge) { fail Fault { why: "edge must be left, right, top, or bottom" } }
     if c.monitor.len() > 128 || has_control(c.monitor) { fail Fault { why: "monitor name is invalid" } }
-    if !one_of(["auto", "caelestia", "builtin"], c.theme_source) { fail Fault { why: "theme source must be auto, caelestia, or builtin" } }
+    if !one_of(["auto", "caelestia", "builtin", "theme"], c.theme_source) { fail Fault { why: "theme source must be auto, caelestia, builtin, or theme" } }
+    if !is_slug(c.theme.light) || !is_slug(c.theme.dark) { fail Fault { why: "theme names have only small letters, digits, and hyphens" } }
+    if !one_of(["desktop", "light", "dark"], c.theme.mode) { fail Fault { why: "theme mode must be desktop, light, or dark" } }
+    if c.theme.motion != "theme" && !one_of(MOTIONS, c.theme.motion) { fail Fault { why: "theme motion must be theme, plain, blood, water, fire, leaves, ink, or bubbles" } }
     if !within(c.retention_days, 1, 3650) || !within(c.max_unpinned_items, 1, 100000) || !within(c.soft_budget_mib, 16, 8192) || !within(c.oversize_expiry_hours, 1, 168) {
         fail Fault { why: "history settings are outside their safe bounds" }
     }
@@ -107,6 +124,9 @@ pub fn Config.parse(text: str) -> Config fails { Fault } {
     let json = std.bytes.Bytes.new()
     toml.json_into(std.bytes.of_str(text).view_of(), mut json) catch { _ => fail Fault { why: "config.toml is not valid TOML" } }
     let c = std.json.decode_bytes<Config>(json.view_of()) catch { _ => fail Fault { why: "config.toml has a value of the wrong type" } }
+    // Somebody may write the name of a theme as it is shown.
+    c.theme.light = slug_of(c.theme.light)
+    c.theme.dark = slug_of(c.theme.dark)
     c.validate()?
     c
 }
@@ -130,6 +150,7 @@ pub fn Config.write_into(c: Config, text: str) -> str fails { Fault } {
         ("edge", quoted(c.edge)), ("follow_focused_monitor", "${c.follow_focused_monitor}"), ("monitor", quoted(c.monitor))
         ("direct_paste", "${c.direct_paste}"), ("retention_days", "${c.retention_days}"), ("max_unpinned_items", "${c.max_unpinned_items}")
         ("soft_budget_mib", "${c.soft_budget_mib}"), ("oversize_expiry_hours", "${c.oversize_expiry_hours}"), ("theme_source", quoted(c.theme_source))
+        ("theme.light", quoted(c.theme.light)), ("theme.dark", quoted(c.theme.dark)), ("theme.mode", quoted(c.theme.mode)), ("theme.motion", quoted(c.theme.motion))
         ("vision.enabled", "${c.vision.enabled}"), ("vision.ocr_enabled", "${c.vision.ocr_enabled}")
         ("vision.object_detection_enabled", "${c.vision.object_detection_enabled}")
         ("vision.analyze_local_image_files", "${c.vision.analyze_local_image_files}")

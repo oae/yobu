@@ -1,0 +1,186 @@
+/// The themes there are, the ones that come with Yobu and the user's own, and what the shelf wears of them.
+namespace yobu.base
+
+/// The user's own themes, one file each. The name of a file is what `config.toml` calls the theme.
+pub fn themes_dir() -> str needs { std.sys.Env } { "${config_dir()}/themes" }
+pub const MOST_THEMES: u64 = 100
+
+/// `id` is what `config.toml` and the commands call it.
+@derive(Eq, Show)
+pub struct Listed { pub id: str, pub own: bool, pub theme: Theme }
+/// A file that is no theme, and why. Both are for the user's eyes, never for a log.
+@derive(Eq, Show)
+pub struct Broken { pub file: str, pub why: str }
+@derive(Eq, Show)
+pub struct Themes { pub all: Vec<Listed>, pub broken: Vec<Broken> }
+
+/// The built-in themes in their order, then the user's own by name.
+pub fn Themes.load(dir: str) -> Themes needs { std.sys.Fs } {
+    let all: Vec<Listed> = [Listed { id: id.clone(), own: false, theme: built_in(id) ?? Theme { name: id.clone() } } for id in BUILT_IN]
+    let broken: Vec<Broken> = []
+    let own: Vec<Listed> = []
+    for file in files(dir) {
+        let id = file[0..file.len() - 5]
+        let got = try own_theme(dir, id)
+        match move got {
+            .Ok(theme) => own.push(Listed { id: id.clone(), own: true, theme })
+            .Err(bad) => broken.push(Broken { file: file.clone(), why: bad.text() })
+        }
+    }
+    own.sort_by { a, b => a.theme.name.lower().cmp(b.theme.name.lower()) }
+    for x in move own { all.push(x) }
+    Themes { all, broken }
+}
+fn files(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names = [e.name.clone() for e in std.sys.Fs.list(dir) ?? [] if e.name.ends_with(".json") && !e.name.starts_with(".")]
+    names.sort()
+    names.truncate(MOST_THEMES)
+    names
+}
+fn own_theme(dir: str, id: str) -> Theme needs { std.sys.Fs } fails { Flaw } {
+    if !is_slug(id) { fail Flaw { why: "Only small letters, digits and hyphens can be in the name of the file." } }
+    if reserved(id) { fail Flaw { why: "Yobu has a theme with this name. Give the file another one." } }
+    let raw = std.sys.Fs.read_regular_bounded("$dir/$id.json", THEME_BYTES) catch { _ => fail Flaw { why: "The file cannot be read, or has more than 256 KB." } }
+    Theme.read(raw.to_str() catch { _ => fail Flaw { why: "The file is not UTF-8 text." } })?.theme
+}
+/// The theme with this id or name, `.None` when there is none or its file is broken.
+pub fn theme_called(dir: str, name: str) -> Option<Theme> needs { std.sys.Fs } {
+    let id = slug_of(name)
+    if built_in(id) is .Some(t) { return .Some(t) }
+    (try own_theme(dir, id)).ok()
+}
+/// `wallpaper` is what the commands call the colours of the wallpaper.
+fn reserved(id: str) -> bool { id == "wallpaper" || one_of(BUILT_IN, id) }
+
+/// Puts a theme with the user's own. `how` is what to do when one of them has its name already and differs:
+/// nothing, `replace` it, or keep `both`. Yobu's own themes stay what they are: a copy gets a number at once.
+pub fn add_theme(dir: str, t: Theme, how: str) -> Added needs { std.sys.Fs, std.sys.Random, Posix } fails { Fault } {
+    if !one_of(["", "replace", "both"], how) { fail Fault { why: "action must be replace or both" } }
+    let first = slug_of(t.name)
+    let n: u64 = 1
+    // A copy that is there already need not be written again.
+    while n <= MOST_THEMES + 1 {
+        let copy = Theme { name: numbered(t.name, n), ..t.clone() }
+        let id = slug_of(copy.name)
+        if theme_called(dir, id) == .Some(copy.clone()) { return Added { id, name: copy.name.clone(), result: "same" } }
+        if !reserved(id) && !(std.sys.Fs.exists("$dir/$id.json") ?? true) { break }
+        n += 1
+    }
+    if n > 1 && how != "both" && !reserved(first) {
+        if how == "" { return Added { id: first, name: t.name.clone(), result: "taken" } }
+        n = 1
+    }
+    let named = Theme { name: numbered(t.name, n), ..t.clone() }
+    let id = slug_of(named.name)
+    secure_dir(dir)?
+    if how != "replace" && files(dir).len() >= MOST_THEMES { fail Fault { why: "there are too many themes: remove one first" } }
+    write_private("$dir/$id.json", std.bytes.of_str(named.write()).view_of())?
+    Added { id, name: named.name.clone(), result: "added" }
+}
+fn numbered(name: str, n: u64) -> str {
+    if n == 1 { return name.clone() }
+    let end = " $n"
+    let out = ""
+    let left = NAME_LETTERS - end.len()
+    for c in name.chars() {
+        if left == 0 { break }
+        out.push_scalar(c)
+        left -= 1
+    }
+    "${out.trim()}$end"
+}
+pub fn remove_theme(dir: str, id: str) needs { std.sys.Fs } fails { Fault } {
+    if !is_slug(id) || reserved(id) { fail Fault { why: "only your own themes can be removed" } }
+    std.sys.Fs.remove("$dir/$id.json") catch { _ => fail Fault { why: "there is no theme of your own with this name" } }
+}
+
+pub fn is_slug(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-') { return false }
+    }
+    s.len() >= 1 && s.len() <= NAME_LETTERS
+}
+/// U+00C0 to U+017F without their marks; `-` is no letter.
+const PLAIN: str = "aaaaaaaceeeeiiiidnooooo-ouuuuytsaaaaaaaceeeeiiiidnooooo-ouuuuytyaaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs"
+/// The name of a theme as the name of its file: small letters, digits and hyphens. A name with letters that have
+/// no place there gets the beginning of its BLAKE3, so that two of them never meet in one file.
+pub fn slug_of(name: str) -> str {
+    let out = ""
+    let lost = false
+    for c in name.trim().chars() {
+        let b = if c < 128 { c.to_u8() } else if c >= 0xc0 && c < 0x180 { PLAIN.byte((c - 0xc0).to_u64()) } else { 0 }
+        let b = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' { out.push_byte(b) } else {
+            // Marks that stand on the letter before them are part of it.
+            if c >= 128 && !(c >= 0x300 && c < 0x370) { lost = true }
+            if out != "" && !out.ends_with("-") && !(c >= 0x300 && c < 0x370) { out.push("-") }
+        }
+    }
+    if out.len() > NAME_LETTERS { lost = true }
+    if out != "" && !lost { return if out.ends_with("-") { out[0..out.len() - 1].clone() } else { out } }
+    let start = if out.len() > 39 { out[0..39].clone() } else { out }
+    let hash = hex(std.hash.blake3(std.bytes.of_str(name.trim()).view_of())[0..4])
+    "${if start == "" { "theme" } else if start.ends_with("-") { start[0..start.len() - 1].clone() } else { start }}-$hash"
+}
+
+/// What the shelf wears.
+@derive(Copy, Eq, Show)
+pub struct Worn { pub colors: Colors = Colors {}, pub motion: Motion = .Plain, pub dark: bool = true }
+/// `desktop` is whether it wants dark, if it says so. `scheme` is Caelestia's file, empty without one. A theme that
+/// is gone, broken or has not this side is stood in for by Yobu's own.
+pub fn Config.wear(c: Config, desktop: Option<bool>, scheme: str, dir: str) -> Worn needs { std.sys.Fs } {
+    let pinned = Motion.of(c.theme.motion)
+    if c.theme_source == "auto" || c.theme_source == "caelestia" {
+        if scheme_colors(scheme) is .Some(colors) { return Worn { colors, motion: pinned ?? .Plain, dark: luminance(colors.canvas) < MIDDLE } }
+    }
+    let dark = match c.theme.mode { "light" => false, "dark" => true, _ => desktop ?? scheme_dark(scheme) ?? true }
+    let name = if c.theme_source == "builtin" { "yobu" } else if dark { c.theme.dark } else { c.theme.light }
+    for t in [theme_called(dir, name), built_in("yobu")] {
+        let .Some(t) = t else { continue }
+        if t.side(dark) is .Some(s) { return Worn { colors: s.colors(), motion: pinned ?? t.motion, dark } }
+    }
+    Worn {}
+}
+/// Chooses a theme for every side it has, or for one of them only.
+pub fn Config.choose(mut c: Config, id: str, t: Theme, only: Option<bool>) {
+    c.theme_source = "theme"
+    if (t.dark is .Some(_)) && (only ?? true) { c.theme.dark = id.clone() }
+    if (t.light is .Some(_)) && !(only ?? false) { c.theme.light = id.clone() }
+}
+
+/// The colours that Caelestia makes from the wallpaper.
+pub fn scheme_path() -> str needs { std.sys.Env } {
+    let state = state_dir()
+    "${std.path.parent(state) ?? state}/caelestia/scheme.json"
+}
+pub fn scheme_text() -> str needs { std.sys.Fs, std.sys.Env } {
+    let raw = std.sys.Fs.read_regular_bounded(scheme_path(), 1048576) ?? std.bytes.Bytes.new()
+    raw.to_str() ?? ""
+}
+fn scheme_dark(scheme: str) -> Option<bool> {
+    let b = std.bytes.of_str(scheme)
+    match (std.json.Cursor.new(b.view_of()).opt_str("mode") ?? .None) ?? "" { "dark" => .Some(true), "light" => .Some(false), _ => .None }
+}
+/// Nothing without that file. Colours it does not name are those of the Yobu theme.
+pub fn scheme_colors(scheme: str) -> Option<Colors> {
+    let b = std.bytes.of_str(scheme)
+    let got = try std.json.Cursor.new(b.view_of()).field("colours")
+    let .Ok(all) = got else { return .None }
+    if (all.kind() ?? .Null) != .Object { return .None }
+    let c = Colors {}
+    let accent = scheme_color(all, "primary", c.accent)
+    let muted = scheme_color(all, "onSurfaceVariant", c.muted)
+    let soft = scheme_color(all, "secondary", c.soft)
+    let star = scheme_color(all, "tertiary", c.star)
+    let colors = Colors {
+        canvas: scheme_color(all, "background", c.canvas), accent, card: scheme_color(all, "surfaceContainer", c.card)
+        well: scheme_color(all, "surfaceContainerLowest", c.well), pane: scheme_color(all, "surfaceContainerLow", c.pane)
+        raised: scheme_color(all, "surfaceContainerHighest", c.raised), hover: scheme_color(all, "secondaryContainer", c.hover)
+        line: scheme_color(all, "outlineVariant", c.line), text: scheme_color(all, "onSurface", c.text), soft, muted
+        on_accent: scheme_color(all, "onPrimary", c.on_accent), accent_text: accent, star, danger: scheme_color(all, "error", c.danger)
+        keyword: accent, string: soft, number: star, comment: muted
+    }
+    .Some(colors.covered(cover_of(lch_of(accent))))
+}
+fn scheme_color(all: std.json.Cursor, name: str, or: u32) -> u32 { parse_color((all.opt_str(name) ?? .None) ?? "") ?? or }

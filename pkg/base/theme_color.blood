@@ -1,0 +1,141 @@
+/// Colours as numbers, 0xRRGGBBAA: reading them, OKLCH, and how well one is seen on another.
+/// OKLCH, the way back into sRGB and `readable` are T3 Code's (`themeColors.ts`), to the last digit.
+namespace yobu.base
+
+fn nibble(b: u8) -> Option<u32> {
+    if b >= 48 && b <= 57 { .Some((b - 48).to_u32()) }
+    else if b >= 97 && b <= 102 { .Some((b - 87).to_u32()) }
+    else if b >= 65 && b <= 70 { .Some((b - 55).to_u32()) }
+    else { .None }
+}
+/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`, with or without the `#`.
+pub fn parse_color(s: str) -> Option<u32> {
+    let t = s.trim()
+    let from: u64 = if t.starts_with("#") { 1 } else { 0 }
+    let n = t.len() - from
+    if n != 3 && n != 4 && n != 6 && n != 8 { return .None }
+    let v: u32 = 0
+    for i in from..t.len() {
+        let .Some(d) = nibble(t.byte(i)) else { return .None }
+        v = v << 4 | d
+        if n < 6 { v = v << 4 | d }
+    }
+    .Some(if n == 3 || n == 6 { v << 8 | 255 } else { v })
+}
+/// `#rrggbb`.
+pub fn color_text(c: u32) -> str {
+    let s = "#"
+    s.push_hex_u64((c >> 8).to_u64(), 6)
+    s
+}
+
+pub fn channel(c: u32, shift: u32) -> f64 { ((c >> shift) & 255).to_f64() / 255.0 }
+/// `a` with `t` of `b` mixed in; keeps the alpha of `a`.
+pub fn mix(a: u32, b: u32, t: f64) -> u32 {
+    blend(a, b, t, 24) | blend(a, b, t, 16) | blend(a, b, t, 8) | a & 255
+}
+fn blend(a: u32, b: u32, t: f64, shift: u32) -> u32 {
+    ((channel(a, shift) * (1.0 - t) + channel(b, shift) * t) * 255.0).round().to_u32() << shift
+}
+
+fn linear(c: f64) -> f64 { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) } }
+fn curved(c: f64) -> f64 { if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.pow(1.0 / 2.4) - 0.055 } }
+
+/// Relative luminance as in WCAG 2, 0 to 1.
+pub fn luminance(c: u32) -> f64 {
+    0.2126 * linear(channel(c, 24)) + 0.7152 * linear(channel(c, 16)) + 0.0722 * linear(channel(c, 8))
+}
+/// Black and white are seen equally well on a colour of this luminance: a theme below it is a dark one.
+pub const MIDDLE: f64 = 0.179
+fn ratio(a: f64, b: f64) -> f64 { (std.num.max(a, b) + 0.05) / (std.num.min(a, b) + 0.05) }
+/// 1 to 21, as in WCAG 2.
+pub fn contrast(a: u32, b: u32) -> f64 { ratio(luminance(a), luminance(b)) }
+
+/// Near-black or near-white, whichever stands out more from `c`; black or white where neither reaches 4.5:1.
+pub fn ink_on(c: u32) -> u32 {
+    let l = luminance(c)
+    let near = better(l, 0x171313ff, 0xfffaf8ff)
+    if ratio(l, luminance(near)) >= 4.5 { near } else { better(l, 0x000000ff, 0xffffffff) }
+}
+fn better(l: f64, dark: u32, light: u32) -> u32 { if ratio(l, luminance(dark)) > ratio(l, luminance(light)) { dark } else { light } }
+
+/// A colour in OKLCH: lightness 0 to 1, chroma from 0, hue in degrees.
+@derive(Copy, Eq, Show)
+pub struct Lch { pub l: f64, pub c: f64, pub h: f64 }
+
+pub fn lch_of(color: u32) -> Lch {
+    let r = linear(channel(color, 24))
+    let g = linear(channel(color, 16))
+    let b = linear(channel(color, 8))
+    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt()
+    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt()
+    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt()
+    tone(0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s
+        1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s
+        0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s)
+}
+/// From lightness and the two axes of OKLab, green to red and blue to yellow.
+fn tone(l: f64, a: f64, b: f64) -> Lch { Lch { l, c: a.hypot(b), h: b.atan2(a) * 180.0 / std.f64.PI } }
+fn Lch.axes(x: Lch) -> (f64, f64) {
+    let (up, across) = (x.h * std.f64.PI / 180.0).sin_cos()
+    (x.c * across, x.c * up)
+}
+
+/// Red, green and blue as light, outside 0 to 1 where no screen can show it.
+fn light_of(l: f64, a: f64, b: f64) -> (f64, f64, f64) {
+    let x = l + 0.3963377774 * a + 0.2158037573 * b
+    let y = l - 0.1055613458 * a - 0.0638541728 * b
+    let z = l - 0.0894841775 * a - 1.291485548 * b
+    let (x, y, z) = (x * x * x, y * y * y, z * z * z)
+    let red = 4.0767416621 * x - 3.3077115913 * y + 0.2309699292 * z
+    let green = 0.0 - 1.2684380046 * x + 2.6097574011 * y - 0.3413193965 * z
+    let blue = 0.0 - 0.0041960863 * x - 0.7034186147 * y + 1.707614701 * z
+    (red, green, blue)
+}
+fn shown(l: f64, a: f64, b: f64) -> bool {
+    let (x, y, z) = light_of(l, a, b)
+    std.num.min(x, std.num.min(y, z)) >= -0.0001 && std.num.max(x, std.num.max(y, z)) <= 1.0001
+}
+
+/// The nearest colour a screen shows: what is too strong loses chroma, never lightness or hue.
+pub fn Lch.color(x: Lch) -> u32 {
+    let (a, b) = Lch { c: 1.0, ..x }.axes()
+    let c = x.c
+    if !shown(x.l, c * a, c * b) {
+        let low: f64 = 0.0
+        let high = c
+        // Until it is found to a millionth.
+        while high - low > 0.000001 {
+            let middle = (low + high) / 2.0
+            if shown(x.l, middle * a, middle * b) { low = middle } else { high = middle }
+        }
+        c = low
+    }
+    let (r, g, b) = light_of(x.l, c * a, c * b)
+    byte_of(r) << 24 | byte_of(g) << 16 | byte_of(b) << 8 | 255
+}
+fn byte_of(v: f64) -> u32 { (std.num.clamp(curved(v), 0.0, 1.0) * 255.0).round().to_u32() }
+
+/// `x`, only so much lighter (or darker) that it has a contrast of `least` with every one of `on`. White (or
+/// black) when nothing less will do, or when not even that does.
+pub fn readable(x: Lch, on: [u32], least: f64, lighter: bool) -> u32 {
+    let lums: Vec<f64> = [luminance(c) for c in on]
+    let first = x.color()
+    if worst(first, lums) >= least { return first }
+    let low = if lighter { x.l } else { 0.0 }
+    let high = if lighter { 1.0 } else { x.l }
+    for _ in 0..18 {
+        let middle = (low + high) / 2.0
+        if (worst(Lch { l: middle, ..x }.color(), lums) >= least) == lighter { high = middle } else { low = middle }
+    }
+    let last = Lch { l: if lighter { high } else { low }, ..x }.color()
+    if worst(last, lums) >= least { last } else if lighter { 0xffffffff } else { 0x000000ff }
+}
+pub fn worst_on(c: u32, on: [u32]) -> f64 { worst(c, [luminance(x) for x in on]) }
+/// The contrast of `c` with what it is seen on least well, given as luminances.
+fn worst(c: u32, on: [f64]) -> f64 {
+    let l = luminance(c)
+    let least: f64 = 21.0
+    for o in on { least = std.num.min(least, ratio(l, o)) }
+    least
+}

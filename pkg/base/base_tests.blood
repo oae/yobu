@@ -25,6 +25,29 @@ test "config: saving keeps comments and unknown keys, and drops legacy ones" {
     assert Config.parse(text)? == c
 }
 
+test "config: themes, in files from before there were any and after" {
+    // Nobody's shelf changes: dark, as it was.
+    for text in ["", "theme_source = \"auto\"", "theme_source = \"builtin\"\n[vision]\nenabled = true"] { assert Config.parse(text)?.theme == ThemeConfig {} }
+    assert ThemeConfig {}.mode == "dark" && ThemeConfig {}.motion == "theme"
+    let c = Config.parse("theme_source = \"theme\"\n[theme]\ndark = \"T3 Chat\" # as it is shown\n")?
+    assert c.theme == ThemeConfig { dark: "t3-chat" }
+    for text in ["mode = \"night\"", "motion = \"lava\"", "light = 3"] { assert (try Config.parse("[theme]\n$text")) is .Err(_) }
+    let old = "# mine\ntheme_source = \"auto\" # wallpaper\n\n[theme]\n# at night\ndark = \"yobu\"\nlater = 1\n"
+    let c = Config.parse(old)?
+    c.theme_source = "theme"
+    c.theme = ThemeConfig { light: "grove", dark: "blood", mode: "desktop", motion: "ink" }
+    let text = c.write_into(old)?
+    assert Config.parse(text)? == c && text.contains("# mine") && text.contains("# wallpaper") && text.contains("# at night\ndark = \"blood\"") && text.contains("later = 1")
+    assert Config.parse(c.write_into("")?)? == c
+}
+
+test "config: the file of a new installation differs from the defaults in what follows the desktop" {
+    provide { std.sys.SystemFs } {
+        let c = Config.parse(std.sys.Fs.read_text("config.default.toml")?)?
+        assert c == Config { theme: ThemeConfig { mode: "desktop" }, ..Config {} }
+    }
+}
+
 test "config: the MIME limits" {
     let c = Config {}
     assert c.mime_limit("text/plain;charset=utf-8") == .Some(2097152)
@@ -53,6 +76,18 @@ test "protocol: what the command line prints has its names in alphabetical order
     assert std.json.encode(Status { bytes: 3, items: 1, memory_only: false, vision: s, warning: .None }) == r#"{"bytes":3,"items":1,"memoryOnly":false,"vision":{"complete":1,"eligible":1,"failed":0,"objectModel":"YOLOX-Nano-COCO","ocrModel":"PP-OCRv5-mobile-det+latin-rec","queued":0,"running":0},"warning":null}"#
     assert std.json.encode(QueryResponse { elapsed_micros: 1, items: [], memory_only: false, query: "", warning: .None }) == r#"{"elapsedMicros":1,"items":[],"memoryOnly":false,"provider":"clipboard","query":"","warning":null}"#
     assert std.json.encode(VisionConfig {}) == r#"{"analyze_local_image_files":true,"enabled":true,"object_detection_enabled":true,"ocr_enabled":true,"pause_while_yobu_visible":true}"#
+}
+
+test "protocol: a copied theme, what the desktop prefers, and the answer to theme_add" {
+    let m = Metadata { theme: .Some(ThemeCard { name: "a", light: .Some(Colors {}.small()) }) }
+    let text = std.json.encode(m)
+    assert text == r##"{"language":null,"theme":{"light":{"accent":"#a5c9d4","canvas":"#0b1014","card":"#11191e","line":"#3b4b51","muted":"#9daeb5","onAccent":"#07343d","text":"#dbe4e8"},"name":"a"},"vision":null}"##
+    assert std.json.decode<Metadata>(text)? == m && std.json.decode<Metadata>("{\"language\":null,\"vision\":null}")?.theme is .None
+    for (e, text) in [
+        (Event { event: "scheme", dark: .Some(false) }, r#"{"event":"scheme","dark":false}"#), (Event { event: "scheme" }, r#"{"event":"scheme"}"#)
+        (Event { event: "show", monitor: "DP-1" }, r#"{"event":"show","monitor":"DP-1"}"#)
+    ] { assert std.json.encode(e) == text && std.json.decode<Event>(text)? == e }
+    assert std.json.encode(Added { id: "sea-2", name: "Sea 2", result: "added" }) == r#"{"id":"sea-2","name":"Sea 2","result":"added"}"#
 }
 
 test "pictures: what follows the end of a PNG is left out" {

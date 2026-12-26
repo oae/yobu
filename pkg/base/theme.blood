@@ -1,0 +1,259 @@
+/// Themes: what a theme file says, and every colour of the shelf worked out from it. docs/THEME-SPEC.md is
+/// the same in words, with all numbers; change both.
+namespace yobu.base
+
+/// What the animations of the shelf are made of.
+@derive(Copy, Eq, Show)
+pub enum Motion { Plain, Blood, Water, Fire, Leaves, Ink, Bubbles }
+pub const MOTIONS: [str; 7] = ["plain", "blood", "water", "fire", "leaves", "ink", "bubbles"]
+pub fn Motion.of(name: str) -> Option<Motion> {
+    match name {
+        "plain" => .Some(.Plain), "blood" => .Some(.Blood), "water" => .Some(.Water), "fire" => .Some(.Fire)
+        "leaves" => .Some(.Leaves), "ink" => .Some(.Ink), "bubbles" => .Some(.Bubbles), _ => .None
+    }
+}
+pub fn Motion.name(m: Motion) -> str {
+    match m { .Plain => "plain", .Blood => "blood", .Water => "water", .Fire => "fire", .Leaves => "leaves", .Ink => "ink", .Bubbles => "bubbles" }
+}
+
+/// The colours a theme may set itself, in the order they are written: first those under `colors`, then those
+/// under `code`. `canvas` and `accent` stand beside them.
+pub const NAMES: [str; 18] = [
+    "card", "well", "pane", "raised", "hover", "line", "text", "soft", "muted", "onAccent", "accentText", "star", "danger", "cover"
+    "keyword", "string", "number", "comment"
+]
+const CARD: u64 = 0
+const WELL: u64 = 1
+const PANE: u64 = 2
+const RAISED: u64 = 3
+const HOVER: u64 = 4
+const LINE: u64 = 5
+const TEXT: u64 = 6
+const SOFT: u64 = 7
+const MUTED: u64 = 8
+const ON_ACCENT: u64 = 9
+const ACCENT_TEXT: u64 = 10
+const STAR: u64 = 11
+const DANGER: u64 = 12
+const COVER: u64 = 13
+const KEYWORD: u64 = 14
+const STRING: u64 = 15
+const NUMBER: u64 = 16
+const COMMENT: u64 = 17
+
+/// One side of a theme, dark or light: two colours, and those it sets itself instead of having them worked
+/// out, by their place in `NAMES`; 0 is none.
+@derive(Copy, Eq, Show)
+pub struct Side { pub canvas: u32, pub accent: u32, pub own: [u32; 18] = [0; 18] }
+
+/// `motion` is what the file says; the settings may choose another one.
+@derive(Eq, Show)
+pub struct Theme { pub name: str, pub by: str = "", pub motion: Motion = .Plain, pub dark: Option<Side> = .None, pub light: Option<Side> = .None }
+pub fn Theme.side(t: Theme, dark: bool) -> Option<Side> { if dark { t.dark } else { t.light } }
+
+/// Every colour the shelf draws with, 0xRRGGBBAA. These are the ones of the Yobu theme's dark side.
+@derive(Copy, Eq, Show)
+pub struct Colors {
+    /// The panel behind everything.
+    pub canvas: u32 = 0x0b1014ff
+    /// Fills: the chosen tab, the ring, switches.
+    pub accent: u32 = 0xa5c9d4ff
+    /// Cards, the search field, the settings window.
+    pub card: u32 = 0x11191eff
+    /// Fields to type in, in the settings.
+    pub well: u32 = 0x080c0fff
+    /// What the settings ask about.
+    pub pane: u32 = 0x0e1519ff
+    /// Buttons, notes, chips, what is behind a picture.
+    pub raised: u32 = 0x1c272dff
+    /// A button under the pointer, the chosen page of the settings.
+    pub hover: u32 = 0x354a50ff
+    /// Borders.
+    pub line: u32 = 0x3b4b51ff
+    pub text: u32 = 0xdbe4e8ff
+    /// Names, and tabs that are not chosen.
+    pub soft: u32 = 0xb4cad0ff
+    /// Times, sizes, hints.
+    pub muted: u32 = 0x9daeb5ff
+    /// Words and icons on `accent`.
+    pub on_accent: u32 = 0x07343dff
+    /// `accent` where it is words or an icon.
+    pub accent_text: u32 = 0xa5c9d4ff
+    /// Favourites.
+    pub star: u32 = 0xd4b8e8ff
+    /// Deleting, errors.
+    pub danger: u32 = 0xffb4abff
+    /// What covers a secret and what the animations are made of.
+    pub cover: u32 = 0x567882ff
+    /// Its bright edge, its dark depths, and words and icons on it.
+    pub cover_edge: u32 = 0xbad3daff
+    pub cover_deep: u32 = 0x395158ff
+    pub on_cover: u32 = 0xfffaf8ff
+    pub keyword: u32 = 0xa5c9d4ff
+    pub string: u32 = 0xb4cad0ff
+    pub number: u32 = 0xd4b8e8ff
+    pub comment: u32 = 0x9daeb5ff
+}
+
+/// How much lighter or darker than the canvas a surface is, and how much of the accent is mixed into it.
+@derive(Copy)
+struct Step { place: u64, l: f64, tint: f64 }
+const DARK: [Step; 6] = [
+    Step { place: CARD, l: 0.038, tint: 0.1 }, Step { place: WELL, l: -0.018, tint: 0.0 }, Step { place: PANE, l: 0.021, tint: 0.05 }
+    Step { place: RAISED, l: 0.085, tint: 0.2 }, Step { place: HOVER, l: 0.15, tint: 0.4 }, Step { place: LINE, l: 0.21, tint: 0.35 }
+]
+const LIGHT: [Step; 6] = [
+    Step { place: CARD, l: 0.025, tint: 0.0 }, Step { place: WELL, l: -0.012, tint: 0.03 }, Step { place: PANE, l: 0.012, tint: 0.0 }
+    Step { place: RAISED, l: -0.045, tint: 0.07 }, Step { place: HOVER, l: -0.095, tint: 0.14 }, Step { place: LINE, l: -0.17, tint: 0.2 }
+]
+const BLACK: u32 = 0x000000ff
+const WHITE: u32 = 0xffffffff
+
+pub fn Side.is_dark(s: Side) -> bool { luminance(s.canvas) < MIDDLE }
+
+/// What a colour is seen on, and what to call that.
+struct Ground { on: str, color: u32 }
+/// Everything the colour at `place` is seen on, with the shelf's own mixtures: words found, keys to press, a
+/// button that deletes.
+fn Side.grounds(s: Side, own: [u32; 18], place: u64) -> Vec<Ground> {
+    let canvas = Ground { on: "canvas", color: s.canvas }
+    let card = Ground { on: "card", color: own[CARD] }
+    let well = Ground { on: "well", color: own[WELL] }
+    let pane = Ground { on: "pane", color: own[PANE] }
+    let raised = Ground { on: "raised", color: own[RAISED] }
+    let hover = Ground { on: "hover", color: own[HOVER] }
+    if place == TEXT { [canvas, card, well, raised, hover] }
+    else if place == SOFT { [canvas, card, raised, hover] }
+    else if place == MUTED { [canvas, card, well, pane, raised] }
+    else if place == ON_ACCENT { [Ground { on: "accent", color: s.accent }] }
+    else if place == ACCENT_TEXT {
+        let found = Ground { on: "card with accent", color: mix(own[CARD], s.accent, 0.16) }
+        let key = Ground { on: "raised with accent", color: mix(own[RAISED], s.accent, 0.17) }
+        [canvas, card, raised, hover, found, key]
+    }
+    else if place == DANGER { [card, pane, Ground { on: "card with danger", color: mix(own[CARD], own[DANGER], 0.24) }] }
+    else { [card] }
+}
+/// `x`, only so much lighter or darker that it can be read on everything it is seen on.
+fn Side.words(s: Side, own: [u32; 18], place: u64, x: Lch) -> u32 {
+    readable(x, [g.color for g in s.grounds(own, place)], 4.5, s.is_dark())
+}
+
+/// The colours of `NAMES`. What the theme sets itself stays as it is, and the others are worked out around it.
+fn Side.filled(s: Side) -> [u32; 18] {
+    let dark = s.is_dark()
+    let ground = lch_of(s.canvas)
+    let accent = lch_of(s.accent)
+    let own = s.own
+    let (ga, gb) = ground.axes()
+    let (aa, ab) = Lch { c: std.num.min(accent.c, 0.25), ..accent }.axes()
+    // On black, and on white, steps as small as elsewhere would not be seen.
+    let base = std.num.clamp(ground.l, 0.12, 0.975)
+    for step in if dark { DARK } else { LIGHT } {
+        if own[step.place] != 0 { continue }
+        let x = tone(std.num.clamp(base + step.l, 0.0, 1.0), ga + step.tint * aa, gb + step.tint * ab)
+        // White, or black, can always be read on it.
+        own[step.place] = readable(x, [if dark { WHITE } else { BLACK }], 4.5, !dark)
+    }
+    // A grey accent has no hue to give.
+    let hue = if accent.c < GREY { ground } else { accent }
+    if own[TEXT] == 0 {
+        let c = readable(hue.ink(if dark { 0.913 } else { 0.23 }, 0.25, 0.035), [s.canvas, own[CARD]], 7.0, dark)
+        own[TEXT] = s.words(own, TEXT, lch_of(c))
+    }
+    if own[SOFT] == 0 { own[SOFT] = s.words(own, SOFT, hue.ink(if dark { 0.824 } else { 0.4 }, 0.6, 0.05)) }
+    if own[MUTED] == 0 { own[MUTED] = s.words(own, MUTED, hue.ink(if dark { 0.74 } else { 0.5 }, 0.55, 0.04)) }
+    if own[ON_ACCENT] == 0 { own[ON_ACCENT] = ink_on(s.accent) }
+    if own[ACCENT_TEXT] == 0 { own[ACCENT_TEXT] = s.words(own, ACCENT_TEXT, accent) }
+    if own[STAR] == 0 {
+        own[STAR] = s.words(own, STAR, Lch { l: if dark { 0.82 } else { 0.55 }, c: std.num.clamp(hue.c, 0.07, 0.15), h: if hue.c < GREY { 85.0 } else { hue.h + 50.0 } })
+    }
+    if own[DANGER] == 0 {
+        let x = if dark { Lch { l: 0.74, c: 0.16, h: 25.0 } } else { Lch { l: 0.52, c: 0.2, h: 27.0 } }
+        own[DANGER] = x.color()
+        // It stands on a little of itself, which moves with it: measured again until it holds.
+        for _ in 0..8 {
+            let next = s.words(own, DANGER, Lch { l: lch_of(own[DANGER]).l, ..x })
+            if next == own[DANGER] { break }
+            own[DANGER] = next
+        }
+    }
+    if own[COVER] == 0 { own[COVER] = cover_of(accent) }
+    if own[KEYWORD] == 0 { own[KEYWORD] = own[ACCENT_TEXT] }
+    if own[STRING] == 0 { own[STRING] = s.words(own, STRING, hue.ink(if dark { 0.824 } else { 0.42 }, 0.6, 0.12)) }
+    if own[NUMBER] == 0 { own[NUMBER] = own[STAR] }
+    if own[COMMENT] == 0 { own[COMMENT] = own[MUTED] }
+    own
+}
+
+/// All colours of a side.
+pub fn Side.colors(s: Side) -> Colors {
+    let own = s.filled()
+    Colors {
+        canvas: s.canvas, accent: s.accent, card: own[CARD], well: own[WELL], pane: own[PANE], raised: own[RAISED], hover: own[HOVER], line: own[LINE]
+        text: own[TEXT], soft: own[SOFT], muted: own[MUTED], on_accent: own[ON_ACCENT], accent_text: own[ACCENT_TEXT], star: own[STAR], danger: own[DANGER]
+        keyword: own[KEYWORD], string: own[STRING], number: own[NUMBER], comment: own[COMMENT]
+    }.covered(own[COVER])
+}
+
+/// A colour that is hard to see on another one: its name, what it is seen on, and the contrast it has and needs.
+@derive(Eq, Show)
+pub struct Weak { pub name: str, pub on: str, pub has: f64, pub needs: f64 }
+/// Every such pair of a side. Words need 4.5:1, the accent as a fill 3:1.
+pub fn Side.weak(s: Side) -> Vec<Weak> {
+    let own = s.filled()
+    let out: Vec<Weak> = []
+    for (on, color) in [("canvas", s.canvas), ("card", own[CARD])] {
+        let has = contrast(s.accent, color)
+        if has < 3.0 { out.push(Weak { name: "accent", on: on.clone(), has, needs: 3.0 }) }
+    }
+    for place in TEXT..NAMES.len() {
+        if place == COVER { continue }
+        for g in s.grounds(own, place) {
+            let has = contrast(own[place], g.color)
+            if has < 4.5 { out.push(Weak { name: NAMES[place].clone(), on: g.on.clone(), has, needs: 4.5 }) }
+        }
+    }
+    out
+}
+
+/// The colours a small picture of the shelf needs, for a card or for the settings.
+pub fn Colors.small(c: Colors) -> SmallShelf {
+    SmallShelf {
+        accent: color_text(c.accent), canvas: color_text(c.canvas), card: color_text(c.card), line: color_text(c.line)
+        muted: color_text(c.muted), on_accent: color_text(c.on_accent), text: color_text(c.text)
+    }
+}
+/// And back, so that both can be drawn by the same code.
+pub fn SmallShelf.colors(s: SmallShelf) -> Colors {
+    let c = Colors {}
+    Colors {
+        accent: parse_color(s.accent) ?? c.accent, canvas: parse_color(s.canvas) ?? c.canvas, card: parse_color(s.card) ?? c.card, line: parse_color(s.line) ?? c.line
+        muted: parse_color(s.muted) ?? c.muted, on_accent: parse_color(s.on_accent) ?? c.on_accent, text: parse_color(s.text) ?? c.text, ..c
+    }
+}
+pub fn Theme.card(t: Theme) -> ThemeCard {
+    ThemeCard {
+        dark: match t.dark { .Some(s) => .Some(s.colors().small()), .None => .None }
+        light: match t.light { .Some(s) => .Some(s.colors().small()), .None => .None }
+        name: t.name.clone()
+    }
+}
+
+/// Below this chroma a colour is grey.
+const GREY: f64 = 0.02
+/// Words in the hue of `x`: `share` of its chroma, at most `most`.
+fn Lch.ink(x: Lch, l: f64, share: f64, most: f64) -> Lch { Lch { l, c: std.num.min(x.c * share, most), h: x.h } }
+
+/// The colour of a cover when the theme names none: the accent, deep enough to stand before the cards.
+fn cover_of(accent: Lch) -> u32 { Lch { l: std.num.clamp(accent.l - 0.15, 0.38, 0.55), ..accent }.color() }
+/// `c` with everything that belongs to a cover worked out from `cover`.
+fn Colors.covered(c: Colors, cover: u32) -> Colors {
+    let x = lch_of(cover)
+    let words = ink_on(cover)
+    let deep = Lch { l: x.l * 0.76, c: x.c * 0.76, h: x.h }
+    Colors {
+        cover, on_cover: words, cover_deep: readable(deep, [words], 4.5, luminance(words) < MIDDLE)
+        cover_edge: Lch { l: std.num.min(x.l + 0.3, 0.96), c: x.c * 0.68, h: x.h }.color(), ..c
+    }
+}
