@@ -23,7 +23,8 @@ actions. Clipboard is the only active provider. The envelope stays provider-neut
 ## Clipboard pipeline
 
 The daemon speaks Wayland's data-control protocol itself and reads the best type of each selection, in the order URI
-list, PNG, text, as a bounded stream. Data is never accepted merely because its offered MIME type says it is safe.
+list, picture (PNG, else JPEG, else WebP), text, as a bounded stream. Data is never accepted merely because its offered
+MIME type says it is safe.
 
 The built-in classifier covers image, link, text, code, color, emoji and file items, along with rich text, email,
 phone, data-URL and oversize records. Exact structured matches take precedence. Remaining non-sensitive plain text is
@@ -50,8 +51,9 @@ membership exempt an item from time, count and budget retention.
 ## Local image understanding
 
 `yobu-lens` contains PP-OCRv5 Mobile detection and recognition and YOLOX-Nano, run by ncnn. Jobs run one at a time, at
-low priority, and wait while the shelf is open, except for a picture copied meanwhile or just before. Direct clipboard images and, when enabled, a single verified local
-image file are eligible. Directories are never listed and links never followed.
+low priority, and wait while the shelf is open, except for a picture copied meanwhile or just before. Direct clipboard
+images and, when enabled, a single verified local image file are eligible. Directories are never listed and links never
+followed.
 
 OCR text and object labels are stored in the encrypted database and indexed. `ocr:` and `object:` restrict a search to
 one of them. Text that looks like a secret deletes the result and marks the item sensitive. If an item is copied again

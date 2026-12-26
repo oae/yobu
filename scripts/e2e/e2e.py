@@ -350,12 +350,23 @@ def test():
     copy("file:///tmp/files/a.png\r\n", "text/uri-list")
     file = shelf.newest(lambda i: i["kind"] == "file", "a copied file is in the history")
 
+    # Some programs have a picture only as a photo or as the web page had it.
+    others = []
+    for kind in ["jpeg", "webp"]:
+        photo = open("/tmp/e2e/lighthouse." + kind.replace("jpeg", "jpg"), "rb").read()
+        copy(photo, "image/" + kind)
+        got = shelf.newest(lambda i: i["kind"] == "image" and i["subtitle"] == "image/" + kind, f"a picture as {kind} is in the history")
+        shelf.act(got["id"], "copy")
+        ok("and comes back as it was", pasted("image/" + kind) == photo)
+        others.append(got["id"])
+
     # The lens, started by the daemon.
     until("the lens has looked at everything", lambda: vision_idle(shelf), 15)
     names = {i["id"]: i for i in shelf.items()}
     ok("the model names the language", names[program["id"]]["metadata"]["language"] == "c" and names[program["id"]]["title"] == "C code", names[program["id"]])
     ok("text in a picture is found", [i["id"] for i in shelf.items("ocr:elephant")] == [image["id"]], shelf.ask("vision_details", id=image["id"]))
     ok("text in a copied file's picture too", [i["id"] for i in shelf.items("krill")] == [file["id"]], shelf.ask("vision_details", id=file["id"]))
+    ok("whatever its type", sorted(i["id"] for i in shelf.items("ocr:lighthouse")) == sorted(others), shelf.items(kind="image"))
     shelf.ask("vision_command", action="copy", id=image["id"])
     ok("the text of a picture can be copied", b"elephant" in pasted().lower(), pasted())
     shelf.newest(lambda i: i["kind"] == "text" and "elephant" in i["preview"].lower(), "and is in the history")
@@ -418,7 +429,7 @@ def test():
     def card(item):
         print(json.dumps({"id": item["id"], "kind": item["kind"], "w": 340, "h": 278}), file=lens.stdin, flush=True)
         return json.loads(lens.stdout.readline())
-    for item in (image, file):
+    for item in (image, file, *(names[id] for id in others)):
         got = card(item)
         facts = os.stat(got["path"])
         # As large as the card shows it: filling 340 x 278, or whole when that would cut off too much.
@@ -427,11 +438,11 @@ def test():
         fits = abs(got["w"] - got["width"] * k) <= 1 and abs(got["h"] - got["height"] * k) <= 1
         ok(f"a preview of the {item['kind']}", fits and facts.st_size == got["w"] * got["h"] * 4 and facts.st_mode & 0o777 == 0o600 and got["previewKind"] == "image", got)
     shelf.act(image["id"], "delete")
-    left = os.listdir(RUN + "/yobu/previews")
-    ok("a deleted picture takes its preview along", len(left) == 1 and left[0].startswith(file["id"] + "-"), left)
+    left = sorted(os.listdir(RUN + "/yobu/previews"))
+    ok("a deleted picture takes its preview along", [n.split("-")[0] for n in left] == sorted([file["id"], *others]), left)
     ok("and has no payload any more", card(image).get("error") == "unavailable")
     secret_pictures(shelf, card, seen)
-    ok("and only that of a secret", os.listdir(RUN + "/yobu/previews") == left)
+    ok("and only that of a secret", sorted(os.listdir(RUN + "/yobu/previews")) == left)
     lens.stdin.close()
     ok("the preview helper leaves with the shelf", lens.wait(3) == 0)
 
