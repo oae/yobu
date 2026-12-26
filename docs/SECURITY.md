@@ -89,9 +89,9 @@ plugins are all plausible.
   because nobody can tell where it came from. Secret-looking entries are marked sensitive and never
   exposed to plugins without an explicit capability. An update that recognises
   more of them goes once through the first 16 KiB of every text in the history,
-  and the text found in pictures. If a damaged file cannot be replaced, a text
-  that cannot be read stays as it was marked, and all are looked at again at the
-  next start.
+  and the text found in pictures. Of a clip that lost its content its preview is
+  looked at. If a damaged file cannot be replaced, a text that cannot be read
+  stays as it was marked, and all are looked at again at the next start.
 - What looks like a secret is a guess from the first 16 KiB of the text: private keys and the keys of well-known
   services, passwords, PINs and one-time codes that a label gives away, addresses with a password, a token or a key in
   them, card numbers, IBANs, the words that restore a wallet, and a password alone in the clip that looks generated.

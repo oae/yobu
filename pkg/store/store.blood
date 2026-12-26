@@ -638,9 +638,13 @@ pub fn Store.unjudged(s: Store, detector: i64) -> Option<Vec<i64>> needs { Sqlit
 
 pub fn Store.judged(s: Store, detector: i64) needs { Sqlite } fails { yobu.base.Fault } { s.db.exec("PRAGMA user_version=$detector")? }
 
-/// What a detector reads of a clip: the text found in its picture, or the first `most` bytes of its own.
+/// What a detector reads of a clip: the text found in its picture, or the first `most` bytes of its own. One that lost its
+/// content still shows what its card says.
 pub fn Store.words(s: Store, id: i64, most: i32) -> Vec<u8> needs { Sqlite } fails { yobu.base.Fault } {
-    let st = s.db.with("SELECT ocr_text FROM clip_vision WHERE clip_id=?1", [id])?
+    let st = s.db.with("""
+        SELECT ocr_text FROM clip_vision WHERE clip_id=?1
+        UNION ALL SELECT iif(preview='',title,preview) FROM clips WHERE id=?1 AND payload IS NULL
+        """, [id])?
     defer Stmt.close(move st)
     let out = if st.step()? { std.bytes.of_str(st.text_at(0)).view_of().to_vec() } else { s.db.payload(id, most)? }
     s.sure()?
