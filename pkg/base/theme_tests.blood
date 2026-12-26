@@ -17,7 +17,7 @@ test "colours: how they may be written" {
     }
     let half = some(Tint.of("oklch(1 0 0 / 50%)"))?
     assert half.color == 0xffffffff && half.alpha == .Some(0.5)
-    for text in ["oklch(1.1 0 0)", "oklch(1 0)", "oklch(1 0 0 0)", "oklch(1 2 0)", "oklch(1 0 361)", "oklch(nan 0 0)", "oklch(1e0 0 0)", "oklch(1 0 0", "oklch()", "oklch(1 0 0 / 2)", "oklch(. 0 0)", "oklch(- 0 0)", "rgb(1,2,3)", " #fff"] {
+    for text in ["oklch(1.1 0 0)", "oklch(1 0)", "oklch(1 0 0 0)", "oklch(1 2 0)", "oklch(1 0 361)", "oklch(nan 0 0)", "oklch(1e0 0 0)", "oklch(1 0 0", "oklch()", "oklch(1 0 0 / 2)", "oklch(. 0 0)", "oklch(- 0 0)", "rgb(1,2,3)", " #fff", "rgb(1\u{e9}2,3)", "oklch\u{e9}1 0 0)"] {
         assert Tint.of(text) is .None
     }
 }
@@ -149,7 +149,7 @@ test "themes: one from T3 Code" {
     assert dark.own[STAR] == mix(0x101820ff, 0x5bd0d6ff, 0.8) && dark.weak().is_empty()
     // Nothing but the two names is needed, and an accent that cannot be seen is replaced by that of the ring.
     let bare = Theme.read(r##"{ "version": 1, "appearance": "light", "colors": {} }"##)?.theme
-    assert bare.name == "T3 Code theme" && bare.dark is .None && bare.light == .Some(Side { canvas: T3_LIGHT, accent: T3_ACCENT })
+    assert bare.name == "T3 Code theme" && bare.dark is .None && bare.light == .Some(Side { canvas: 0xfdf7fdff, accent: 0xdb2777ff })
     assert some(Theme.read(r##"{ "version": 1, "appearance": "dark", "colors": { "canvas": "#101010", "accent": "#202020", "focus": "#ff8800" } }"##)?.theme.dark)?.accent == 0xff8800ff
     assert wrong(r##"{ "version": 1, "appearance": "blue" }"##) == "Line 1: \"appearance\" has to be \"light\" or \"dark\"."
     assert wrong(r##"{ "version": 1, "appearance": "dark", "colors": { "canvas": "var(--x)" } }"##) == "Line 1: \"canvas\" has to be a color like #rrggbb."
@@ -325,5 +325,79 @@ test "themes: broken and hostile text is refused, never more" {
         // What is said about it stays short, too.
         let said = wrong(text)
         assert said != "nothing" && said.len() < 400
+    }
+}
+
+/// The tables of the specification between two of its headings: the cells of every row whose first is a name.
+fn rows(spec: str, from: str, to: str) -> Vec<Vec<str>> fails { std.NotFound } {
+    let start = spec.find(from)?
+    let part = spec[start..start + spec[start..].find(to)?]
+    [[cell.trim().replace("`", "") for cell in line.split("|")] for line in part.lines() if line.starts_with("| `")]
+}
+/// The names in the object or list at `path` of a JSON text.
+fn keys_at(src: [u8], path: [str]) -> Vec<str> fails { Fault } {
+    let at = Entry { end: src.len() }
+    for name in path { at = some(named(at.entries(src), src, name))? }
+    [if e.key < e.key_end { std.json.key_str(src[e.key..e.key_end]) ?? "" } else { e.value(src).as_str() ?? "" } for e in at.entries(src)]
+}
+
+test "themes: the specification, the schema and the code name the same things" {
+    provide { std.sys.SystemFs } {
+        let spec = std.sys.Fs.read_text("docs/THEME-SPEC.md")?
+        let schema = std.bytes.of_str(std.sys.Fs.read_text("docs/theme.schema.json")?)
+        let names = [n.clone() for n in NAMES]
+        let motions = [n.clone() for n in MOTIONS]
+        let top = [r[1].clone() for r in rows(spec, "### 1.1", "### 1.2")?]
+        assert top == keys_at(schema.view_of(), ["properties"])? && top.len() == TOP.len()
+        for name in top { assert one_of(TOP, name) }
+        let side = ["definitions", "side", "properties"]
+        assert [r[1].clone() for r in rows(spec, "### 1.2", "### 1.3")?] == [n.clone() for n in SIDE] && keys_at(schema.view_of(), side)? == [n.clone() for n in SIDE]
+        let table = rows(spec, "## 2.", "## 3.")?
+        assert [r[1].clone() for r in table[2..]] == names && [r[1].clone() for r in table[0..2]] == ["canvas", "accent"]
+        for i in 0..NAMES.len() { assert table[i + 2][2] == if i < KEYWORD { "colors" } else { "code" } }
+        assert keys_at(schema.view_of(), ["definitions", "side", "properties", "colors", "properties"])? == names[0..KEYWORD].to_vec()
+        assert keys_at(schema.view_of(), ["definitions", "side", "properties", "code", "properties"])? == names[KEYWORD..].to_vec()
+        assert [r[1].clone() for r in rows(spec, "## 5.", "## 6.")?] == motions && keys_at(schema.view_of(), ["properties", "motion", "enum"])? == motions
+        let steps = rows(spec, "**1. Surfaces.**", "**2. Words.**")?
+        assert steps.len() == DARK.len()
+        for i in 0..DARK.len() {
+            let r = steps[i]
+            assert r[1] == NAMES[DARK[i].place] && LIGHT[i].place == DARK[i].place
+            assert [std.num.parse_f64(r[n])? for n in 2u64..6] == [DARK[i].l, DARK[i].tint, LIGHT[i].l, LIGHT[i].tint]
+        }
+        for id in BUILT_IN { assert spec.contains("`$id`") }
+    }
+}
+
+test "themes: the test vectors of the specification" {
+    provide { std.sys.SystemFs } {
+        let spec = std.sys.Fs.read_text("docs/THEME-SPEC.md")?
+        let start = spec.find("\ncanvas=#")?
+        let side = Side { canvas: 0, accent: 0 }
+        let got: Vec<u32> = []
+        let sides: u64 = 0
+        for line in spec[start + 1..].lines() {
+            if line.starts_with("```") { break }
+            if line.starts_with("canvas=") {
+                side = Side { canvas: 0, accent: 0 }
+                got = []
+                for part in line.split_whitespace() {
+                    let cut = part.find("=")?
+                    let name = part[0..cut]
+                    let c = some(parse_color(part[cut + 1..]))?
+                    if name == "canvas" { side.canvas = c } else if name == "accent" { side.accent = c } else { side.own[[n.clone() for n in NAMES].index_of(name)?] = c }
+                }
+                continue
+            }
+            for part in line.split_whitespace() { if part.starts_with("#") { got.push(some(parse_color(part))?) } }
+            if got.len() < 21 { continue }
+            let c = side.colors()
+            assert got == [
+                c.card, c.well, c.pane, c.raised, c.hover, c.line, c.text, c.soft, c.muted, c.on_accent, c.accent_text, c.star, c.danger
+                c.cover, c.cover_edge, c.cover_deep, c.on_cover, c.keyword, c.string, c.number, c.comment
+            ]
+            sides += 1
+        }
+        assert sides == 16
     }
 }
