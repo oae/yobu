@@ -65,6 +65,9 @@ the daemon binds the clipboard is dropped.
 A direct paste is Hyprland's `send_shortcut` with the code of a key. Hyprland presses it in the first layout of the keymap,
 whichever one is in use, so the daemon reads from the keymap where V is there (`key_of_v`). A V asked for by name can be
 another key: Hyprland looks it up in the layout in use and remembers the answer.
+The window has 35 ms to get its focus. Right before the keys the daemon looks once more whose the clipboard is: if another
+program took or emptied it, nothing is pressed and the request fails, which the shelf says. A program that only keeps the
+clipboard alive offers the same clip again, by its mark or by its content, and that still counts as the chosen one (`held`).
 
 ## Previews: `yobu-lens preview`, started by the shelf
 

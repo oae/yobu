@@ -270,7 +270,7 @@ def pasting(shelf, note, image):
     hypr = socket.socket(socket.AF_UNIX)
     hypr.bind(RUN + "/hypr/made-up/.socket.sock")
     hypr.listen()
-    front, pressed = [""], []
+    front, pressed, focused = [""], [], [0.0]
 
     def answer():
         while True:
@@ -283,6 +283,8 @@ def pasting(shelf, note, image):
                 said = json.dumps({"address": "0xa1", "class": front[0], "title": "made up"})
             if what.startswith("dispatch"):
                 said = "ok"
+            if "dsp.focus" in what:
+                focused[0] = time.monotonic()
             if "send_shortcut" in what:
                 pressed.append((what.split('"')[1], what.split('"')[3], "address:0xa1" in what))
             asked.sendall(said.encode())
@@ -299,6 +301,31 @@ def pasting(shelf, note, image):
     ok("a picture with those that the program in it takes", into("footclient", image) == ("CTRL", "code:60", True), pressed)
     ok("everything else gets Ctrl and the key that is V in the first layout", into("some.app", note) == ("CTRL", "code:60", True), pressed)
     ok("nothing is pressed where no key pastes", into("XTerm", note) == [], pressed)
+
+    def meanwhile(text):
+        """The answer to a paste, when another program copies `text` or clears the clipboard between Yobu's copy and its keys."""
+        for _ in range(20):
+            copy("somewhere to start from")
+            front[0], other, got = "some.app", Shelf(), []
+            pressed.clear()
+            cli("show")
+            paste = threading.Thread(target=lambda: got.append(other.reply("action", id=note["id"], action="paste")))
+            paste.start()
+            while b"x-yobu-clip" not in subprocess.run(["wl-paste", "--list-types"], capture_output=True).stdout:
+                pass
+            copy(text, None, *([] if text else ["--clear"]))
+            late = time.monotonic() - focused[0] > 0.025
+            paste.join()
+            other.s.close()
+            if not late:
+                return got[0]
+        fail("the other program copies in time")
+    got = meanwhile("copied by another program")
+    ok("nothing is pressed when another program took the clipboard", pressed == [], pressed)
+    ok("and the shelf hears why", not got["ok"] and got["error"] == "Another program took the clipboard, so nothing was pasted", got)
+    ok("which keeps what it copied", pasted() == b"copied by another program")
+    ok("nor when it is empty", not meanwhile("")["ok"] and pressed == [], pressed)
+    ok("one that only keeps the clipboard alive is no other", meanwhile("needle in a haystack")["ok"] and len(pressed) == 1, pressed)
     # A listening socket that is only closed keeps its last accept waiting.
     hypr.shutdown(socket.SHUT_RDWR)
     hypr.close()

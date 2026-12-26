@@ -97,7 +97,8 @@ it, and `yobu toggle` does the same from a script. Arrows move across cards, typ
 pastes, Tab switches between cards and search, Ctrl+Tab cycles types, Ctrl+S toggles favourite, Ctrl+H shows or
 covers a secret, Alt switches favourites and all, Delete removes the item (while a search is typed, only with the
 cursor at its end) and Ctrl+Z brings it back within five seconds, Ctrl+1 to 9 activates a visible card, Ctrl+Enter or
-Ctrl+click on a link opens it.
+Ctrl+click on a link opens it. If another program takes the clipboard before the paste, nothing is pasted and the shelf
+says so.
 
 ## Configuration
 
