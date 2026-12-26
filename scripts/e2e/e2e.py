@@ -380,7 +380,11 @@ def portal(wants):
         <arg type="v" direction="out"/></method></interface></node>""")
     bus = Gio.DBusConnection.new_for_address_sync(os.environ["DBUS_SESSION_BUS_ADDRESS"], Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
 
-    def answer(_bus, _sender, _path, _iface, _method, what, call):
+    def answer(_bus, sender, _path, _iface, _method, what, call):
+        pid = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID", GLib.Variant("(s)", (sender,)), None, 0, -1).unpack()[0]
+        # The real one looks at who asks, and may not when that program is locked as the daemon is. What /proc has of such a one is nobody's.
+        if os.stat(f"/proc/{pid}/environ").st_uid != os.getuid():
+            return call.return_dbus_error("org.freedesktop.DBus.Error.AccessDenied", "Portal operation not allowed")
         asked.append(what.unpack())
         call.return_value(GLib.Variant("(v)", (GLib.Variant("v", GLib.Variant("u", wants)),)))
 
@@ -421,13 +425,17 @@ def desktop(shelf):
     change(2)
     ok("the shelf hears of a change", told() is False)
     ok("a new one hears it at once", Shelf().wants == [False])
+    time.sleep(0.2)
     last, before = Shelf(), len(asked)
-    change(2, ("org.freedesktop.appearance", "contrast"))
     change(2)
+    until("a signal without news", lambda: len(asked) == before + 1)
+    change(2, ("org.freedesktop.appearance", "contrast"))
     change(0)
-    ok("only when it is one", told() is None and len(asked) == before + 2, asked)
+    ok("is not passed on", told() is None)
     change(2)
     ok("and back", told() is False)
+    time.sleep(0.2)
+    ok("another setting is not asked about", len(asked) == before + 3, asked)
     asked.clear()
     return asked
 

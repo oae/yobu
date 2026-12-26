@@ -6,40 +6,68 @@ const PORTAL: str = "org.freedesktop.portal.Desktop"
 const LOOKS: str = "org.freedesktop.appearance"
 const SCHEME: str = "color-scheme"
 const SETTINGS: str = "org.freedesktop.portal.Settings"
+/// The hidden command that asks, and its word for a portal that may be started for it.
+const ASK_PORTAL: str = "ask-portal"
+const START: str = "start"
 
 fn follows_desktop(c: yobu.base.Config) -> bool { c.theme.mode == "desktop" }
 
 fn App.follow_desktop(mut a: App) needs { Sys } fails { yobu.base.Fault } {
     a.bus.match_signal("type='signal',sender='$DBUS',member='NameOwnerChanged',arg0='$PORTAL'")?
     a.bus.match_signal("type='signal',sender='$PORTAL',interface='$SETTINGS',member='SettingChanged',arg0='$LOOKS',arg1='$SCHEME'")?
-    a.ask_desktop()?
+    a.ask_desktop()
 }
 
-/// No portal is started for somebody who does not follow the desktop: one that runs says it all the same.
-fn App.ask_desktop(mut a: App) needs { Sys } fails { yobu.base.Fault } {
-    let b = std.bytes.Bytes.new()
-    put_str(mut b, LOOKS)
-    put_str(mut b, SCHEME)
-    let to = To { dest: PORTAL, path: "/org/freedesktop/portal/desktop", iface: SETTINGS, start: follows_desktop(a.config) }
-    // `ReadOne`, which took its place, is missing in the portals of older distributions.
-    a.asked = a.bus.call(to, "Read", "ss", b.view_of())?
+/// The portal looks at the program that asks, and refuses one that has locked itself up (`lock_down`) as this one has.
+/// So another process does it, which holds nothing, and says on the control socket what it heard.
+fn App.ask_desktop(mut a: App) needs { Sys } {
+    a.gather()
+    // One at a time: a later answer must not be overtaken by an earlier one.
+    if a.asking { a.ask_again = true; return }
+    let c = std.sys.command(yobu.base.sibling("yobu"))
+    std.sys.arg(mut c, ASK_PORTAL)
+    // No portal is started for somebody who does not follow the desktop: one that runs says it all the same.
+    if follows_desktop(a.config) { std.sys.arg(mut c, START) }
+    a.asking = true
+    a.askers.push(alone(c))
 }
-
-/// Takes a message that is about this, and tells the shelf when something else is wanted now.
-fn App.hear_desktop(mut a: App, m: Msg) -> bool needs { Sys } fails { yobu.base.Fault } {
-    // What the signal says is not read: anyone could have sent it.
-    if m.kind == SIGNAL && m.member == "SettingChanged" { a.ask_desktop()?; return true }
-    if a.asked == 0 || m.reply_to != a.asked { return false }
-    a.asked = 0
-    let dark = wants_dark(m)
+/// Lets go of the processes that have asked. When none is left there is no answer to wait for any more.
+fn App.gather(mut a: App) needs { std.sys.ProcSys } {
+    let left: Vec<i32> = []
+    for pid in a.askers { if pid > 0 && !ended(pid) { left.push(pid) } }
+    a.askers = left
+    if a.askers.is_empty() { a.asking = false }
+}
+/// What the desktop wants, as the process says that asked. The shelf hears of it when it is something else.
+fn App.desktop_wants(mut a: App, dark: Option<bool>) needs { Sys } {
+    a.asking = false
     if dark != a.dark {
         a.dark = dark
         let _ = a.tell(a.scheme())
     }
-    true
+    if std.mem.take(mut a.ask_again) { a.ask_desktop() }
 }
 
 fn App.scheme(a: App) -> yobu.base.Event { yobu.base.Event { event: "scheme", dark: a.dark } }
+
+/// `yobu ask-portal`, the process that asks.
+fn ask_portal(start: bool) needs { Sys } fails { yobu.base.Fault } {
+    let heard = try portal_says(start)
+    let dark: Option<bool> = match move heard { .Ok(x) => x, .Err(_) => .None }
+    let _ = yobu.base.ask("desktop", .Some(yobu.base.Params { active: dark }))?
+}
+fn portal_says(start: bool) -> Option<bool> needs { Sys } fails { yobu.base.Fault } {
+    let bus = Bus.open(bus_path())?
+    let b = std.bytes.Bytes.new()
+    put_str(mut b, LOOKS)
+    put_str(mut b, SCHEME)
+    // `ReadOne`, which took its place, is missing in the portals of older distributions.
+    let asked = bus.call(To { dest: PORTAL, path: "/org/freedesktop/portal/desktop", iface: SETTINGS, start }, "Read", "ss", b.view_of())?
+    loop {
+        while bus.take()? is .Some(m) { if m.reply_to == asked { return wants_dark(m) } }
+        if !bus.fill() { return .None }
+    }
+}
 
 /// The answer to `Read`: a number inside a variant inside a variant. 1 is dark, 2 is light, anything else neither.
 fn wants_dark(m: Msg) -> Option<bool> {

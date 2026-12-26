@@ -71,9 +71,12 @@ pub linear struct App {
     quiet_from: i64 = 0
     /// Clips that `DETECTOR` still has to go through.
     unjudged: Vec<i64> = []
-    /// Whether the desktop wants dark, if it says so, and the question about it that is not answered yet.
+    /// Whether the desktop wants dark, if it says so. The processes that asked, whether an answer is still to come, and
+    /// whether to ask once more after it.
     dark: Option<bool> = .None
-    asked: u32 = 0
+    askers: Vec<i32> = []
+    asking: bool = false
+    ask_again: bool = false
     lens: i32 = 0
     lens_after: u64 = 0
     lens_tries: u32 = 0
@@ -201,6 +204,7 @@ fn App.deadline(mut a: App, slot: u64) needs { Sys } {
         // A picture that was still being made when the shelf closed.
         if std.sys.Clock.now() >= a.quiet_until { a.cover() }
         a.store.rest()
+        a.gather()
         let _ = yobu.base.Posix.malloc_trim(0)
     }
     else if slot >= FD_SLOTS {
@@ -233,7 +237,7 @@ fn App.adopt(mut a: App, move c: yobu.base.Config) needs { Sys } {
     let follow = follows_desktop(c) && !follows_desktop(a.config)
     a.config = c
     // The portal may not have been worth starting before. Without a bus it is asked when there is one.
-    if follow { a.ask_desktop() ?? () }
+    if follow { a.ask_desktop() }
 }
 
 // The clipboard.
@@ -422,12 +426,13 @@ fn App.on_message(mut a: App, m: Msg) needs { Sys } fails { yobu.base.Fault } {
     if new_owner(m) is .Some(p) {
         let here = p.1 != ""
         if p.0 == WATCHER { if here { tray_register(mut a.bus)? } }
-        else if p.0 == PORTAL { if here { a.ask_desktop()? } }
+        else if p.0 == PORTAL { if here { a.ask_desktop() } }
         else if here { if a.store.memory_only() && !a.key.busy() { a.seek_key(true)? } }
         else if a.key.busy() { a.key = Keyring {}; a.degraded("the Secret Service went away") }
         return
     }
-    if a.hear_desktop(m)? { return }
+    // What the signal says is not read: anyone could have sent it.
+    if m.kind == SIGNAL && m.member == "SettingChanged" { a.ask_desktop(); return }
     for i in 0..a.starts.len() {
         if a.starts[i].0 != m.reply_to { continue }
         let who = a.starts.swap_remove(i) ?? (0, 0)

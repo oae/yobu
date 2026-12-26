@@ -47,6 +47,7 @@ New:
   `"action":"replace"` or `"action":"both"` (it becomes "Sea 2"). For text that is no theme the `error` is `Flaw.text()`,
   a sentence for the user; it may repeat words of the text, so it is never logged.
 - `theme_remove {"value":"sea"}`: deletes one of the user's own by its id. Data is null.
+- `desktop {"active":true}`: from `yobu ask-portal` (below), whether the desktop wants dark. Without `active` it does not say.
 - `show`, `toggle`, `hide`, `settings`: sent by the CLI and tray. The daemon records the focused window and
   monitor from Hyprland's socket, then sends the event to the attached shelf. With none attached it asks
   systemd over D-Bus to start `yobu-ui.service` and delivers the event on `attach`.
@@ -104,6 +105,8 @@ used by the daemon and the shelf alike. A theme file may come from anywhere: it 
 - Choosing one is a change of the settings (`theme_source`, `[theme]`), saved with `settings_update` like any other.
 - What the desktop wants comes from its settings portal on D-Bus: `color-scheme` is read when the daemon starts, and again
   when the portal starts or says that it changed. The bus starts a portal for this only if `mode` is `desktop`.
+  The portal refuses a program it may not look at, as the daemon is one (`lock_down`). So the daemon only listens for
+  the change, and the short-lived `yobu ask-portal`, which holds nothing, asks and sends it the answer.
 - `yobu theme list`, `show` and `check` read the files themselves; `use`, `add` and `remove` ask the daemon. They exit with
   0, with 1 and the reason on stderr when it was not done or the file is no theme, and with 2 when there is no such command.
 - `[theme] mode` is `dark` for a config file that does not say, so that no shelf changes with an update. The file of a new
