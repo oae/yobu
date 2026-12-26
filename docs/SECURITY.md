@@ -116,7 +116,8 @@ plugins are all plausible.
   was told the name of that one and says so. What is wrong with a theme is shown
   and never logged, as it repeats its words. No theme can hide a warning, a
   question, that a clip is covered, or why something is off: where its own
-  colours have a contrast below 4.5 to 1, Yobu's own are used.
+  colours have a contrast below 4.5 to 1, Yobu's own are used. The colours that
+  Caelestia makes from the wallpaper are not a theme and are drawn as they are.
 - No program leaves a core dump or lets another process of the user attach to
   it, except `yobu ask-portal`: the settings portal does not answer a program
   that it may not look at. It runs for a moment, opens neither the history nor

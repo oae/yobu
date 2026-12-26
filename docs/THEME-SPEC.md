@@ -259,13 +259,17 @@ Two grounds are chosen so that words on them can be read wherever they can on th
 - A button filled with `accent` is `mix(accent, text, 0.25)` under the pointer. If `onAccent` has less than 4.5 on that,
   it is the accent with 0.25 of `#ffffff` or `#000000`, the one that `onAccent` is further from.
 - What is behind the shelf shines through its `canvas`. The canvas is drawn with 78 % on a dark side and 90 % on a light
-  one, or with so many whole percent more that `text`, `soft` and `muted` have 4.5 on it over a white wallpaper, if they
-  are lighter than the canvas, and over a black one, if they are darker.
+  one, or with so many whole percent more that `text` and `soft` have 4.5 on it and `muted`, which only the hint of the
+  empty shelf has there, 4: over a white wallpaper, if they are lighter than the canvas, and over a black one, if they
+  are darker.
 
 What is worked out keeps to this wherever it is possible. It is not always: on a canvas of middle lightness, white and
 black are both only just readable, and on the mixtures of the table not even they may be. Then the colour ends at white
 or black. A program that checks themes should name every pair that has less than it needs, with the contrast it has. A
 program that shows them shows them all the same: a theme is never refused for its colours.
+
+This section is about themes. Colours that a program has from somewhere else, as Yobu has those that Caelestia makes
+from the wallpaper, are drawn just as they are: 78 % of the canvas on both sides, and nothing of 4.1.
 
 ### 4.1 Themes can't hide warnings
 
