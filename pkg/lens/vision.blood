@@ -20,8 +20,8 @@ struct TextBox {
     top: u32
     right: u32
     bottom: u32
-    /// It begins inside a word, where a long line was cut.
-    inside: bool = false
+    /// It begins where a long line was cut, and the gap there may be one between two letters.
+    cut: bool = false
 }
 
 /// `a` when it is not a number is false everywhere, so broken model output finds nothing.
@@ -229,13 +229,18 @@ fn cut(img: view image.Image, b: TextBox) -> image.Image {
 fn gap(img: view image.Image, b: TextBox, from: u32, to: u32) -> (u32, u32) {
     let (best, widest, run) = (to, 0u32, 0u32)
     for x in from..to {
-        let (low, high) = (255u8, 0u8)
-        for y in b.top..b.bottom {
-            let green = img.pixels[(y.to_u64() * img.w.to_u64() + x.to_u64()) * 4 + 1]
-            low = std.num.min(low, green)
-            high = std.num.max(high, green)
+        // Red text on black is black in green.
+        let ink = false
+        for c in 0..3u64 {
+            let (low, high) = (255u8, 0u8)
+            for y in b.top..b.bottom {
+                let v = img.pixels[(y.to_u64() * img.w.to_u64() + x.to_u64()) * 4 + c]
+                low = std.num.min(low, v)
+                high = std.num.max(high, v)
+            }
+            if high - low >= 32 { ink = true }
         }
-        run = if high - low < 32 { run + 1 } else { 0 }
+        run = if ink { 0 } else { run + 1 }
         if run > widest { widest = run; best = x - run / 2 }
     }
     (best, widest)
@@ -249,9 +254,10 @@ fn shorter(img: view image.Image, b: TextBox) -> Vec<TextBox> {
     let rest = b
     while rest.right - rest.left > tall * 50 {
         let (at, wide) = gap(img, b, rest.left + tall * 36, rest.left + tall * 50)
-        out.push(TextBox { left: rest.left, top: b.top, right: at, bottom: b.bottom, inside: rest.inside })
+        out.push(TextBox { left: rest.left, top: b.top, right: at, bottom: b.bottom, cut: rest.cut })
         rest.left = at
-        rest.inside = wide * 5 < tall
+        // Wider than a third of the height, it is between two words. From a sixth to a quarter it can be either.
+        rest.cut = wide * 3 < tall
     }
     out.push(rest)
     out
@@ -272,6 +278,22 @@ fn line_input(line: view image.Image, wide: u64) -> Tensor {
         }
     }
     Tensor { w: wide, h: 48, c: 3, data: x }
+}
+
+/// What the reader makes of a box, step by step. It needs empty room after a line, but not too much: a quarter and 32 pixels
+/// read best. The long lines of a large picture read as well with an eighth, in less time.
+fn read_box(net: Net, img: view image.Image, b: TextBox, room: u64) -> Tensor needs { Ncnn } fails { Failed } {
+    let w = line_width(b)
+    net.run(line_input(resized(cut(img, b), w, 48)?, (w.to_u64() + w.to_u64() / room + 63) / 32 * 32))?
+}
+
+/// Whether the reader sees a space where a line was cut, at the beginning of `b`. It is shown three heights of the line on
+/// both sides, which are 18 steps each.
+fn space_before(net: Net, img: view image.Image, b: TextBox) -> bool needs { Ncnn } fails { Failed } {
+    let side = (b.bottom - b.top) * 3
+    let out = read_box(net, img, TextBox { left: b.left - side, top: b.top, right: std.num.min(b.left + side, b.right), bottom: b.bottom }, 4)?
+    for s in 16..std.num.min(out.h, 21) { if row_best(out.data, s * out.w, out.w).0 == out.w - 1 { return true } }
+    false
 }
 
 /// Greedy CTC: the best class of every step, without repeats and blanks; and the mean of their scores.
@@ -321,18 +343,14 @@ pub fn read_text(img: view image.Image, until: u64) -> str needs { std.sys.Clock
         for b in row {
             if boxes >= MAX_BOXES * much || std.sys.Clock.now() >= until { return if real { text } else { "" } }
             boxes += 1
-            let w = line_width(b)
-            // The reader needs empty room after the line, but not too much: a quarter and 32 pixels read best. The long lines
-            // of a large picture read as well with an eighth, in less time.
-            let wide = (w.to_u64() + w.to_u64() / if large { 8 } else { 4 } + 63) / 32 * 32
-            let out = net.run(line_input(resized(cut(img, b), w, 48)?, wide))?
+            let out = read_box(net, img, b, if large { 8 } else { 4 })?
             if out.c != 1 || out.w != letters.len() + 1 { fail Failed { code: "inference_failed" } }
             let (piece, sure) = read_line(out.data, out.h, out.w, letters)
             if !(sure >= 0.5) || piece.trim().is_empty() { continue }
             if convincing(piece, sure, large) { real = true }
             // Far apart are columns, not words.
             let near = if end is .Some(x) { b.left < x + (b.bottom - b.top) * GAP } else { false }
-            if !text.is_empty() && !(near && b.inside) { text.push(if near { " " } else { "\n" }); chars += 1 }
+            if !text.is_empty() && !(near && b.cut && !space_before(net, img, b)?) { text.push(if near { " " } else { "\n" }); chars += 1 }
             for ch in piece.trim().chars() {
                 if chars >= MAX_TEXT * much { return text }
                 if !control(ch) { text.push_char(ch); chars += 1 }

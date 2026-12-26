@@ -211,9 +211,9 @@ test "looking: a large picture is seen in tiles that overlap, any other in one" 
     assert tiles(960, 960).0.len() == 1 && tiles(672, 640).0.len() == 2 && tiles(2560, 640).0.len() == 5
 }
 
-/// `size` times a font of 16 pixels, and from one letter to the next.
+/// `size` times a font of 16 pixels; from one letter to the next, and how wide a space is.
 @derive(Copy)
-struct Pen { size: u32 = 1, step: u32 = 10 }
+struct Pen { size: u32 = 1, step: u32 = 10, space: u32 = 10 }
 
 /// Capital letters out of strokes: x, y, width and height of each.
 fn write(mut img: image.Image, x: u32, y: u32, text: str, pen: Pen) {
@@ -225,6 +225,7 @@ fn write(mut img: image.Image, x: u32, y: u32, text: str, pen: Pen) {
             'H' => [[0, 0, 2, 12], [2, 5, 3, 2], [5, 0, 2, 12]]
             'L' => [[0, 0, 2, 12], [2, 10, 5, 2]]
             'T' => [[0, 0, 7, 2], [2, 2, 2, 10]]
+            '.' => [[2, 10, 3, 2]]
             _ => []
         }
         for s in strokes {
@@ -232,7 +233,7 @@ fn write(mut img: image.Image, x: u32, y: u32, text: str, pen: Pen) {
                 for i in at + s[0] * pen.size..at + (s[0] + s[2]) * pen.size { for k in 0..3u64 { img.pixels[(j.to_u64() * img.w.to_u64() + i.to_u64()) * 4 + k] = 20 } }
             }
         }
-        at += pen.step * pen.size
+        at += (if c == ' ' { pen.space } else { pen.step }) * pen.size
     }
 }
 
@@ -253,18 +254,34 @@ test "looking: a line across the whole of a large screen is read in pieces, and 
         let words = "FELT THE LEFT ".repeat(36).trim()
         write(mut img, 40, 90, words, Pen {})
         assert read_text(img, ALWAYS)? == words
-        // One word as long as an address or a key can be.
+        // Spaces as narrow as in a small font.
+        let img = solid(5120, 200, [250, 250, 250, 255])
+        let words = "FELT THE LEFT ".repeat(48).trim()
+        write(mut img, 40, 90, words, Pen { step: 8, space: 2 })
+        assert read_text(img, ALWAYS)? == words
+        // One word as long as an address can be. The gaps at a dot are wider than those spaces.
         let img = solid(2880, 200, [250, 250, 250, 255])
-        let word = "THEFT".repeat(56)
+        let word = "HE.LEFT".repeat(40)
         write(mut img, 40, 90, word, Pen {})
         assert read_text(img, ALWAYS)? == word
     }
-    // Letters 8 wide with 2 between them, and one word gap: the cut goes there.
-    let img = solid(300, 4, [0, 0, 0, 255])
-    for x in 0..300u64 { if x % 10 < 8 && x / 10 != 17 { img.pixels[x * 4 + 1] = 200 } }
-    let got = shorter(img, TextBox { left: 0, top: 0, right: 300, bottom: 4 })
-    assert got.len() == 2 && got[0].left == 0 && got[0].right == got[1].left && got[1].right == 300
-    assert got[1].left >= 170 && got[1].left < 180 && !got[1].inside && shorter(img, TextBox { left: 0, top: 0, right: 200, bottom: 4 }).len() == 1
+}
+
+test "looking: a long line is cut at its widest gap, whatever its colour" {
+    let line = TextBox { left: 0, top: 0, right: 300, bottom: 4 }
+    for c in 0..3u64 {
+        // Letters 9 wide with 1 between them, and one word gap: the cut goes there.
+        let img = solid(300, 4, [0, 0, 0, 255])
+        for x in 0..300u64 { if x % 10 < 9 && x / 10 != 17 { img.pixels[x * 4 + c] = 200 } }
+        let got = shorter(img, line)
+        assert got.len() == 2 && got[0].left == 0 && got[0].right == got[1].left && got[1].right == 300
+        assert got[1].left >= 170 && got[1].left < 180 && !got[1].cut
+        // Without one it goes between two letters. It takes the reader to know that.
+        for x in 170..179u64 { img.pixels[x * 4 + c] = 200 }
+        let got = shorter(img, line)
+        assert got.len() == 2 && got[1].left % 10 == 9 && got[1].cut
+        assert shorter(img, TextBox { left: 0, top: 0, right: 200, bottom: 4 }).len() == 1
+    }
 }
 
 test "looking: large lines count as seen from afar, unless they are many small ones" {
