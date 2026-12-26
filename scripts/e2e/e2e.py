@@ -501,14 +501,34 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     ok("clearing leaves the favourites", [i["id"] for i in shelf.items()] == [note["id"]])
     stop(daemon)
 
+    unreadable_history()
     if "OLD_KEY" in os.environ:
         old_history()
     log = open("/tmp/daemon.log").read()
     log = log.replace("yobu: warning: Secret Service unavailable; clipboard history is memory-only (no Secret Service is running)\n", "", 1)
+    log = log.replace("yobu: warning: History is memory-only: clipboard history cannot be opened with this key\n", "", 1)
     log = log.replace("yobu: Hyprland did not say which window has the focus; a copy was left out\n", "", 1)
     ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault"]))
     ok("and nothing else went wrong", log == "", log)
     print(f"{checks} checks passed in {time.monotonic() - began:.1f} s")
+
+
+def unreadable_history():
+    """A database that the key in the keyring does not open: Yobu works all the same, and leaves it alone."""
+    good, bad = open(DB, "rb").read(), os.urandom(65536)
+    open(DB, "wb").write(bad)
+    daemon = start_daemon()
+    status = json.loads(cli("status")[1])
+    ok("the daemon says what is wrong with the history", status["memoryOnly"] and "cannot be opened with this key" in status["warning"], status)
+    ok("and that it is not the keyring", "secret-service ok" in cli("doctor")[1], cli("doctor"))
+    shelf = Shelf()
+    copy("copied beside it")
+    shelf.newest(lambda i: i["title"] == "copied beside it", "clips are kept in memory")
+    ok("the file stays as it is", open(DB, "rb").read() == bad and not os.path.exists(DB + "-wal"))
+    open(DB, "wb").write(good)
+    until("the right file is opened by itself", lambda: not shelf.ask("status")["memoryOnly"])
+    ok("and gets the clips", [i["title"] for i in shelf.items()] == ["My needle", "copied beside it"], shelf.items())
+    stop(daemon)
 
 
 def old_history():

@@ -18,8 +18,9 @@ plugins are all plausible.
   host's answers refuses the host. A YouTube, X or Reddit link is looked up at
   that site's own oEmbed address, an X post by its number alone, unless a
   shortened link leads to it.
-- SQLCipher is mandatory for persistent mode. Secret Service failure triggers
-  memory-only mode and a visible warning.
+- SQLCipher is mandatory for persistent mode. Secret Service failure, or a
+  history file that its key does not open, triggers memory-only mode and a
+  visible warning; the file is left as it is.
 - Capture uses streaming limits and never auto-decodes `data:` URLs. Unknown
   binaries are rejected by default. Raw image formats are not requested when a
   bounded compressed representation exists.

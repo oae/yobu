@@ -183,12 +183,11 @@ fn doctor() -> u8 needs { Sys } fails { yobu.base.Fault } {
     let whole = true
     for tool in ["bwrap", "prlimit", "curl", "xdg-open"] { if !line(tool, std.sys.which(tool, .BinaryOnly) is .Some(_)) { whole = false } }
     for part in ["yobu-shelf", "yobu-lens", "yobu-link"] { if !line(part, std.sys.Fs.exists(yobu.base.sibling(part)) ?? false) { whole = false } }
-    let status = yobu.base.ask("status", .None) ?? ""
-    let memory_only = try { std.json.Cursor.new(status).bool_or("memoryOnly", true)? } catch { std.json.Bad { .. } => true }
-    if status == "" { whole = line("daemon", false) } else {
-        print("secret-service ${if memory_only { "unavailable" } else { "ok" }}")
-        print("storage      ${if memory_only { "memory-only" } else { "SQLCipher" }}")
-    }
+    let status = try std.json.decode<yobu.base.Status>(yobu.base.ask("status", .None) ?? "")
+    if status is .Ok(s) {
+        print("secret-service ${if (s.warning ?? "").starts_with("Secret Service") { "unavailable" } else { "ok" }}")
+        print("storage      ${if s.memory_only { "memory-only" } else { "SQLCipher" }}")
+    } else { whole = line("daemon", false) }
     let size: u64 = match try std.sys.Fs.stat(database_path()) { .Ok(st) => st.len, .Err(_) => 0 }
     print("database     $size bytes")
     print("plugins      ${plugins().len()} valid manifest(s)")

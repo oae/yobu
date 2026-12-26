@@ -418,7 +418,7 @@ fn App.on_message(mut a: App, m: Msg) needs { Sys } fails { yobu.base.Fault } {
         .Waiting => return
         .Asking => a.degraded("waiting for the keyring to be unlocked")
         .Failed(why) => a.degraded(why)
-        .Key(key) => a.unlock(key.view_of()) catch { yobu.base.Fault { why } => { say(why); a.out = .Some(1) } }
+        .Key(key) => a.unlock(key.view_of())
     }
 }
 
@@ -439,12 +439,13 @@ fn App.key_late(mut a: App) needs { Sys } {
     if (try a.seek_key(false)) is .Err(f) { a.leave_bus(f.why) }
 }
 
+fn App.degraded(mut a: App, why: str) needs { Sys } { a.in_memory("Secret Service unavailable; clipboard history is memory-only ($why)") }
+
 /// History lives in memory only: says why, once, and looks for the key again. At login the keyring may be
 /// a moment behind, so that is soon at first, and in the end every minute.
-fn App.degraded(mut a: App, why: str) needs { Sys } {
-    let text = "Secret Service unavailable; clipboard history is memory-only ($why)"
-    if text != a.why {
-        a.why = text
+fn App.in_memory(mut a: App, why: str) needs { Sys } {
+    if why != a.why {
+        a.why = why.clone()
         say("warning: ${a.why}")
         a.changed = true
     }
@@ -465,22 +466,30 @@ fn App.open_door(mut a: App) needs { std.sys.Poll } {
     a.watch(a.door, DOOR, false)
 }
 
-/// Opens the database and carries over what was copied before the key was there.
-fn App.unlock(mut a: App, key: [u8]) needs { Sys } fails { yobu.base.Fault } {
+/// Opens the database and carries over what was copied before the key was there. One that this key does not open, or
+/// that is damaged, stays as it is.
+fn App.unlock(mut a: App, key: [u8]) needs { Sys } {
     if !a.store.memory_only() { return }
+    let disk = saved(key) catch { yobu.base.Fault { why } => { a.in_memory("History is memory-only: $why"); return } }
     a.timers.set(AT_KEY, .None)
-    yobu.base.secure_dir(yobu.base.data_dir())?
-    let old = std.mem.replace(mut a.store, yobu.store.Store.open(database_path(), key)?)
+    let old = std.mem.replace(mut a.store, move disk)
     a.why = ""
     a.code.clear()
-    let carried = try a.carry(mut old)
+    let done = try {
+        a.carry(mut old)?
+        a.store.vision_reset()?
+        a.store.prune(a.config, wall_seconds())?
+        a.vision_due = a.store.vision_waits()?
+    }
     yobu.store.Store.close(move old)
-    carried?
-    a.store.vision_reset()?
-    a.store.prune(a.config, wall_seconds())?
-    a.vision_due = a.store.vision_waits()?
+    if done is .Err(f) { say(f.why) }
     a.changed = true
     a.open_door()
+}
+
+fn saved(key: [u8]) -> yobu.store.Store needs { Sys } fails { yobu.base.Fault } {
+    yobu.base.secure_dir(yobu.base.data_dir())?
+    yobu.store.Store.open(database_path(), key)?
 }
 
 /// What a history in memory held, oldest first.

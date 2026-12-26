@@ -36,6 +36,8 @@ test "file: encrypted, private, never through a link, never with another key, ne
             assert std.sys.Fs.lstat(path)?.mode & 0o777 == 0o600 && !s.memory_only() && s.warning() is .None
             for name in ["h.db", "h.db-wal"] {
                 let raw = std.sys.Fs.read(dir.join(name)?)?
+                // As it would look after a power cut.
+                std.sys.Fs.write(dir.join("cut.$name")?, raw)?
                 assert raw.len() >= 4096 && std.bytes.find(raw, 0, raw.len(), "needle") == raw.len()
                 assert std.bytes.find(raw, 0, raw.len(), "SQLite format 3") == raw.len()
             }
@@ -50,12 +52,18 @@ test "file: encrypted, private, never through a link, never with another key, ne
         std.sys.Fs.symlink(path, dir.join("link.db")?)?
         std.sys.write_text(dir.join("plain.db")?, "SQLite format 3\0${"x".repeat(5000)}")?
         let refusal = "clipboard history cannot be opened with this key"
-        for (name, k, why) in [("h.db", other, refusal.clone()), ("plain.db", key.clone(), refusal), ("link.db", key.clone(), "unable to open the history file"), ("h.db", [1, 2, 3], "the history key is not 32 bytes")] {
+        for (name, k, why) in [("h.db", other.clone(), refusal.clone()), ("plain.db", key.clone(), refusal), ("link.db", key.clone(), "unable to open the history file"), ("h.db", [1, 2, 3], "the history key is not 32 bytes")] {
             match try Store.open(dir.join(name)?, k) {
                 .Ok(open) => { Store.close(move open); assert false }
                 .Err(e) => assert e.why == why
             }
         }
+        let was = [std.sys.Fs.read(dir.join(name)?)? for name in ["cut.h.db", "cut.h.db-wal"]]
+        match try Store.open(dir.join("cut.h.db")?, other) { .Ok(open) => { Store.close(move open); assert false }, .Err(_) => {} }
+        for i in 0..2 { assert std.sys.Fs.read(dir.join(["cut.h.db", "cut.h.db-wal"][i])?)? == was[i] }
+        let s = Store.open(dir.join("cut.h.db")?, key)?
+        defer Store.close(move s)
+        assert s.counts()?.items == 1
     }
 }
 
