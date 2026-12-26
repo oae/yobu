@@ -179,9 +179,11 @@ you set. A colour that you set is used exactly as you wrote it.
 
 This is what each name paints:
 
-![The shelf, with the name of each colour pointing at what it paints](../assets/theme-colors.webp)
+![The shelf, with names of colours pointing at what they paint](../assets/theme-colors.webp)
 
 ![The settings, with the names of the colours that are seen best there](../assets/theme-colors-settings.webp)
+
+`cover` is in neither of them: it is seen only while something moves.
 
 | Name | What it paints |
 |---|---|
