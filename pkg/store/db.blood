@@ -39,6 +39,7 @@ pub shareable extern service Sqlite {
     priv fn blob_close(blob: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_blob_close"
     priv fn copy(@ptr mut dst: [u8], src: std.ffi.Ptr<u8>, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
     priv fn fchmod(fd: i32, mode: u32) -> i32 = "fchmod"
+    priv fn advise(fd: i32, from: i64, n: i64, what: i32) -> i32 = "posix_fadvise"
 }
 
 linear struct Db { priv h: std.ffi.MutPtr<u8> }
@@ -177,9 +178,9 @@ fn Db.sound(d: Db) -> bool needs { Sqlite } { sound(d.h) }
 fn Db.torn(d: Db, f: yobu.base.Fault) -> bool needs { Sqlite } { damaged(f.why) || !d.sound() }
 
 /// Copies the rows that `sql` finds for each of `ids` into the table that `into` fills. Answers for how many of them, before
-/// it came to one that a damaged page keeps from being read whole.
+/// it came to one that a damaged page keeps from being read whole. When not even the table can be found, that is a failure.
 fn Db.hand_over(d: Db, sql: str, ids: [i64], into: Stmt, to: Db) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
-    let from = d.prepare(sql) catch { f => { if !d.torn(f) { fail f }; return 0 } }
+    let from = d.prepare(sql)?
     defer Stmt.close(move from)
     for i in 0..ids.len() {
         from.again(ids[i])

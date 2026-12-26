@@ -37,8 +37,8 @@ text it found; `yobu vision reindex` reads them again, with far fewer mistakes.
 
 `./uninstall.sh` removes only the files and marked blocks above, and switches Caelestia's clipboard back on. It does
 not delete `config.toml`, `~/.local/share/yobu/yobu.db`, its Secret Service key or cliphist data. Pass `--purge` only
-when you intentionally want Yobu's local database removed; the keyring entry must still be removed from the system
-secrets UI.
+when you intentionally want Yobu's local database removed, with a damaged one that may be kept beside it; the keyring
+entry must still be removed from the system secrets UI.
 
 ## Packages and releases
 

@@ -31,6 +31,8 @@ const SECOND: u64 = 1000000000
 /// A clipboard pipe may stay silent for this long, and an incoming one may take this long in all.
 const IDLE: u64 = 10000000000
 const WHOLE: u64 = 60000000000
+/// A request is tried again after the file was opened anew, and once more after it was written anew.
+const TRIES: u64 = 2
 /// After this long without an event the store hands its memory back.
 const LULL: u64 = 10000000000
 
@@ -47,6 +49,13 @@ pub linear struct App {
     key_tries: u32 = 0
     /// The history file is damaged and history had to leave it. It is not opened again before the next start.
     broken: bool = false
+    /// Reading it went wrong a moment ago. Most such faults pass, so only the next one until then counts as damage.
+    doubt_until: u64 = 0
+    /// What was lost with a damaged file, and until when the shelf says so.
+    lost: str = ""
+    lost_until: u64 = 0
+    /// Until then `clear` also goes on without favorites that cannot be read.
+    sure_until: u64 = 0
     /// Why the damaged file cannot be written anew, and when that is tried again.
     stuck: str = ""
     stuck_until: u64 = 0
@@ -216,6 +225,7 @@ fn App.deadline(mut a: App, slot: u64) needs { Sys } {
         // A picture that was still being made when the shelf closed.
         if std.sys.Clock.now() >= a.quiet_until { a.cover() }
         a.store.rest()
+        a.store.age(wall_seconds())
         let _ = yobu.base.Posix.malloc_trim(0)
     }
     else if slot >= FD_SLOTS {
@@ -529,10 +539,14 @@ fn App.begin(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>) needs {
     if a.store.unjudged(yobu.base.DETECTOR)? is .Some(ids) { a.unjudged = ids; a.timers.set(AT_SCAN, .Some(0)) }
 }
 
-/// Does `work`, and once more if it failed because of a damaged file and something could be done about that.
+/// Does `work`, and again if it failed because of a damaged file and something could be done about that.
 fn App.tried<T>(mut a: App, work: (mut App) -> Result<T, yobu.base.Fault>) -> T needs { Sys } fails { yobu.base.Fault } {
     let got = work(mut a)
-    if got is .Err(f) && a.mend(f.why) { got = work(mut a) }
+    for _ in 0..TRIES {
+        let again = got is .Err(f) && a.mend(f.why)
+        if !again { break }
+        got = work(mut a)
+    }
     got?
 }
 
@@ -543,18 +557,30 @@ fn App.surely<T>(mut a: App, work: (mut App) -> Result<T, yobu.base.Fault>) -> T
     got?
 }
 
-/// Does something about a damaged history file, and answers whether it is worth another try. What can be read of it gets a
-/// new file. If that does not work, because too much is damaged or the disk is full, the old one stays in use as long as it
-/// can be listed. `cause` is what went wrong: a full disk or a lock alone is no damage.
+/// Does something about a damaged history file, and answers whether it is worth another try. The file is only opened again
+/// at first. If that does not help, what can be read of it gets a new file. If that does not work, because too much is
+/// damaged or the disk is full, the old one stays in use as long as it can be listed. `cause` is what went wrong: a full disk
+/// or a lock alone is no damage.
 fn App.mend(mut a: App, cause: str) -> bool needs { Sys } {
     if a.store.memory_only() || (a.store.sound() && !yobu.store.damaged(cause)) { return false }
     let now = std.sys.Clock.now()
+    if now >= a.doubt_until {
+        a.doubt_until = now + 10 * SECOND
+        if (try a.store.afresh()) is .Ok(_) { say("warning: clipboard history could not be read and is tried again"); return true }
+    }
     if now < a.stuck_until { a.store.again() ?? () } else {
-        match try a.store.mend() {
-            .Ok(torn) => {
-                say("warning: clipboard history was damaged and has a new file; clips that could not be read: $torn")
+        // What the disk has failed to read since the last time will not come back.
+        match try a.store.mend(a.stuck == yobu.store.DISK) {
+            .Ok(loss) => {
+                say("warning: clipboard history was damaged and has a new file${if loss.any() { ": ${loss.told()}; the damaged file is kept for 14 days as yobu.db-damaged" } else { "" }}")
+                if loss.any() {
+                    a.lost = "Clipboard history was damaged: ${loss.told()}"
+                    a.lost_until = now + 86400 * SECOND
+                }
+                if loss.unread > 0 { a.vision_due = true }
                 a.stuck = ""
                 a.stuck_until = 0
+                a.doubt_until = 0
                 a.changed = true
                 return true
             }

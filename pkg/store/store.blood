@@ -143,7 +143,42 @@ pub linear struct Store {
     pub gone: Vec<(i64, str)>
     /// `widen` made room for a large clip.
     priv wide: bool
+    /// How many of the `PAUSES` a replacement has had.
+    priv waits: u64 = 0
 }
+
+/// A disk can fail to read for a moment. What cannot be read is tried again after each of these, in milliseconds, before it
+/// counts as damaged.
+const PAUSES: [i64; 4] = [100, 300, 600, 900]
+
+/// What a new file lacks, because it could not be read.
+@derive(Copy, Eq)
+pub struct Loss {
+    /// Clips, and clips that are there without their content.
+    pub gone: u64 = 0
+    pub bare: u64 = 0
+    /// Something of the collections. In a history that is to be cleared it may also be that nobody knows what.
+    pub marks: bool = false
+    /// Pictures whose text and objects are to be found again.
+    pub unread: u64 = 0
+}
+pub fn Loss.any(l: Loss) -> bool { l != Loss {} }
+/// As it follows "clipboard history was damaged".
+pub fn Loss.told(l: Loss) -> str {
+    let out: Vec<str> = []
+    if l.gone > 0 { out.push("${l.gone} ${if l.gone == 1 { "clip is" } else { "clips are" }} gone") }
+    if l.bare > 0 { out.push("${l.bare} lost ${if l.bare == 1 { "its" } else { "their" }} content") }
+    if l.marks { out.push("collections lost their colors or order") }
+    if l.unread > 0 { out.push("${l.unread} ${if l.unread == 1 { "picture is" } else { "pictures are" }} analyzed again") }
+    std.text.join(out, ", ")
+}
+
+/// What `clear` says instead, before favorites are lost with it.
+pub const ASKS: str = "some favorites cannot be read and would be lost; clear once more within a minute to go on without them"
+/// The disk fails, whatever is in the file.
+pub const DISK: str = "the disk cannot read all of it"
+/// A damaged file that something was lost with stays for so long.
+const ASIDE: i64 = 14 * 86400
 
 @derive(Copy, Eq)
 pub struct Inserted { pub id: i64, pub fresh: bool }
@@ -239,6 +274,45 @@ fn Store.unhand(mut s: Store) needs { Sqlite } fails { yobu.base.Fault } {
     s.wide = false
 }
 
+/// What the machine has read of the file before is not asked for again: a fault may be in that alone.
+fn read_anew(path: str) needs { Sqlite, std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return }
+    let _ = Sqlite.advise(fd.borrow().raw_fd(), 0, 0, 4)
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// The file once more, as the disk has it now.
+pub fn Store.afresh(mut s: Store) needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
+    read_anew(s.path)
+    s.again()?
+}
+
+/// The same for a replacement, after the next pause while there is one left.
+fn Store.wait(mut s: Store) needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } {
+    if s.waits < PAUSES.len() {
+        std.sys.Clock.sleep(std.time.millis(PAUSES[s.waits]))
+        s.waits += 1
+    }
+    read_anew(s.path)
+    s.look_again()?
+}
+
+/// Whether the disk can read the file from its beginning to its end, whatever is in it.
+fn legible(path: str) -> bool needs { Sqlite, std.sys.Fs } {
+    read_anew(path)
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return false }
+    let part = std.bytes.Bytes.with_capacity(1048576)
+    let at: u64 = 0
+    let good = loop {
+        part.clear()
+        let n = std.sys.Fs.read_at(fd, at, 1048576, mut part) catch { std.sys.IoError { .. } => break false }
+        if n == 0 { break true }
+        at += n
+    }
+    std.sys.Fs.close_quiet(move fd)
+    good
+}
+
 /// Whether the shelf would get to see this history.
 pub fn Store.trial(s: Store, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
     let _ = s.query("", "", 200, now)?
@@ -249,112 +323,200 @@ pub fn Store.trial(s: Store, now: i64) needs { Sqlite } fails { yobu.base.Fault 
 
 /// Puts a new file with all that can be read in the place of one with damaged pages. What is on such a page can neither be
 /// changed nor deleted, often not even what is next to it, and new clips may need it too: so a damaged file is not used any
-/// further. Answers how many clips could not be read. Those whose card still can stay in the list without their content,
-/// the others are gone. When they are more than a few this fails, and the file stays as it is.
-pub fn Store.mend(mut s: Store) -> u64 needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } { s.renew(false)? }
+/// further. A page counts as damaged when it could not be read for some two seconds. Clips whose card can still be read stay
+/// in the list without their content, the others are gone, and with a loss the damaged file is kept under another name.
+/// When it would be more than a few clips this fails, and the file stays as it is. So it does when the disk fails to read,
+/// unless that has been so for long enough to be `sure`.
+pub fn Store.mend(mut s: Store, sure: bool) -> Loss needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } { s.renew(false, sure)? }
 
-/// The same, or with `bare` only for what `clear` leaves, however many clips cannot be read.
-fn Store.renew(mut s: Store, bare: bool) -> u64 needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
+/// The same, or with `bare` only for what `clear` leaves, however many clips cannot be read. That fails with `ASKS` first.
+priv fn Store.renew(mut s: Store, bare: bool, sure: bool) -> Loss needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } {
     let new = "${s.path}-new"
     clear_away(new)
-    let torn = try {
+    let loss = try {
         make_private(new)?
-        let n = s.fill(new, bare)?
-        s.move_to(new)?
-        n
+        let got = s.fill(new, bare)?
+        let l = got.0
+        if bare && !sure && (l.gone > 0 || l.bare > 0 || l.marks) { fail yobu.base.Fault { why: ASKS.clone() } }
+        if !bare && !sure && l.any() && !legible(s.path) { fail yobu.base.Fault { why: DISK.clone() } }
+        s.move_to(new, l.any() && !bare)?
+        for id in got.1 { s.gone.push((id, "")) }
+        l
     }
-    if torn is .Err(_) { clear_away(new); s.again() ?? () }
-    torn?
+    if loss is .Err(_) { clear_away(new); s.again() ?? () }
+    loss?
 }
 
-/// A clip with everything, and what is left of one whose content is damaged: the index has what a row keeps behind that.
+/// A clip with everything, then what is left of one whose content is damaged: the index has what a row keeps behind that. The
+/// end of a long preview may be on a page with the content.
 const INTACT: str = "SELECT m.* FROM clips m NOT INDEXED WHERE m.id=?1"
 const EMPTIED: str = """
     SELECT c.id,c.digest,c.mime,c.kind,c.title,c.preview,NULL,m.size,m.created_at,m.created_at,m.source_id,m.source_name,
       m.source_icon,m.source_confidence,m.favorite,m.sensitive,m.placeholder,m.expires_at,0
     FROM clips m INDEXED BY clips_meta_idx CROSS JOIN clips c ON c.id=m.id WHERE m.id=?1
     """
+const TITLED: str = """
+    SELECT c.id,c.digest,c.mime,c.kind,c.title,'',NULL,m.size,m.created_at,m.created_at,m.source_id,m.source_name,
+      m.source_icon,m.source_confidence,m.favorite,m.sensitive,m.placeholder,m.expires_at,0
+    FROM clips m INDEXED BY clips_meta_idx CROSS JOIN clips c ON c.id=m.id WHERE m.id=?1
+    """
+const ANY: u64 = 0xffffffff
 
 /// Writes the history into a new file at `path`. Every table has to be in here, and the search indexes fill themselves.
-fn Store.fill(mut s: Store, path: str, bare: bool) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
+/// Answers also which clips are gone or without their content.
+fn Store.fill(mut s: Store, path: str, bare: bool) -> (Loss, Vec<i64>) needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } {
+    s.waits = 0
     s.look_again()?
     let to = Db.start(path, s.key)?
     defer Db.close(move to)
     // Nobody reads this file before it is whole, so it needs no journal.
     to.exec("PRAGMA foreign_keys=OFF; PRAGMA journal_mode=OFF; PRAGMA cache_size=-32000; BEGIN")?
-    let any = 0xffffffffu64
-    let _ = s.pour(to, "tags", 2, ["SELECT * FROM tags NOT INDEXED", "SELECT id,name FROM tags INDEXED BY sqlite_autoindex_tags_1"], [0], any)?
-    let _ = s.pour(to, "collections", 4, ["SELECT * FROM collections NOT INDEXED", "SELECT id,name,'',0 FROM collections INDEXED BY sqlite_autoindex_collections_1"], [0], any)?
-    let _ = s.pour(to, "clip_tags", 2, ["SELECT * FROM clip_tags NOT INDEXED", "SELECT clip_id,tag_id FROM clip_tags INDEXED BY sqlite_autoindex_clip_tags_1"], [0], any)?
-    let _ = s.pour(to, "clip_collections", 3, ["SELECT * FROM clip_collections NOT INDEXED", "SELECT clip_id,collection_id,0 FROM clip_collections INDEXED BY sqlite_autoindex_clip_collections_1"], [0], any)?
-    let ids = s.every("", bare)?
-    for id in ids { s.top = std.num.max(s.top, id) }
-    let most = if bare { any } else { 2 + ids.len() / 8 }
-    if bare { ids = s.every("WHERE favorite=1 OR id IN (${to.listed("SELECT clip_id FROM clip_collections")?})", true)? }
-    let torn = s.pour(to, "clips", 19, [INTACT, EMPTIED], ids, most)?
-    // From both ends: many clips have no row in these, and to look for one where the damage is fails for each of them.
-    let only = if bare { "WHERE clip_id IN (${to.listed("SELECT id FROM clips")?})" } else { "" }
-    for (table, width) in [("clip_classifications", 4u64), ("clip_vision", 11), ("clip_vision_labels", 4)] {
-        let _ = s.pour(to, table, width, ["SELECT * FROM $table NOT INDEXED $only ORDER BY rowid", "SELECT * FROM $table NOT INDEXED $only ORDER BY rowid DESC"], [0], any)?
+    let loss = Loss {}
+    // The index of each has all of it, or all but colors and places. Without both, clips would lose what keeps them.
+    for (table, width, spare, all) in [
+        ("tags", 2u64, "id,name", true), ("collections", 4, "id,name,'',0", false)
+        ("clip_tags", 2, "clip_id,tag_id", true), ("clip_collections", 3, "clip_id,collection_id,0", false)
+    ] {
+        let got = s.pour(to, table, width, ["SELECT * FROM $table NOT INDEXED", "SELECT $spare FROM $table INDEXED BY sqlite_autoindex_${table}_1"], [0], ANY)?
+        if !got.gone.is_empty() && !bare { fail fault(11) }
+        if !got.gone.is_empty() || !got.torn.is_empty() && !all { loss.marks = true }
     }
+    let (ids, known) = s.every("")?
+    for id in ids { s.top = std.num.max(s.top, id) }
+    if bare {
+        let kept = s.every("WHERE favorite=1 OR id IN (${to.listed("SELECT clip_id FROM clip_collections")?})")?
+        ids = kept.0
+        known = kept.1
+    }
+    if !known { if bare { loss.marks = true } else { fail fault(11) } }
+    // One page can have the cards of some eighteen clips. Half of a short history has to be left.
+    let most = if bare { ANY } else { 2 + std.num.max(ids.len() / 8, std.num.min(ids.len() / 2, 18)) }
+    let got = s.pour(to, "clips", 19, [INTACT, EMPTIED, TITLED], ids, most)?
+    loss.gone = got.gone.len()
+    loss.bare = got.torn.len() - got.gone.len()
+    let here = to.numbers("SELECT id FROM clips")?
+    let _ = s.pour(to, "clip_classifications", 4, ["SELECT * FROM clip_classifications WHERE clip_id=?1"], here, ANY)?
+    let again = s.pour(to, "clip_vision", 11, ["SELECT * FROM clip_vision NOT INDEXED WHERE clip_id=?1"], here, ANY)?.gone
+    let seen = to.numbers("SELECT clip_id FROM clip_vision NOT INDEXED")?
+    let by_clip = "SELECT * FROM clip_vision_labels INDEXED BY sqlite_autoindex_clip_vision_labels_1 WHERE clip_id=?1"
+    for id in s.pour(to, "clip_vision_labels", 4, [by_clip, "SELECT * FROM clip_vision_labels NOT INDEXED WHERE clip_id=?1"], seen, ANY)?.gone { again.push(id) }
+    // Nobody knows whether these pictures had a text. Those that still have their content are looked at again.
+    for id in again { loss.unread += to.enqueue("AND m.id=?1 AND c.payload IS NOT NULL", id, "bulk", true, std.sys.Clock.wall().ns / 1000000000)? }
     for (table, column, parent) in [
-        ("clip_classifications", "clip_id", "SELECT id FROM clips"), ("clip_vision", "clip_id", "SELECT id FROM clips")
-        ("clip_tags", "clip_id", "SELECT id FROM clips"), ("clip_tags", "tag_id", "SELECT id FROM tags"), ("clip_collections", "clip_id", "SELECT id FROM clips")
-        ("clip_collections", "collection_id", "SELECT id FROM collections"), ("clip_vision_labels", "clip_id", "SELECT clip_id FROM clip_vision")
-    ] { to.exec("DELETE FROM $table WHERE $column NOT IN ($parent)")? }
+        ("clip_tags", "clip_id", "clips"), ("clip_tags", "tag_id", "tags"), ("clip_collections", "clip_id", "clips"), ("clip_collections", "collection_id", "collections")
+    ] { to.exec("DELETE FROM $table WHERE $column NOT IN (SELECT id FROM $parent)")? }
     for version in s.db.numbers("PRAGMA user_version")? { to.exec("PRAGMA user_version=$version")? }
     to.exec("COMMIT")?
-    for id in torn { s.gone.push((id, "")) }
-    torn.len()
+    (loss, got.torn)
 }
 
-/// The ids of all clips or of those that `which` names, from the first source that can be read to its end. With `partly` it
-/// may also be what damaged ones have together.
-fn Store.every(mut s: Store, which: str, partly: bool) -> Vec<i64> needs { Sqlite } fails { yobu.base.Fault } {
+/// The ids of all clips or of those that `which` names, from the first source that can be read to its end. When there is
+/// none, what the damaged ones have together, and false.
+fn Store.every(mut s: Store, which: str) -> (Vec<i64>, bool) needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } {
     let some: Vec<i64> = []
-    for source in ["INDEXED BY clips_meta_idx", "INDEXED BY clips_list_idx", "INDEXED BY clips_created_idx", "INDEXED BY clips_kind_idx", "NOT INDEXED"] {
-        let ids: Vec<i64> = []
-        let done = try s.db.list("SELECT id FROM clips $source $which", mut ids)
-        if done is .Err(f) && !s.db.torn(f) { fail yobu.base.Fault { why: f.why.clone() } }
-        if done is .Ok(_) && s.sound() { return ids }
-        for id in ids { some.push(id) }
-        s.look_again()?
+    let tries: u64 = 0
+    loop {
+        for source in ["INDEXED BY clips_meta_idx", "INDEXED BY clips_list_idx", "INDEXED BY clips_created_idx", "INDEXED BY clips_kind_idx", "NOT INDEXED"] {
+            let ids: Vec<i64> = []
+            let done = try s.db.list("SELECT id FROM clips $source $which", mut ids)
+            if done is .Err(f) && !s.db.torn(f) { fail yobu.base.Fault { why: f.why.clone() } }
+            if done is .Ok(_) && s.sound() { return (ids, true) }
+            for id in ids { some.push(id) }
+            s.look_again()?
+        }
+        if tries > 0 && s.waits == PAUSES.len() { break }
+        tries += 1
+        s.wait()?
     }
-    if !partly { fail fault(11) }
     some.sort_by(|a, b| a.cmp(b))
     let out: Vec<i64> = []
     for id in some { if out.is_empty() || out[out.len() - 1] != id { out.push(id) } }
+    (out, false)
+}
+
+/// The ids whose rows the first way could not read, and those among them that no way could.
+struct Torn { torn: Vec<i64> = [], gone: Vec<i64> = [] }
+
+/// Copies rows of `table`, which has `width` columns, into `to`: for each of `ids` those that the first of `ways` finds or,
+/// if they cannot all be read however often that is tried, those of the next one. Fails when these are more than `most`.
+fn Store.pour(mut s: Store, to: Db, table: str, width: u64, ways: Vec<str>, ids: Vec<i64>, most: u64) -> Torn needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } {
+    let into = to.prepare("INSERT OR IGNORE INTO $table VALUES(?${",?".repeat(width - 1)})")?
+    defer Stmt.close(move into)
+    let out = Torn { torn: ids.clone() }
+    let tries: u64 = 0
+    loop {
+        let todo = std.mem.replace(mut out.torn, [])
+        // Why not even the table could be found, which is no clip's fault.
+        let lost = ""
+        let at = 0u64
+        while at < todo.len() {
+            match try s.db.hand_over(ways[0], todo[at..], into, to) {
+                .Ok(n) => at += n
+                .Err(f) => if s.db.torn(f) { lost = f.why.clone() } else { fail f }
+            }
+            if at == todo.len() { break }
+            s.look_again()?
+            // With so many it is not worth going on now.
+            if lost != "" || out.torn.len() > most { for id in todo[at..] { out.torn.push(id) }; break }
+            out.torn.push(todo[at])
+            at += 1
+        }
+        if out.torn.is_empty() { return out }
+        if tries > 0 && s.waits == PAUSES.len() {
+            if lost != "" { fail yobu.base.Fault { why: lost } }
+            break
+        }
+        tries += 1
+        s.wait()?
+    }
+    if out.torn.len() > most { fail fault(11) }
+    for id in out.torn {
+        let found = false
+        for way in ways[1..] {
+            if found { break }
+            if s.db.hand_over(way, [id], into, to)? == 1 { found = true } else { s.look_again()? }
+        }
+        if !found { out.gone.push(id) }
+    }
     out
 }
 
-/// Copies rows of `table`, which has `width` columns, into `to`: for each of `ids` those that the first of `ways` finds or,
-/// if they cannot all be read, those of the next one. Answers the ids for which the first was not enough. Fails when they
-/// are more than `most`.
-fn Store.pour(mut s: Store, to: Db, table: str, width: u64, ways: Vec<str>, ids: Vec<i64>, most: u64) -> Vec<i64> needs { Sqlite } fails { yobu.base.Fault } {
-    let torn: Vec<i64> = []
-    let into = to.prepare("INSERT OR IGNORE INTO $table VALUES(?${",?".repeat(width - 1)})")?
-    defer Stmt.close(move into)
-    let at = 0u64
-    loop {
-        at += s.db.hand_over(ways[0], ids[at..], into, to)?
-        if at == ids.len() { return torn }
-        torn.push(ids[at])
-        if torn.len() > most { fail fault(11) }
-        s.look_again()?
-        for way in ways[1..] { if s.db.hand_over(way, [ids[at]], into, to)? == 1 { break } else { s.look_again()? } }
-        at += 1
-    }
-}
-
-/// Gives the file at `new` the place of the old one.
-fn Store.move_to(mut s: Store, new: str) needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
+/// Gives the file at `new` the place of the old one, which is kept aside with `keep`.
+fn Store.move_to(mut s: Store, new: str, keep: bool) needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
     // The old log has to be gone first: SQLite would take it for that of the new file.
     s.again()?
     if s.db.numbers("PRAGMA wal_checkpoint(TRUNCATE)")? != [0] { fail fault(5) }
     Db.close(std.mem.replace(mut s.db, Db.open(":memory:")?))
     if std.sys.Fs.exists("${s.path}-wal") ?? true { fail fault(5) }
-    std.sys.Fs.rename(new, s.path) catch { _ => fail fault(1) }
+    let had = false
+    if keep {
+        // A second name first, so that there is a history at any moment. One that is kept already stays.
+        std.sys.Fs.link_os(std.path.OsPath.from_str(s.path), std.path.OsPath.from_str(s.aside_path())) catch { std.sys.IoError { .. } => {
+            if s.aside() is .None { fail yobu.base.Fault { why: "the damaged file cannot be kept" } }
+            had = true
+        } }
+    }
+    std.sys.Fs.rename(new, s.path) catch { _ => { if keep && !had { s.drop_aside() ?? () }; fail fault(1) } }
     s.again()?
+}
+
+fn Store.aside_path(s: Store) -> str { "${s.path}-damaged" }
+
+/// Since when there is a damaged file next to this history that something was lost with.
+pub fn Store.aside(s: Store) -> Option<i64> needs { std.sys.Fs } {
+    if s.path == "" { return .None }
+    let st = std.sys.Fs.lstat(s.aside_path()) catch { std.sys.IoError { .. } => return .None }
+    // Its last change is that it lost its first name.
+    .Some(st.changed.ns / 1000000000)
+}
+
+/// Removes it when its time is over.
+pub fn Store.age(s: Store, now: i64) needs { std.sys.Fs } { if s.aside() is .Some(since) && now - since > ASIDE { s.drop_aside() ?? () } }
+
+/// What was deleted has to be gone from there too.
+pub fn Store.drop_aside(s: Store) needs { std.sys.Fs } fails { yobu.base.Fault } {
+    if s.aside() is .None { return }
+    std.sys.Fs.remove(s.aside_path()) catch { std.sys.IoError { .. } => fail yobu.base.Fault { why: "the damaged history file that was kept cannot be removed" } }
 }
 
 /// A history that lives only as long as the process; `why` tells the user.
@@ -582,19 +744,25 @@ pub fn Store.delete(s: Store, id: i64) needs { Sqlite } fails { yobu.base.Fault 
 }
 
 /// Removes everything but favourites and members of a collection. A damaged file is written anew without the rest, also
-/// one that history had to leave.
-pub fn Store.clear(mut s: Store) needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
+/// one that history had to leave. When some of those to stay cannot be read this fails with `ASKS`, unless it is `sure`.
+pub fn Store.clear(mut s: Store, sure: bool) needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } {
+    let file = try s.clear_left(sure)
+    if file is .Err(f) && f.why == ASKS { fail yobu.base.Fault { why: ASKS.clone() } }
     let done = try s.remove("SELECT id,size $LOOSE", [])
-    if s.memory {
-        done?
-        if s.path == "" { return }
-        let file = Store.of(s.path, s.key)?
-        defer Store.close(move file)
-        let _ = file.renew(true)?
-    } else if done is .Err(f) {
-        if s.sound() && !damaged(f.why) { fail f }
-        let _ = s.renew(true)?
+    file?
+    if done is .Err(f) {
+        if s.memory || s.sound() && !damaged(f.why) { fail yobu.base.Fault { why: f.why.clone() } }
+        let _ = s.renew(true, sure)?
     }
+    s.drop_aside()?
+}
+
+/// The same in the file that this history, which is in memory, had to leave.
+fn Store.clear_left(s: Store, sure: bool) needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } {
+    if !s.memory || s.path == "" { return }
+    let file = Store.of(s.path, s.key)?
+    defer Store.close(move file)
+    let _ = file.renew(true, sure)?
 }
 
 /// Records what the detector made of a clip. False when the clip is gone, was copied again since `digest_of`,

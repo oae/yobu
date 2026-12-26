@@ -84,7 +84,7 @@ test "history: secrets that were not known as such are marked, by what they say 
 }
 
 test "a damaged page does not end the look at older clips" {
-    provide { yobu.store.Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+    provide { yobu.store.Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let path = dir.join("h.db")?
@@ -108,12 +108,12 @@ test "a damaged page does not end the look at older clips" {
             for end in ["-wal", "-shm"] { std.sys.Fs.remove("$path$end") ?? () }
             let s = yobu.store.Store.open(path, key) catch { yobu.base.Fault { .. } => continue }
             defer yobu.store.Store.close(move s)
-            if (try s.unjudged(yobu.base.DETECTOR)) is .Err(_) { let _ = s.mend() catch { yobu.base.Fault { .. } => continue } }
+            if (try s.unjudged(yobu.base.DETECTOR)) is .Err(_) { let _ = s.mend(false) catch { yobu.base.Fault { .. } => continue } }
             let left = s.unjudged(yobu.base.DETECTOR)? ?? []
             let found: Vec<(i64, str)> = []
             if (try judge(mut s, mut left, mut found, std.sys.Clock.now() + 60 * SECOND)) is .Err(f) {
                 assert yobu.store.damaged(f.why) && left.len() > 0
-                let _ = s.mend() catch { yobu.base.Fault { .. } => continue }
+                let _ = s.mend(false) catch { yobu.base.Fault { .. } => continue }
                 // The clip that could not be read has its turn again in the new file.
                 judge(mut s, mut left, mut found, std.sys.Clock.now() + 60 * SECOND)?
                 mended += 1
