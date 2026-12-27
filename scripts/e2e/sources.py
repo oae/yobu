@@ -7,7 +7,7 @@ UNREAD = "config.toml cannot be read, so nothing is copied: "
 
 def switch(on):
     """In the file, as somebody who edits it does."""
-    write(f"[clipboard]\nenabled = {'true' if on else 'false'}\n")
+    write(f"[clipboard]\nenabled = {'true' if on else 'false'}\n[providers.url_preview]\nnetwork = true\n")
 
 
 def write(text):
@@ -88,6 +88,18 @@ def switched_off(t):
     copied.terminate()
     taken(t, shelf)
     shelf.act(shelf.items("lantern")[0]["id"], "delete")
+
+    # The lens is at work on a picture: it goes at once, and starts again with the same one.
+    t.copy(t.written("a paraffin lantern"), "image/png")
+    t.until("the lens has work", t.lens_state)
+    switch(False)
+    link = subprocess.run([t.BIN + "/yobu-link"], input="https://page.test/a?b=1\n", capture_output=True, text=True)
+    t.ok("no page is looked up, though that is allowed", link.returncode == 1 and '"disabled"' in link.stdout, link)
+    t.ok("status is asked", shelf.ask("status")["vision"]["queued"] + shelf.ask("status")["vision"]["running"] == 1, shelf.ask("status"))
+    t.until("the lens is gone", lambda: not t.lens_state(), 0.5)
+    switch(True)
+    picture = t.until("the picture is looked at after all", lambda: shelf.items("ocr:paraffin"))
+    shelf.act(picture[0]["id"], "delete")
     t.stop(daemon)
 
 

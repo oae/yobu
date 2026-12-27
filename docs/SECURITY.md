@@ -101,6 +101,11 @@ plugins are all plausible.
   fields.
 - Source metadata is restricted to application ID, friendly name, icon, and a
   confidence value. Window/document titles are forbidden.
+- The clipboard can be switched off: `[clipboard] enabled = false` in `config.toml`, outside of the encrypted store, so a
+  locked keyring cannot undo it. Then not a byte of a copy is asked for, and nobody gets a clip from the daemon, the command
+  line included. What was on its way in is dropped, the lens is ended, the previews are deleted, and nothing that was only in
+  memory goes into the history file when the key comes. The history stays, encrypted, and can be cleared. A `config.toml` that
+  is there and cannot be read may say this, so nothing is copied until it can be; the clips that there are can be used.
 - A copy that its program marks as one nobody should store, with the type `x-kde-passwordManagerHint`, is left alone:
   text, picture or file, not a byte of it is asked for, and nothing of it is kept, on disk or in memory. What the mark
   says is not asked either, so any value counts. Nothing takes its place: when the password manager empties the
