@@ -241,7 +241,8 @@ scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caele
 - **States** of a row of `plugins`: `new` (never allowed), `on`, `off`, `broken` and `old` with a sentence in `why`. `changed`: other files
   lie in the folder than those that go on running. `name` is `folder/ID` or `yobu/ID`, and "" when nothing can be asked about it: there
   is no usable `plugin.json`, or the first folder by name has the same id. The names of such folders are cleaned (`shown_name`).
-- **Reading** (`App.read_on`): one folder in each round of the loop, so that nobody waits for all of them, at most 64. `read_files` opens
+- **Reading** (`App.read_on`): one folder in each round of the loop, so that nobody waits for all of them, at most 64: when there are
+  more, `why` of the answer to `plugins` says so in a sentence. `read_files` opens
   the folder and then its files from there without following a link, reads each once to the end, and is the only way in. A `plugin.json`
   goes through `yobu-plug` (`App.send` with `Errand.Card`); as long as its bytes are the same its answer is kept. `plugins` and `plugin_look`
   always read anew.
@@ -544,16 +545,20 @@ the history has clips of its kind (`has` of the answer to `query`), and All and 
 open a new one comes in at the end and none goes. `sources` is asked before `query`, so the bar is right in the first frame.
 
 - With one source the mark of Yobu stands before the field, with two to six their icons do. When there are more, the first five
-  have one and "…" has the place of the sixth. On a side edge the icons, or that mark, have a line of their own above the field
-  (`Spot.icons`), with settings and close, and there is room for two lines of tabs, so that no card moves when the source
-  changes. Everything in the bar is `BAR` high.
+  have one and "…" has the place of the sixth. On a side edge the icons, or that mark, have a line of their own above the field,
+  with settings and close, and there is room for two lines of tabs, so that no card moves when the source changes. Everything in
+  the bar is `BAR` high.
 - "…" and Alt+0 open the panel with all sources (`chooser.blood`). It lies over the row, inside of the body of the shelf, and
   moves as the sheet about a picture does; the row steps back, and on a side edge the field and the tabs, which it covers, go.
-  While it is open every key, the wheel and what is under the pointer are its own: whoever adds a key to `App.press` or a part to
-  `App.spotted` puts it behind that. Its surface is there only while it shows. Parts that get a surface after it would lie over
-  it: call `App.lift_chooser` when they are made.
+  A warning with a line of its own is not covered: the panel stands below it (`App.chooser_box`).
+  While it is open every key but Ctrl+Z, the wheel and what is under the pointer are its own: whoever adds a key to `App.press` or
+  a part to `App.spotted` puts it behind that. Its surface is there only while it shows. Parts that get a surface after it would lie
+  over it: call `App.lift_chooser` when they are made.
 - The chosen row is kept by the number of its plugin (`Chooser.on`), never by its place: sources come and go while it is open.
-  When the chosen one goes no other is chosen for it, and Enter does nothing.
+  When the chosen one goes no other is chosen for it, and Enter does nothing. A pointer that only lies on a row chooses it no more
+  once something is written, by a key, an input method or a paste (`App.quiet_hand`), until it moves.
+- As long as the panel is more than half there, also on its way out, no card is seen (`App.note_sight`): a second Enter is not for
+  the card that comes to light.
 - A source without an icon that is chosen, there or with its key, takes the fifth place (`App.guest`) until another one needs
   it or the shelf opens anew. The four before it never move.
 - The words that show for a moment ("Deleted Ctrl+Z" and all others) stand in the bar (`App.beside`): after the tabs, and on a
@@ -659,9 +664,14 @@ the clipboard is off, image search and link previews keep their setting and wait
 words leave only the rows that show them, and a group only with a row of its own. `Sought` holds the words as they are
 compared: each may stand anywhere in the title, in the line below it or in the last part of the plugin's name, without
 capitals and accents; the whole name counts for words with a "." or "/" in them. What a plugin says of itself (`about`) is
-not on the row and finds nothing. When no row has the words but the page itself is meant by them, all rows stay. From
-another page the words "clipboard" or "emoji" lead to that page and not to its row (`App.best_page`).
+not on the row and finds nothing, and so does a version that had no room there. When no row has the words but the page itself
+is meant by them, all rows stay.
 
+- Words that begin on this page are about it (`Installed.own`): it stays, and says "Nothing found on this page." when no row has
+  them. The list at the side shows which pages have them, and Down goes into the rows, or to the first of those pages when there
+  is no row. From another page words lead to the first page that has them, "clipboard" or "emoji" to that page and not to its
+  row (`App.best_page`); the arrows go through all of those pages, and after the last one into the rows.
+- `mark_colors` gives the mark of a hit, here and in the panel with all sources, for the ground that the words stand on.
 - `Installed.rows` has all rows, fitted once for a width (`App.fitted`); `App.narrowed` takes from them what the words and
   the choice leave, and counts. Every row is as tall as the tallest of all, so nothing changes its height while somebody
   types. With 60 plugins a letter takes less than 2 ms to its frame.
@@ -669,14 +679,16 @@ another page the words "clipboard" or "emoji" lead to that page and not to its r
   new, changed, broken, too new for this Yobu, or switched off by Yobu. A button is there when the page has any row for it; its
   number says how many the words leave. The choice is gone when the window closes or a page is chosen in the list, and is
   kept on the way back from the page of a row, as the words are.
-- A row that was switched stays (`Installed.kept`) until the words, the choice or the page change.
+- A row that was switched stays (`Installed.kept`) until the words, the choice or the page change, also when its switch took away
+  the words that found it. When the row with the keyboard goes, the nearest one gets it, or the buttons (`App.nearest`).
+- Of a very long name of an author the row shows only the beginning, so that "(not checked)" stands on it (`App.short_note`).
 - `App.put_in_order`: what somebody added stands with what asks for something first, then by title. That is decided when the
   page opens and when a plugin is added, never by a switch.
-- What warns stands above all rows, whatever was typed or chosen: that the daemon could not read the folder, and that plugins
-  with code are off.
+- What warns stands above all rows, whatever was typed or chosen: that the daemon could not read the folder, that it left some
+  out (`why` of its answer), and that plugins with code are off.
 - A row that goes gives its surface back with the next frame (`Prefs.gone`), the one that moves the others: a surface that
   is destroyed is gone from the screen at once.
-- The folders that are watched are those that the daemon reads: the first 64 by name. It says itself when there are more.
+- The folders that are watched are those that the daemon reads: the first 64 by name. With more of them its answer to `plugins` says so in `why`.
 - `Sought` and `App.draw_counts` (names with numbers, one of them chosen) know nothing of plugins, for another list that
   needs the same.
 
