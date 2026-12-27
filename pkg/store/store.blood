@@ -652,12 +652,14 @@ fn Store.keep(mut s: Store, c: yobu.base.Capture, payload: [u8], digest: [u8; 32
     if old != 0 { return Inserted { id: old, fresh: false, rest: 0 } }
     let first = yobu.base.piece_at(0)
     let rest = if c.sensitive || c.placeholder || c.kind == "image" || c.kind == "file" || payload.len() <= first { 0u64 } else { yobu.base.next_piece(payload[0..first]) }
-    // Both or none: a daemon that ends in between must not leave a text that looks as if it had been judged.
-    s.top = s.db.whole<i64>() {
-        let id = s.put(FRESH, name, c, payload, expires, now)?
-        if rest > 0 { let _ = s.db.run("INSERT INTO clip_covered VALUES(?1,0)", [id])? }
-        id
-    }?
+    s.top = if rest == 0 { s.put(FRESH, name, c, payload, expires, now)? } else {
+        // Both or none: a daemon that ends in between must not leave a text that looks as if it had been judged.
+        s.db.whole<i64>() {
+            let id = s.put(FRESH, name, c, payload, expires, now)?
+            let _ = s.db.run("INSERT INTO clip_covered VALUES(?1,0)", [id])?
+            id
+        }?
+    }
     s.prune(config, now)?
     Inserted { id: s.top, fresh: true, rest }
 }
