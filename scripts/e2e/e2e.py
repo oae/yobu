@@ -6,6 +6,7 @@ YOBU, DB = BIN + "/yobu", HOME + "/.local/share/yobu/yobu.db"
 CONFIG, PLUGINS = HOME + "/.config/yobu/config.toml", HOME + "/.local/share/yobu/plugins"
 THEMES, SCHEME = HOME + "/.config/yobu/themes", HOME + "/.local/state/caelestia/scheme.json"
 TEXT = "text/plain;charset=utf-8"
+OURS, KEEP_OUT = "application/x-yobu-clip", "x-kde-passwordManagerHint"
 libc = ctypes.CDLL(None)
 began, checks = time.monotonic(), 0
 
@@ -44,6 +45,10 @@ def copy(data, mime=None, *more):
 
 def pasted(mime=None):
     return subprocess.run(["wl-paste", "-n", *(["--type", mime] if mime else [])], capture_output=True).stdout
+
+
+def offered():
+    return subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True).stdout.split("\n")
 
 
 class Shelf:
@@ -270,7 +275,68 @@ def hostile(daemon, shelf):
         shelf.act(i["id"], "delete")
 
 
-def pasting(shelf, note, image):
+def marked(shelf, note, secret):
+    """Copies that a password manager marks: nobody asks for a byte of them, nothing keeps them, nothing takes their place."""
+    def copied(data, *how):
+        """Copies with a program that stays and writes down what it hears."""
+        p = subprocess.Popen(["wl-copy", "--foreground", *how], stdin=subprocess.PIPE, stderr=open("/tmp/asked", "w"), env=dict(os.environ, WAYLAND_DEBUG="1"))
+        p.stdin.write(data)
+        p.stdin.close()
+        until("it is on the clipboard", lambda: "text/plain" in offered() if not how else KEEP_OUT in offered())
+        time.sleep(0.15)
+        return p
+    asked = lambda: [l.split(".send(")[1] for l in open("/tmp/asked") if ".send(" in l]
+    plain = copied(b"an open word")
+    shelf.newest(lambda i: i["title"] == "an open word", "a copy without a mark is read")
+    ok("which its program notices", len(asked()) == 1, asked())
+    plain.terminate()
+    before = shelf.items()
+    for data, *kind in [(b"vault marked",), (written("vault in a marked picture"), "--type", "image/png"), (b"file:///tmp/files/a.png\r\n", "--type", "text/uri-list")]:
+        manager = copied(data, "--sensitive", *kind)
+        # Not even what the mark says, so it counts whatever that is.
+        ok("of a marked copy nothing is asked for", asked() == [], asked())
+        ok("nor is it kept", shelf.items() == before, shelf.items(limit=1))
+        manager.terminate()
+        manager.wait()
+        time.sleep(0.15)
+        ok("when its program goes the clipboard stays empty", pasted() == b"" and OURS not in offered(), offered())
+    shelf.act(note["id"], "copy")
+    copy("vault over a clip of Yobu's", None, "--sensitive")
+    ok("a marked copy takes the clipboard from Yobu", pasted() == b"vault over a clip of Yobu's")
+    copy("", None, "--clear")
+    time.sleep(0.15)
+    ok("which does not take it back when that is emptied", pasted() == b"" and OURS not in offered(), offered())
+    first = shelf.items(limit=1)[0]
+    # Bitwarden empties the clipboard with a text of no length, and not always a marked one.
+    copy("", "text/plain")
+    copy("vault before a card is chosen", None, "--sensitive")
+    time.sleep(0.15)
+    ok("the first card stays the one it was", shelf.items(limit=1)[0] == first, first)
+    shelf.act(first["id"], "copy")
+    ok("and puts itself on the clipboard, not what was marked", pasted() == first["title"].encode(), pasted())
+    for i in range(25):
+        copy(f"vault, quick {i}", None, "--sensitive")
+        copy(f"open, quick {i}")
+    shelf.newest(lambda i: i["title"] == "open, quick 24", "what is copied right after a marked copy is kept")
+    for i in range(25):
+        copy(f"open, quicker {i}")
+        copy(f"vault, quicker {i}", None, "--sensitive")
+    time.sleep(0.15)
+    ok("no marked copy slips in with the others", shelf.items("vault") == [], shelf.items("vault"))
+
+    # Yobu marks a covered clip the same way, with a mark of its own beside it.
+    before = {i["id"]: i for i in shelf.items(limit=1000)}
+    shelf.act(secret["id"], "copy")
+    types = offered()
+    ok("a covered clip goes back to the clipboard", pasted() == b"password: hunter2hunter2" and OURS in types and KEEP_OUT in types, types)
+    time.sleep(0.15)
+    after = {i["id"]: i for i in shelf.items(limit=1000)}
+    ok("and stays in the history, covered", after.keys() == before.keys() and after[secret["id"]]["sensitive"], after.get(secret["id"]))
+    for i in shelf.items("quick", limit=1000) + shelf.items("an open word"):
+        shelf.act(i["id"], "delete")
+
+
+def pasting(shelf, note, image, secret):
     """Which keys Hyprland is asked to press, by the window the shelf was opened from and by what is pasted."""
     os.remove(RUN + "/hypr/made-up/.socket.sock")
     hypr = socket.socket(socket.AF_UNIX)
@@ -308,18 +374,20 @@ def pasting(shelf, note, image):
     ok("everything else gets Ctrl and the key that is V in the first layout", into("some.app", note) == ("CTRL", "code:60", True), pressed)
     ok("nothing is pressed where no key pastes", into("XTerm", note) == [], pressed)
 
-    def meanwhile(text):
+    ok("a covered clip is pasted like any other", into("some.app", secret) == ("CTRL", "code:60", True), pressed)
+
+    def meanwhile(text, *how, item=note):
         """The answer to a paste, when another program copies `text` or clears the clipboard between Yobu's copy and its keys."""
         for _ in range(20):
             copy("somewhere to start from")
             front[0], other, got = "some.app", Shelf(), []
             pressed.clear()
             cli("show")
-            paste = threading.Thread(target=lambda: got.append(other.reply("action", id=note["id"], action="paste")))
+            paste = threading.Thread(target=lambda: got.append(other.reply("action", id=item["id"], action="paste")))
             paste.start()
-            while b"x-yobu-clip" not in subprocess.run(["wl-paste", "--list-types"], capture_output=True).stdout:
+            while OURS not in offered():
                 pass
-            copy(text, None, *([] if text else ["--clear"]))
+            copy(text, None, *(how if text else ["--clear"]))
             late = time.monotonic() - focused[0] > 0.025
             paste.join()
             other.s.close()
@@ -332,6 +400,8 @@ def pasting(shelf, note, image):
     ok("which keeps what it copied", pasted() == b"copied by another program")
     ok("nor when it is empty", not meanwhile("")["ok"] and pressed == [], pressed)
     ok("one that only keeps the clipboard alive is no other", meanwhile("needle in a haystack")["ok"] and len(pressed) == 1, pressed)
+    ok("nor is one that keeps a covered clip alive with both marks", meanwhile("password: hunter2hunter2", "--sensitive", "--type", OURS, item=secret)["ok"] and len(pressed) == 1, pressed)
+    ok("with the password manager's mark alone nobody can tell what it is", not meanwhile("password: hunter2hunter2", "--sensitive", item=secret)["ok"] and pressed == [], pressed)
     # A listening socket that is only closed keeps its last accept waiting.
     hypr.shutdown(socket.SHUT_RDWR)
     hypr.close()
@@ -558,10 +628,10 @@ def test():
     shelf.event("changed")
     copy("https://page.test/a?b=1")
     link = shelf.newest(lambda i: i["kind"] == "url", "a copied link is one")
-    copy("hunter2hunter2", None, "--sensitive")
-    secret = shelf.newest(lambda i: i["sensitive"], "a password manager's copy is marked")
+    copy("password: hunter2hunter2")
+    secret = shelf.newest(lambda i: i["sensitive"], "a copied password is covered")
     copy("kT9#vQ2mLx7pW4z!e")
-    shelf.newest(lambda i: i["sensitive"], "and so is a password that nobody marked")
+    shelf.newest(lambda i: i["sensitive"], "and so is one that stands alone")
     code = "#include <stdio.h>\nint main(void) {\n  for (int i = 0; i < 10; i++) {\n    printf(\"%d\\n\", i);\n  }\n  return 0;\n}\n"
     copy(code)
     program = shelf.newest(lambda i: i["kind"] == "code", "copied code is code")
@@ -612,6 +682,7 @@ def test():
     until("and stands still while the shelf comes in", lambda: lens_state() == "T", 0.3)
     until("but not for long", lambda: vision_idle(shelf), 15)
 
+    marked(shelf, note, secret)
     hostile(daemon, shelf)
 
     # The shelf's window comes and goes on request.
@@ -646,7 +717,7 @@ def test():
     ok("but does not tell secrets", told == covered and any(i["sensitive"] for i in told), told)
     ok("unless it is asked to", json.loads(cli("query", "--secrets", "--query", "hunter2")[1])["items"] == shelf.items("hunter2") != [])
     ok("a bad request says little", shelf.refused("action", id="1", action="sing") == "unsupported clipboard action")
-    pasting(shelf, note, image)
+    pasting(shelf, note, image, secret)
 
     # Settings, with a second editor in the way.
     old = shelf.ask("settings_get")
@@ -687,7 +758,7 @@ def test():
     ok("the command line says so too", cli("url-preview", link["id"]) == (1, "", "yobu: remote URL previews are disabled"))
     told = page()
     settle(shelf, lambda c: c["providers"]["url_preview"].update(network=True))
-    copy("https://page.test/for-one-only", None, "--sensitive")
+    copy("https://bob:hunter2hunter2@page.test/for-one-only")
     hidden = shelf.newest(lambda i: i["sensitive"], "a link can be a secret", kind="url")
     ok("whose page nobody asks for", cli("url-preview", hidden["id"]) == (1, "", "yobu: " + shelf.refused("url_source", id=hidden["id"])))
     shelf.act(hidden["id"], "delete")
@@ -748,6 +819,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     ok("clearing leaves the favourites", [i["id"] for i in shelf.items()] == [note["id"]])
     stop(daemon)
 
+    long_texts(code)
     unreadable_history()
     damaged_history()
     if "OLD_KEY" in os.environ:
@@ -761,12 +833,65 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     log = log.replace("yobu: warning: clipboard history was damaged and has a new file: 1 picture is analyzed again; the damaged file is kept for 14 days as yobu.db-damaged\n", "", 1)
     log = log.replace("yobu: warning: clipboard history is damaged and cannot get a new file: the disk is full\n", "", 1)
     log = log.replace("yobu: warning: clipboard history is damaged and cannot get a new file: clipboard history is damaged\n", "", 2)
-    log = log.replace("yobu: the disk is full\n", "", 2)
+    log = log.replace("yobu: the disk is full\n", "", 3)
     log = log.replace("yobu: warning: History is memory-only: clipboard history is damaged\n", "", 2)
     log = log.replace("yobu: Hyprland did not say which window has the focus; a copy was left out\n", "", 1)
     ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault", "Seaglass", "seaglass"]))
     ok("and nothing else went wrong", log == "", log)
     print(f"{checks} checks passed in {time.monotonic() - began:.1f} s")
+
+
+def long_texts(code):
+    """Behind its first 16 KiB a text is judged in steps, and covered meanwhile. `slow` is made to take long: a third of a second."""
+    daemon = start_daemon()
+    shelf = Shelf()
+    line, slow = "olive window 4711 along the quiet harbour\n", "pwd:papwd:" * 150000
+    def covered():
+        return {i["id"] for i in shelf.items() if i["sensitive"]}
+    # A favourite would be the first of them all.
+    note = shelf.items()[0]["id"]
+    shelf.act(note, "unfavorite")
+    copy(line * 20000 + "password = Tr0ub4dor-made-up-9\n")
+    secret = shelf.newest(lambda i: i["size"] > 800000, "a long text is in the history")["id"]
+    copy(line * 20000)
+    shelf.newest(lambda i: i["size"] == 840000 and not i["sensitive"], "one without a secret is readable")
+    ok("one with a password at its end is covered", covered() == {secret})
+    # The card of a theme shows its name and colors, that of a covered one does not.
+    theme = {"yobu": 1, "name": "Seaglass", "dark": {"canvas": "#0a1420", "accent": "#5bd0d6"}, "notes": [line.strip()] * 500}
+    copy(json.dumps(theme))
+    shelf.newest(lambda i: not i["sensitive"] and "theme" in i["metadata"], "a long theme is one")
+    copy(json.dumps({**theme, "end": "password = Tr0ub4dor-made-up-9"}))
+    leaky = shelf.newest(lambda i: i["sensitive"] and i["size"] > 16384, "a password behind it covers it too")
+    until("and its colors", lambda: covered() == {secret, leaky["id"]} and [i["metadata"].get("theme") for i in shelf.items() if i["id"] == leaky["id"]] == [None])
+    shelf.act(leaky["id"], "delete")
+    copy(code * 300)
+    until("the model names the language of a long one too", lambda: shelf.items(limit=1)[0]["metadata"].get("language") == "c")
+
+    copy(slow + " 1")
+    busy = shelf.newest(lambda i: i["size"] > 1000000, "a text that takes long is there at once")["id"]
+    ok("and covered until it is judged", busy in covered())
+    shelf.act(busy, "favorite")
+    shelf.act(busy, "copy")
+    ok("it can be pasted meanwhile", pasted() == (slow + " 1").encode())
+    until("and is readable in the end", lambda: covered() == {secret})
+    shelf.act(busy, "unfavorite")
+    many = []
+    for n in "2345":
+        copy(slow + " " + n)
+        many.append(shelf.newest(lambda i: i["size"] > 1000000, "the next ones wait for each other")["id"])
+    shelf.act(many.pop(), "delete")
+    ok("most of them are covered", len(covered() & set(many)) > 1)
+    daemon.kill()
+    daemon.wait()
+    daemon = start_daemon()
+    shelf = Shelf()
+    ok("still when the daemon was killed over it", covered() & set(many) and secret in covered())
+    until("the next one goes on with them", lambda: covered() == {secret})
+    ok("none is lost", set(many) < {i["id"] for i in shelf.items()})
+    shelf.act(busy, "delete")
+    shelf.act(note, "favorite")
+    shelf.act(0, "clear")
+    stop(daemon)
 
 
 def unreadable_history():
@@ -802,7 +927,7 @@ def damaged_history():
     until("which is looked at", lambda: vision_idle(shelf), 15)
     text = "large " * 70000
     copy(text)
-    large = shelf.newest(lambda i: i["size"] == 420000, "a text of a hundred pages")
+    large = shelf.newest(lambda i: i["size"] == 420000 and not i["sensitive"], "a text of a hundred pages")
     shelf.act(large["id"], "favorite")
     stop(daemon)
 
@@ -893,11 +1018,15 @@ def damaged_history():
     open("/tmp/small/yobu/yobu.db", "wb").write(two)
     daemon = start_daemon(XDG_DATA_HOME="/tmp/small")
     shelf = Shelf()
-    full = lambda: open("/tmp/daemon.log").read().count("\nyobu: the disk is full\n")
+    full = lambda: open("/tmp/daemon.log").read().count("\nyobu: the disk is full")
     copy(written("Walnuts on a full disk"), "image/png")
     until("a picture is copied while there is room", lambda: len(shelf.items(kind="image")) == 2)
-    room = os.statvfs("/tmp/small")
-    open("/tmp/small/full", "wb").write(bytes(room.f_bavail * room.f_frsize))
+    def fill():
+        # As much as there is: the daemon may take some of it meanwhile.
+        room, file = os.statvfs("/tmp/small"), os.open("/tmp/small/full", os.O_WRONLY | os.O_CREAT, 0o600)
+        os.write(file, bytes(room.f_bavail * room.f_frsize))
+        os.close(file)
+    fill()
     until("but not for what is in it", lambda: full() == 1, 15)
     ok("a damaged clip is not handed out", shelf.refused("payload", id=large["id"]) == "clipboard history is damaged")
     copy("copied to a full disk")
@@ -906,6 +1035,16 @@ def damaged_history():
     os.remove("/tmp/small/full")
     comes("copied when there is room again", "and takes the next one")
     until("and what was in the picture", lambda: vision_idle(shelf) and len(shelf.items("walnuts disk")) == 1)
+    copy("pwd:papwd:" * 150000)
+    slow = lambda: [i for i in shelf.items() if i["size"] == 1500000]
+    until("a long text is copied while there is room", slow)
+    fill()
+    until("but not for what comes of judging it", lambda: full() == 3)
+    ok("it stays covered", slow()[0]["sensitive"])
+    os.remove("/tmp/small/full")
+    until("until that can be saved", lambda: not slow()[0]["sensitive"])
+    ok("which was said once", full() == 3)
+    shelf.act(slow()[0]["id"], "delete")
     stop(daemon)
     daemon = start_daemon(XDG_DATA_HOME="/tmp/small")
     shelf = Shelf()

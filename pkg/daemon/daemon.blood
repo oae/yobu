@@ -93,8 +93,11 @@ pub linear struct App {
     quiet_from: i64 = 0
     /// What was found in pictures and could not be saved, because the disk was full or the like.
     unsaved: Vec<yobu.base.JobResult> = []
-    /// Clips that `yobu.base.looks_sensitive` still has to go through.
+    /// New clips with a long text, covered until it is judged, each with where that goes on, and clips that only an older
+    /// detector has seen.
+    fresh: Vec<(i64, u64)> = []
     unjudged: Vec<i64> = []
+    judging: Judging = Judging {}
     /// Whether the desktop wants dark, if it says so. The processes that asked, whether an answer is still to come, and
     /// whether to ask once more after it.
     dark: Option<bool> = .None
@@ -333,7 +336,7 @@ fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
     let now = std.sys.Clock.now()
     for w in ways {
         let .Some(limit) = a.config.mime_limit(w.1) else { continue }
-        let p = Pull { fd: -1, mime: w.1.clone(), limit, data: std.bytes.Bytes.new(), started: now, secret: is_secret(o.mimes.view_of()), from: from.clone(), shot }
+        let p = Pull { fd: -1, mime: w.1.clone(), limit, data: std.bytes.Bytes.new(), started: now, from: from.clone(), shot }
         let fd = a.clip.receive(o.id, w.0, move p) ?? -1
         if fd < 0 { continue }
         a.watch(fd, PIPE, false)
@@ -353,12 +356,12 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
     if a.clip.pull(fd) is .Some(p) {
         a.forget(fd)
         a.moved += p.data.len()
-        let Pull { data, mime, limit, secret, from, shot, .. } = p
-        if capture_of(mime, data.into_vec(), limit, secret, from) is .Some(c) {
+        let Pull { data, mime, limit, from, shot, late, .. } = p
+        if capture_of(mime, data.into_vec(), limit, false, from) is .Some(c) {
             if c.kind == "file" && names_local(c.preview) { c.title = "Local file" }
             if c.kind == "image" && shot { c.title = yobu.base.SCREENSHOT.clone() }
             let kept = try a.surely<i64> { x => try x.keep(c, wall_seconds()) }
-            match kept { .Ok(id) => if a.held == 0 { a.held = id }, .Err(f) => say(f.why) }
+            match kept { .Ok(id) => if a.held == 0 && !late { a.held = id }, .Err(f) => say(f.why) }
         }
         return
     }
@@ -368,23 +371,27 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
 /// Stores a capture and queues what the models should look at.
 fn App.keep(mut a: App, c: yobu.base.Capture, now: i64) -> i64 needs { Sys } fails { yobu.base.Fault } {
     let kept = a.store.insert(c, a.config, now)?
-    a.changed = true
+    // An open shelf hears of a long text when it is judged, a moment later: it would only show it covered.
+    if kept.rest > 0 { a.fresh.push((kept.id, kept.rest)); a.timers.set(AT_SCAN, .Some(0)) } else { a.changed = true }
     if c.sensitive && !kept.fresh { drop_previews(kept.id, if c.kind == "url" { std.text.from_utf8_lossy(c.payload ?? []) } else { "" }) }
     if c.sensitive || c.placeholder { return kept.id }
     // The model would only guess what is known here.
     if c.theme is .Some(_) { let _ = a.store.classify(kept.id, now, "yobu", "json", 1.0, language_title("json"))?; return kept.id }
     let waiting = false
     for q in mut a.code { if q.0 == kept.id { q.1 = now; waiting = true } }
-    if kept.fresh && !waiting && (c.kind == "text" || c.kind == "code") {
-        if a.code.len() >= 64 { let _ = a.code.remove(0) ?? (0, 0) }
-        a.code.push((kept.id, now))
-    }
+    if kept.fresh && kept.rest == 0 && !waiting && (c.kind == "text" || c.kind == "code") { a.guess(kept.id, now) }
     if !vision_on(a.config) { return kept.id }
     let file = c.kind == "file" && a.config.vision.analyze_local_image_files && names_an_image((c.payload ?? []).view_of())
     if c.kind == "image" || file {
         if a.store.vision_enqueue(kept.id, "capture", now)? { a.vision_due = true; a.vision_new = true }
     }
     kept.id
+}
+
+/// Has the model tell the language of a clip.
+fn App.guess(mut a: App, id: i64, created: i64) {
+    if a.code.len() >= 64 { let _ = a.code.remove(0) ?? (0, 0) }
+    a.code.push((id, created))
 }
 
 pub fn vision_on(c: yobu.base.Config) -> bool { c.vision.enabled && (c.vision.ocr_enabled || c.vision.object_detection_enabled) }
@@ -547,6 +554,8 @@ fn App.unlock(mut a: App, key: [u8]) needs { Sys } {
     yobu.store.Store.close(move old)
     a.why = ""
     a.code.clear()
+    a.fresh.clear()
+    a.judging = Judging {}
     let done = try a.surely<()> { x => try x.begin(held) }
     if done is .Err(f) { say(f.why) }
     a.changed = true
@@ -560,7 +569,7 @@ fn App.begin(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>) needs {
     a.store.vision_reset()?
     a.store.prune(a.config, wall_seconds())?
     a.vision_due = a.store.vision_waits()?
-    if a.store.unjudged(yobu.base.DETECTOR)? is .Some(ids) { a.unjudged = ids; a.timers.set(AT_SCAN, .Some(0)) }
+    a.unsure()?
 }
 
 /// Does `work`, and again if it failed because of a damaged file and something could be done about that.
@@ -610,6 +619,7 @@ fn App.mend(mut a: App, cause: str) -> bool needs { Sys } {
                 a.stuck_until = 0
                 a.doubt_until = 0
                 a.changed = true
+                a.unsure() catch { yobu.base.Fault { why } => say(why) }
                 return true
             }
             .Err(f) => {
@@ -633,7 +643,9 @@ fn App.leave(mut a: App) -> bool needs { Sys } {
     if std.sys.Clock.now() - a.back_at > 600 * SECOND { a.back_tries = 0 }
     a.back_later()
     a.code.clear()
+    a.fresh.clear()
     a.unjudged.clear()
+    a.judging = Judging {}
     a.unsaved.clear()
     a.vision_due = false
     a.in_memory("History is memory-only: clipboard history is damaged${if a.stuck == "" || yobu.store.damaged(a.stuck) { "" } else { ", and ${a.stuck}" }}")
@@ -670,6 +682,8 @@ fn saved(key: [u8]) -> yobu.store.Store needs { Sys } fails { yobu.base.Fault } 
 
 /// What a history in memory held, oldest first.
 fn unload(mut old: yobu.store.Store) -> Vec<(yobu.base.Item, yobu.store.Stored)> needs { Sys } fails { yobu.base.Fault } {
+    // Those that are not judged yet will be in the new one: they do not count as secrets.
+    for id in old.waiting()? { let _ = old.harmless(id)? }
     let all: Vec<(yobu.base.Item, yobu.store.Stored)> = []
     loop {
         let page = old.query("", "", 200, wall_seconds())?

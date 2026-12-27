@@ -4,6 +4,7 @@ namespace yobu.daemon
 
 /// Offered with a clip copied from history, so it is not captured a second time.
 pub const MARK: str = "application/x-yobu-clip"
+/// What password managers offer beside a copy that nobody should keep. Its value is "secret".
 const SECRET_HINT: str = "x-kde-passwordManagerHint"
 const EXT: str = "ext_data_control_manager_v1"
 const WLR: str = "zwlr_data_control_manager_v1"
@@ -11,8 +12,8 @@ const KEYS: str = "hyprland_global_shortcuts_manager_v1"
 
 pub struct Offer { pub id: u32, pub mimes: Vec<str> }
 struct Owned { id: u32, bytes: Vec<u8>, live: bool }
-/// Bytes on their way in from another program.
-pub struct Pull { pub fd: i32, pub mime: str, pub limit: u64, pub data: std.bytes.Bytes, pub started: u64, pub secret: bool, pub from: yobu.base.Source, pub shot: bool }
+/// Bytes on their way in from another program. `late`: something else has been copied since.
+pub struct Pull { pub fd: i32, pub mime: str, pub limit: u64, pub data: std.bytes.Bytes, pub started: u64, pub from: yobu.base.Source, pub shot: bool, pub late: bool = false }
 /// Bytes on their way out to one reader.
 @derive(Copy)
 struct Push { fd: i32, owner: u32, at: u64 }
@@ -98,7 +99,8 @@ pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os
         } else if e.obj >= 0xff000000 {
             if e.op == 0 {
                 let mime = c.conn.arg_text(e, 0)
-                for o in mut c.offers { if o.id == e.obj && o.mimes.len() < 1024 && mime.len() <= 256 { o.mimes.push(mime.clone()) } }
+                // The mark counts behind however many types.
+                for o in mut c.offers { if o.id == e.obj && (o.mimes.len() < 1024 && mime.len() <= 256 || mime == SECRET_HINT && !is_secret(o.mimes.view_of())) { o.mimes.push(mime.clone()) } }
             }
         } else if e.op == 0 { c.serve(e.obj, c.conn.arg_text(e, 0))? } else { c.replaced(e.obj) }
     }
@@ -106,6 +108,7 @@ pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os
     // sends nothing ever again, and hangs up only when it is asked something.
     if c.ready == 0 && c.offers.len() > (if newest != 0 { 1 } else { 0 }) { c.ready = c.conn.sync() }
     c.conn.flush()?
+    if newest != 0 || empty { for p in mut c.pulls { p.late = true } }
     for i in 0..c.offers.len() {
         if c.offers[i].id == newest && newest != 0 { return .Selection(c.offers.swap_remove(i) ?? Offer { id: 0, mimes: [] }) }
     }
@@ -206,9 +209,11 @@ fn Clip.name(mut c: Clip, source: u32, mime: str) {
     c.conn.end()
 }
 
-/// What to read from an offer: a file list, else text; and a picture beside either.
+/// What to read from an offer: a file list, else text; and a picture beside either. Nothing of one that a password manager
+/// marked, not even what the mark says.
 pub fn wanted(mimes: [str]) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
+    if is_secret(mimes) { return out }
     let picture = ""
     for m in yobu.base.PICTURES { if picture == "" && yobu.base.one_of(mimes, m) { picture = m.clone() } }
     if yobu.base.one_of(mimes, "text/uri-list") { out.push(("text/uri-list", "text/uri-list")) } else {
@@ -223,7 +228,7 @@ pub fn wanted(mimes: [str]) -> Vec<(str, str)> {
     out
 }
 
-/// Password managers mark what they copy; so does this daemon.
+/// Password managers mark what they copy. So does this daemon with a covered clip, but `is_ours` as well.
 pub fn is_secret(mimes: [str]) -> bool { yobu.base.one_of(mimes, SECRET_HINT) }
 pub fn is_ours(mimes: [str]) -> bool { yobu.base.one_of(mimes, MARK) }
 

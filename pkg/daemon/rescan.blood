@@ -1,37 +1,76 @@
-/// Clips from a time when Yobu recognised fewer secrets.
+/// The texts that are not judged to their end: long ones that were just copied, and the history, once, after an update that
+/// recognises more secrets.
 namespace yobu.daemon
 
-/// Judges the clips in `ids`, from the last one, until `stop`. Marks the secrets among them and adds those to `found`, each
-/// with its text. One that a damaged page holds up is still in `ids` when this fails.
-fn judge(mut s: yobu.store.Store, mut ids: Vec<i64>, mut found: Vec<(i64, str)>, stop: u64) needs { yobu.store.Sqlite, std.sys.Clock } fails { yobu.base.Fault } {
-    while ids.len() > 0 && std.sys.Clock.now() < stop {
-        let id = ids[ids.len() - 1]
-        let words: Vec<u8> = []
-        match try s.words(id, 16384) {
-            .Ok(w) => words = w
-            // One that is gone by now, or whose content is, has no words.
-            .Err(f) => if !s.sound() { fail f }
-        }
-        if yobu.base.looks_sensitive(words.view_of()) {
-            let _ = s.widen(id)?
-            s.vision_drop_sensitive(id)?
-            found.push((id, std.text.from_utf8_lossy(words.view_of())))
-        }
-        let _ = ids.pop() ?? 0
-    }
+/// The clip whose text is being judged, and where its next piece starts. `told`: it is said already why that does not work now.
+@derive(Copy)
+struct Judging { id: i64 = 0, at: u64 = 0, fresh: bool = false, told: bool = false }
+
+/// With a secret comes the piece that has it.
+enum Verdict { More, Harmless, Secret(Vec<u8>) }
+
+/// Judges the next piece of a text. One that is gone by now has nothing in it.
+fn judge(mut s: yobu.store.Store, mut j: Judging) -> Verdict needs { yobu.store.Sqlite } fails { yobu.base.Fault } {
+    let most = yobu.base.piece_at(j.at)
+    let piece = s.words(j.id, j.at, most)?
+    if yobu.base.piece_sensitive(piece.view_of(), j.at) { return .Secret(piece) }
+    if piece.len() < most { return .Harmless }
+    j.at += yobu.base.next_piece(piece.view_of())
+    .More
 }
 
-/// Works for 2 ms, then leaves the next 20 to everything else.
+/// Finds out what is not judged yet. Without that, everything stays as it is until the next start.
+fn App.unsure(mut a: App) needs { Sys } fails { yobu.base.Fault } {
+    a.fresh = [(id, 0) for id in a.store.waiting()?]
+    a.unjudged = a.store.unjudged(yobu.base.DETECTOR)? ?? []
+    a.timers.set(AT_SCAN, .Some(0))
+}
+
+/// Works for half a millisecond, and the piece it is at then may take one or two more. New copies come first, from the newest
+/// on, and one step follows the other: they are covered until then. The history gets a tenth of the time.
 fn App.rescan(mut a: App) needs { Sys } fails { yobu.base.Fault } {
     let from = std.sys.Clock.now()
-    let found: Vec<(i64, str)> = []
-    let done = try judge(mut a.store, mut a.unjudged, mut found, from + 2 * MS)
-    for x in found {
-        drop_previews(x.0, x.1)
-        a.changed = true
+    let now = from
+    while now < from + MS / 2 {
+        if a.judging.id == 0 {
+            let fresh = !a.fresh.is_empty()
+            let (id, at) = if fresh { a.fresh.pop() ?? (0, 0) } else { (a.unjudged.pop() ?? 0, 0u64) }
+            if id == 0 { if a.stuck_until == 0 { a.store.judged(yobu.base.DETECTOR)? }; return }
+            a.judging = Judging { id, at, fresh }
+        }
+        a.judge_on() catch { yobu.base.Fault { why } => {
+            if a.mend(why) { continue }
+            if !a.judging.told { a.changed = true }
+            // A full disk or the like passes, and this one waits for that.
+            if !yobu.store.damaged(why) {
+                if !a.judging.told { say(why) }
+                a.judging.told = true
+                a.timers.set(AT_SCAN, .Some(std.sys.Clock.now() + 5 * SECOND))
+                return
+            }
+            // In a file that stays damaged the others have their turn, and at the next start all of them again.
+            a.judging = Judging {}
+        } }
+        now = std.sys.Clock.now()
     }
-    // In a file that stays damaged the others have their turn, and at the next start all of them again.
-    if done is .Err(f) && !a.mend(f.why) { if yobu.store.damaged(f.why) { let _ = a.unjudged.pop() ?? 0 } else { fail f } }
-    a.store.narrow()
-    if !a.unjudged.is_empty() { a.timers.set(AT_SCAN, .Some(from + 22 * MS)) } else if a.stuck_until == 0 { a.store.judged(yobu.base.DETECTOR)? }
+    a.timers.set(AT_SCAN, .Some(if a.judging.fresh || !a.fresh.is_empty() { now } else { now + 9 * (now - from) }))
+}
+
+fn App.judge_on(mut a: App) needs { Sys } fails { yobu.base.Fault } {
+    let id = a.judging.id
+    match judge(mut a.store, mut a.judging)? {
+        .More => return
+        .Harmless => {
+            let created = a.store.harmless(id)?
+            if created != 0 { a.guess(id, created) }
+            if a.judging.fresh { a.changed = true }
+        }
+        .Secret(piece) => {
+            a.store.cover(id)?
+            // A link with a preview fits into the first one.
+            drop_previews(id, if a.judging.at == 0 { std.text.from_utf8_lossy(piece.view_of()) } else { "" })
+            a.changed = true
+        }
+    }
+    a.judging = Judging {}
 }

@@ -23,14 +23,18 @@ actions. Clipboard is the only active provider. The envelope stays provider-neut
 ## Clipboard pipeline
 
 The daemon speaks Wayland's data-control protocol itself and reads the best type of each selection, in the order URI
-list, picture (PNG, else JPEG, else WebP), text, as a bounded stream. Data is never accepted merely because its offered
+list, picture (PNG, else JPEG, else WebP), text, as a bounded stream. It reads nothing of a selection that a password
+manager marked. Data is never accepted merely because its offered
 MIME type says it is safe.
 
 The built-in classifier covers image, link, text, code, color, emoji and file items, along with rich text, email,
 phone, data-URL and oversize records. Exact structured matches take precedence. Remaining non-sensitive plain text is
 sampled at 1 KiB from each edge for Magika in `yobu-lens`, which may promote ambiguous text to code. Copying the same
 content again refreshes the existing item. Opening an existing database never reclassifies history. Only when Yobu has
-learned to recognise more secrets does it go through the text it already has, once, a few milliseconds at a time.
+learned to recognise more secrets does it go through the text it already has, once, half a millisecond at a time.
+
+Whether a text holds a secret is judged from all of it. The first 16 KiB are judged before it is stored. A longer one stays
+covered while the rest is judged in steps, some 25 ms for 2 MiB, and an open shelf hears of it when that is done.
 
 Capture limits are 2 MiB for text and HTML, 25 MiB for compressed images, 1 MiB for URI lists, and never more than
 32 MiB. Unknown binary capture is disabled. Exceeding a limit creates a metadata-only entry without a paste action; it

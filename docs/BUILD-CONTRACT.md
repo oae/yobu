@@ -65,6 +65,9 @@ paused, except for pictures copied since 5 s before it opened. It is restarted a
 at once. A job whose worker dies is failed with `inference_failed`, never retried by itself. For 0.4 s after a request to
 show the shelf the lens is stopped (SIGSTOP, `calm_until`): its niceness means nothing to a program in another unit.
 
+An offer with the type `x-kde-passwordManagerHint` is not read (`wanted`), not even what that type says, so any value counts.
+Yobu offers a covered clip with it too, beside its own `application/x-yobu-clip`, which is looked for first (`is_ours`).
+
 A copy is left out when Hyprland runs but does not say within a second which window has the focus: it may be one of an
 excluded application. Without Hyprland the source is `unknown` and the copy is kept.
 When that window is a screenshot tool (`shot_tool`), a second question, `j/clients`, finds the other windows: a picture gets
@@ -78,8 +81,9 @@ another key: Hyprland looks it up in the layout in use and remembers the answer.
 The window has 35 ms to get its focus. Right before the keys the daemon looks once more whose the clipboard is: if another
 program took or emptied it, nothing is pressed and the request fails, which the shelf says. A program that only keeps the
 clipboard alive offers the same clip again, and that still counts as the chosen one (`held`): by its mark, or by its content
-where that has been read by then. It is not read while capture is paused or an excluded application is in front, and a large
-picture may take longer than the 35 ms. Then it could be anything, and nothing is pressed.
+where that has been read by then. It is not read while capture is paused, an excluded application is in front or it has only
+a password manager's mark, and a large picture may take longer than the 35 ms. Then it could be anything, and nothing is
+pressed. What still comes in from an offer that another one has replaced (`Pull.late`) says nothing about the clipboard.
 A shelf that comes back to say that something failed (`unasked`) leaves the keys to the window they are in: the person types on
 there, and an Enter meant for it must not paste what is first in the row now. It goes with its words, unless it is clicked or
 asked for before that.
@@ -182,7 +186,7 @@ Store.open(path: str, key: [u8]) -> Store          // 32 raw bytes; refuses with
 Store.memory(why: str) -> Store                     // no key: in-memory, `why` becomes the warning
 Store.close(move s)
 Store.memory_only(s) -> bool, Store.warning(s) -> Option<str>
-Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fresh: bool }   // dedupe, then retention if fresh; c.theme comes back as metadata.theme
+Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fresh: bool, rest: u64 }   // dedupe, then retention if fresh; a text is judged up to `rest`, 0 is all that is needed; c.theme comes back as metadata.theme
 Store.query(s, query: str, kind: str, limit: u64, now: i64) -> Vec<Item>   // complete items: actions, icons, prettified code preview
 Store.payload(s, id: i64) -> Option<Stored { mime: str, kind: str, bytes: Vec<u8>, created: i64, sensitive: bool }>
 Store.touch(s, id, now)                             // copied again from history: created_at and updated_at = now
@@ -192,11 +196,13 @@ Store.prune(s, cfg, now)
 Store.classify(s, id, digest_of: i64 /*created*/, detector, language, confidence, title) -> bool
 Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s, since: i64) -> Option<Job>   // `id` and `revision` only
 Store.vision_finish(s, r: JobResult, now) -> bool   // false when the clip was copied again meanwhile
-Store.vision_drop_sensitive(s, id), Store.vision_reset(s) // running -> queued, at start
+Store.vision_reset(s)                               // running -> queued, at start
 Store.vision_details(s, id) -> VisionDetails, Store.vision_status(s) -> VisionStatus
 Store.vision_reindex(s, files: bool, now) -> u64, Store.vision_cancel(s, all: bool) -> u64, Store.vision_clear(s, id: Option<i64>) -> u64
-Store.unjudged(s, detector: i64) -> Option<Vec<i64>>  // clips `looks_sensitive` has to see again; none once Store.judged(s, detector)
-Store.words(s, id, most: i32) -> Vec<u8>, Store.plain(s, id) -> bool   // its text; whether it is there and no secret
+Store.waiting(s) -> Vec<i64>                        // clips whose text is not judged to its end: covered until `harmless` or `cover`
+Store.unjudged(s, detector: i64) -> Option<Vec<i64>>  // clips an older detector has seen; none once Store.judged(s, detector)
+Store.words(mut s, id, at: u64, most: u64) -> Vec<u8>, Store.plain(s, id) -> bool   // a piece of its text; whether it is there and no secret
+Store.harmless(mut s, id) -> i64, Store.cover(mut s, id)   // what the rest of its text is; when it was copied, if its language is worth a look
 Store.counts(s) -> Counts { items: u64, bytes: u64 }
 Store.sound(s) -> bool, Store.trial(s, now), Store.again(mut s), Store.afresh(mut s), Store.leave(mut s)
 Store.mend(mut s, sure: bool) -> Loss               // `sure`: also when the disk fails to read, which is DISK otherwise
@@ -223,6 +229,12 @@ opens the file again (`afresh`), the second time it calls `Store.mend`. Only `da
 too little memory costs the one change. When `mend` fails, the old file stays in use as long as `trial` can list it, and the
 next attempt is ten minutes later; otherwise, or when `App.surely` still cannot save a copy, history goes on in memory
 (`App.leave`). `App.go_back` then tries the file after 5 s, after 10 s and so on up to an hour, and `clear` opens it too.
+
+A clip is hidden if `clips.sensitive` is set **or** its id is in `clip_covered`: every new SQL that tells secrets apart has to
+ask for both. The second is for what is known only after a clip came, because changing its own row walks and writes the whole
+content, 15 ms for 4 MB. `App.rescan` judges long texts in pieces (`piece_sensitive`, `next_piece`), new ones back to back,
+the history with a tenth of the time. When a page of `clip_covered` is damaged nobody knows what it covered: every text waits
+again then, and a picture without a result stays covered.
 
 ## Opening links
 

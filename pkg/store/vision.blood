@@ -5,7 +5,7 @@ namespace yobu.store
 const ENQUEUE: str = """
     INSERT INTO clip_vision(clip_id,revision,state,origin,requested_at)
     SELECT c.id,m.created_at,'queued',?2,?3*1000 FROM clips m INDEXED BY clips_list_idx CROSS JOIN clips c ON c.id=m.id
-    WHERE m.placeholder=0 AND m.sensitive=0 AND (c.kind='image' OR (?4 AND c.kind='file' AND c.mime='text/uri-list'))
+    WHERE m.placeholder=0 AND m.sensitive=0 AND m.id NOT $COVERED AND (c.kind='image' OR (?4 AND c.kind='file' AND c.mime='text/uri-list'))
     """
 const REQUEUE: str = """
     ON CONFLICT(clip_id) DO UPDATE SET revision=excluded.revision,state='queued',origin=excluded.origin,
@@ -100,14 +100,6 @@ fn Store.keep_labels(s: Store, id: i64, labels: Vec<yobu.base.Label>) needs { Sq
     }
 }
 
-/// The text in the image looks like a secret: nothing of the analysis stays, and the clip is marked.
-pub fn Store.vision_drop_sensitive(s: Store, id: i64) needs { Sqlite } fails { yobu.base.Fault } {
-    s.db.whole<()>() {
-        let _ = s.db.run("UPDATE clips SET sensitive=1 WHERE id=?1", [id])?
-        let _ = s.db.run("DELETE FROM clip_vision WHERE clip_id=?1", [id])?
-    }?
-}
-
 /// At start: what the last run was working on waits again.
 pub fn Store.vision_reset(s: Store) needs { Sqlite } fails { yobu.base.Fault } {
     let _ = s.db.run("UPDATE clip_vision SET state='queued' WHERE state='running'", [])?
@@ -136,7 +128,7 @@ pub fn Store.vision_details(s: Store, id: i64) -> yobu.base.VisionDetails needs 
 pub fn Store.vision_status(s: Store) -> yobu.base.VisionStatus needs { Sqlite } fails { yobu.base.Fault } {
     let st = s.db.prepare("""
         SELECT (SELECT count(*) FROM clips WHERE kind IN ('image','file') AND (kind='image' OR mime='text/uri-list')
-            AND id NOT IN (SELECT id FROM clips INDEXED BY clips_list_idx WHERE sensitive OR placeholder)),
+            AND id NOT IN (SELECT id FROM clips INDEXED BY clips_list_idx WHERE sensitive OR placeholder OR id $COVERED)),
           count(*) FILTER (WHERE state='queued'),count(*) FILTER (WHERE state='running'),
           count(*) FILTER (WHERE state='complete'),count(*) FILTER (WHERE state='failed')
         FROM clip_vision INDEXED BY clip_vision_queue_idx
