@@ -1,0 +1,268 @@
+/// Lists: what a plugin without code offers to choose from, such as the emoji. docs/LISTS.md has the format.
+/// Anybody can have written the file, so it is taken whole or not at all.
+namespace yobu.base
+
+pub const LIST_BYTES: u64 = 1048576
+const LIST_ENTRIES: u64 = 5000
+const FIELD_BYTES: u64 = 1000
+/// `List.index` has for each entry `NAME`, then its names, each with a `NAME` behind it, then `WORDS` and the other words.
+/// Every word there has a space on both sides, so that what is typed can be looked for as a whole word and as a whole name.
+const NAME: u8 = 1
+const WORDS: u8 = 2
+const UNSEEN: str = "a character that cannot be seen"
+const NAMELESS: str = "a name needs a letter or digit"
+/// The first and the last skin tone.
+const TONE: u32 = 0x1f3fb
+const TONES: u32 = 0x1f3ff
+
+/// Where an entry begins in `List.shown`, its text first, then its name and its skin tones, and in `List.index`.
+@derive(Copy)
+struct Row { text: u32, name: u32, tones: u32, index: u32, group: u32, uses: u32 = 0, hidden: bool = false, toneless: bool = false }
+
+/// A list in memory: what is shown of it, and its words in the form that is searched. Nothing else of the file is kept.
+pub struct List { priv shown: str, priv index: std.bytes.Bytes, priv rows: Vec<Row>, priv groups: Vec<str> }
+
+fn not(why: str) -> Fault { Fault { why: why.clone() } }
+
+pub fn List.open(path: str) -> List needs { std.sys.Fs } fails { Fault } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, LIST_BYTES) catch { _ => fail not("the list cannot be read") }
+    List.read(raw.view_of())?
+}
+
+pub fn List.read(raw: [u8]) -> List fails { Fault } {
+    if raw.len() > LIST_BYTES { fail not("the list is larger than 1 MB") }
+    let text = std.text.from_utf8_slice(raw) catch { _ => fail not("the list is not UTF-8 text") }
+    let l = List { shown: "", index: std.bytes.Bytes.new(), rows: [], groups: [""] }
+    let at: u64 = 0
+    while at < text.len() {
+        if l.rows.len() == LIST_ENTRIES { fail not("the list has more than 5,000 entries") }
+        let end = std.text.find_byte_in(text, at, text.len(), '\n')
+        l.add(text[at..end]) catch { Fault { why } => fail Fault { why: "line ${l.rows.len() + 1}: $why" } }
+        at = end + 1
+    }
+    if l.rows.is_empty() { fail not("the list is empty") }
+    l
+}
+
+/// One line: text, names, words, group, skin tones.
+fn List.add(mut l: List, line: str) fails { Fault } {
+    let at: u64 = 0
+    let marked = part(line, '\t', mut at)
+    if at > line.len() { fail not("a text and a name are needed") }
+    let names = part(line, '\t', mut at)
+    let words = part(line, '\t', mut at)
+    let group = part(line, '\t', mut at)
+    let tones = part(line, '\t', mut at)
+    if at <= line.len() { fail not("more than five fields") }
+    for x in [marked.len(), names.len(), words.len(), group.len(), tones.len()] { if x > FIELD_BYTES { fail not("a field is longer than 1,000 bytes") } }
+
+    let row = Row { text: l.shown.len().to_u32(), name: 0, tones: 0, index: l.index.len().to_u32(), group: 0 }
+    push_unmarked(mut l.shown, marked)?
+    row.name = l.shown.len().to_u32()
+    let text = l.shown[row.text.to_u64()..]
+    if !can_be_seen(text) { fail not(UNSEEN) }
+    // One that ends with a line break would run as a command where it is pasted.
+    if text == "" || text.trim_view() != text { fail not("the text is empty, or begins or ends with a space or line break") }
+    for c in line[marked.len() + 1..line.len() - tones.len()].chars() { if unseen(c) && c != '\t' { fail not(UNSEEN) } }
+
+    at = 0
+    l.index.push_byte(NAME)
+    while at <= names.len() {
+        let name = part(names, '|', mut at)
+        let before = l.index.len()
+        push_words(mut l.index, name)
+        // The first one is shown and read out. Others can be signs.
+        if row.tones == 0 {
+            if l.index.len() == before { fail not(NAMELESS) }
+            l.shown.push(name.trim_view())
+            row.tones = l.shown.len().to_u32()
+        }
+        if l.index.len() == before { push_signs(mut l.index, name) }
+        if l.index.len() == before { fail not(NAMELESS) }
+        l.index.push_byte(' ')
+        l.index.push_byte(NAME)
+    }
+    if words != "" { l.index.push_byte(WORDS); push_words(mut l.index, words); l.index.push_byte(' ') }
+    if group != "" { l.groups.push(group.to_owned()) }
+    row.group = l.groups.len().to_u32() - 1
+
+    if tones != "" && !are_tones(l.shown[row.text.to_u64()..row.name.to_u64()], tones) { fail not("skin tones are the emoji in 5 of them, for two people with the 20 mixed ones") }
+    l.shown.push(tones)
+    l.rows.push(row)
+}
+
+/// Whether `tones` are `text` in the five skin tones from light to dark. An emoji of two people may have the 20 mixed ones
+/// after them, which Unicode writes as two people of their own.
+fn are_tones(text: str, tones: str) -> bool {
+    let plain = without_tones(text)
+    let n: u32 = 0
+    let at: u64 = 0
+    while at <= tones.len() {
+        let one = part(tones, ' ', mut at)
+        let least = TONES
+        let most = TONE
+        for c in one.chars() {
+            let c: u32 = c
+            if is_tone(c) { least = std.num.min(least, c); most = std.num.max(most, c) }
+        }
+        if n < 5 { if least != TONE + n || most != least || !can_be_seen(one) || without_tones(one) != plain { return false } }
+        else if least >= most || !built_emoji(one) { return false }
+        n += 1
+    }
+    n == 5 || n == 25
+}
+fn is_tone(c: u32) -> bool { c >= TONE && c <= TONES }
+/// `s` without its skin tones and the marks for colour, which give way to one.
+fn without_tones(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if !is_tone(c) && c != 0xfe0f { out.push(std.text.from_scalar(c)) } }
+    out
+}
+
+/// What stands from `at` to the next `mark`; `at` goes behind it. After the last part it is past the end.
+fn part(s: str, mark: u8, mut at: u64) -> view str {
+    let from = std.num.min(at, s.len())
+    let to = std.text.find_byte_in(s, from, s.len(), mark)
+    at = to + 1
+    s[from..to]
+}
+
+/// Adds `s` to `out` with its marks replaced: `\n`, `\t` and `\\`.
+fn push_unmarked(mut out: str, s: str) fails { Fault } {
+    let at: u64 = 0
+    while at < s.len() {
+        let mark = std.text.find_byte_in(s, at, s.len(), '\\')
+        out.push(s[at..mark])
+        if mark == s.len() { return }
+        match if mark + 1 < s.len() { s.byte(mark + 1) } else { 0 } {
+            'n' => out.push("\n")
+            't' => out.push("\t")
+            '\\' => out.push("\\")
+            _ => fail not("a backslash has to stand twice")
+        }
+        at = mark + 2
+    }
+}
+
+/// Whether every character of `s` can be seen, is a line break or tab, or belongs to an emoji that Unicode builds so.
+fn can_be_seen(s: str) -> bool {
+    if all_seen(s) { return true }
+    let at: u64 = 0
+    while at < s.len() {
+        let end = std.text.next_grapheme(s, at)
+        if !all_seen(s[at..end]) && !built_emoji(s[at..end]) { return false }
+        at = end
+    }
+    true
+}
+fn all_seen(s: str) -> bool {
+    for c in s.chars() { if unseen(c) && c != '\n' && c != '\t' { return false } }
+    true
+}
+
+/// Whether `s` is one of `BUILT`.
+fn built_emoji(s: str) -> bool {
+    let one = " "
+    for c in s.chars() { if is_tone(c) { one.push("🏻") } else { one.push(std.text.from_scalar(c)) } }
+    one.push(" ")
+    BUILT.contains(one)
+}
+
+pub fn List.len(l: List) -> u64 { l.rows.len() }
+/// What is pasted.
+pub fn List.text(l: List, i: u32) -> view str { let r = l.rows[i.to_u64()]; l.shown[r.text.to_u64()..r.name.to_u64()] }
+/// The first of its names.
+pub fn List.name(l: List, i: u32) -> view str { let r = l.rows[i.to_u64()]; l.shown[r.name.to_u64()..r.tones.to_u64()] }
+/// The heading it stands under, or "".
+pub fn List.group(l: List, i: u32) -> view str { l.groups[l.rows[i.to_u64()].group.to_u64()] }
+/// Whether a card shows the text as it is: one line without a tab or a gap. Every other one is looked at as a whole
+/// before it is pasted, and so is one that is too long for the card: each line but the last runs in a terminal.
+pub fn List.plain(l: List, i: u32) -> bool { let t = l.text(i); !t.contains("\n") && !t.contains("\t") && !t.contains("  ") }
+/// The emoji in its skin tones: none, or 5 from light to dark, or 20 mixed ones of two people after them.
+pub fn List.tones(l: List, i: u32) -> Vec<str> {
+    let at = i.to_u64()
+    if l.rows[at].toneless { return [] }
+    let end = if at + 1 < l.rows.len() { l.rows[at + 1].text.to_u64() } else { l.shown.len() }
+    let all = l.shown[l.rows[at].tones.to_u64()..end]
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while all != "" && from <= all.len() { out.push(part(all, ' ', mut from).to_owned()) }
+    out
+}
+
+/// How often an entry was used: of those that have the typed words whole the one used most comes first, and so of the others.
+pub fn List.used(mut l: List, text: str, times: u32) {
+    for i in 0..l.rows.len() { if l.text(i.to_u32()) == text { l.rows[i].uses = times } }
+}
+/// Leaves an entry out from now on.
+pub fn List.hide(mut l: List, i: u32) { l.rows[i.to_u64()].hidden = true }
+/// Leaves out its skin tones only.
+pub fn List.hide_tones(mut l: List, i: u32) { l.rows[i.to_u64()].toneless = true }
+
+/// At most `most` entries that have for each typed word one that begins with it. First those that have every typed word
+/// whole. In both what was used most, then those with the typed as a whole name, as the beginning of one, with its words
+/// in the names, then the others, each in the order of the list. With nothing typed that is every entry.
+pub fn List.search(l: List, typed: str, most: u64) -> Vec<u32> {
+    let cut = typed[..typed.floor_char_boundary(std.num.min(typed.len(), 200))]
+    let asked = std.bytes.Bytes.new()
+    asked.push_byte(NAME)
+    push_words(mut asked, cut)
+    if asked.len() == 1 { push_signs(mut asked, cut) }
+    // Rank, uses and place in one number each, so that sorting only compares numbers.
+    let keys: Vec<u64> = []
+    if asked.len() == 1 {
+        for i in 0..l.rows.len() { keys.push(l.key(0, i)) }
+    } else {
+        // Where each word begins, with the space before it, and where it ends.
+        let words: Vec<(u64, u64)> = []
+        let from: u64 = 1
+        while from < asked.len() && words.len() < 8 {
+            let to = std.bytes.find_byte(asked, from + 1, asked.len(), ' ')
+            words.push((from, to))
+            from = to
+        }
+        asked.push_byte(' ')
+        asked.push_byte(NAME)
+        // The longest one is in the fewest entries: only where it stands the others are looked for.
+        words.sort_by { a, b => (b.1 - b.0).cmp(a.1 - a.0) }
+        let (a, b) = words[0]
+        let i: u64 = 0
+        let at: u64 = 0
+        loop {
+            at = std.bytes.find(l.index, at, l.index.len(), asked.view_range(a, b))
+            if at == l.index.len() { break }
+            while i + 1 < l.rows.len() && l.rows[i + 1].index.to_u64() <= at { i += 1 }
+            if l.rank(i, asked, words) is .Some(rank) { keys.push(l.key(rank, i)) }
+            at = l.index_end(i)
+        }
+    }
+    let out: Vec<u32> = []
+    keys.sort_u64()
+    for k in keys {
+        if out.len() == most { break }
+        let i = k & 0xffff
+        if !l.rows[i].hidden { out.push(i.to_u32()) }
+    }
+    out
+}
+/// `rank` comes from `List.rank`: its highest bit counts for more than how often the entry was used, the others for less.
+fn List.key(l: List, rank: u64, i: u64) -> u64 { rank / 4 << 62 | (0xffffffff - l.rows[i].uses.to_u64()) << 30 | rank % 4 << 16 | i }
+fn List.index_end(l: List, i: u64) -> u64 { if i + 1 < l.rows.len() { l.rows[i + 1].index.to_u64() } else { l.index.len() } }
+
+/// How well entry `i` fits, 0 is best: `.None` when a typed word begins none of its own, 4 more when one only begins them.
+fn List.rank(l: List, i: u64, asked: std.bytes.Bytes, words: Vec<(u64, u64)>) -> Option<u64> {
+    let from = l.rows[i].index.to_u64()
+    let to = l.index_end(i)
+    let begun: u64 = 0
+    for (a, b) in words {
+        let at = std.bytes.find(l.index, from, to, asked.view_range(a, b))
+        if at == to { return .None }
+        // The first one that it begins may be longer, with the word itself after it.
+        if begun == 0 && l.index.view_of()[at + b - a] != ' ' && std.bytes.find(l.index, at, to, asked.view_range(a, b + 1)) == to { begun = 4 }
+    }
+    let at = std.bytes.find(l.index, from, to, asked.view_range(0, asked.len() - 2))
+    if at < to { return .Some(begun + if std.bytes.find(l.index, at, to, asked) < to { 0 } else { 1 }) }
+    let names = std.bytes.find_byte(l.index, from, to, WORDS)
+    for (a, b) in words { if std.bytes.find(l.index, from, names, asked.view_range(a, b)) == names { return .Some(begun + 3) } }
+    .Some(begun + 2)
+}

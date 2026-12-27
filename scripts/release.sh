@@ -12,7 +12,7 @@ name="yobu-linux-$(uname -m)"
 out="dist/$name"
 rm -rf "${out:?}"
 mkdir -p "$out"/{build,scripts,docs/licenses}
-cp build/yobu build/yobu-shelf build/yobu-lens build/yobu-link "$out/build/"
+cp -P build/yobu build/yobu-shelf build/yobu-lens build/yobu-link build/plugins "$out/build/"
 cp scripts/integrate-hyprland.py scripts/integrate-hypr-vars.py scripts/disable-caelestia-clipboard.py "$out/scripts/"
 cp -r assets systemd config.default.toml install.sh uninstall.sh LICENSE README.md THIRD_PARTY_NOTICES.md "$out/"
 cp docs/*.md docs/theme.schema.json "$out/docs/"

@@ -1,0 +1,60 @@
+/// Letters as a search of a list compares them.
+namespace yobu.base
+
+/// Runs of letters with an accent, each its first character times 8 plus how many follow it, and what they are
+/// without. These are FTS5's (`remove_diacritics 2`), so a list is searched as the clips are.
+const ACCENTED: [u32; 117] = [
+    1797, 1848, 1859, 1891, 1928, 1940, 1995, 2024, 2040, 2060, 2110, 2168, 2206, 2264, 2286, 2344, 2383, 2472, 2488, 2516, 2596, 2668, 2732, 2782, 2842
+    2894, 2954, 2984, 3000, 3028, 3336, 3456, 3696, 3712, 3728, 3744, 3766, 3832, 3896, 3912, 3928, 3944, 3968, 4008, 4040, 4056, 4106, 4138, 4170, 4202
+    4234, 4266, 4296, 4312, 4344, 4408, 4424, 4442, 4472, 4488, 4504, 61448, 61468, 61512, 61534, 61592, 61610, 61642, 61672, 61688, 61704, 61726, 61784
+    61800, 61816, 61836, 61880, 61896, 61914, 61948, 61998, 62062, 62122, 62154, 62184, 62200, 62218, 62252, 62302, 62364, 62410, 62442, 62478, 62536
+    62554, 62584, 62604, 62640, 62648, 62656, 62664, 62730, 62766, 62830, 62890, 62924, 62974, 63032, 63050, 63082, 63118, 63182, 63242, 63274, 63310
+    63368, 63390
+]
+const WITHOUT: str = "aceinouyyacdeeghijklnorstuuwyzouaiouuagkoojgnaaeiorusthaeoooyabcddeeefghhiiklllmnoprrrsstuuvwwxyzhtwyaaaaeeeioooouuuy"
+
+/// A letter that is not ASCII without capital and accent. All four Turkish i become the same: capital letters do not tell which one is meant.
+fn compared_letter(c: std.text.Char) -> std.text.Char {
+    let small = std.text.fold_char(c)
+    if small == 0x131 { return 'i' }
+    let key = small * 8 + 7
+    let from: u64 = 0
+    let to = ACCENTED.len()
+    while from < to {
+        let mid = (from + to) / 2
+        if ACCENTED[mid] <= key { from = mid + 1 } else { to = mid }
+    }
+    if from == 0 { return small }
+    let run = ACCENTED[from - 1]
+    if small <= run / 8 + run % 8 { std.text.Char(WITHOUT.byte(from - 1).to_u32()) } else { small }
+}
+
+/// Adds the words of `text` to `out` as they are compared, each with a space in front.
+fn push_words(mut out: std.bytes.Bytes, text: str) {
+    let inside = false
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        if b < 128 {
+            at += 1
+            if !std.text.is_ascii_alnum(b) { inside = false; continue }
+            if !inside { out.push_byte(' ') }
+            inside = true
+            out.push_byte(std.text.ascii_lower(b))
+            continue
+        }
+        let d = std.text.decode_char(text, at)
+        at += d.len
+        // An accent that is a character of its own belongs to the letter before it.
+        if d.c >= 0x300 && d.c < 0x332 { continue }
+        if !std.text.is_alphanumeric(d.c) { inside = false; continue }
+        if !inside { out.push_byte(' ') }
+        inside = true
+        out.push_str(std.text.from_scalar(compared_letter(d.c)))
+    }
+}
+
+/// Adds the words of a text that has no letter or digit, such as `:)`: there every sign counts.
+fn push_signs(mut out: std.bytes.Bytes, text: str) {
+    for word in text.split(" ") { if word != "" { out.push_byte(' '); out.push_str(word) } }
+}

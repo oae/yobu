@@ -7,6 +7,7 @@ in place by a rename.
 It installs:
 
 - `~/.local/bin/yobu`, and `yobu-shelf`, `yobu-lens` and `yobu-link` in `~/.local/lib/yobu/`
+- the plugins that come with Yobu, in `~/.local/lib/yobu/plugins/`
 - `yobu.service` and `yobu-ui.service` in `~/.config/systemd/user/`; only `yobu.service` is enabled, the daemon starts
   the other one when the shelf is needed
 - the desktop entry and two icons, one of them for the tray, in `~/.local/share/`
@@ -42,8 +43,8 @@ entry must still be removed from the system secrets UI.
 
 ## Packages and releases
 
-`packaging/aur/PKGBUILD` builds a package, with the compiler as a checksummed source. It installs the programs and
-units only: enable `yobu.service` and add the shortcut and layer rule yourself (copy the block from
+`packaging/aur/PKGBUILD` builds a package, with the compiler as a checksummed source. It installs the programs, their
+plugins and the units only: enable `yobu.service` and add the shortcut and layer rule yourself (copy the block from
 `scripts/integrate-hyprland.py`).
 
 A release archive is this repository without its sources: `install.sh` finds the programs in `build/` and does not

@@ -23,6 +23,8 @@ rm -f "$HOME/.local/bin/yobu" "$LIB_HOME/yobu-shelf" "$LIB_HOME/yobu-lens" "$LIB
     "$CONFIG_HOME/systemd/user/yobu.service" "$CONFIG_HOME/systemd/user/yobu-ui.service" \
     "$DATA_HOME/applications/yobu.desktop" "$DATA_HOME/icons/hicolor/scalable/apps/yobu.svg" \
     "$DATA_HOME/icons/hicolor/scalable/apps/yobu-tray.svg" "$CACHE_HOME/yobu/fonts"
+# Only the plugins that come with Yobu are here.
+rm -rf "$LIB_HOME/plugins"
 [ ! -d "$LIB_HOME" ] || rmdir --ignore-fail-on-non-empty "$LIB_HOME"
 [ ! -L "$CONFIG_HOME/quickshell/yobu" ] || rm "$CONFIG_HOME/quickshell/yobu"
 

@@ -48,3 +48,38 @@ test "fonts: kept answers give the same text, and count only while nothing chang
         }
     }
 }
+
+test "fonts: an emoji the font cannot draw as one picture is not offered" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Cairo, Posix, std.Unsafe } {
+        let t = std.r#test.TempDir.with_prefix("yobu-emoji")?
+        defer t.close_quiet()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", t.path().clone())])?) } {
+            let f = Fonts.open()
+            // A computer without an emoji font: the bear and its snowflake stay two pictures.
+            let one = lay(f, "😀", Type {}, [])
+            let bear = lay(f, "🐻‍❄️", Type {}, [])
+            defer one.drop()
+            defer bear.drop()
+            if bear.w > one.w * 1.5 { return }
+            // The second one has no meaning yet, the third is no emoji, and the last is two of them. The face has no skin
+            // tones in any font: each of them is two pictures.
+            let few = yobu.base.List.read(std.bytes.of_str("😀\tface\n\u{1faff}\tlater\nx\tletter\n❤️\theart\n🐻‍❄️\tpolar bear\n👋\twave\t\t\t👋🏻 👋🏼 👋🏽 👋🏾 👋🏿\n😎\tcool\t\t\t😎🏻 😎🏼 😎🏽 😎🏾 😎🏿\n🐻🐻\ttwo bears").view_of())?
+            f.hide_undrawn(mut few)
+            assert few.search("", 99) == [0, 3, 4, 5, 6]
+            assert few.tones(5).len() == 5 && few.tones(6).is_empty()
+
+            // Laid out, each that is left is as wide as one, and so are its tones.
+            let all = yobu.base.List.open("assets/plugins/emoji/items.tsv")?
+            f.hide_undrawn(mut all)
+            for i in all.search("", 9999) {
+                let same = all.tones(i)
+                same.push(all.text(i).to_owned())
+                for e in same {
+                    let l = lay(f, e, Type {}, [])
+                    assert l.w < one.w * 1.5
+                    l.drop()
+                }
+            }
+        }
+    }
+}

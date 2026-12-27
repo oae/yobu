@@ -17,6 +17,9 @@ Libraries: `yobu.base` (types, config, protocol, safe files), `yobu.wire` (Wayla
 `yobu.store` (SQLCipher). Installed to `~/.local/bin/yobu` and `~/.local/lib/yobu/yobu-*`; a program
 finds its siblings next to its own `/proc/self/exe` first, then in `../lib/yobu`.
 
+Plugins that come with Yobu are in `assets/plugins/<name>/` and get installed to `plugins/<name>/` beside the siblings,
+so `yobu.base.sibling("plugins/emoji/items.tsv")` finds them.
+
 ## Control socket: `$XDG_RUNTIME_DIR/yobu/control.sock` (0600, directory 0700, peer uid checked)
 
 One JSON object per line each way: `{"method":"x","params":{..}}` then `{"ok":true,"data":..,"error":null}`.
@@ -159,6 +162,28 @@ Config.wear(c, desktop: Option<bool>, scheme_text(), themes_dir()) -> Worn { col
 Config.choose(mut c, id, theme, only: Option<bool>)   // both sides it has, or one: .Some(true) is dark
 scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caelestia's file: the wallpaper's colours
 ```
+
+## Lists: `yobu.base.List`
+
+What a plugin without code offers. `docs/LISTS.md` has the format for authors, `pkg/base/list.blood` every limit.
+
+- `List.open(path)` or `List.read(bytes)` takes the file whole or fails with a sentence that has the line and nothing of
+  the file in it. Only the entries and their words are kept, about 1.5 times the file; reading takes some milliseconds.
+  Whoever opens one lets it go with its tab, and calls `malloc_trim` after both.
+- `List.search(typed, most)` goes through the whole list, in well under a millisecond, and gives entry numbers for
+  `text`, `name`, `group` and `tones`. With nothing typed it gives the whole list in its order.
+- **`List.plain(i)` says whether a card can show the text as it is.** When it says no, or when the card has to cut the
+  text, the first Enter opens the full view and only that pastes: a list of somebody else can hold `command`, a line
+  break and a harmless line, and the command runs in a terminal without anybody pressing Enter.
+- `List.tones(i)` has no entry, 5 (light to dark) or 25 (20 mixed ones of two people after them). The reader made sure
+  that the five are the text in these tones. The card shows the one that gets pasted.
+- `List.used(text, times)` once for each entry that was used before, right after opening it. `text` is the entry's own
+  text, also when what was taken is a tone of it. Each call goes through the list: a hundred of them are plenty.
+- Only for the emoji: `Fonts.hide_undrawn(list)` in the shelf takes out what the installed font has no picture for, and
+  the tones of an emoji when only they are too new. It takes about 2 ms, once, after the fonts are there (`await`) and
+  before the tab is drawn.
+- `pkg/base/built.blood` has every emoji that Unicode builds with characters that cannot be seen. `scripts/make-emoji.py`
+  writes it together with the list, so both are of the same Unicode version.
 
 ## Rules for the code
 
