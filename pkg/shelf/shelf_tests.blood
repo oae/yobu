@@ -16,6 +16,8 @@ struct Desk {
     hasty: bool = false
     /// The last that the shelf said of the keyboard: whether it may have it.
     keys: bool = false
+    /// The kinds that the daemon has clips of.
+    has: Vec<str> = ["favorite", "text", "url", "image", "code", "color", "emoji", "file"]
 }
 
 /// Twelve clips, the newest first. The first is a secret and a favorite, the fourth a file.
@@ -68,10 +70,12 @@ fn Desk.size(mut d: Desk) needs { Sys } fails { std.os.Errno } {
 /// The daemon answers a query.
 fn Desk.say(mut d: Desk, move items: Vec<yobu.base.Item>) needs { Sys } fails { std.os.Errno } { d.answer(.Query, items)? }
 fn Desk.answer(mut d: Desk, want: Want, move items: Vec<yobu.base.Item>) needs { Sys } fails { std.os.Errno } {
-    let data = std.json.encode(yobu.base.QueryResponse { elapsed_micros: 1, items, memory_only: false, query: "", warning: .None })
+    let data = std.json.encode(yobu.base.QueryResponse { elapsed_micros: 1, has: d.has.clone(), items, memory_only: false, query: "", warning: .None })
     d.a.answer(want, yobu.base.Reply { ok: true, data })?
 }
 fn Desk.press(mut d: Desk, move key: Key) needs { Sys } fails { std.os.Errno } { d.a.s.focus = d.a.root; d.a.take(.Press { key })? }
+/// Alt alone, down and up again.
+fn Desk.alt(mut d: Desk) needs { Sys } fails { std.os.Errno } { d.press(Key { sym: ALT_L })?; d.a.take(.Release { key: Key { sym: ALT_L, alt: true } })? }
 fn Desk.show_or_hide(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } { d.press(Key { sym: 0x68, ctrl: true })?; d.pass(0.3)? }
 
 fn Desk.wait(_d: Desk, seconds: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.Duration { ns: seconds * 1000000000 }) }
@@ -197,7 +201,7 @@ const ENDS: [str; 7] = ["another card", "tab", "time", "one notch", "notches", "
 fn Desk.leave(mut d: Desk, how: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     match how {
         "another card" => { d.press(Key { sym: RIGHT })?; d.pass(0.3)?; d.press(Key { sym: LEFT })? }
-        "tab" => { d.press(Key { sym: ALT_L })?; d.pass(0.3)?; assert !d.glimpse(SECRET)? && d.a.shown.len() == 1; d.press(Key { sym: ALT_L })?; d.say(dozen())? }
+        "tab" => { d.alt()?; d.pass(0.3)?; assert !d.glimpse(SECRET)? && d.a.shown.len() == 1; d.alt()?; d.say(dozen())? }
         "search" => { d.press(Key { sym: 0x6f, text: "o" })?; d.say(dozen())? }
         "time" => d.wait(30)
         "closing" => { d.a.hide(); d.pass(0.05)?; d.a.show("made-up", std.sys.Clock.now())?; d.say(dozen())? }
@@ -512,19 +516,19 @@ fn from_tab_to_tab(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { st
     d.a.choose_tab(1)
     d.frame()?
     let (one, two) = (d.a.tab_at[0], d.a.tab_at[1])
-    assert d.a.glow_x.at > one.x && d.a.glow_x.at < two.x && d.a.parts.glow.strength() == OPAQUE
+    assert d.a.glow.x.at > one.x && d.a.glow.x.at < two.x && d.a.parts.glow.strength() == OPAQUE
     let _ = d.rest()?
-    assert d.a.glow_x.at == two.x && d.a.glow_w.at == two.w && d.a.parts.glow.w == two.w
+    assert d.a.glow.x.at == two.x && d.a.glow.w.at == two.w && d.a.parts.glow.w == two.w
     // What the tab leaves out goes down out of the way.
     d.a.choose_tab(0)
     let _ = d.rest()?
     d.a.choose_tab(5)
     d.pass(0.05)?
-    assert d.a.glow_of == 1 || d.a.glow_of == 0
+    assert d.a.glow.on == 1 || d.a.glow.on == 0
     let low = false
     for x in d.a.slots { if x.leaving && x.rise > 0.0 && x.card.strength() > 0 && x.card.strength() < OPAQUE { low = true } }
     let _ = d.rest()?
-    assert low && d.a.glow_of == 5 && d.a.glow_x.at == d.a.tab_at[5].x && d.a.parts.glow.strength() == OPAQUE
+    assert low && d.a.glow.on == 5 && d.a.glow.x.at == d.a.tab_at[5].x && d.a.parts.glow.strength() == OPAQUE
 }
 
 fn on_another_edge(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
@@ -599,7 +603,7 @@ fn on_the_empty_shelf(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     // A warning alone does not mean that the clips are not there.
     for memory_only in [false, true] {
         d.a.choose_tab(if memory_only { 5 } else { 0 })
-        let data = std.json.encode(yobu.base.QueryResponse { elapsed_micros: 1, items: [], memory_only, query: "", warning: .Some("Made-up warning") })
+        let data = std.json.encode(yobu.base.QueryResponse { elapsed_micros: 1, has: d.has.clone(), items: [], memory_only, query: "", warning: .Some("Made-up warning") })
         d.a.answer(.Query, yobu.base.Reply { ok: true, data })?
         d.pass(0.3)?
         assert d.a.empty.says is .Some(now) && (now.hint == "Clips saved before are not open now.") == memory_only
@@ -796,21 +800,35 @@ fn keys_mean_what_was_drawn(dir: str) needs { Sys, std.sys.Clock.TestControl } f
         d.press(Key { sym: 0x6f, text: "o" })?
         d.say(items.clone())?
         d.pass(0.3)?
-        assert d.digit(1)? == "paste ${d.a.id_at(0)}" && d.digit(9)? == "paste ${d.a.id_at(8)}"
+        assert d.digit(1)? == "paste ${d.a.id_at(0)}" && d.digit(5)? == "paste ${d.a.id_at(4)}"
+        // The sixth is there in part, the ninth not at all.
+        assert d.digit(6)? == "" && d.digit(9)? == ""
         for by in [5.0f64, -5.0] { d.a.wheel(500.0, 200.0, by); d.pass(0.5)? }
     }
     // Nor of the row before it was closed, while the cards of the new one are still being drawn.
     d.a.hide()
-    d.pass(0.05)?
+    d.pass(0.07)?
     d.a.show("made-up", std.sys.Clock.now())?
     let other = dozen()
     for x in mut other { x.id = "5${x.id}" }
     d.say(other)?
+    // Nobody reads a card on its way in either.
     d.hasty = true
-    d.frame()?
-    d.frame()?
-    for n in 1u32..5 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
+    let on_its_way = false
+    let there: Vec<u32> = []
+    for _ in 0..30 {
+        d.frame()?
+        for n in 1u32..5 {
+            let what = d.digit(n)?
+            assert what == "" || what == "paste ${d.a.id_at((n - 1).to_u64())}"
+            if what == "" { on_its_way = true; assert !there.contains(n) } else if !there.contains(n) { there.push(n) }
+        }
+    }
+    // Without time between the frames not every card is drawn yet: a number means none of those.
+    assert on_its_way && there.len() > 0
     d.hasty = false
+    d.pass(0.3)?
+    for n in 1u32..5 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
     // It finds nothing any more.
     d.say([])?
     assert d.enter()? == "" && d.digit(1)? == ""
@@ -887,7 +905,7 @@ fn a_click_means_what_was_drawn(dir: str) needs { Sys, std.sys.Clock.TestControl
     d.a.take(.Move { root, x, y })?
     d.pass(0.3)?
     let id = d.a.items[1].id.clone()
-    let n = deeds(d.a.items[1], "").len()
+    let n = deeds(d.a.items[1], "", true).len()
     let r = deed_rect(n - 2, n)
     let (bx, by) = d.a.foot_at(d.a.slot_at(1) ?? 0, bar_wide(n))
     d.arrive("16")?
@@ -898,7 +916,7 @@ fn a_click_means_what_was_drawn(dir: str) needs { Sys, std.sys.Clock.TestControl
     assert d.did() == "favorite $id"
 }
 
-/// Places that are not in sight mean the list as it is now, also when they have been in sight before.
+/// A number with Ctrl means nothing where no card stands whole, also when one has been in sight there before.
 fn far_places_follow_the_list(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.open(dir)?
     d.a.cfg.direct_paste = false
@@ -907,16 +925,19 @@ fn far_places_follow_the_list(dir: str) needs { Sys, std.sys.Clock.TestControl }
         for by in [9.0f64, -9.0] { d.a.wheel(500.0, 200.0, by); d.pass(0.5)? }
         if how == "comes" { d.arrive("13")? } else { d.say(d.without("13"))? }
         d.frame()?
-        for n in 7u32..10 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
+        for n in 6u32..10 { assert d.digit(n)? == "" }
         d.pass(0.3)?
-        for n in 1u32..10 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
+        for n in 1u32..6 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
+        for n in 6u32..10 { assert d.digit(n)? == "" }
         // At its other end, the first places.
         d.a.wheel(500.0, 200.0, 9.0)
         d.pass(0.5)?
         if how == "comes" { d.arrive("14")? } else { d.say(d.without("14"))? }
-        assert d.digit(1)? == "paste ${d.a.id_at(0)}"
+        assert d.digit(1)? == ""
         d.pass(0.3)?
-        for n in 1u32..4 { assert d.digit(n)? == "paste ${d.a.id_at((n - 1).to_u64())}" }
+        for n in 1u32..4 { assert d.digit(n)? == "" }
+        // The last row that fits, with the seventh cut off at its left end.
+        if d.a.shown.len() == 12 { assert d.digit(7)? == "" && d.digit(8)? == "paste ${d.a.id_at(7)}" && d.digit(9)? == "paste ${d.a.id_at(8)}" }
         d.a.wheel(500.0, 200.0, -9.0)
         d.pass(0.5)?
     }
@@ -940,7 +961,7 @@ fn Desk.click(mut d: Desk, x: f64, y: f64) -> str needs { Sys, std.sys.Clock.Tes
 }
 /// The middle of a button of the third card, a link.
 fn Desk.button(d: Desk, name: str) -> (f64, f64) {
-    let list = deeds(d.a.items[2], "")
+    let list = deeds(d.a.items[2], "", true)
     let at: u64 = 0
     while list[at] != name { at += 1 }
     let r = deed_rect(at, list.len())

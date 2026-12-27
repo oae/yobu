@@ -29,19 +29,20 @@ const AIR: f64 = 10.0
 
 const ALL_CLIPS: str = "Search all clips"
 const NO_WORDS: str = "Clear search"
+const PLUGINS: str = "Plugins"
 const FEWER: str = "Fewer letters often find more."
 const OTHERS: str = "Try another word."
 
-/// For each tab: its things, its mark and the two behind it, and how something comes to be there.
-const LACKS: [(str, str, str, str, str); 8] = [
-    ("", "clipboard", "text", "image", "Text, links, pictures and files you copy show up here.")
-    ("favorites", "do-star", "text", "link", "")
-    ("links", "link", "text", "image", "Web addresses you copy show up here.")
-    ("images", "image", "text", "file", "Pictures you copy show up here.")
-    ("code snippets", "code", "text", "link", "Code you copy shows up here.")
-    ("colors", "color", "image", "code", "Copy one, like #a5c9d4, and it shows up here.")
-    ("emoji", "emoji", "text", "image", "Emoji you copy show up here.")
-    ("files", "file", "image", "text", "Files you copy show up here.")
+/// For each kind of clips: its things, its mark and the two behind it, and how something comes to be there.
+const LACKS: [(str, str, str, str, str, str); 8] = [
+    ("", "", "clipboard", "text", "image", "Text, links, pictures and files you copy show up here.")
+    ("favorite", "favorites", "do-star", "text", "link", "")
+    ("url", "links", "link", "text", "image", "Web addresses you copy show up here.")
+    ("image", "images", "image", "text", "file", "Pictures you copy show up here.")
+    ("code", "code snippets", "code", "text", "link", "Code you copy shows up here.")
+    ("color", "colors", "color", "image", "code", "Copy one, like #a5c9d4, and it shows up here.")
+    ("emoji", "emoji", "emoji", "text", "image", "Emoji you copy show up here.")
+    ("file", "files", "file", "image", "text", "Files you copy show up here.")
 ]
 
 /// Why there may be less here than was copied.
@@ -80,27 +81,36 @@ fn advice(word: str, before: str, given: str) -> str {
     for c in word.chars() { if std.text.is_alphanumeric(c) { letters += 1; if letters > 1 { return FEWER.clone() } } }
     OTHERS.clone()
 }
-fn says(tab: u64, word: str, m: Mood) -> Says {
-    let (things, front, left, right, how) = LACKS[tab]
+/// Under the tab for clips of `kind`.
+fn says(kind: str, word: str, m: Mood) -> Says {
+    let at: u64 = 0
+    for i in 0..LACKS.len() { if LACKS[i].0 == kind { at = i } }
+    let (_, things, front, left, right, how) = LACKS[at]
+    let all = kind == ""
     let marks: [str; 3] = [front.clone(), left.clone(), right.clone()]
     if m.away { return Says { marks, title: "Waiting for Yobu", hint: "Your clips show up here as soon as it answers.", why: true } }
     let gone = "Clips saved before are not open now."
     if word != "" {
-        if tab == 0 { marks[0] = "do-search" }
+        if all { marks[0] = "do-search" }
         return Says {
             marks
-            title: if tab == 0 { "Nothing found for " } else { "No $things found for " }
+            title: if all { "Nothing found for " } else { "No $things found for " }
             word: word.clone()
-            hint: if m.unsaved { gone } else if tab == 0 { FEWER.clone() } else { "It may be in another tab." }
-            ways: if tab == 0 { [NO_WORDS.clone()] } else { [ALL_CLIPS.clone(), NO_WORDS.clone()] }
+            hint: if m.unsaved { gone } else if all { FEWER.clone() } else { "It may be in another tab." }
+            ways: if all { [NO_WORDS.clone()] } else { [ALL_CLIPS.clone(), NO_WORDS.clone()] }
             why: m.unsaved
         }
     }
-    if m.paused && tab != 1 { return Says { marks, title: if tab == 0 { "Nothing here yet" } else { "No $things here" }, hint: "Yobu is paused: what you copy now is not kept.", why: true } }
-    if m.unsaved { return Says { marks, title: if tab == 0 { "Copy something" } else { "No $things here" }, hint: gone, why: true } }
-    if tab == 1 { return Says { marks, title: "No favorites yet", hint: "Choose a clip and press", key: "Ctrl+S", rest: "to keep it here for good." } }
-    Says { marks, title: if tab == 0 { "Copy something" } else { "No $things yet" }, hint: how.clone() }
+    if m.paused && kind != "favorite" { return Says { marks, title: if all { "Nothing here yet" } else { "No $things here" }, hint: "Yobu is paused: what you copy now is not kept.", why: true } }
+    if m.unsaved { return Says { marks, title: if all { "Copy something" } else { "No $things here" }, hint: gone, why: true } }
+    if kind == "favorite" { return Says { marks, title: "No favorites yet", hint: "Choose a clip and press", key: "Ctrl+S", rest: "to keep it here for good." } }
+    Says { marks, title: if all { "Copy something" } else { "No $things yet" }, hint: how.clone() }
 }
+
+/// At a list, where only a search finds nothing.
+fn says_of_list(word: str) -> Says { Says { marks: ["do-search", "text", "emoji"], title: if word == "" { "Nothing here" } else { "Nothing found for " }, word: word.clone(), hint: FEWER.clone(), ways: if word == "" { [] } else { [NO_WORDS.clone()] } } }
+/// Every source is switched off.
+fn says_of_none() -> Says { Says { marks: ["clipboard", "text", "emoji"], title: "Nothing is switched on", hint: "Choose what this shelf shows.", ways: [PLUGINS.clone()] } }
 
 /// Its surfaces, each above the ones before it. They are there only while it shows.
 const GLEAM: u64 = 0
@@ -159,7 +169,7 @@ fn App.look_empty(mut a: App) needs { Sys } fails { std.os.Errno } {
     if !a.filled || a.talk.asking || away && a.warning == "" { return }
     // Every answer sets the time anew, and so does every minute.
     if a.empty.looked != a.look.now { a.empty.looked = a.look.now; a.empty.paused = paused_now() }
-    let new = says(a.tab, a.query.text.trim(), Mood { away, paused: a.empty.paused, unsaved: a.unsaved })
+    let new = if a.sources.is_empty() { says_of_none() } else if !a.asks_history() { says_of_list(a.query.text.trim()) } else { says(a.kind(), a.query.text.trim(), Mood { away, paused: a.empty.paused, unsaved: a.unsaved }) }
     if new.hint == FEWER {
         new.hint = advice(new.word, a.empty.missed, a.empty.advised)
         a.empty.missed = new.word.clone()
@@ -179,7 +189,7 @@ fn App.free(a: App) -> Rect {
     let b = a.spot.body
     let lined = a.warning != "" && a.spot.lined
     let clear = !a.spot.side && !lined && a.tabs_at().0 + a.tabs_wide() < b.x + b.w / 2.0 - WIDEST / 2.0
-    let top = if clear { b.y } else if lined { a.spot.banner.y + 36.0 } else if a.spot.side { a.spot.tabs.y + 82.0 } else { a.spot.head.y + 44.0 }
+    let top = if clear { b.y } else if lined { a.spot.banner.y + BAR } else if a.spot.side { a.spot.tabs.y + a.spot.tabs.h } else { a.spot.head.y + BAR }
     rect(b.x, top, b.w, b.y + b.h - top)
 }
 /// How large a fan goes into `wide` by `high`: smaller where there is less room, and none where it would be tiny.
@@ -475,11 +485,12 @@ fn App.way_at(a: App, x: f64, y: f64) -> Option<u64> {
     .None
 }
 /// Does what button `i` says.
-fn App.go_way(mut a: App, i: u64) needs { Sys } {
+fn App.go_way(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
     let .Some(now) = a.empty.says.clone() else { return }
     if a.shown.len() > 0 || i >= now.ways.len() { return }
     // An Enter still held down is not for the card that comes.
     a.s.repeat_at = .None
+    if now.ways[i] == PLUGINS { a.open_plugins()?; return }
     if now.ways[i] == ALL_CLIPS { a.choose_tab(0); return }
     a.query.set("")
     a.asked_other()

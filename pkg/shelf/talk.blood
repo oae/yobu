@@ -57,6 +57,11 @@ pub struct Talk {
     /// How many items the next answer may bring, and whether there may be more.
     pub many: u64 = PAGE
     pub more: bool = false
+    /// The lists that were asked for, by the plugin and its turn, in the order of the answers.
+    pub lists: Vec<(i64, i64)> = []
+    /// The settings let links be looked up, and pictures be read.
+    pub links_on: bool = true
+    pub reads_on: bool = true
 }
 
 /// Items asked for at a time.
@@ -149,15 +154,16 @@ fn App.leave_out(mut a: App, mut items: Vec<yobu.base.Item>) {
 }
 /// Another tab or a search need not list what was copied again: looks for it among the newest.
 fn App.look_back(mut a: App) needs { Sys } {
-    if a.talk.undo.len() > 0 && (a.tab != 0 || a.query.text != "") { let _ = a.send("query", yobu.base.Params { limit: .Some(PAGE) }, .Back) }
+    if a.talk.undo.len() > 0 && a.at_clips() && (a.tab != 0 || a.query.text != "") { let _ = a.send("query", yobu.base.Params { limit: .Some(PAGE) }, .Back) }
 }
 
-/// Asks for the items that match the search text, now or when the answer on its way is in.
+/// Asks for the items that match the search text, now or when the answer on its way is in. Those of a list are here.
 pub fn App.ask(mut a: App) needs { Sys } {
     a.talk.ask_at = .None
+    if !a.asks_history() { a.fill_list(); return }
     if a.talk.asking && a.talk.daemon.open() { a.talk.stale = true; return }
     a.talk.stale = false
-    if a.send("query", yobu.base.Params { query: a.query.text.clone(), kind: if a.tab == 0 { "" } else { TABS[a.tab].0.clone() }, limit: .Some(a.talk.many) }, .Query) { a.talk.asking = true } else { a.ask_later() }
+    if a.send("query", yobu.base.Params { query: a.query.text.clone(), kind: a.kind(), limit: .Some(a.talk.many) }, .Query) { a.talk.asking = true } else { a.ask_later() }
 }
 fn App.ask_later(mut a: App) needs { Sys } {
     a.talk.asking = false
@@ -209,7 +215,9 @@ pub fn App.hear(mut a: App) -> bool needs { Sys } fails { std.os.Errno } {
     if !alive {
         a.talk.daemon.close(false)
         a.talk.wants.clear()
+        a.talk.lists.clear()
         a.talk.owed = .None
+        a.sources_known = false
         a.leave_here()
         a.drop_made()
         a.talk.asking = false
@@ -248,10 +256,14 @@ fn App.obey(mut a: App, e: yobu.base.Event) needs { Sys } fails { std.os.Errno }
     let now = std.sys.Clock.now()
     match e.event {
         "show" => { a.show(e.monitor, now)?; a.go_named(e.source)? }
-        "toggle" => if a.open && !a.unasked { a.hide() } else { a.show(e.monitor, now)? }
+        "toggle" => {
+            // With another source by name it goes there, and the next time it closes.
+            let there = e.source == "" || a.src < a.sources.len() && a.sources[a.src].card.name == e.source
+            if a.open && !a.unasked && there { a.hide() } else { a.show(e.monitor, now)?; a.go_named(e.source)? }
+        }
         "hide" => a.hide()
         "settings" => { a.show(e.monitor, now)?; a.open_prefs()? }
-        "changed" => if a.open { a.ask(); a.look_back() }
+        "changed" => if a.open && a.asks_history() { a.ask(); a.look_back() }
         "scheme" => { a.desktop = e.dark; a.dress()? }
         "sources" => { a.sources_changed(); a.plugins_changed() }
         "ran" => a.made_ran(e.run ?? 0)?
@@ -264,8 +276,8 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
     match want {
         .Query => {
             a.talk.asking = false
+            if !a.open || !a.asks_history() { a.talk.stale = false; return }
             if a.talk.stale { a.ask(); return }
-            if !a.open { return }
             if !r.ok { a.ask_later(); return }
             let q = std.json.decode<yobu.base.QueryResponse>(r.data) catch { std.json.Bad { .. } => { a.ask_later(); return } }
             a.talk.tries = 0
@@ -277,17 +289,14 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
             a.talk.more = q.items.len() >= a.talk.many && a.talk.many < MOST
             let items = q.items
             a.leave_out(mut items)
+            a.has_kinds(q.has)
             a.fill(items, how)
             // Those in view may have lost theirs with the daemon before.
             for i in 0..a.slots.len() {
                 if a.slots[i].id == "" || a.slots[i].leaving { continue }
                 if a.item_at(a.slots[i].index) is .Some(at) { a.want_preview(at) }
             }
-            let words = std.text.ascii_lower_str(a.query.text.trim())
-            if words != a.look.words {
-                a.look.words = words
-                for i in 0..a.slots.len() { a.slots[i].fresh = false }
-            }
+            a.mark_words()
             a.unsaved = q.memory_only
             a.warn(q.warning ?? "")
         }
@@ -305,11 +314,13 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
             if url.starts_with("https://") || url.starts_with("http://") { open_link(move url) }
         }
         .Details => {
+            if a.sheet_for != a.here(.Search) || !a.open { return }
             if !r.ok { a.complain(why)?; return }
             let d = std.json.decode<yobu.base.VisionDetails>(r.data) catch { std.json.Bad { .. } => return }
             a.open_report(d)
         }
         .Scan => {
+            if a.sheet_for != a.here(.Search) || !a.open { return }
             if !r.ok { a.complain(why)?; return }
             a.tell(if r.data.contains("\"queued\":true") { "Queued for image analysis" } else { "This one is not analyzed" })?
         }
@@ -322,6 +333,13 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
         .Run => a.made_began(r)?
         .Nothing | .Source | .Look | .Result => {}
     }
+}
+/// The words searched for are marked on the cards.
+fn App.mark_words(mut a: App) {
+    let words = std.text.ascii_lower_str(a.query.text.trim())
+    if words == a.look.words { return }
+    a.look.words = words
+    for i in 0..a.slots.len() { a.slots[i].fresh = false }
 }
 pub fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
 
@@ -336,7 +354,7 @@ fn App.complain(mut a: App, why: str) needs { Sys } fails { std.os.Errno } {
 /// Has a preview made for the item at `at`, unless one is there or on its way.
 pub fn App.want_preview(mut a: App, at: u64) needs { Sys } {
     let kind = a.items[at].kind.clone()
-    if a.items[at].placeholder || a.items[at].sensitive && (kind == "url" || a.items[at].id != a.look.peek) || kind != "image" && kind != "file" && !(kind == "url" && a.cfg.link_previews()) { return }
+    if a.items[at].placeholder || a.items[at].sensitive && (kind == "url" || a.items[at].id != a.look.peek) || kind != "image" && kind != "file" && !(kind == "url" && a.cfg.link_previews() && a.items[at].metadata.quiet != .Some(true)) { return }
     let id = a.items[at].id.clone()
     let created = a.items[at].created_at
     if a.talk.seen.get_view(id) is .Some(s) {
@@ -450,6 +468,25 @@ pub fn App.late_lens(mut a: App) needs { Sys } {
         if a.talk.seen.get_view(id) is .Some(s) { if s.stand != .Asked { continue } }
         a.settle_preview(id, .Failed, yobu.base.Preview {}, .None)
     }
+}
+
+/// The settings do not let links be looked up any more, or pictures be read, or they do again: what the shelf shows of them goes.
+fn App.look_ups(mut a: App) needs { Sys } {
+    let links = a.cfg.link_previews()
+    let reads = a.cfg.image_search()
+    let off = a.talk.links_on && !links
+    if links == a.talk.links_on && reads == a.talk.reads_on { return }
+    a.talk.links_on = links
+    a.talk.reads_on = reads
+    if off {
+        a.talk.links.clear()
+        for i in 0..a.talk.lookups.len() { a.talk.lookups[i].pipe.close(true); a.talk.lookups[i] = Lookup {} }
+        for x in a.items { if x.kind == "url" { let _ = a.talk.seen.remove(x.id) } }
+        reap()
+    }
+    for x in mut a.slots { x.fresh = false }
+    a.stale.bar = true
+    if a.open { a.ask() }
 }
 
 pub fn Talk.drop_previews(mut t: Talk) needs { Posix, std.os.Libc } {

@@ -4,9 +4,71 @@ namespace yobu.shelf
 
 /// `e:PLUGIN:TURN:LINE`. The id of a clip is a number, so no entry is taken for one.
 pub fn entry_id(card: yobu.base.SourceCard, line: u64) -> str { "e:${card.plugin}:${card.turn}:$line" }
+/// Whether an item is an entry of a list, and not a clip.
+pub fn is_entry(item: yobu.base.Item) -> bool { item.id.starts_with("e:") }
 
 /// The entry in `line` of a list as an item. Its `provider` is the name of the plugin.
-pub fn entry_item(_card: yobu.base.SourceCard, _list: yobu.base.List, _line: u64) -> yobu.base.Item fails { yobu.base.Fault } { fail yobu.base.not_built() }
+pub fn entry_item(card: yobu.base.SourceCard, list: yobu.base.List, line: u64) -> yobu.base.Item {
+    let i = line.to_u32()
+    yobu.base.Item {
+        id: entry_id(card, line), provider: card.name.clone(), kind: if card.name == EMOJI { "emoji" } else { "text" }
+        title: list.name(i).to_owned(), subtitle: list.group(i).to_owned(), preview: list.text(i).to_owned(), icon: ""
+        created_at: 0, source: .None, favorite: false, sensitive: false, placeholder: false, size: list.text(i).len().to_i64()
+        tags: [], collections: [], actions: [], metadata: yobu.base.Metadata {}
+    }
+}
 
 /// The items for what is typed, as many as are near.
-pub fn App.entries(_a: App, _words: str, _group: str, _many: u64) -> Vec<yobu.base.Item> fails { yobu.base.Fault } { fail yobu.base.not_built() }
+pub fn App.entries(a: App, words: str, group: str, many: u64) -> Vec<yobu.base.Item> {
+    let out: Vec<yobu.base.Item> = []
+    if a.src >= a.sources.len() { return out }
+    let .Some(list) = a.sources[a.src].list else { return out }
+    for line in list.search(words, if group == "" { many } else { list.len() }) {
+        if out.len() == many { break }
+        if group == "" || list.group(line) == group { out.push(entry_item(a.sources[a.src].card, list, line.to_u64())) }
+    }
+    out
+}
+
+/// The row shows the entries of the chosen list. They are here, so nobody has to be asked, unless the list has not come yet.
+fn App.fill_list(mut a: App) needs { Sys } {
+    if a.src < a.sources.len() && a.sources[a.src].list is .None { a.want_list(a.src); return }
+    let how: Change = if a.talk.other || !a.filled { .Other } else { .Refresh }
+    let items = a.entries(a.query.text.trim(), a.group(), a.talk.many)
+    a.talk.other = false
+    a.talk.more = items.len() >= a.talk.many
+    a.filled = true
+    a.look.now = wall()
+    a.fill(items, how)
+    a.mark_words()
+}
+
+/// The line of the entry `id`, while its list is the one that is shown and still the same.
+fn App.line_of(a: App, id: str) -> Option<u32> {
+    if a.src >= a.sources.len() { return .None }
+    let start = entry_id(a.sources[a.src].card, 0)
+    // Without its last figure, the 0.
+    let from = start.len() - 1
+    if id.len() <= from || id[..from] != start[..from] { return .None }
+    let line = (try std.num.parse_i64(id[from..])).ok()?
+    let .Some(list) = a.sources[a.src].list else { return .None }
+    if line < 0 || line.to_u64() >= list.len() { return .None }
+    .Some(line.to_u32())
+}
+/// Whether a card shows all that would be pasted. One that does not is shown as a whole before that.
+fn App.stands_whole(a: App, item: yobu.base.Item) -> bool {
+    if !is_entry(item) { return true }
+    let .Some(line) = a.line_of(item.id) else { return false }
+    let .Some(list) = a.sources[a.src].list else { return false }
+    list.plain(line)
+}
+/// Pastes or copies the entry at `at` of the items.
+fn App.use_entry(mut a: App, at: u64, name: str) needs { Sys } fails { std.os.Errno } {
+    let item = a.items[at].clone()
+    if a.line_of(item.id) is .None { return }
+    if !a.stands_whole(item) { a.open_full(item.id, item.title, item.preview)?; return }
+    let card = a.sources[a.src].card.clone()
+    let stays = name == "copy" || !a.conf().direct_paste || a.prefs.root != 0
+    if !a.send("entry", yobu.base.Params { plugin: .Some(card.plugin), turn: .Some(card.turn), value: .Some(item.preview), action: name.clone() }, .Act) { a.tell("Unable to connect to the Yobu daemon")?; return }
+    if stays { a.tell("Copied")? } else { a.flash()?; a.hide() }
+}

@@ -2,25 +2,32 @@ namespace yobu.shelf
 
 test "every card has the same size and begins at the same line as the search field" {
     for edge in [Edge.Top, Edge.Bottom] {
-        let s = Spot.new(edge, 5120.0, 468.0, false)
+        let s = Spot.new(edge, 5120.0, 468.0, false, false, 2)
         assert s.card_w == 338.0 && s.card_h == 368.0
         assert s.card(0.0).0 == s.head.x
         assert s.card(s.pitch()).0 == s.head.x + 338.0 + GAP
         // A warning stands beside the tabs, and on a line of its own where there is no room.
-        assert Spot.new(edge, 5120.0, 468.0, true).card(0.0).1 == s.card(0.0).1
-        let small = Spot.new(edge, 1920.0, 468.0, true)
-        assert small.card(0.0).1 == s.card(0.0).1 + 50.0 && small.card_h == 318.0
+        assert Spot.new(edge, 5120.0, 468.0, true, false, 2).card(0.0).1 == s.card(0.0).1
+        let small = Spot.new(edge, 1920.0, 468.0, true, false, 2)
+        assert small.card(0.0).1 == s.card(0.0).1 + 58.0 && small.card_h == 310.0
     }
     for edge in [Edge.Left, Edge.Right] {
-        let s = Spot.new(edge, 468.0, 2160.0, false)
+        let s = Spot.new(edge, 468.0, 2160.0, false, false, 2)
         assert s.card_w == 420.0 && s.card_h == 422.0
         assert s.card(0.0).0 == s.head.x
         // A warning takes a line of its own there, and the cards move down by it.
-        assert Spot.new(edge, 468.0, 2160.0, true).card(0.0).1 == s.card(0.0).1 + 50.0
+        assert Spot.new(edge, 468.0, 2160.0, true, false, 2).card(0.0).1 == s.card(0.0).1 + 58.0
+        // Icons get a line above the field there, and tabs only as many lines as they fill.
+        let two = Spot.new(edge, 468.0, 2160.0, false, true, 2)
+        assert two.card(0.0).1 == s.card(0.0).1 + 52.0 && two.field_y == s.field_y + 52.0 && two.tabs.y == s.tabs.y + 52.0 && two.head.y == s.head.y
+        assert two.card_w == s.card_w && two.card_h == s.card_h
+        assert Spot.new(edge, 468.0, 2160.0, false, false, 1).card(0.0).1 == s.card(0.0).1 - 48.0
+        // Everything ends 14 above what comes next.
+        assert s.tabs.y + s.tabs.h + 14.0 == s.card(0.0).1
     }
 }
 test "the ring around the first and the last card lies inside the row" {
-    let s = Spot.new(.Bottom, 1920.0, 468.0, false)
+    let s = Spot.new(.Bottom, 1920.0, 468.0, false, false, 2)
     let most = s.most(20)
     assert s.card(0.0).0 - s.list.x == CLEAR
     let last = s.card(19.0 * s.pitch() - most).0 + s.card_w
@@ -71,10 +78,16 @@ fn clip(kind: str, sensitive: bool) -> yobu.base.Item {
     }
 }
 test "a hidden clip can be shown, and only that one" {
-    assert deeds(clip("text", true), "") == ["copy", "show", "star", "delete"]
-    assert deeds(clip("text", true), "7") == ["copy", "hide", "star", "delete"]
-    assert deeds(clip("text", true), "8") == ["copy", "show", "star", "delete"]
-    assert deeds(clip("text", false), "") == ["copy", "star", "delete"]
+    assert deeds(clip("text", true), "", true) == ["copy", "show", "star", "delete"]
+    assert deeds(clip("text", true), "7", true) == ["copy", "hide", "star", "delete"]
+    assert deeds(clip("text", true), "8", true) == ["copy", "show", "star", "delete"]
+    assert deeds(clip("text", false), "", true) == ["copy", "star", "delete"]
+    // Only what the daemon allows: a link that a plugin wrote is not opened, and pictures are not read while that is off.
+    let link = clip("url", false)
+    assert deeds(link, "", true) == ["copy", "star", "delete"]
+    link.actions = [yobu.base.Action { destructive: false, icon: "", id: "open", label: "Open" }]
+    assert deeds(link, "", true) == ["copy", "open", "star", "delete"]
+    assert deeds(clip("image", false), "", true) == ["copy", "scan", "star", "delete"] && deeds(clip("image", false), "", false) == ["copy", "star", "delete"]
 }
 test "a marked picture is hidden, a marked file keeps its name but shows no picture" {
     assert secret(clip("image", true)) && !secret(clip("image", false))
