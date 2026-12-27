@@ -159,7 +159,8 @@ pub struct Type {
     /// Break anywhere a word does not fit, instead of only between words.
     pub anywhere: bool = false
     pub middle: bool = false
-    /// Sign by sign: a font for code makes one arrow of `->` and another sign of `!=`.
+    /// Sign by sign, in the order in which it is pasted: a font for code makes one arrow of `->` and another sign of `!=`, and
+    /// letters that are written from the right take the signs between them along. Such a text has no tints.
     pub exact: bool = false
 }
 
@@ -390,11 +391,17 @@ pub fn Pen.picture(p: Pen, b: Bitmap, r: Rect, corner: f64, sit: Sit) needs { Ca
 /// library search all installed fonts again, 3 ms each time.
 const BASE: f64 = 16.0
 
-/// A laid-out text. Free it with `drop`.
+/// A laid-out text. Free it with `drop`. `ahead`: the bytes that its first line has in front of the text.
 @derive(Copy)
-pub struct Text { priv l: u64, pub w: f64, pub h: f64, color: u32, k: f64 }
+pub struct Text { priv l: u64, pub w: f64, pub h: f64, color: u32, k: f64, ahead: u64 }
 
 pub fn Pen.lay(p: Pen, s: str, t: Type, tints: [Tint]) -> Text needs { Cairo, std.Unsafe } { lay(p.fonts, s, t, tints) }
+
+/// Whether `s` has a letter from where Unicode keeps the scripts that are written from the right, also those that are still to come.
+fn turns(s: str) -> bool {
+    for c in s.chars() { if c >= 0x590 && c < 0x900 || c >= 0xfb1d && c < 0xfe00 || c >= 0xfe70 && c < 0xff00 || c >= 0x10800 && c < 0x11000 || c >= 0x1e800 && c < 0x1f000 { return true } }
+    false
+}
 
 pub fn lay(fonts: Fonts, s: str, t: Type, tints: [Tint]) -> Text needs { Cairo, std.Unsafe } {
     let l = fonts.layout(s, t)
@@ -402,7 +409,10 @@ pub fn lay(fonts: Fonts, s: str, t: Type, tints: [Tint]) -> Text needs { Cairo, 
     let d = describe(t.mono, t.weight)
     Cairo.layout_font(l, d)
     Cairo.font_free(d)
-    let b = std.bytes.of_str(s)
+    // LEFT-TO-RIGHT OVERRIDE: every sign stands to the right of the one before it. It counts to the end of a line, and not for what is
+    // set apart (`theirs`).
+    let kept = if t.exact && turns(s) { "\u{202d}${s.replace("\n", "\n\u{202d}").replace("\u{2068}", "\u{2068}\u{202d}")}" } else { "" }
+    let b = std.bytes.of_str(if kept == "" { s } else { kept })
     Cairo.layout_text(l, b.view_of(), b.len().to_i32())
     if t.width > 0.0 {
         Cairo.layout_width(l, (t.width / k * PANGO).to_i32())
@@ -413,7 +423,7 @@ pub fn lay(fonts: Fonts, s: str, t: Type, tints: [Tint]) -> Text needs { Cairo, 
         Cairo.layout_align(l, match t.align { .Left => 0, .Centre => 1, .Right => 2 })
     }
     if t.lines <= 1 && t.tall == 0.0 { Cairo.layout_one_line(l, 1) }
-    // Letters written from the right would turn the whole line around, and what is pasted last would stand first.
+    // Nor does a line begin at the right.
     if t.exact { Cairo.layout_turns(l, 0) }
     if t.leading > 0.0 { Cairo.layout_spacing(l, t.leading.to_f32()) }
     if tints.len() > 0 || t.width > 0.0 || t.exact {
@@ -432,7 +442,7 @@ pub fn lay(fonts: Fonts, s: str, t: Type, tints: [Tint]) -> Text needs { Cairo, 
     let w: [i32; 1] = [0]
     let h: [i32; 1] = [0]
     Cairo.layout_size(l, mut w, mut h)
-    Text { l, w: w[0].to_f64() / PANGO * k, h: h[0].to_f64() / PANGO * k, color: t.color, k }
+    Text { l, w: w[0].to_f64() / PANGO * k, h: h[0].to_f64() / PANGO * k, color: t.color, k, ahead: if kept == "" { 0 } else { 3 } }
 }
 /// `attr` for the bytes of `x`. PangoAttribute: a class pointer, then the first and last byte it covers.
 fn tint(list: u64, x: Tint, attr: u64) needs { Cairo, std.Unsafe } {
@@ -506,7 +516,7 @@ pub fn Text.drop(t: Text) needs { Cairo } { Cairo.unref(t.l) }
 /// Where the caret stands before byte `at`: its x from the text's left edge.
 pub fn Text.caret(t: Text, at: u64) -> f64 needs { Cairo } {
     let r: [i32; 4] = [0; 4]
-    Cairo.layout_cursor(t.l, at.to_i32(), mut r, 0)
+    Cairo.layout_cursor(t.l, (at + t.ahead).to_i32(), mut r, 0)
     r[0].to_f64() / PANGO * t.k
 }
 /// The byte a click at `x`, `y` lands before, in a text of `s`.

@@ -205,7 +205,8 @@ plugins are all plausible.
   daemon when it reads a `plugin.json`.
 - What others wrote about their plugin, its `plugin.json`, is read behind the same wall, never by the daemon itself. A
   plugin without code is a list: nothing of it runs, but it can hold a harmful command to paste. So an entry is pasted only
-  after all of it stood on the screen, sign by sign: on its card, or else in a view of its own, up to the end.
+  after all of it stood on the screen, sign by sign and in the order in which it is pasted, whatever its letters are: on its card,
+  or else in a view of its own, up to the end.
 - A plugin's folder is somebody else's word. Yobu reads only plain files that are the person's own, no links, no more than
   a plugin has and none longer than it may be, and each just once. Those bytes are judged, shown, hashed and, after a yes,
   kept: the images as a copy of Yobu's own, everything else in the encrypted history file. What happens to the folder

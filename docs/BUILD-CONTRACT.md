@@ -613,8 +613,11 @@ out only those in view, and answers whether the last one was. A row that turns o
 `tall` after `draw`. It never fails, and a megabyte takes about 3 ms: the first 300 different letters are measured in the font, and
 any more count as wide as they are tall. With `ends` set a tab and the end of a line have a sign of their own.
 
-**A line begins at the left**, whatever its letters are: `Fonts.context` says so to pango, and a text that is shown sign by sign
-(`Type.exact`) never turns by itself. Else one Hebrew letter in a list of somebody else puts what is pasted last in front.
+**A line begins at the left**, whatever its letters are: `Fonts.context` says so to pango. And in a text that is shown sign by sign
+(`Type.exact`) every sign stands to the right of the one before it, Hebrew and Arabic letters too: else a `/ #` between two of them
+reads `# /`. `lay` puts U+202D in front of each line for that, if there is such a letter, so the bytes of the layout are not those
+of the text (`Text.ahead`, for the first line), and such a text can have no tints. One that has to stay on a single line may hold
+no line end: pango would not keep to the order after it.
 
 ## How the shelf moves
 
