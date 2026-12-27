@@ -8,7 +8,8 @@ pub struct Peer {
     /// What still has to be written, and how much of the first piece already was.
     pub out: Vec<Vec<u8>> = []
     pub at: u64 = 0
-    pub shelf: bool = false
+    /// The channel of the shelf, the only one that may ask for what `own_request` has.
+    pub own: bool = false
     /// An answer is still being worked on: later requests wait.
     pub busy: bool = false
     pub ended: bool = false
@@ -45,7 +46,7 @@ fn App.accept(mut a: App) needs { Sys } {
 fn App.drop_idle(mut a: App) -> bool needs { Sys } {
     let oldest = a.peers.len()
     for i in 0..a.peers.len() {
-        if a.peers[i].shelf || a.peers[i].busy || a.peers[i].work is .Some(_) || a.peers[i].out.len() > 0 { continue }
+        if a.peers[i].own || a.peers[i].busy || a.peers[i].work is .Some(_) || a.peers[i].out.len() > 0 { continue }
         if oldest == a.peers.len() || a.peers[i].number < a.peers[oldest].number { oldest = i }
     }
     if oldest == a.peers.len() { return false }
@@ -91,43 +92,35 @@ fn next_line(mut p: Peer) -> Option<str> {
 fn App.work(mut a: App, i: u64) needs { Sys } {
     while next_line(mut a.peers[i]) is .Some(line) {
         match try a.answer(i, line) {
-            .Ok(.Data(d)) => a.reply(i, d, "")
-            .Ok(.Raw(d, bytes)) => { a.reply(i, d, ""); if !bytes.is_empty() { a.peers[i].out.push(bytes) } }
-            .Ok(.Refused(why)) => a.reply(i, "null", why)
+            .Ok(.Data(d)) => a.reply(i, d, [], "")
+            .Ok(.Raw(d, bytes)) => a.reply(i, d, bytes, "")
+            .Ok(.Refused(why)) => a.reply(i, "null", [], why)
             .Ok(.Later) => a.peers[i].busy = true
-            .Err(f) => a.reply(i, "null", f.why)
+            .Err(f) => a.reply(i, "null", [], f.why)
         }
     }
 }
 
-fn App.reply(mut a: App, i: u64, data: str, error: str) needs { std.sys.Clock } {
+/// Puts an answer behind what still has to be written: its line, and right after it the bytes that belong to it.
+fn App.reply(mut a: App, i: u64, data: str, move bytes: Vec<u8>, error: str) needs { std.sys.Clock } {
     let r = yobu.base.Reply { ok: error == "", data: data.clone(), error: if error == "" { .None } else { .Some(error.clone()) } }
     a.peers[i].out.push(std.bytes.of_str("${std.json.encode(r)}\n"))
-    if a.peers[i].shelf && a.pending is .Some(ev) {
-        if std.sys.Clock.now() < a.pending_until { a.peers[i].out.push(std.bytes.of_str("${std.json.encode(ev)}\n")) }
-        a.pending = .None
-    }
+    if !bytes.is_empty() { a.peers[i].out.push(bytes) }
+    a.tell_late(i)
 }
 
 /// The answer to a request that was put off. An empty `error` means it went well.
-fn App.answer_later(mut a: App, number: u64, data: str, error: str) needs { std.sys.Clock } {
+fn App.answer_later(mut a: App, number: u64, data: str, error: str) needs { std.sys.Clock } { a.answer_raw(number, data, [], error) }
+
+/// The same with bytes that follow the answer, which are left out after a failure.
+fn App.answer_raw(mut a: App, number: u64, data: str, move bytes: Vec<u8>, error: str) needs { std.sys.Clock } {
     for i in 0..a.peers.len() {
         if a.peers[i].number != number { continue }
         a.peers[i].busy = false
-        a.reply(i, if error == "" { data } else { "null" }, error)
+        // Numbers do not come round again, so there is no other one.
+        if error == "" { a.reply(i, data, bytes, "") } else { a.reply(i, "null", [], error) }
+        return
     }
-}
-
-/// Sends an event to the shelf that attached last. `false` when there is none.
-fn App.tell(mut a: App, e: yobu.base.Event) -> bool {
-    for back in 0..a.peers.len() {
-        let i = a.peers.len() - 1 - back
-        if !a.peers[i].shelf || a.peers[i].ended { continue }
-        // One that stopped reading does not grow a queue here: it asks again when it wakes.
-        if a.peers[i].out.len() < 32 { a.peers[i].out.push(std.bytes.of_str("${std.json.encode(e)}\n")) }
-        return true
-    }
-    false
 }
 
 /// Writes what clients have room for, takes up what waited for that, and lets the finished ones go.
@@ -184,7 +177,7 @@ fn App.part(mut a: App, i: u64) needs { Sys } {
     a.timers.set(FD_SLOTS + p.fd.to_u64(), .None)
     yobu.wire.shut(p.fd)
     if p.worker { a.lens_left = true }
-    if p.shelf { a.quiet_until = 0; a.cover() }
+    if p.own { a.own_left() }
     if p.work is .Some(w) { a.job_lost(w) }
 }
 
@@ -206,9 +199,13 @@ fn App.answer(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { yob
 }
 
 fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str) -> Answer needs { Sys } fails { yobu.base.Fault } {
+    let why = a.withheld(method, p)
+    // Without work the helper ends by itself.
+    if why != "" && method == "job_next" { return .Data("null") }
+    if why != "" { fail yobu.base.Fault { why } }
     let now = wall_seconds()
     let data: str = match method {
-        "query" => a.query(p, now)?
+        "query" => a.query(p, a.peers[i].own, now)?
         "action" => return a.action(i, p)?
         "payload" => {
             let unread: u64 = 0
@@ -250,7 +247,7 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
         "vision_activity" => {
             let on = p.active ?? false
             // The shelf repeats it every minute, and hanging up ends it too. Others have to say it every 2 s.
-            let hold: u64 = if a.peers[i].shelf { 120 } else { 2 }
+            let hold: u64 = if a.peers[i].own { 120 } else { 2 }
             let from = std.sys.Clock.now()
             // What was copied to be seen on the shelf counts as copied while it is open.
             if on && from >= a.quiet_until { a.quiet_from = now - 5 }
@@ -258,21 +255,10 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
             if !on { a.cover() }
             "{\"active\":$on}"
         }
-        "status" => {
-            let n = a.store.counts()?
-            let memory_only = a.store.memory_only()
-            let vision = a.store.vision_status()?
-            let warning = a.warning()
-            if warning is .None && a.store.aside() is .Some(_) { warning = .Some("A damaged history file is kept, because something was lost with it") }
-            std.json.encode(yobu.base.Status { items: n.items, bytes: n.bytes, memory_only, warning, vision })
-        }
-        "attach" => {
-            if p.role != "shelf" { fail yobu.base.Fault { why: "unknown role" } }
-            a.peers[i].shelf = true
-            a.peers[i].out.push(std.bytes.of_str("${std.json.encode(a.scheme())}\n"))
-            "null"
-        }
-        "show" | "toggle" | "hide" | "settings" => { if a.shelf(method, a.peers[i].number)? { "null" } else { return .Later } }
+        "status" => a.status()?
+        "attach" => { a.attach(i, p)?; "null" }
+        "show" | "toggle" | "hide" | "settings" => { if a.shelf(method, p.value ?? "", a.peers[i].number)? { "null" } else { return .Later } }
+        "plugins" => return a.plugins_page(i)?
         "desktop" => { if p.action == FAILED { a.asked_desktop() } else { a.desktop_wants(p.active) }; "null" }
         "theme_add" => return a.theme_add(p)?
         "theme_remove" => { yobu.base.remove_theme(yobu.base.themes_dir(), p.value ?? "")?; "null" }
@@ -283,23 +269,9 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
             return job
         }
         "job_done" => { a.job_done(i, line)?; "null" }
-        _ => fail yobu.base.Fault { why: "unsupported request" }
+        _ => return a.own_request(i, method, p)?
     }
     .Data(data)
-}
-
-fn App.warning(a: App) -> Option<str> needs { std.sys.Clock } {
-    if !a.store.memory_only() { return if std.sys.Clock.now() < a.lost_until { .Some(a.lost.clone()) } else { .None } }
-    .Some(if a.why == "" { "Secret Service unavailable; clipboard history is memory-only (waiting for the keyring)" } else { a.why.clone() })
-}
-
-fn App.query(mut a: App, p: yobu.base.Params, now: i64) -> str needs { Sys } fails { yobu.base.Fault } {
-    let from = std.sys.Clock.now()
-    let query = p.query.trim()
-    let items = a.store.query(query, p.kind, p.limit ?? 80, now)?
-    std.json.encode(yobu.base.QueryResponse {
-        items, query, memory_only: a.store.memory_only(), warning: a.warning(), elapsed_micros: (std.sys.Clock.now() - from) / 1000
-    })
 }
 
 /// The web address an item holds.
@@ -321,7 +293,7 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
         "paste" => {
             a.refresh()
             // The shelf pastes where the user was when it opened; anyone else, where they are now.
-            let to = if a.peers[i].shelf { a.focus.clone() } else { (active_window() ?? .None) ?? Win.default() }
+            let to = if a.peers[i].own { a.focus.clone() } else { (active_window() ?? .None) ?? Win.default() }
             let direct = a.config.direct_paste && to.address != "" && focus_window(to.address)
             // The window has this long to get its focus. Meanwhile the clip is read and moves to the top.
             let due = std.sys.Clock.now() + 35 * MS
@@ -400,40 +372,4 @@ fn App.cover(a: App) needs { Sys } {
         let id = e.name[0..e.name.find("-") ?? 0].clone()
         if !(a.store.plain(std.num.parse_i64(id) ?? 0) ?? false) { drop_files("previews", "$id-") }
     }
-}
-
-/// Passes `method` to the shelf. `false` when it is only starting now and `number` gets its answer later.
-fn App.shelf(mut a: App, method: str, number: u64) -> bool needs { Sys } fails { yobu.base.Fault } {
-    let e = yobu.base.Event { event: method.clone() }
-    if method == "hide" { let _ = a.tell(e); return true }
-    a.calm_until = std.sys.Clock.now() + 400 * MS
-    a.focus = (active_window() ?? .None) ?? Win.default()
-    e.monitor = focused_monitor()
-    if a.tell(e) { return true }
-    a.pending = .Some(e)
-    a.pending_until = std.sys.Clock.now() + 10 * SECOND
-    a.start_shelf(number) catch { _ => { a.pending = .None; fail yobu.base.Fault { why: NO_SHELF } } }
-    false
-}
-
-/// Asked for by the tray or by Hyprland's shortcut: nobody waits for the answer.
-fn App.toggle_shelf(mut a: App) needs { Sys } { let _ = a.shelf("toggle", 0) catch { yobu.base.Fault { why } => { say(why); false } } }
-
-const SYSTEMD: To = To { dest: "org.freedesktop.systemd1", path: "/org/freedesktop/systemd1", iface: "org.freedesktop.systemd1.Manager" }
-
-fn App.start_shelf(mut a: App, number: u64) needs { Sys } fails { yobu.base.Fault } {
-    if a.bus.sock < 0 { fail yobu.base.Fault { why: NO_SHELF } }
-    let b = std.bytes.Bytes.new()
-    put_str(mut b, "yobu-ui.service")
-    put_str(mut b, "replace")
-    let serial = a.bus.call(SYSTEMD, "StartUnit", "ss", b.view_of())?
-    a.starts.push((serial, number))
-    a.timers.set(AT_SHELF, .Some(std.sys.Clock.now() + SECOND))
-}
-
-/// A second later nobody attached: the unit was just stopping, so it is asked for once more.
-fn App.shelf_late(mut a: App) needs { Sys } {
-    if a.pending is .None { return }
-    if std.sys.Clock.now() >= a.pending_until { a.pending = .None; return }
-    a.start_shelf(0) ?? ()
 }

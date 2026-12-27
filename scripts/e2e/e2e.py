@@ -1,5 +1,8 @@
 """What scripts/e2e.sh runs inside its sandbox. Everything here is made up."""
 import base64, ctypes, http.server, json, os, signal, socket, ssl, statistics, subprocess, sys, threading, time
+# The parts in files of their own: each has `test(t)`, where `t` is this file. Without the name of the folder Python does not look here.
+sys.path.insert(0, "/tmp/e2e")
+import allow, made, sources, systemd
 
 BIN, HOME, RUN = "/tmp/bin", "/tmp/home", "/tmp/run"
 YOBU, DB = BIN + "/yobu", HOME + "/.local/share/yobu/yobu.db"
@@ -9,6 +12,8 @@ TEXT = "text/plain;charset=utf-8"
 OURS, KEEP_OUT = "application/x-yobu-clip", "x-kde-passwordManagerHint"
 libc = ctypes.CDLL(None)
 began, checks = time.monotonic(), 0
+# What the daemon may say in its log besides, each line with how often: a part that makes it say something adds it here.
+EXPECTED = []
 
 
 def ok(what, good, seen=""):
@@ -804,6 +809,8 @@ def test():
     stop(daemon)
 
     long_texts(code)
+    for part in (sources, systemd, allow, made):
+        part.test(sys.modules["__main__"])
     unreadable_history()
     damaged_history()
     if "OLD_KEY" in os.environ:
@@ -820,7 +827,9 @@ def test():
     log = log.replace("yobu: the disk is full\n", "", 3)
     log = log.replace("yobu: warning: History is memory-only: clipboard history is damaged\n", "", 2)
     log = log.replace("yobu: Hyprland did not say which window has the focus; a copy was left out\n", "", 1)
-    ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault", "Seaglass", "seaglass"]))
+    for line, times in EXPECTED:
+        log = log.replace(line + "\n", "", times)
+    ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault", "Seaglass", "seaglass", "lantern"]))
     ok("and nothing else went wrong", log == "", log)
     print(f"{checks} checks passed in {time.monotonic() - began:.1f} s")
 

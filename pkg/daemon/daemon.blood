@@ -15,16 +15,17 @@ const SIGNALS: u64 = 3
 const PEER: u64 = 4
 const PIPE: u64 = 5
 const BUS: u64 = 6
+const PLUG: u64 = 7
 
-/// Deadlines with a fixed slot. Descriptors use their own number past `FD_SLOTS`.
+/// Deadlines with a fixed slot; 3 is `AT_SHELF` in own.blood, 9 `AT_MADE` in made.blood. Descriptors use their own number past `FD_SLOTS`.
 const AT_PASTE: u64 = 0
 const AT_KEY: u64 = 1
 const AT_LENS: u64 = 2
-const AT_SHELF: u64 = 3
 const AT_REST: u64 = 4
 const AT_SCAN: u64 = 5
 const AT_SAVE: u64 = 6
 const AT_BACK: u64 = 7
+const AT_PLUG: u64 = 8
 const FD_SLOTS: u64 = 16
 
 const MS: u64 = 1000000
@@ -78,11 +79,12 @@ pub linear struct App {
     /// something, until that is read. A program that keeps the clipboard alive copies the same clip once more.
     taken: i64 = 0
     held: i64 = 0
-    /// An event for a shelf that is still starting, and when to give up on it.
-    pending: Option<yobu.base.Event> = .None
-    pending_until: u64 = 0
-    /// D-Bus calls that start the shelf, each with the client that waits for it.
-    starts: Vec<(u32, u64)> = []
+    /// Each belongs to the file of the same name: the shelf's channel, plugins that are on, looks before Allow, runs.
+    own: Own = Own {}
+    shown: Shown = Shown {}
+    looking: Looking = Looking {}
+    runner: Runner = Runner {}
+    made: Made = Made {}
     /// Text and code clips whose language the model has not seen: id and created time.
     code: Vec<(i64, i64)> = []
     vision_due: bool = false
@@ -199,6 +201,7 @@ fn App.serve(mut a: App) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.
                 PEER => a.on_peer(fd)
                 PIPE => a.on_pipe(fd)
                 BUS => a.on_bus()
+                PLUG => a.on_plug()
                 _ => a.out = .Some(0)
             }
         }
@@ -226,9 +229,10 @@ fn App.settle(mut a: App) needs { Sys } {
 }
 
 fn App.deadline(mut a: App, slot: u64) needs { Sys } {
+    if a.own_deadline(slot) || a.made_deadline(slot) { return }
     if slot == AT_PASTE { a.paste_now() }
     else if slot == AT_KEY { a.key_late() }
-    else if slot == AT_SHELF { a.shelf_late() }
+    else if slot == AT_PLUG { a.on_plug() }
     // What went wrong is tried again when the daemon starts the next time.
     else if slot == AT_SCAN { a.rescan() catch { yobu.base.Fault { why } => say(why) } }
     else if slot == AT_SAVE { a.save_again() }
@@ -403,6 +407,13 @@ fn App.take_out(mut a: App, id: i64, class: str) -> str needs { Sys } fails { yo
     paste_mods(class, st.mime.starts_with("image/"))
 }
 
+/// Makes a text the clipboard that is no clip, such as an entry of a list. `taken` and `held` are -1 for it, which no clip has.
+/// Answers the modifiers as `take_out` does.
+fn App.give(mut _a: App, _text: str, _class: str) -> str needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+
+/// The shelf was asked to come. Old clips that nobody has seen for a day may go once it is there.
+fn App.shelf_opens(mut _a: App) needs { Sys } {}
+
 /// Moves the clip that was just taken out to the top. It is on the clipboard already, so a failure here takes nothing away.
 fn App.used(mut a: App, id: i64) needs { Sys } {
     let done = try a.tried<()> { x => try x.store.touch(id, wall_seconds(), x.clip.held().view_of()) }
@@ -424,8 +435,6 @@ fn App.paste_now(mut a: App) needs { Sys } {
 
 // The session bus: the key, the tray and the shelf's unit.
 
-const NO_SHELF: str = "Yobu UI did not accept the command"
-
 fn App.join_bus(mut a: App) needs { Sys } {
     a.timers.set(AT_KEY, .Some(std.sys.Clock.now() + 3 * SECOND))
     let up = try {
@@ -444,7 +453,7 @@ fn App.leave_bus(mut a: App, why: str) needs { Sys } {
     if a.bus.sock >= 0 { a.forget(a.bus.sock); say("tray unavailable: $why") }
     a.bus = Bus {}
     a.key = Keyring {}
-    for s in std.mem.take(mut a.starts) { a.answer_later(s.1, "", NO_SHELF) }
+    a.no_shelf()
     if a.keyless() { a.degraded(why) } else { a.look_again() }
 }
 
@@ -479,12 +488,7 @@ fn App.on_message(mut a: App, m: Msg) needs { Sys } fails { yobu.base.Fault } {
     }
     // What the signal says is not read: anyone could have sent it.
     if m.kind == SIGNAL && m.member == "SettingChanged" { a.ask_desktop(); return }
-    for i in 0..a.starts.len() {
-        if a.starts[i].0 != m.reply_to { continue }
-        let who = a.starts.swap_remove(i) ?? (0, 0)
-        if m.kind == ERROR { a.pending = .None; a.answer_later(who.1, "", NO_SHELF) } else { a.answer_later(who.1, "null", "") }
-        return
-    }
+    if a.shelf_job(m) { return }
     let got = a.key.feed(mut a.bus, m) catch { yobu.base.Fault { why } => a.key.stop(why) }
     match move got {
         .Waiting => return
@@ -556,6 +560,7 @@ fn App.unlock(mut a: App, key: [u8]) needs { Sys } {
     a.judging = Judging {}
     let done = try a.surely<()> { x => try x.begin(held) }
     if done is .Err(f) { say(f.why) }
+    a.plugins_anew()
     a.changed = true
     a.open_door()
 }
@@ -618,6 +623,7 @@ fn App.mend(mut a: App, cause: str) -> bool needs { Sys } {
                 a.doubt_until = 0
                 a.changed = true
                 a.unsure() catch { yobu.base.Fault { why } => say(why) }
+                a.plugins_anew()
                 return true
             }
             .Err(f) => {
@@ -646,6 +652,7 @@ fn App.leave(mut a: App) -> bool needs { Sys } {
     a.judging = Judging {}
     a.unsaved.clear()
     a.vision_due = false
+    a.plugins_anew()
     a.in_memory("History is memory-only: clipboard history is damaged${if a.stuck == "" || yobu.store.damaged(a.stuck) { "" } else { ", and ${a.stuck}" }}")
     true
 }

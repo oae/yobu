@@ -1,0 +1,44 @@
+/// What clients see of the history as a whole, and that they see none of it while the clipboard is switched off.
+namespace yobu.daemon
+
+const OFF: str = "The clipboard is switched off."
+
+/// Why a request is refused, or "": with the clipboard switched off, everything that hands out clips, uses one or looks into one.
+/// `dispatch` asks this before anything else. Deleting stays possible, so that a clip that waits for its last seconds of Undo
+/// does not come back, and so does all that is about plugins.
+fn App.withheld(mut a: App, method: str, p: yobu.base.Params) -> str needs { Sys } {
+    let of_clips = match method {
+        "query" | "payload" | "url_source" | "vision_details" | "job_next" | "run" | "run_result" => true
+        "action" => p.action != "delete" && p.action != "clear"
+        "vision_command" => p.action != "clear" || p.id is .Some(_)
+        "run_end" => p.action != "drop"
+        _ => false
+    }
+    if !of_clips { return "" }
+    a.refresh()
+    if a.config.clipboard.enabled { "" } else { OFF }
+}
+
+fn App.warning(a: App) -> Option<str> needs { std.sys.Clock } {
+    if !a.store.memory_only() { return if std.sys.Clock.now() < a.lost_until { .Some(a.lost.clone()) } else { .None } }
+    .Some(if a.why == "" { "Secret Service unavailable; clipboard history is memory-only (waiting for the keyring)" } else { a.why.clone() })
+}
+
+/// `own`: the shelf asks. Nobody else is told which kinds of clips there are.
+fn App.query(mut a: App, p: yobu.base.Params, _own: bool, now: i64) -> str needs { Sys } fails { yobu.base.Fault } {
+    let from = std.sys.Clock.now()
+    let query = p.query.trim()
+    let items = a.store.query(query, p.kind, p.limit ?? 80, now)?
+    std.json.encode(yobu.base.QueryResponse {
+        items, query, memory_only: a.store.memory_only(), warning: a.warning(), elapsed_micros: (std.sys.Clock.now() - from) / 1000
+    })
+}
+
+fn App.status(mut a: App) -> str needs { Sys } fails { yobu.base.Fault } {
+    let n = a.store.counts()?
+    let memory_only = a.store.memory_only()
+    let vision = a.store.vision_status()?
+    let warning = a.warning()
+    if warning is .None && a.store.aside() is .Some(_) { warning = .Some("A damaged history file is kept, because something was lost with it") }
+    std.json.encode(yobu.base.Status { bytes: n.bytes, clipboard: a.config.clipboard.enabled, items: n.items, memory_only, vision, warning })
+}

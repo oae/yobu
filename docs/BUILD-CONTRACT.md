@@ -44,8 +44,8 @@ capture is in the daemon, previews come from `yobu-lens`.
 New:
 
 - `vision_command {"action":"copy","id":"12"}`: puts the text read in a picture on the clipboard, as a new item.
-- `attach {"role":"shelf"}`: this connection now also gets event lines, any time, between replies:
-  `{"event":"show","monitor":"DP-1"}`, `{"event":"toggle","monitor":"DP-1"}`, `{"event":"hide"}`,
+- `attach {"role":"shelf"}`: this connection is the shelf's own (`Peer.own`), and is believed. It now also gets event lines,
+  any time, between replies: `{"event":"show","monitor":"DP-1"}`, `{"event":"toggle","monitor":"DP-1"}`, `{"event":"hide"}`,
   `{"event":"settings","monitor":"DP-1"}`, `{"event":"changed"}` (history or image results changed: re-query).
   An event line always has `event`; a reply always has `ok`.
   `{"event":"scheme","dark":true}` says whether the desktop wants dark: on `attach`, before any other event, and when it
@@ -61,6 +61,18 @@ New:
 - `show`, `toggle`, `hide`, `settings`: sent by the CLI and tray. The daemon records the focused window and
   monitor from Hyprland's socket, then sends the event to the attached shelf. With none attached it asks
   systemd over D-Bus to start `yobu-ui.service` and delivers the event on `attach`.
+  `show {"value":"emoji"}` names a source; the event then has its whole name as `source`.
+- `plugins {}`: which plugins there are (`yobu.base.Plugins`). Everybody may ask for that.
+- What only the shelf's own connection may ask for (`OWN_ONLY` in `pkg/daemon/own.blood`, types in `pkg/base/plugin.blood`):
+  `sources`, `source_data`, `entry`, `plugin_look`, `plugin_allow`, `plugin_switch`, `plugin_remove`, `plugin_told`,
+  `plugin_option`, `plugin_forget`, `plugin_failed`, `host_forget`, `run`, `run_result`, `run_end`. On any other the error is
+  "Only Yobu's own window may do this.", before anything of the request is looked at: `dispatch` hands every method it does
+  not know to `App.own_request`, whose first line refuses, so one that is added there cannot be forgotten. None of them, nor
+  `plugins`, does anything yet: the error is "Not built yet".
+- With `[clipboard] enabled = false` the error of `query`, `payload`, `url_source`, `vision_details`, `run`, `run_result`, of
+  `action` but for `delete` and `clear`, of `vision_command` but for a `clear` of everything, and of `run_end` but for `drop`
+  is "The clipboard is switched off." (`App.withheld`, asked before everything else), and `job_next` answers null. `status`
+  says `"clipboard":false`.
 - `payload {"id":"12"}`: the reply line's `data` is `{"mime":..,"size":N,"created":..}`, then exactly N raw bytes.
 - `job_next {}`: for `yobu-lens`. `data` is null (nothing to do: exit) or
   `{"job":"code","id":"12","size":N}` or `{"job":"vision","id":"12","revision":R,"mime":..,"size":N,"ocr":bool,"objects":bool}`,

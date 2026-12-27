@@ -1,0 +1,115 @@
+/// Who may ask for what: the shelf over its own channel, everybody else over the socket.
+namespace yobu.daemon
+
+/// `Sys` as it is, but for `std.Unsafe`, which has to be named beside it.
+layer Real = {
+    std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.SystemStdio,
+    yobu.wire.Sock, yobu.base.Posix, yobu.store.Sqlite, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys
+}
+
+/// A daemon with two made-up clips in memory, folders of its own and nobody at the other end of its compositor. Client 0 is
+/// anybody, client 1 the shelf.
+fn an_app(dir: str) -> App needs { Sys } fails { yobu.base.Fault, std.os.Errno } {
+    let door = std.os.unix_listen("$dir/w", 4)?
+    defer std.os.close(move door) ?? ()
+    let clip = Clip.open("$dir/w")?
+    let poll = std.sys.Poll.open() catch { _ => fail yobu.base.Fault { why: "no poll" } }
+    let a = App { store: yobu.store.Store.memory("made up")?, config: yobu.base.Config {}, clip, poll, timers: std.sys.TimerHeap.new(), door: -1, stamp: (0, 0) }
+    errdefer no_app(move a)
+    for i in 1..3u64 { a.peers.push(Peer { fd: -1, number: i, own: i == 2 }) }
+    for text in ["a needle", "https://page.test/"] {
+        let .Some(c) = taken(TEXT, std.bytes.of_str(text), 9999) else { fail yobu.base.Fault { why: "no clip" } }
+        let _ = a.store.insert(c, a.config, wall_seconds())?
+    }
+    a
+}
+fn no_app(move a: App) needs { Sys } {
+    let App { store, .. } = a
+    yobu.store.Store.close(move store)
+}
+/// What client `i` hears: the data, or why not.
+fn hears(mut a: App, i: u64, method: str, params: str) -> str needs { Sys } {
+    match try a.answer(i, "{\"method\":\"$method\",\"params\":{$params}}") { .Ok(.Data(d)) => d, .Ok(.Raw(d, _)) => d, .Ok(.Refused(why)) => why, .Ok(.Later) => "later", .Err(f) => f.why }
+}
+/// Everything a daemon needs, with all of its folders in `dir`.
+fn at_home(dir: str) -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([(name.clone(), "$dir/$name") for name in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "HOME"]])?
+}
+
+test "plugins: only the shelf's own channel gets to ask for them" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            let no = "Only Yobu's own window may do this."
+            // As much as a client can say about itself.
+            let all = "\"id\":\"1\",\"plugin\":1,\"turn\":1,\"look\":1,\"run\":1,\"name\":\"folder/dev.sample.json\",\"digest\":\"d\",\"action\":\"paste\",\"value\":\"v\",\"active\":true,\"role\":\"shelf\""
+            for method in OWN_ONLY {
+                assert hears(mut a, 0, method, all) == no && hears(mut a, 0, method, "") == no
+                let shelf = hears(mut a, 1, method, "")
+                assert shelf != no && shelf != "unsupported request"
+            }
+            for i in 0..2u64 {
+                assert hears(mut a, i, "plugins", "") != no && hears(mut a, i, "plugins", "") != "unsupported request"
+                for odd in ["", "plugin", "plugin_allow ", "Plugin_allow", "RUN", "own"] { assert hears(mut a, i, odd, all) == "unsupported request" }
+            }
+            assert !a.peers[0].own && hears(mut a, 0, "attach", "\"role\":\"plugin\"") == "unknown role" && !a.peers[0].own
+        }
+    }
+}
+
+test "the clipboard switched off: nobody gets at a clip, but it can still be deleted" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            assert hears(mut a, 0, "query", "").contains("needle") && hears(mut a, 0, "status", "").contains("\"clipboard\":true")
+            std.sys.Fs.make_dir_all(yobu.base.config_dir())?
+            // Somebody else changes the file, and nothing else tells the daemon.
+            std.sys.write_text(yobu.base.config_path(), "[clipboard]\nenabled = false\n")?
+            for i in 0..2u64 {
+                for (method, params) in [
+                    ("query", ""), ("payload", "\"id\":\"1\""), ("url_source", "\"id\":\"2\""), ("vision_details", "\"id\":\"1\""), ("vision_command", "\"action\":\"status\"")
+                    ("vision_command", "\"action\":\"copy\",\"id\":\"1\""), ("vision_command", "\"action\":\"clear\",\"id\":\"1\""), ("vision_command", "\"action\":\"reindex\"")
+                    ("action", "\"id\":\"1\",\"action\":\"copy\""), ("action", "\"id\":\"1\",\"action\":\"paste\""), ("action", "\"id\":\"2\",\"action\":\"open\"")
+                    ("action", "\"id\":\"1\",\"action\":\"favorite\""), ("action", "\"id\":\"1\",\"action\":\"rename\",\"value\":\"v\""), ("action", "\"id\":\"1\"")
+                    ("run", "\"id\":\"1\""), ("run_result", "\"run\":1"), ("run_end", "\"run\":1,\"action\":\"paste\""), ("run_end", "\"run\":1,\"action\":\"copy\"")
+                ] { assert hears(mut a, i, method, params) == OFF }
+                assert hears(mut a, i, "job_next", "") == "null" && hears(mut a, i, "status", "").contains("\"clipboard\":false")
+                // All that is no clip goes on.
+                for method in ["settings_get", "vision_activity", "sources", "entry", "plugin_look", "plugins"] { assert hears(mut a, i, method, "") != OFF }
+            }
+            assert hears(mut a, 0, "vision_command", "\"action\":\"clear\"") == "{\"removed\":0}"
+            assert hears(mut a, 0, "action", "\"id\":\"1\",\"action\":\"delete\"").contains("\"activated\":1") && a.store.counts()?.items == 1
+            assert hears(mut a, 0, "action", "\"id\":\"0\",\"action\":\"clear\"").contains("clear") && a.store.counts()?.items == 0
+            std.sys.write_text(yobu.base.config_path(), "[clipboard]\nenabled = true\n# again\n")?
+            assert hears(mut a, 0, "query", "").contains("\"items\":[]")
+        }
+    }
+}
+
+test "answers: bytes follow their own line, whatever else the shelf is told" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            a.own.pending = .Some(yobu.base.Event { event: "show" })
+            a.own.pending_until = std.sys.Clock.now() + SECOND
+            a.peers[1].busy = true
+            a.peers[1].inbox.push_str("{\"method\":\"attach\",\"params\":{\"role\":\"shelf\"}}\n")
+            a.answer_raw(2, "{\"size\":3}", [1, 2, 3], "")
+            assert !a.peers[1].busy && a.peers[1].out == [text_bytes("{\"ok\":true,\"data\":{\"size\":3},\"error\":null}\n"), [1, 2, 3], text_bytes("{\"event\":\"show\"}\n")]
+            // A failure has no bytes, and a client that has gone meanwhile hears nothing.
+            a.answer_raw(1, "{\"size\":3}", [1, 2, 3], "No.")
+            a.answer_raw(9, "null", [], "")
+            assert a.peers[0].out == [text_bytes("{\"ok\":false,\"data\":null,\"error\":\"No.\"}\n")] && a.peers[1].out.len() == 3
+        }
+    }
+}
+fn text_bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
