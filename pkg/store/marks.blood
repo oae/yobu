@@ -90,21 +90,47 @@ pub fn Store.forget_host(s: Store, host: str) needs { Sqlite } fails { yobu.base
     }?
 }
 
-/// Puts the sites and addresses that `from` knows into this history.
-pub fn Store.learn(mut s: Store, from: Store) needs { Sqlite } fails { yobu.base.Fault } {
+/// The sites and addresses that a history knows, without the history.
+pub struct Marks {
+    hosts: Vec<(str, str, i64)> = []
+    addresses: Vec<(Vec<u8>, str)> = []
+}
+
+/// What `learn` puts into another history.
+pub fn Store.marks(s: Store) -> Marks needs { Sqlite } fails { yobu.base.Fault } {
+    let out = Marks {}
     // An older file may lack the tables for them.
-    if !from.marked()? { return }
+    if !s.marked()? { return out }
+    let hosts = s.db.prepare("SELECT host,name,since FROM plugin_hosts")?
+    defer Stmt.close(move hosts)
+    while hosts.step()? { out.hosts.push((hosts.text_at(0), hosts.text_at(1), hosts.int_at(2))) }
+    let addresses = s.db.prepare("SELECT address,host FROM plugin_addresses")?
+    defer Stmt.close(move addresses)
+    while addresses.step()? { out.addresses.push((addresses.bytes_at(0), addresses.text_at(1))) }
+    s.sure()?
+    out
+}
+
+/// Puts what another history knew into this one. What stands here already stays.
+pub fn Store.learn(mut s: Store, known: Marks) needs { Sqlite } fails { yobu.base.Fault } {
+    if known.hosts.is_empty() && known.addresses.is_empty() { return }
     s.db.whole<()>() {
-        for (table, row) in [("plugin_hosts", "?1,?2,?3"), ("plugin_addresses", "?1,?2")] {
-            let known = from.db.prepare("SELECT * FROM $table")?
-            defer Stmt.close(move known)
-            let into = s.db.prepare("INSERT OR IGNORE INTO $table VALUES($row)")?
-            defer Stmt.close(move into)
-            while known.step()? {
-                let _ = Sqlite.reset(into.h)
-                for i in 0..Sqlite.columns(known.h) { check(Sqlite.bind_value(into.h, i + 1, Sqlite.value(known.h, i)))? }
-                let _ = into.done(s.db)?
-            }
+        let site = s.db.prepare("INSERT OR IGNORE INTO plugin_hosts(host,name,since) VALUES(?1,?2,?3)")?
+        defer Stmt.close(move site)
+        for h in known.hosts {
+            let _ = Sqlite.reset(site.h)
+            site.text(1, h.0)
+            site.text(2, h.1)
+            site.int(3, h.2)
+            let _ = site.done(s.db)?
+        }
+        let one = s.db.prepare("INSERT OR IGNORE INTO plugin_addresses(address,host) VALUES(?1,?2)")?
+        defer Stmt.close(move one)
+        for a in known.addresses {
+            let _ = Sqlite.reset(one.h)
+            one.key(1, a.0.view_of())
+            one.text(2, a.1)
+            let _ = one.done(s.db)?
         }
     }?
 }

@@ -206,23 +206,26 @@ def channel():
     return socket.socket(fileno=fd)
 
 
-def handed_on(shelf):
-    """What the shelf has started and what has its channel too, over which permissions are given. It should be nothing."""
-    own = int(open("/tmp/channel").read())
+def has_channel(p, fds=range(200)):
+    """Whether this process has the shelf's channel, over which permissions are given, at one of these numbers."""
+    own, of = int(open("/tmp/channel").read()), os.pidfd_open(p)
+    copies = [fd for fd in (libc.syscall(438, of, n, 0) for n in fds) if fd >= 0]  # pidfd_getfd
+    found = any(os.fstat(fd).st_ino == own for fd in copies)
+    for fd in copies + [of]:
+        os.close(fd)
+    return found
 
-    def has(p, fds=range(200)):
-        of = os.pidfd_open(p)
-        copies = [fd for fd in (libc.syscall(438, of, n, 0) for n in fds) if fd >= 0]  # pidfd_getfd
-        found = any(os.fstat(fd).st_ino == own for fd in copies)
-        for fd in copies + [of]:
-            os.close(fd)
-        return found
-    if not has(shelf) or has(shelf, [0]):
-        fault("the shelf has its channel in the wrong place")
-    helpers = [p for p in alive() if int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[1]) == shelf]
-    if not helpers:
-        fault("the open shelf has started nothing")
-    return [name_of(p) for p in helpers if has(p)]
+
+def handed_on(shelf):
+    """What the shelf has started by now, and whether it has the channel too, which it never should. While it is being started it is still the shelf itself."""
+    found = set()
+    for p in alive():
+        try:
+            if int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[1]) == shelf and name_of(p) not in ["yobu-shelf", "?"]:
+                found.add((name_of(p), has_channel(p)))
+        except GONE:
+            pass
+    return found
 
 
 # Yobu.
@@ -691,7 +694,12 @@ def rest(name, how, starts, minute):
         time.sleep(3)
         waiting = memory()
         y.toggle()
-        time.sleep(1.5)
+        # What the shelf starts for its cards leaves again soon: it is looked at while it is there.
+        end, started = time.monotonic() + 1.5, set()
+        while time.monotonic() < end:
+            if os.path.exists("/tmp/channel") and (shelf := y.shelf()):
+                started |= handed_on(shelf)
+            time.sleep(0.01)
         # The lens has just made the small pictures and leaves. If it stays, it counts.
         end = time.monotonic() + 3
         while time.monotonic() < end and any(name_of(p) == "yobu-lens" for p in alive()):
@@ -699,8 +707,13 @@ def rest(name, how, starts, minute):
         opened = memory()
         if "yobu-shelf" not in opened[2]:
             sys.exit("the shelf does not come")
-        if os.path.exists("/tmp/channel") and (whose := handed_on(y.shelf())):
-            fault(f"the shelf's channel is open in {', '.join(whose)} too")
+        if os.path.exists("/tmp/channel"):
+            if not has_channel(y.shelf()) or has_channel(y.shelf(), [0]):
+                fault("the shelf has its channel in the wrong place")
+            if not started:
+                fault("the open shelf has started nothing")
+            for whose in sorted(name for name, too in started if too):
+                fault(f"the shelf's channel is open in {whose} too")
         y.toggle()
         if i >= 0:
             tell(name, how + " waiting", waiting)
