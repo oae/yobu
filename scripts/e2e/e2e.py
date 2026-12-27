@@ -4,7 +4,9 @@ import base64, ctypes, http.server, json, os, socket, ssl, statistics, subproces
 BIN, HOME, RUN = "/tmp/bin", "/tmp/home", "/tmp/run"
 YOBU, DB = BIN + "/yobu", HOME + "/.local/share/yobu/yobu.db"
 CONFIG, PLUGINS = HOME + "/.config/yobu/config.toml", HOME + "/.local/share/yobu/plugins"
+THEMES, SCHEME = HOME + "/.config/yobu/themes", HOME + "/.local/state/caelestia/scheme.json"
 TEXT = "text/plain;charset=utf-8"
+OURS, KEEP_OUT = "application/x-yobu-clip", "x-kde-passwordManagerHint"
 libc = ctypes.CDLL(None)
 began, checks = time.monotonic(), 0
 
@@ -32,8 +34,8 @@ def until(what, test, seconds=8.0):
     ok(what, False, "still not so after %.0f s" % seconds)
 
 
-def cli(*args):
-    r = subprocess.run([YOBU, *args], capture_output=True, text=True)
+def cli(*args, **more):
+    r = subprocess.run([YOBU, *args], capture_output=True, text=True, **more)
     return r.returncode, r.stdout.rstrip("\n"), r.stderr.rstrip("\n")
 
 
@@ -45,6 +47,10 @@ def pasted(mime=None):
     return subprocess.run(["wl-paste", "-n", *(["--type", mime] if mime else [])], capture_output=True).stdout
 
 
+def offered():
+    return subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True).stdout.split("\n")
+
+
 class Shelf:
     """The shelf's side of the control socket."""
 
@@ -52,7 +58,8 @@ class Shelf:
         self.s = socket.socket(socket.AF_UNIX)
         self.s.connect(RUN + "/yobu/control.sock")
         self.s.settimeout(8)
-        self.f, self.events, self.seen = self.s.makefile("rb"), [], set()
+        # `wants` is what the desktop wanted, each time it was said: dark, not dark, or None for neither.
+        self.f, self.events, self.wants, self.seen = self.s.makefile("rb"), [], [], set()
         if attach:
             self.ask("attach", role="shelf")
 
@@ -60,6 +67,8 @@ class Shelf:
         got = json.loads(self.f.readline())
         if "event" in got:
             self.events.append(got["event"])
+            if got["event"] == "scheme":
+                self.wants.append(got.get("dark"))
         return got
 
     def reply(self, method, **params):
@@ -108,10 +117,10 @@ def written(text):
     return open("/tmp/text.png", "rb").read() + b"\n"
 
 
-def start_daemon():
+def start_daemon(**more):
     def like_the_unit():
         libc.prctl(41, 1, 0, 0, 0)  # MemoryTHP=disable
-    env = dict(os.environ, MALLOC_TRIM_THRESHOLD_="131072", BLOOD_THREADS="2", HYPRLAND_INSTANCE_SIGNATURE="made-up")
+    env = dict(os.environ, MALLOC_TRIM_THRESHOLD_="131072", BLOOD_THREADS="2", HYPRLAND_INSTANCE_SIGNATURE="made-up", **more)
     p = subprocess.Popen([YOBU, "daemon"], stderr=open("/tmp/daemon.log", "a"), env=env, preexec_fn=like_the_unit)
     until("the daemon answers", lambda: cli("status")[0] == 0)
     return p
@@ -135,9 +144,11 @@ def keyring(action, **more):
 
 
 def world():
-    """The bus and the compositor of this sandbox. The bus starts nothing by itself."""
+    """The bus and the compositor of this sandbox. The bus starts nothing by itself; that it should start a portal leaves a file."""
     os.makedirs(HOME + "/.config/yobu")
-    open("/tmp/bus.conf", "w").write(f"""<busconfig><type>session</type><listen>unix:path={RUN}/bus</listen><auth>EXTERNAL</auth>
+    os.makedirs("/tmp/services")
+    open("/tmp/services/portal.service", "w").write("[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/usr/bin/touch /tmp/portal-wanted\n")
+    open("/tmp/bus.conf", "w").write(f"""<busconfig><type>session</type><listen>unix:path={RUN}/bus</listen><auth>EXTERNAL</auth><servicedir>/tmp/services</servicedir>
         <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
     background(["dbus-daemon", "--config-file=/tmp/bus.conf", "--nofork", "--nopidfile"], lambda: os.path.exists(RUN + "/bus"), "the bus is up")
     # The key that is V in the first layout has another letter in the second.
@@ -264,13 +275,74 @@ def hostile(daemon, shelf):
         shelf.act(i["id"], "delete")
 
 
-def pasting(shelf, note, image):
+def marked(shelf, note, secret):
+    """Copies that a password manager marks: nobody asks for a byte of them, nothing keeps them, nothing takes their place."""
+    def copied(data, *how):
+        """Copies with a program that stays and writes down what it hears."""
+        p = subprocess.Popen(["wl-copy", "--foreground", *how], stdin=subprocess.PIPE, stderr=open("/tmp/asked", "w"), env=dict(os.environ, WAYLAND_DEBUG="1"))
+        p.stdin.write(data)
+        p.stdin.close()
+        until("it is on the clipboard", lambda: "text/plain" in offered() if not how else KEEP_OUT in offered())
+        time.sleep(0.15)
+        return p
+    asked = lambda: [l.split(".send(")[1] for l in open("/tmp/asked") if ".send(" in l]
+    plain = copied(b"an open word")
+    shelf.newest(lambda i: i["title"] == "an open word", "a copy without a mark is read")
+    ok("which its program notices", len(asked()) == 1, asked())
+    plain.terminate()
+    before = shelf.items()
+    for data, *kind in [(b"vault marked",), (written("vault in a marked picture"), "--type", "image/png"), (b"file:///tmp/files/a.png\r\n", "--type", "text/uri-list")]:
+        manager = copied(data, "--sensitive", *kind)
+        # Not even what the mark says, so it counts whatever that is.
+        ok("of a marked copy nothing is asked for", asked() == [], asked())
+        ok("nor is it kept", shelf.items() == before, shelf.items(limit=1))
+        manager.terminate()
+        manager.wait()
+        time.sleep(0.15)
+        ok("when its program goes the clipboard stays empty", pasted() == b"" and OURS not in offered(), offered())
+    shelf.act(note["id"], "copy")
+    copy("vault over a clip of Yobu's", None, "--sensitive")
+    ok("a marked copy takes the clipboard from Yobu", pasted() == b"vault over a clip of Yobu's")
+    copy("", None, "--clear")
+    time.sleep(0.15)
+    ok("which does not take it back when that is emptied", pasted() == b"" and OURS not in offered(), offered())
+    first = shelf.items(limit=1)[0]
+    # Bitwarden empties the clipboard with a text of no length, and not always a marked one.
+    copy("", "text/plain")
+    copy("vault before a card is chosen", None, "--sensitive")
+    time.sleep(0.15)
+    ok("the first card stays the one it was", shelf.items(limit=1)[0] == first, first)
+    shelf.act(first["id"], "copy")
+    ok("and puts itself on the clipboard, not what was marked", pasted() == first["title"].encode(), pasted())
+    for i in range(25):
+        copy(f"vault, quick {i}", None, "--sensitive")
+        copy(f"open, quick {i}")
+    shelf.newest(lambda i: i["title"] == "open, quick 24", "what is copied right after a marked copy is kept")
+    for i in range(25):
+        copy(f"open, quicker {i}")
+        copy(f"vault, quicker {i}", None, "--sensitive")
+    time.sleep(0.15)
+    ok("no marked copy slips in with the others", shelf.items("vault") == [], shelf.items("vault"))
+
+    # Yobu marks a covered clip the same way, with a mark of its own beside it.
+    before = {i["id"]: i for i in shelf.items(limit=1000)}
+    shelf.act(secret["id"], "copy")
+    types = offered()
+    ok("a covered clip goes back to the clipboard", pasted() == b"password: hunter2hunter2" and OURS in types and KEEP_OUT in types, types)
+    time.sleep(0.15)
+    after = {i["id"]: i for i in shelf.items(limit=1000)}
+    ok("and stays in the history, covered", after.keys() == before.keys() and after[secret["id"]]["sensitive"], after.get(secret["id"]))
+    for i in shelf.items("quick", limit=1000) + shelf.items("an open word"):
+        shelf.act(i["id"], "delete")
+
+
+def pasting(shelf, note, image, secret):
     """Which keys Hyprland is asked to press, by the window the shelf was opened from and by what is pasted."""
     os.remove(RUN + "/hypr/made-up/.socket.sock")
     hypr = socket.socket(socket.AF_UNIX)
     hypr.bind(RUN + "/hypr/made-up/.socket.sock")
     hypr.listen()
-    front, pressed = [""], []
+    front, pressed, focused = [""], [], [0.0]
 
     def answer():
         while True:
@@ -283,6 +355,8 @@ def pasting(shelf, note, image):
                 said = json.dumps({"address": "0xa1", "class": front[0], "title": "made up"})
             if what.startswith("dispatch"):
                 said = "ok"
+            if "dsp.focus" in what:
+                focused[0] = time.monotonic()
             if "send_shortcut" in what:
                 pressed.append((what.split('"')[1], what.split('"')[3], "address:0xa1" in what))
             asked.sendall(said.encode())
@@ -299,9 +373,219 @@ def pasting(shelf, note, image):
     ok("a picture with those that the program in it takes", into("footclient", image) == ("CTRL", "code:60", True), pressed)
     ok("everything else gets Ctrl and the key that is V in the first layout", into("some.app", note) == ("CTRL", "code:60", True), pressed)
     ok("nothing is pressed where no key pastes", into("XTerm", note) == [], pressed)
+
+    ok("a covered clip is pasted like any other", into("some.app", secret) == ("CTRL", "code:60", True), pressed)
+
+    def meanwhile(text, *how, item=note):
+        """The answer to a paste, when another program copies `text` or clears the clipboard between Yobu's copy and its keys."""
+        for _ in range(20):
+            copy("somewhere to start from")
+            front[0], other, got = "some.app", Shelf(), []
+            pressed.clear()
+            cli("show")
+            paste = threading.Thread(target=lambda: got.append(other.reply("action", id=item["id"], action="paste")))
+            paste.start()
+            while OURS not in offered():
+                pass
+            copy(text, None, *(how if text else ["--clear"]))
+            late = time.monotonic() - focused[0] > 0.025
+            paste.join()
+            other.s.close()
+            if not late:
+                return got[0]
+        fail("the other program copies in time")
+    got = meanwhile("copied by another program")
+    ok("nothing is pressed when another program took the clipboard", pressed == [], pressed)
+    ok("and the shelf hears why", not got["ok"] and got["error"] == "Another program took the clipboard, so nothing was pasted", got)
+    ok("which keeps what it copied", pasted() == b"copied by another program")
+    ok("nor when it is empty", not meanwhile("")["ok"] and pressed == [], pressed)
+    ok("one that only keeps the clipboard alive is no other", meanwhile("needle in a haystack")["ok"] and len(pressed) == 1, pressed)
+    ok("nor is one that keeps a covered clip alive with both marks", meanwhile("password: hunter2hunter2", "--sensitive", "--type", OURS, item=secret)["ok"] and len(pressed) == 1, pressed)
+    ok("with the password manager's mark alone nobody can tell what it is", not meanwhile("password: hunter2hunter2", "--sensitive", item=secret)["ok"] and pressed == [], pressed)
     # A listening socket that is only closed keeps its last accept waiting.
     hypr.shutdown(socket.SHUT_RDWR)
     hypr.close()
+
+
+def themes(shelf, note):
+    """A copied theme, the user's own ones, and the commands for both."""
+    look = {"yobu": 1, "name": "Seaglass", "dark": {"canvas": "#0a1420", "accent": "#5bd0d6"}}
+    text = json.dumps(look)
+    copy(text)
+    sea = shelf.newest(lambda i: "theme" in i["metadata"], "a copied theme is recognised", kind="code")
+    card = sea["metadata"]["theme"]
+    ok("by its name and its colors", sorted(card) == ["dark", "name"] and card["name"] == "Seaglass" and card["dark"]["canvas"] == "#0a1420" and card["dark"]["accent"] == "#5bd0d6", card)
+    ok("and is JSON like any other", [(i["title"], i["metadata"]["language"]) for i in shelf.items("seaglass", kind="code")] == [("JSON code", "json")], sea)
+    shelf.act(sea["id"], "copy")
+    ok("that is pasted as it was copied", pasted() == text.encode() == shelf.bytes(sea["id"])[1])
+    copy("/* mine */ " + text)
+    noted = shelf.newest(lambda i: True, "also with a comment on its only line", kind="code")
+    ok("which hides that it is JSON", noted["title"] == "JSON code" and noted["metadata"]["theme"] == card, noted)
+    shelf.act(noted["id"], "delete")
+    ok("nothing else is one", [i["id"] for i in shelf.items() if "theme" in i["metadata"]] == [sea["id"]])
+
+    def add(how="", **what):
+        got = shelf.ask("theme_add", action=how, **what)
+        ok("the name is the theme's", got.pop("name").startswith("Seaglass"), got)
+        return got
+    file = THEMES + "/seaglass.json"
+    ok("it is added to the user's own", add(id=sea["id"]) == {"id": "seaglass", "result": "added"} and json.load(open(file)) == look)
+    ok("in a private file", os.stat(file).st_mode & 0o777 == 0o600 and os.stat(THEMES).st_mode & 0o777 == 0o700 and os.listdir(THEMES) == ["seaglass.json"])
+    other = json.dumps(dict(look, dark={"canvas": "#200a14", "accent": "#5bd0d6"}))
+    ok("once", add(id=sea["id"]) == add(value=text) == {"id": "seaglass", "result": "same"})
+    ok("another one with its name replaces nothing unasked", add(value=other) == {"id": "seaglass", "result": "taken"} and json.load(open(file)) == look and len(os.listdir(THEMES)) == 1)
+    ok("but goes beside it", add("both", value=other) == {"id": "seaglass-2", "result": "added"} and json.load(open(file)) == look)
+    ok("or in its place", add("replace", value=json.dumps(dict(look, by="Me"))) == {"id": "seaglass", "result": "added"} and json.load(open(file))["by"] == "Me")
+    ok("what is wrong with a theme is said", shelf.refused("theme_add", value='{\n"yobu": 1, "name": "Seaglass",\n"dark": 3 }') == 'Line 3: "dark" has to start with { and end with }.')
+    ok("and what is none is refused", shelf.refused("theme_add", id=note["id"]) == "Line 1: A theme starts with { and ends with }." and shelf.refused("theme_add", id="999999") == "the theme is no longer in the history")
+    for name in ["../config", "yobu", "nothing", ""]:
+        shelf.refused("theme_remove", value=name)
+    ok("only a theme is removed", shelf.ask("theme_remove", value="seaglass-2") is None and os.listdir(THEMES) == ["seaglass.json"] and os.path.exists(CONFIG))
+
+    # The commands.
+    def rows():
+        return {l.split()[0]: " ".join(l.split()[1:]) for l in cli("theme", "list")[1].splitlines()}
+    ok("yobu theme list", rows()["yobu"] == "dark light Yobu (in use)" and rows()["seaglass"] == "dark Seaglass", rows())
+    ok("yobu theme use", cli("theme", "use", "Seaglass") == (0, "Using Seaglass for dark", ""))
+    chosen = shelf.ask("settings_get")["config"]
+    ok("a theme with one side leaves the other alone", chosen["theme_source"] == "theme" and (chosen["theme"]["dark"], chosen["theme"]["light"]) == ("seaglass", "yobu"), chosen["theme"])
+    ok("and is told apart", rows()["seaglass"] == "dark Seaglass (in use)" and rows()["yobu"] == "dark light Yobu (in use for light)", rows())
+    ok("one side of a theme", cli("theme", "use", "blood", "--light")[1] == "Using Blood for light" and rows()["blood"].endswith("(in use for light)"), rows())
+    ok("that it has to have", cli("theme", "use", "seaglass", "--light") == (1, "", "yobu: Seaglass has no light side"))
+    ok("the wallpaper needs something that makes its colors", cli("theme", "use", "wallpaper")[0] == 1)
+    os.makedirs(os.path.dirname(SCHEME))
+    json.dump({"mode": "dark", "colours": {"primary": "ffb59d"}}, open(SCHEME, "w"))
+    ok("yobu theme use wallpaper", cli("theme", "use", "wallpaper")[0] == 0 and 'theme_source = "auto"' in open(CONFIG).read())
+    ok("is the only one in use then", [n for n, r in rows().items() if "in use" in r] == ["wallpaper"], rows())
+    os.remove(SCHEME)
+    code, blood, _ = cli("theme", "show", "blood")
+    ok("yobu theme show", code == 0 and json.loads(blood)["name"] == "Blood")
+    ok("yobu theme add", cli("theme", "add", input=blood)[1] == "There already: Blood\nTo use it: yobu theme use blood")
+    open("/tmp/theme.json", "w").write("// mine\n" + other)
+    ok("asks when the name is taken", cli("theme", "add", "/tmp/theme.json")[0] == 1 and json.load(open(file))["by"] == "Me")
+    ok("and does as it is told", cli("theme", "add", "/tmp/theme.json", "--replace")[0] == 0 and json.load(open(file)) == json.loads(other))
+    ok("yobu theme check", cli("theme", "check", "/tmp/theme.json") == (0, "Seaglass: dark\nAll colors can be read", ""))
+    hard = json.dumps(dict(look, note=1, dark=dict(look["dark"], colors={"muted": "#304050"})))
+    code, said, _ = cli("theme", "check", "-", input=hard)
+    ok("names what is ignored and what is hard to read", code == 0 and "ignores: note" in said and "Hard to read on the dark side: muted on card, contrast 1." in said, said)
+    ok("and where Yobu's own colors step in", said.endswith("\nOn the dark side Yobu uses its own colors for: what could not be kept, questions, why something is off"), said)
+    ok("and the line of a mistake", cli("theme", "check", input='{ "yobu": 1,\n "name": "" }') == (1, "", 'yobu: Line 2: "name" is empty.'))
+    open(THEMES + "/broken.json", "w").write("{")
+    ok("a broken file is named, the others are there", cli("theme", "list")[2] == "yobu: broken.json: Line 1: The file ends too early." and len(rows()) == 8, cli("theme", "list"))
+    json.dump(dict(look, name="Tide"), open(THEMES + "/broken.json", "w"))
+    ok("a file changed by hand counts at once", rows()["broken"] == "dark Tide", rows())
+    ok("a theme is called by its name too", cli("theme", "use", "tide")[1] == "Using Tide for dark" and rows()["broken"] == "dark Tide (in use)", rows())
+    json.dump(dict(look, name="Tide", by="Me"), open(THEMES + "/high-.json", "w"))
+    ok("unless that says too little", cli("theme", "remove", "Tide") == (1, "", "yobu: several themes are called Tide. Say which one: broken, high-") and len(os.listdir(THEMES)) == 3)
+    ok("the first word of its line does", cli("theme", "remove", "high-") == (0, "Removed high-", "") and sorted(os.listdir(THEMES)) == ["broken.json", "seaglass.json"])
+    os.rename(THEMES + "/broken.json", "/tmp/tide.json")
+    ok("Yobu's own stands in for a theme that is gone", rows()["yobu"] == "dark light Yobu (in use for dark)", rows())
+    os.rename("/tmp/tide.json", THEMES + "/broken.json")
+    ok("yobu theme remove", cli("theme", "remove", "Seaglass") == (0, "Removed seaglass", "") and cli("theme", "remove", "seaglass")[0] == 1 and os.listdir(THEMES) == ["broken.json"])
+    ok("a wrong command shows the right ones", all(cli("theme", *a)[::2][0] == 2 for a in [(), ("use",), ("add", "x", "--dark"), ("list", "x"), ("paint", "x")]) and "check [FILE]" in cli("theme", "--help")[1])
+    shelf.act(sea["id"], "delete")
+
+    # Those of other programs: their own colors where they fit, and a file in Yobu's format.
+    t3 = {"version": 1, "name": "Seaglass by T3", "appearance": "light", "accentRole": "ring", "colors": {"canvas": "#f4f8f8", "primary": "#0b7285", "text": "#102a30"}}
+    code = {"name": "Seaglass by VS Code", "type": "dark", "colors": {"editor.background": "#0a1420", "button.background": "#5bd0d6"},
+            "tokenColors": [{"scope": "string", "settings": {"foreground": "#a5e075"}}]}
+    for theirs, side, canvas in [(t3, "light", "#f4f8f8"), (code, "dark", "#0a1420")]:
+        text = json.dumps(theirs, indent=2)
+        copy(text)
+        item = shelf.newest(lambda i: i["metadata"].get("theme", {}).get("name") == theirs["name"], "a theme of another program is one", kind="code")
+        ok("with its card", item["metadata"]["theme"][side]["canvas"] == canvas and shelf.bytes(item["id"])[1] == text.encode(), item)
+        id = shelf.ask("theme_add", id=item["id"])["id"]
+        kept = json.load(open(f"{THEMES}/{id}.json"))
+        ok("is kept in Yobu's format", kept["yobu"] == 1 and kept["name"] == theirs["name"] and kept[side]["canvas"] == canvas, kept)
+        ok("where nothing has to be put right", cli("theme", "check", f"{THEMES}/{id}.json") == (0, f"{theirs['name']}: {side}\nAll colors can be read", ""))
+        shelf.ask("theme_remove", value=id)
+        shelf.act(item["id"], "delete")
+
+
+def portal(wants, moods):
+    """The settings portal of a made-up desktop. Answers what changes its mind, and a list of what it was asked.
+    `moods` has how many seconds the next answers take, below zero for an error after that time."""
+    from gi.repository import Gio, GLib
+    name, path, asked, up = "org.freedesktop.portal.Settings", "/org/freedesktop/portal/desktop", [], threading.Event()
+    node = Gio.DBusNodeInfo.new_for_xml(f"""<node><interface name="{name}"><method name="Read"><arg type="s" direction="in"/><arg type="s" direction="in"/>
+        <arg type="v" direction="out"/></method></interface></node>""")
+    bus = Gio.DBusConnection.new_for_address_sync(os.environ["DBUS_SESSION_BUS_ADDRESS"], Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+
+    def answer(_bus, sender, _path, _iface, _method, what, call):
+        pid = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID", GLib.Variant("(s)", (sender,)), None, 0, -1).unpack()[0]
+        # The real one looks at who asks, and may not when that program is locked as the daemon is. What /proc has of such a one is nobody's.
+        if os.stat(f"/proc/{pid}/environ").st_uid != os.getuid():
+            return call.return_dbus_error("org.freedesktop.DBus.Error.AccessDenied", "Portal operation not allowed")
+        asked.append(what.unpack())
+        said, mood = wants, moods.pop(0) if moods else 0
+        time.sleep(abs(mood))
+        if mood < 0:
+            return call.return_dbus_error("org.freedesktop.portal.Error.Failed", "made up")
+        call.return_value(GLib.Variant("(v)", (GLib.Variant("v", GLib.Variant("u", said)),)))
+
+    def serve():
+        here = GLib.MainContext()
+        here.push_thread_default()
+        bus.register_object(path, node.interfaces[0], answer, None, None)
+        bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", GLib.Variant("(su)", ("org.freedesktop.portal.Desktop", 0)), None, 0, -1)
+        up.set()
+        GLib.MainLoop.new(here, False).run()
+
+    def change(to, what=("org.freedesktop.appearance", "color-scheme")):
+        nonlocal wants
+        wants = to
+        bus.emit_signal(None, path, name, "SettingChanged", GLib.Variant("(ssv)", (*what, GLib.Variant("u", to))))
+        bus.flush_sync()
+    threading.Thread(target=serve, daemon=True).start()
+    ok("the portal is up", up.wait(5))
+    return change, asked
+
+
+def desktop(shelf):
+    """Whether the desktop wants light or dark."""
+    ok("without a portal the desktop does not say", Shelf().wants == [None] and Shelf().events == ["scheme"])
+    ok("and none is started for somebody who does not follow it", not os.path.exists("/tmp/portal-wanted"))
+    settle(shelf, lambda c: c["theme"].update(mode="desktop"))
+    until("but for somebody who does", lambda: os.path.exists("/tmp/portal-wanted"))
+    last = Shelf()
+
+    def told():
+        """What the open shelf is told next."""
+        n = len(last.wants)
+        while len(last.wants) == n:
+            last.line()
+        return last.wants[n]
+    # Slower than any other answer from the bus is waited for.
+    moods = [3.5, 3.5]
+    change, asked = portal(1, moods)
+    ok("a portal that comes later is asked, and may take its time", told() is True and set(asked) == {("org.freedesktop.appearance", "color-scheme")}, asked)
+    change(2)
+    ok("the shelf hears of a change", told() is False)
+    ok("a new one hears it at once", Shelf().wants == [False])
+    time.sleep(0.2)
+    last, before = Shelf(), len(asked)
+    change(2)
+    until("a signal without news", lambda: len(asked) == before + 1)
+    change(2, ("org.freedesktop.appearance", "contrast"))
+    change(0)
+    ok("is not passed on", told() is None)
+    change(2)
+    ok("and back", told() is False)
+    time.sleep(0.2)
+    ok("another setting is not asked about", len(asked) == before + 3, asked)
+    moods[:] = [-0.1]
+    change(1)
+    time.sleep(0.4)
+    ok("an error is no answer: the last one holds", len(asked) == before + 4 and Shelf().wants == [False], asked)
+    moods[:] = [-0.4]
+    change(1)
+    time.sleep(0.2)
+    change(1)
+    ok("a change during a question that fails is asked about after it", told() is True)
+    change(2)
+    ok("and back again", told() is False)
+    asked.clear()
+    return asked
 
 
 def secret_pictures(shelf, card, known):
@@ -344,10 +628,10 @@ def test():
     shelf.event("changed")
     copy("https://page.test/a?b=1")
     link = shelf.newest(lambda i: i["kind"] == "url", "a copied link is one")
-    copy("hunter2hunter2", None, "--sensitive")
-    secret = shelf.newest(lambda i: i["sensitive"], "a password manager's copy is marked")
+    copy("password: hunter2hunter2")
+    secret = shelf.newest(lambda i: i["sensitive"], "a copied password is covered")
     copy("kT9#vQ2mLx7pW4z!e")
-    shelf.newest(lambda i: i["sensitive"], "and so is a password that nobody marked")
+    shelf.newest(lambda i: i["sensitive"], "and so is one that stands alone")
     code = "#include <stdio.h>\nint main(void) {\n  for (int i = 0; i < 10; i++) {\n    printf(\"%d\\n\", i);\n  }\n  return 0;\n}\n"
     copy(code)
     program = shelf.newest(lambda i: i["kind"] == "code", "copied code is code")
@@ -398,6 +682,7 @@ def test():
     until("and stands still while the shelf comes in", lambda: lens_state() == "T", 0.3)
     until("but not for long", lambda: vision_idle(shelf), 15)
 
+    marked(shelf, note, secret)
     hostile(daemon, shelf)
 
     # The shelf's window comes and goes on request.
@@ -432,7 +717,7 @@ def test():
     ok("but does not tell secrets", told == covered and any(i["sensitive"] for i in told), told)
     ok("unless it is asked to", json.loads(cli("query", "--secrets", "--query", "hunter2")[1])["items"] == shelf.items("hunter2") != [])
     ok("a bad request says little", shelf.refused("action", id="1", action="sing") == "unsupported clipboard action")
-    pasting(shelf, note, image)
+    pasting(shelf, note, image, secret)
 
     # Settings, with a second editor in the way.
     old = shelf.ask("settings_get")
@@ -441,6 +726,8 @@ def test():
     shelf.ask("settings_update", config=old["config"], base_revision=old["revision"])
     shelf.refused("settings_update", config=old["config"], base_revision=old["revision"])
     ok("settings are on disk", "retention_days = 9" in open(CONFIG).read())
+    themes(shelf, note)
+    questions = desktop(shelf)
 
     # Previews, from the helper the shelf starts.
     lens = subprocess.Popen([BIN + "/yobu-lens", "preview"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -471,7 +758,7 @@ def test():
     ok("the command line says so too", cli("url-preview", link["id"]) == (1, "", "yobu: remote URL previews are disabled"))
     told = page()
     settle(shelf, lambda c: c["providers"]["url_preview"].update(network=True))
-    copy("https://page.test/for-one-only", None, "--sensitive")
+    copy("https://bob:hunter2hunter2@page.test/for-one-only")
     hidden = shelf.newest(lambda i: i["sensitive"], "a link can be a secret", kind="url")
     ok("whose page nobody asks for", cli("url-preview", hidden["id"]) == (1, "", "yobu: " + shelf.refused("url_source", id=hidden["id"])))
     shelf.act(hidden["id"], "delete")
@@ -524,12 +811,15 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     again = shelf.items()
     ok("everything is still there", again == kept and shelf.items("needle")[0]["title"] == "My needle", [(a, b) for a, b in zip(kept, again) if a != b] or (len(kept), len(again)))
     ok("with the same key", keyring("lookup") == key)
+    until("what the desktop wants is asked again", lambda: Shelf().wants == [False])
+    ok("once", len(questions) == 1, questions)
     ok("the text found in pictures as well", [i["id"] for i in shelf.items("ocr:krill")] == [file["id"]] and shelf.bytes(program["id"])[1] == code.encode())
     ok("previews do not outlive the daemon", not os.path.exists(RUN + "/yobu/previews") and not os.path.exists(pages))
     shelf.act(0, "clear")
     ok("clearing leaves the favourites", [i["id"] for i in shelf.items()] == [note["id"]])
     stop(daemon)
 
+    long_texts(code)
     unreadable_history()
     damaged_history()
     if "OLD_KEY" in os.environ:
@@ -537,12 +827,71 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     log = open("/tmp/daemon.log").read()
     log = log.replace("yobu: warning: Secret Service unavailable; clipboard history is memory-only (no Secret Service is running)\n", "", 1)
     log = log.replace("yobu: warning: History is memory-only: clipboard history cannot be opened with this key\n", "", 1)
-    log = log.replace("yobu: warning: clipboard history is damaged; clips left out: 0\n", "", 1)
-    log = log.replace("yobu: warning: History is memory-only: clipboard history is damaged\n", "", 1)
+    log = log.replace("yobu: warning: clipboard history could not be read and is tried again\n", "")
+    log = log.replace("yobu: warning: clipboard history was damaged and has a new file\n", "")
+    log = log.replace("yobu: warning: clipboard history was damaged and has a new file: 2 lost their content; the damaged file is kept for 14 days as yobu.db-damaged\n", "", 2)
+    log = log.replace("yobu: warning: clipboard history was damaged and has a new file: 1 picture is analyzed again; the damaged file is kept for 14 days as yobu.db-damaged\n", "", 1)
+    log = log.replace("yobu: warning: clipboard history is damaged and cannot get a new file: the disk is full\n", "", 1)
+    log = log.replace("yobu: warning: clipboard history is damaged and cannot get a new file: clipboard history is damaged\n", "", 2)
+    log = log.replace("yobu: the disk is full\n", "", 3)
+    log = log.replace("yobu: warning: History is memory-only: clipboard history is damaged\n", "", 2)
     log = log.replace("yobu: Hyprland did not say which window has the focus; a copy was left out\n", "", 1)
-    ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault"]))
+    ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault", "Seaglass", "seaglass"]))
     ok("and nothing else went wrong", log == "", log)
     print(f"{checks} checks passed in {time.monotonic() - began:.1f} s")
+
+
+def long_texts(code):
+    """Behind its first 16 KiB a text is judged in steps, and covered meanwhile. `slow` is made to take long: a third of a second."""
+    daemon = start_daemon()
+    shelf = Shelf()
+    line, slow = "olive window 4711 along the quiet harbour\n", "pwd:papwd:" * 150000
+    def covered():
+        return {i["id"] for i in shelf.items() if i["sensitive"]}
+    # A favourite would be the first of them all.
+    note = shelf.items()[0]["id"]
+    shelf.act(note, "unfavorite")
+    copy(line * 20000 + "password = Tr0ub4dor-made-up-9\n")
+    secret = shelf.newest(lambda i: i["size"] > 800000, "a long text is in the history")["id"]
+    copy(line * 20000)
+    shelf.newest(lambda i: i["size"] == 840000 and not i["sensitive"], "one without a secret is readable")
+    ok("one with a password at its end is covered", covered() == {secret})
+    # The card of a theme shows its name and colors, that of a covered one does not.
+    theme = {"yobu": 1, "name": "Seaglass", "dark": {"canvas": "#0a1420", "accent": "#5bd0d6"}, "notes": [line.strip()] * 500}
+    copy(json.dumps(theme))
+    shelf.newest(lambda i: not i["sensitive"] and "theme" in i["metadata"], "a long theme is one")
+    copy(json.dumps({**theme, "end": "password = Tr0ub4dor-made-up-9"}))
+    leaky = shelf.newest(lambda i: i["sensitive"] and i["size"] > 16384, "a password behind it covers it too")
+    until("and its colors", lambda: covered() == {secret, leaky["id"]} and [i["metadata"].get("theme") for i in shelf.items() if i["id"] == leaky["id"]] == [None])
+    shelf.act(leaky["id"], "delete")
+    copy(code * 300)
+    until("the model names the language of a long one too", lambda: shelf.items(limit=1)[0]["metadata"].get("language") == "c")
+
+    copy(slow + " 1")
+    busy = shelf.newest(lambda i: i["size"] > 1000000, "a text that takes long is there at once")["id"]
+    ok("and covered until it is judged", busy in covered())
+    shelf.act(busy, "favorite")
+    shelf.act(busy, "copy")
+    ok("it can be pasted meanwhile", pasted() == (slow + " 1").encode())
+    until("and is readable in the end", lambda: covered() == {secret})
+    shelf.act(busy, "unfavorite")
+    many = []
+    for n in "2345":
+        copy(slow + " " + n)
+        many.append(shelf.newest(lambda i: i["size"] > 1000000, "the next ones wait for each other")["id"])
+    shelf.act(many.pop(), "delete")
+    ok("most of them are covered", len(covered() & set(many)) > 1)
+    daemon.kill()
+    daemon.wait()
+    daemon = start_daemon()
+    shelf = Shelf()
+    ok("still when the daemon was killed over it", covered() & set(many) and secret in covered())
+    until("the next one goes on with them", lambda: covered() == {secret})
+    ok("none is lost", set(many) < {i["id"] for i in shelf.items()})
+    shelf.act(busy, "delete")
+    shelf.act(note, "favorite")
+    shelf.act(0, "clear")
+    stop(daemon)
 
 
 def unreadable_history():
@@ -554,6 +903,8 @@ def unreadable_history():
     ok("the daemon says what is wrong with the history", status["memoryOnly"] and "cannot be opened with this key" in status["warning"], status)
     ok("and that it is not the keyring", "secret-service ok" in cli("doctor")[1], cli("doctor"))
     shelf = Shelf()
+    told = cli("clear")
+    ok("clearing tells that the file is not cleared", told == (1, "", "yobu: only the history in memory is cleared: the history file cannot be used now"), told)
     copy("copied beside it")
     shelf.newest(lambda i: i["title"] == "copied beside it", "clips are kept in memory")
     ok("the file stays as it is", open(DB, "rb").read() == bad and not os.path.exists(DB + "-wal"))
@@ -564,48 +915,176 @@ def unreadable_history():
 
 
 def damaged_history():
-    """One damaged page costs the clip on it, many cost the history. Yobu says so and works on."""
+    """Damaged pages cost the clips on them: the others get a new file. Too many of them cost the history."""
     os.remove(DB)
     daemon = start_daemon()
     shelf = Shelf()
     until("a new history begins", lambda: not shelf.ask("status")["memoryOnly"])
     for i in range(9):
         copy(f"small clip {i}")
-    copy("large " * 70000)
-    large = shelf.newest(lambda i: i["size"] == 420000, "a clip of a hundred pages")
+    copy(written("Twelve walnuts") + os.urandom(400000), "image/png")
+    picture = shelf.newest(lambda i: i["kind"] == "image", "a picture of a hundred pages")
+    until("which is looked at", lambda: vision_idle(shelf), 15)
+    text = "large " * 70000
+    copy(text)
+    large = shelf.newest(lambda i: i["size"] == 420000 and not i["sensitive"], "a text of a hundred pages")
+    shelf.act(large["id"], "favorite")
     stop(daemon)
 
     good = open(DB, "rb").read()
-    def damage(first, last):
+    pages = len(good) // 4096
+    kept = DB + "-damaged"
+    def damage(*damaged):
         bad = bytearray(good)
-        for page in range(first, last):
+        for page in damaged:
             bad[page * 4096 + 100:page * 4096 + 200] = os.urandom(100)
+        for end in ["-wal", "-shm", "-damaged"]:
+            if os.path.exists(DB + end):
+                os.remove(DB + end)
         open(DB, "wb").write(bad)
         return bad
-    pages = len(good) // 4096
-    damage(pages - 20, pages - 19)
+    def heal(*damaged):
+        with open(DB, "r+b") as f:
+            for page in damaged:
+                f.seek(page * 4096)
+                f.write(good[page * 4096:page * 4096 + 4096])
+    lost = "the content of this clip was lost with a damaged page of the history file"
+    def comes(text, what):
+        copy(text)
+        until(what, lambda: text in [i["title"] for i in shelf.items()])
+
+    # What can be read again a moment later was not damaged.
+    damage(pages - 20, pages - 150)
     daemon = start_daemon()
     shelf = Shelf()
     before = shelf.items()
-    ok("a damaged clip is not handed out", shelf.refused("payload", id=large["id"]) == "clipboard history is damaged")
-    ok("the others are all there", shelf.items() == before and len(before) == 10 and all(shelf.bytes(i["id"])[1] for i in before[1:]), before)
-    copy("copied after the damage")
-    shelf.newest(lambda i: i["title"] == "copied after the damage", "and new ones come")
-    ok("in the file", shelf.ask("status")["items"] == 11 and not shelf.ask("status")["memoryOnly"])
+    later = threading.Timer(0.6, heal, [pages - 20, pages - 150])
+    later.start()
+    ok("a fault that passes costs nothing", shelf.bytes(large["id"])[1] == text.encode() and shelf.items() == before and all(shelf.bytes(i["id"])[1] for i in before), before)
+    ok("and is no reason to warn", shelf.ask("status")["warning"] is None and not os.path.exists(kept), shelf.ask("status"))
+    later.join()
     stop(daemon)
 
-    bad = damage(pages // 8, pages)
-    if os.path.exists(DB + "-wal"):
-        os.remove(DB + "-wal")
+    two = damage(pages - 20, pages - 150)
     daemon = start_daemon()
     shelf = Shelf()
-    status = shelf.ask("status")
+    before = shelf.items()
+    ok("a clip without its content is not handed out", shelf.refused("payload", id=large["id"]) == lost)
+    ok("but stays in the list, and the others are whole", shelf.items() == before and len(before) == 11 and all(shelf.bytes(i["id"])[1] for i in before[2:]), before)
+    ok("the damaged file is kept", os.stat(kept).st_mode & 0o777 == 0o600 and open(kept, "rb").read() == two)
+    ok("and what is lost is said", shelf.ask("status")["warning"] == shelf.ask("query")["warning"] == "Clipboard history was damaged: 2 lost their content", shelf.ask("status"))
+    shelf.ask("vision_command", action="reindex")
+    until("a picture without its content is done with", lambda: vision_idle(shelf), 5)
+    copy(text)
+    whole = shelf.newest(lambda i: i["size"] == 420000 and shelf.reply("payload", id=i["id"])["ok"] and shelf.f.read(420000), "a clip that is copied again is whole")
+    ok("the same one", whole["id"] == large["id"] and whole["favorite"] and [i["id"] for i in shelf.items() if i["size"] == 420000] == [whole["id"]], whole)
+    ok("in the file", shelf.ask("status")["items"] == 11 and not shelf.ask("status")["memoryOnly"], shelf.ask("status"))
+    shelf.act(picture["id"], "delete")
+    ok("the other one can be deleted", picture["id"] not in [i["id"] for i in shelf.items()])
+    ok("and is not in the damaged file either", not os.path.exists(kept))
+    ok("and the rest be cleared", cli("clear")[0] == 0 and [i["id"] for i in shelf.items()] == [large["id"]], shelf.items())
+    stop(daemon)
+    daemon = start_daemon()
+    shelf = Shelf()
+    ok("which does not come back", [i["id"] for i in shelf.items()] == [large["id"]] and shelf.items("clip") == [], shelf.items())
+    stop(daemon)
+
+    # The first pages belong to the tables and indexes that every clip needs, one page each.
+    for page in [3, 4, 13, 14, 15, 18, 19, 20, 24, 25, 26, 28, 29]:
+        damage(page)
+        daemon = start_daemon()
+        shelf = Shelf()
+        small = shelf.items("small")
+        ok(f"with page {page} damaged all clips are there", len(shelf.items()) == 11 and len(small) == 9, shelf.items())
+        shelf.act(small[4]["id"], "copy")
+        ok("an old one can be copied", pasted() == small[4]["title"].encode())
+        if page in (14, 19):
+            copy(written(f"Walnuts and page {page}"), "image/png")
+            until("so can a picture", lambda: len(shelf.items(kind="image")) == 2)
+            until("which is not looked at for ever", lambda: vision_idle(shelf), 15)
+        comes(f"copied with page {page} damaged", "and new ones come")
+        if page in (13, 14, 18):
+            ok("clearing works", cli("clear")[0] == 0 and [i["id"] for i in shelf.items()] == [large["id"]], shelf.items())
+            comes("copied after clearing", "and then a copy")
+        left = [i["id"] for i in shelf.items()]
+        stop(daemon)
+        daemon = start_daemon()
+        shelf = Shelf()
+        ok("all of it in the file", [i["id"] for i in shelf.items()] == left and not shelf.ask("status")["memoryOnly"], shelf.items())
+        stop(daemon)
+
+    # Without room for a new file the old one stays in use. A full disk is no damage. This history has a small disk of its own.
+    os.mkdir("/tmp/small/yobu")
+    open("/tmp/small/yobu/yobu.db", "wb").write(two)
+    daemon = start_daemon(XDG_DATA_HOME="/tmp/small")
+    shelf = Shelf()
+    full = lambda: open("/tmp/daemon.log").read().count("\nyobu: the disk is full")
+    copy(written("Walnuts on a full disk"), "image/png")
+    until("a picture is copied while there is room", lambda: len(shelf.items(kind="image")) == 2)
+    def fill():
+        # As much as there is: the daemon may take some of it meanwhile.
+        room, file = os.statvfs("/tmp/small"), os.open("/tmp/small/full", os.O_WRONLY | os.O_CREAT, 0o600)
+        os.write(file, bytes(room.f_bavail * room.f_frsize))
+        os.close(file)
+    fill()
+    until("but not for what is in it", lambda: full() == 1, 15)
+    ok("a damaged clip is not handed out", shelf.refused("payload", id=large["id"]) == "clipboard history is damaged")
+    copy("copied to a full disk")
+    until("a copy that finds no room is left out", lambda: full() == 2)
+    ok("the history stays", len(shelf.items()) == 12 and not shelf.ask("status")["memoryOnly"], shelf.ask("status"))
+    os.remove("/tmp/small/full")
+    comes("copied when there is room again", "and takes the next one")
+    until("and what was in the picture", lambda: vision_idle(shelf) and len(shelf.items("walnuts disk")) == 1)
+    copy("pwd:papwd:" * 150000)
+    slow = lambda: [i for i in shelf.items() if i["size"] == 1500000]
+    until("a long text is copied while there is room", slow)
+    fill()
+    until("but not for what comes of judging it", lambda: full() == 3)
+    ok("it stays covered", slow()[0]["sensitive"])
+    os.remove("/tmp/small/full")
+    until("until that can be saved", lambda: not slow()[0]["sensitive"])
+    ok("which was said once", full() == 3)
+    shelf.act(slow()[0]["id"], "delete")
+    stop(daemon)
+    daemon = start_daemon(XDG_DATA_HOME="/tmp/small")
+    shelf = Shelf()
+    ok("then there is a new file too", shelf.refused("payload", id=large["id"]) == lost and len(shelf.items()) == 13, shelf.items())
+    stop(daemon)
+    ok("and nothing is left of making it", sorted(os.listdir("/tmp/small/yobu")) == ["yobu.db", "yobu.db-damaged"], os.listdir("/tmp/small/yobu"))
+
+    bad = damage(*range(pages // 8, pages))
+    daemon = start_daemon()
+    status = json.loads(cli("status")[1])
+    shelf = Shelf()
     ok("a history that is damaged all over is left alone", status["memoryOnly"] and status["warning"] == "History is memory-only: clipboard history is damaged", status)
     ok("the doctor says so too", "storage      History is memory-only: clipboard history is damaged" in cli("doctor")[1], cli("doctor"))
     copy("copied beside it")
-    shelf.newest(lambda i: i["title"] == "copied beside it", "clips are kept in memory")
-    stop(daemon)
+    beside = shelf.newest(lambda i: i["title"] == "copied beside it", "clips are kept in memory")
+    told = shelf.refused("action", id=beside["id"], action="delete")
+    ok("deleting one tells that the file is out of reach", told == "the clip is deleted from memory only: the history file, which cannot be used now, may have it too" and shelf.items() == [], told)
+    told = shelf.refused("vision_command", action="clear")
+    ok("and so does forgetting what is in pictures", told.startswith("this is forgotten in memory only"), told)
     ok("the file stays as it is", open(DB, "rb").read() == bad)
+    told = cli("clear")
+    ok("clearing asks before favourites are lost with it", told == (1, "", "yobu: some favorites cannot be read and would be lost; clear once more within a minute to go on without them") and open(DB, "rb").read() == bad, told)
+    ok("and goes on when it is meant", cli("clear")[0] == 0 and shelf.items() == [], shelf.items())
+    comes("copied after clearing", "then it is used again")
+    stop(daemon)
+    daemon = start_daemon()
+    shelf = Shelf()
+    ok("and nothing else comes back", [i["title"] for i in shelf.items()] == ["copied after clearing"] and shelf.ask("status")["warning"] is None, shelf.items())
+    stop(daemon)
+
+    damage(*range(pages // 8, pages))
+    daemon = start_daemon()
+    shelf = Shelf()
+    ok("it is damaged all over once more", shelf.ask("status")["memoryOnly"])
+    copy("copied beside it")
+    shelf.newest(lambda i: i["title"] == "copied beside it", "and a clip kept in memory")
+    heal(*range(pages // 8, pages))
+    until("a file that can be read again is used again", lambda: not shelf.ask("status")["memoryOnly"], 40)
+    ok("with all that was in it, and what was copied meanwhile", sorted(i["title"] for i in shelf.items()) == sorted([i["title"] for i in before] + ["copied beside it"]), shelf.items())
+    stop(daemon)
     os.remove(DB)
 
 

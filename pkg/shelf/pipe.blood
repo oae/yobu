@@ -152,16 +152,20 @@ pub fn Pipe.line(mut p: Pipe) -> Option<str> {
     .Some(line)
 }
 
-/// Tells when something in one of `dirs` was written or put in place.
+/// Tells when something in one of `dirs` was written, came or went.
 pub fn Pipe.watch(dirs: Vec<str>) -> Pipe needs { Posix } {
     let fd = Posix.watcher(0o2004000)
     if fd < 0 { return Pipe {} }
-    for d in dirs {
-        provide { std.mem.Arena } {
-            if (try std.ffi.CStr.from_str(d)) is .Ok(path) { let _ = Posix.watch(fd, path, 0x8 | 0x80) }
-        }
+    let p = Pipe { fd }
+    for d in dirs { p.watch_too(d) }
+    p
+}
+/// Watches one more folder. One that is not there is left out, one that is watched already stays so.
+pub fn Pipe.watch_too(p: Pipe, dir: str) needs { Posix } {
+    provide { std.mem.Arena } {
+        // Written, moved in or out, made, deleted.
+        if (try std.ffi.CStr.from_str(dir)) is .Ok(path) { let _ = Posix.watch(p.fd, path, 0x8 | 0x80 | 0x40 | 0x100 | 0x200) }
     }
-    Pipe { fd }
 }
 /// Empties a watch.
 pub fn Pipe.drain(p: Pipe) needs { std.os.Libc } {

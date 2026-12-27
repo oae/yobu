@@ -2,7 +2,8 @@
 namespace yobu.shelf
 
 pub struct Icons {
-    priv ready: Map<str, Bitmap> = Map.new()
+    priv marks: Map<str, Bitmap> = Map.new()
+    priv apps: Map<str, Bitmap> = Map.new()
     /// Icon folders to look in, the chosen theme first, then what it inherits.
     priv themes: Vec<str> = []
     pub scale: f64 = 1.0
@@ -49,6 +50,9 @@ pub fn Icons.open(scale: f64) -> Icons needs { std.sys.Env, std.sys.Fs } {
     out
 }
 
+/// Other colours: the marks made for the old ones are not needed any more.
+pub fn Icons.bleach(mut icons: Icons) { icons.marks = Map.new() }
+
 fn from_svg(text: str, px: u64) -> Option<Bitmap> {
     let b = std.bytes.of_str(text)
     let .Some(s) = (try svg.render(b.view_of(), px, px)).ok() else { return .None }
@@ -78,12 +82,12 @@ fn hex6(c: u32) -> str {
 /// Draws one of our marks, `size` logical pixels wide, in `color`.
 pub fn Pen.mark(p: Pen, mut icons: Icons, name: str, r: Rect, color: u32) needs { Cairo } {
     let px = std.num.max((r.w * p.scale).round().to_u64(), 1)
-    let key = "$name $px $color"
-    if !icons.ready.contains(key) {
+    let key = "$name $px ${color >> 8}"
+    if !icons.marks.contains(key) {
         let made = from_svg(mark(name).replace("#fffaf8", hex6(color)), px) ?? Bitmap { w: 0, h: 0, px: [] }
-        icons.ready.insert(key.clone(), made)
+        icons.marks.insert(key.clone(), made)
     }
-    if icons.ready.get_view(key) is .Some(b) { p.stamp(b, r) }
+    if icons.marks.get_view(key) is .Some(b) { p.stamp_thin(b, r, channel(color, 0)) }
 }
 
 fn plain(name: str) -> bool { name != "" && name.len() < 200 && !name.contains("/") && !name.contains("\0") && !name.starts_with(".") }
@@ -122,11 +126,11 @@ fn Icons.find(icons: Icons, name: str, px: u64) -> Option<Bitmap> needs { std.sy
 }
 
 /// Draws an application's icon; one that is nowhere to be found shows as the first letter of its name.
-pub fn Pen.app_icon(p: Pen, mut icons: Icons, name: str, who: str, r: Rect, t: Theme) needs { Cairo, std.Unsafe, std.sys.Fs } {
+pub fn Pen.app_icon(p: Pen, mut icons: Icons, name: str, who: str, r: Rect, t: yobu.base.Colors) needs { Cairo, std.Unsafe, std.sys.Fs } {
     let px = std.num.max((r.w * p.scale).round().to_u64(), 1)
-    let key = "app $name $px"
-    if !icons.ready.contains(key) { icons.ready.insert(key.clone(), icons.find(name, px) ?? Bitmap { w: 0, h: 0, px: [] }) }
-    if icons.ready.get_view(key) is .Some(b) {
+    let key = "$name $px"
+    if !icons.apps.contains(key) { icons.apps.insert(key.clone(), icons.find(name, px) ?? Bitmap { w: 0, h: 0, px: [] }) }
+    if icons.apps.get_view(key) is .Some(b) {
         if b.w > 0 {
             // Keep the shape of icons that are not square.
             let k = std.num.min(r.w / b.w.to_f64(), r.h / b.h.to_f64())
@@ -136,6 +140,6 @@ pub fn Pen.app_icon(p: Pen, mut icons: Icons, name: str, who: str, r: Rect, t: T
             return
         }
     }
-    p.fill(r, round(6.0), mix(t.surface, t.primary, 0.16))
-    p.label(first_letter(who), r, Type { px: r.h * 0.6, weight: 700, color: t.primary })
+    p.fill(r, round(6.0), mix(t.card, t.accent, 0.16))
+    p.label(first_letter(who), r, Type { px: r.h * 0.6, weight: 700, color: t.accent_text })
 }

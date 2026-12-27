@@ -1,0 +1,173 @@
+/// How themes look: a small picture of the shelf in their colours, and the lines of the page Themes.
+namespace yobu.shelf
+
+/// Room above a tile for the line around the one that is worn, and below its name.
+const TILE_TOP: f64 = 8.0
+const TILE_FOOT: f64 = 10.0
+/// Between tiles, at least: the last one ends where the page does.
+const TILE_GAP: f64 = 12.0
+const TILE_ROUND: f64 = 16.0
+/// The line with the name, and the round marks for light and dark in it.
+const NAME_H: f64 = 34.0
+const SIDE: f64 = 26.0
+/// Lines of a text that says what is wrong, at most.
+const FEW: i32 = 4
+/// What the words beside a warning mark, and those beside the button, leave free.
+const BAD_X: f64 = 30.0
+const PASTE_W: f64 = 164.0
+
+/// The width of a tile and its height, on a page `wide`.
+fn tile_size(wide: f64) -> (f64, f64) {
+    let n = ACROSS.to_f64()
+    let w = ((wide - IN * 2.0 - TILE_GAP * (n - 1.0)) / n).floor()
+    (w, (w * 0.56).round() + NAME_H)
+}
+
+/// A part of the small picture, `u` times as large, on whole pixels.
+fn piece(r: Rect, u: f64, x: f64, y: f64, w: f64, h: f64) -> Rect { rect(r.x + (x * u).round(), r.y + (y * u).round(), (w * u).round(), (h * u).round()) }
+fn Pen.bar(p: Pen, r: Rect, color: u32) needs { Cairo } { p.fill(r, round(r.h / 2.0), color) }
+/// How many cards stand beside each other in a small picture, and how wide one is.
+fn small_cards(wide: f64) -> (u64, f64) {
+    let n = std.num.max(((wide - 16.0) / 76.0).floor(), 1.0)
+    (n.to_u64(), (wide - 16.0) / n - 8.0)
+}
+/// The shelf as it is at the bottom edge, small: its search field, tabs, and cards, the first of them chosen. Only whole
+/// ones: what is cut looks like a speck at this size.
+pub fn Pen.small_shelf(p: Pen, r: Rect, k: Corners, c: yobu.base.Colors) needs { Cairo } {
+    // Large enough to fill the height, unless the chosen tab would not fit then.
+    let u = std.num.min(r.h / 112.0, r.w / 128.0)
+    let (w, h) = (r.w / u, r.h / u)
+    p.save()
+    p.clip(r, k)
+    p.fill(r, round(0.0), c.canvas)
+    p.fill(piece(r, u, 12.0, 11.0, 12.0, 12.0), round(4.0 * u), c.accent)
+    let field = piece(r, u, 28.0, 11.0, 50.0, 12.0)
+    p.fill(field, round(5.0 * u), c.card)
+    p.outline(field, 5.0 * u, c.line, 1.0)
+    p.bar(piece(r, u, 33.0, 15.0, 20.0, 4.0), c.muted)
+    p.bar(piece(r, u, 84.0, 11.0, 32.0, 12.0), c.accent)
+    p.bar(piece(r, u, 91.0, 15.0, 18.0, 4.0), c.on_accent)
+    let x: f64 = 124.0
+    while x + 28.0 <= w { p.bar(piece(r, u, x, 15.0, 16.0, 4.0), c.muted); x += 24.0 }
+    let (cards, wide) = small_cards(w)
+    for n in 0..cards {
+        x = 12.0 + n.to_f64() * (wide + 8.0)
+        let card = piece(r, u, x, 33.0, wide, h - 45.0)
+        p.fill(card, round(8.0 * u), c.card)
+        p.outline(card, 8.0 * u, alpha(c.line, 0.6), 1.0)
+        p.bar(piece(r, u, x + 8.0, 41.0, 26.0, 5.0), c.text)
+        for i in 0..3 { p.bar(piece(r, u, x + 8.0, 54.0 + i.to_f64() * 9.0, 50.0 - i.to_f64() * 9.0, 4.0), c.muted) }
+        if n == 0 { p.outline(card.inset(-3.0 * u), 11.0 * u, c.accent, std.num.max(2.0 * u, 1.5)) }
+    }
+    p.restore()
+}
+
+/// How much of what a tile says shows, while it goes from the old to the new.
+fn App.tile_part(a: App, piece: u64, at: u64) -> f64 {
+    let x = a.prefs.pieces[piece]
+    (if marked(x.says, at) { x.on.at } else { 0.0 }) + (if marked(x.was, at) { 1.0 - x.on.at } else { 0.0 })
+}
+fn marked(s: str, at: u64) -> bool { at < s.len() && s.byte(at) == '1' }
+/// The part of tile `k` in a row that the pointer or the keyboard is on.
+fn part_in(at: Place, piece: u64, k: u64) -> Option<u64> { if at.piece == piece && at.cell / PARTS == k { .Some(at.cell % PARTS) } else { .None } }
+/// A tile shows the side a click would wear, or the one whose mark is pointed at.
+fn App.tile_colors(a: App, i: u64, part: Option<u64>) -> yobu.base.Colors {
+    let x = a.prefs.gallery.there.all[i]
+    if x.id == PAPER { return a.prefs.gallery.paper ?? a.look.theme }
+    let dark = if part == .Some(SUN) { false } else if part == .Some(MOON) { true } else { a.dark }
+    if x.theme.side(dark) is .Some(s) { return s.colors() }
+    if x.theme.side(!dark) is .Some(s) { s.colors() } else { a.look.theme }
+}
+
+fn App.draw_tiles(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys } {
+    let t = a.look.theme
+    let first = a.prefs.lines[i - LINES].first
+    let (w, h) = tile_size(r.w)
+    let cells: Vec<Rect> = []
+    for k in 0..ACROSS {
+        let n = first + k
+        if n >= a.prefs.gallery.there.all.len() { break }
+        let from = k * PARTS
+        let name = a.prefs.gallery.there.all[n].theme.name.clone()
+        let tile = rect(IN + (k.to_f64() * (r.w - IN * 2.0 - w) / (ACROSS - 1).to_f64()).round(), TILE_TOP, w, h)
+        let picture = rect(tile.x, tile.y, w, h - NAME_H)
+        let focus = part_in(a.prefs.focus, i, k)
+        let part: Option<u64> = if part_in(a.prefs.at, i, k) is .Some(x) { .Some(x) } else { focus }
+        let near = if focus is .Some(_) { 1.0 } else { 0.0 }
+        for x in 0..PARTS { near += a.prefs.lit(i, from + x) }
+        near = std.num.min(near, 1.0)
+
+        p.small_shelf(picture, round(TILE_ROUND), a.tile_colors(n, part))
+        p.outline(picture, TILE_ROUND, mix(mix(t.card, t.line, 0.6), t.muted, near), 1.0)
+        if focus == .Some(TILE) { p.outline(picture, TILE_ROUND, t.text, 2.0) }
+        let gone = a.tile_part(i, from + 4)
+        let worn = a.tile_part(i, from)
+        if worn > 0.0 { p.outline(picture.inset(1.0 - CLEAR), TILE_ROUND + CLEAR - 1.0, alpha(t.accent, worn), 3.0) }
+
+        let parts: [Rect; 5] = [NO_CELL; 5]
+        parts[TILE] = tile
+        let line = rect(tile.x, picture.y + picture.h + NAME_H - SIDE, w, SIDE)
+        let right = line.x + line.w
+        for (x, mark, on) in [(MOON, "moon", a.tile_part(i, from + 2)), (SUN, "sun", a.tile_part(i, from + 1))] {
+            if !a.prefs.gallery.has(n, x) { continue }
+            let c = rect(right - SIDE, line.y, SIDE, SIDE)
+            parts[x] = c
+            let lit = a.prefs.lit(i, from + x)
+            p.fill(c, round(SIDE / 2.0), alpha(t.raised, lit))
+            p.fill(c, round(SIDE / 2.0), alpha(t.accent, on))
+            for (color, share) in [(t.muted, 1.0f64), (t.text, lit), (t.on_accent, on)] { if share > 0.0 { p.mark(mut a.look.icons, mark, c.inset(5.0), alpha(color, share)) } }
+            right -= SIDE + 2.0
+        }
+        let named = t.telling(.Names)
+        if named != t { p.fill(rect(line.x - 5.0, line.y, right - line.x + 3.0, line.h), round(9.0), named.card) }
+        p.beside(name, line, 0.0, Type { px: 14.0, weight: 500, color: mix(named.text, named.muted, gone), width: right - line.x - 4.0, middle: true })
+
+        if gone > 0.0 {
+            p.fill(picture, round(TILE_ROUND), alpha(t.card, 0.8 * gone))
+            let undo = rect(picture.x + (w - 84.0) / 2.0, picture.y + (picture.h - 36.0) / 2.0, 84.0, 36.0)
+            let c = t.telling(.CardQuestion)
+            p.fill(undo, round(18.0), alpha(mix(c.raised, c.hover, a.prefs.lit(i, from + TILE)), gone))
+            p.label("Undo", undo, Type { px: 14.0, weight: 600, color: alpha(c.text, gone) })
+        }
+        let done = a.tile_part(i, from + 3)
+        right = picture.x + picture.w - 8.0
+        for x in [DROP, COPY] {
+            if !a.prefs.gallery.has(n, x) { continue }
+            let c = rect(right - 30.0, picture.y + 8.0, 30.0, 30.0)
+            parts[x] = c
+            right -= 34.0
+            if near == 0.0 { continue }
+            let t = if x == DROP { t.telling(.Deleting) } else { t }
+            p.fill(c, round(10.0), alpha(mix(t.raised, t.hover, a.prefs.lit(i, from + x)), near))
+            p.outline(c, 10.0, alpha(t.line, 0.6 * near), 1.0)
+            let mark = if x == DROP { "do-delete" } else if done > 0.5 { "check" } else { "do-copy" }
+            p.mark(mut a.look.icons, mark, c.inset(7.0), alpha(if x == DROP { t.danger } else { t.text }, near))
+        }
+        for c in parts { cells.push(c) }
+    }
+    cells
+}
+
+/// Yobu's own ground behind the words in `r`.
+fn Pen.behind(p: Pen, r: Rect, t: yobu.base.Colors) needs { Cairo } { p.fill(rect(r.x - 10.0, r.y + 3.0, r.w + 20.0, r.h - 6.0), round(14.0), t.card) }
+
+/// Where a theme comes from, or why the last one was none.
+fn App.draw_add(a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys } {
+    let line = a.prefs.lines[i - LINES].clone()
+    let button = p.button(a.look.theme, "Paste theme", r.w - IN, ((r.h - 39.0) / 2.0).round(), .Plain, a.prefs.lit(i, 0), true)
+    let words = rect(IN, 1.0, r.w - PASTE_W - IN, r.h - 1.0)
+    let bad = a.prefs.gallery.flaw != ""
+    let t = if bad { a.look.theme.telling(.Refused) } else { a.look.theme }
+    if t != a.look.theme { p.behind(words, t) }
+    p.pair_of(t, line.label, if bad { a.prefs.gallery.flaw } else { line.about }, NOTE.in_color(if bad { t.danger } else { t.muted }).within(0.0, FEW), words)
+    [button]
+}
+/// A file among the themes that is none, and why.
+fn App.draw_broken(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys } {
+    let t = a.look.theme.telling(.Refused)
+    if t != a.look.theme { p.behind(rect(IN, 1.0, r.w - IN * 2.0, r.h - 1.0), t) }
+    let x = a.prefs.gallery.there.broken[a.prefs.lines[i - LINES].first].clone()
+    p.mark(mut a.look.icons, "warning", rect(IN, (r.h - 17.0) / 2.0, 18.0, 18.0), t.danger)
+    p.pair_of(t, x.file, x.why, NOTE.in_color(t.muted).within(0.0, FEW), rect(IN + BAD_X, 1.0, r.w - IN * 2.0 - BAD_X, r.h - 1.0))
+    []
+}

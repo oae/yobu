@@ -1,0 +1,173 @@
+/// Themes: how clients add and remove those of the user, and the commands for them.
+namespace yobu.daemon
+
+/// Puts a copied theme, or the text of one, with the user's own.
+fn App.theme_add(a: App, p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } {
+    let text: str = if p.id is .None { (p.value ?? "").clone() } else {
+        let .Some(st) = a.store.payload(clip_id(p)?)? else { fail yobu.base.Fault { why: "the theme is no longer in the history" } }
+        if st.mime.starts_with("text/") { std.text.from_utf8_lossy(st.bytes.view_of()) } else { "" }
+    }
+    match try yobu.base.Theme.read(text) {
+        .Ok(r) => .Data(std.json.encode(yobu.base.add_theme(yobu.base.themes_dir(), r.theme, p.action)?))
+        .Err(flaw) => .Refused(flaw.text())
+    }
+}
+
+const THEME_HELP: str = """
+    The colors of the shelf
+
+    Usage: yobu theme <command>
+
+      list                         the themes there are, and which are in use
+      use NAME [--dark | --light]  use a theme, or only one side of it
+      use wallpaper                use the colors made from the wallpaper
+      add [FILE]                   add a theme of Yobu, T3 Code or VS Code
+          --replace | --both       when another one has its name
+      show NAME                    print a theme, as a start for one of your own
+      check [FILE]                 find mistakes, and colors that are hard to read
+      remove NAME                  delete one of your own
+
+    NAME is the first word of a line in the list, or the name behind it.
+    Without FILE a theme is read from standard input.
+    """
+
+/// Says why something was not done. It may name files and themes: these are the user's own words, on his terminal.
+fn refuse(why: str) -> u8 needs { std.sys.Stdio } { say(why); 1 }
+
+fn theme(move a: Vec<str>) -> u8 needs { Sys } fails { yobu.base.Fault } {
+    for x in a { if x == "--help" || x == "-h" { print(THEME_HELP); return 0 } }
+    let dark = flag(mut a, "dark")
+    let light = flag(mut a, "light")
+    let replace = flag(mut a, "replace")
+    let both = flag(mut a, "both")
+    let what = if a.len() > 1 { a[1].clone() } else { "" }
+    let name = if a.len() > 2 { a[2].clone() } else { "" }
+    let fits = a.len() <= 3 && !((dark || light) && what != "use") && !((replace || both) && what != "add") && !(replace && both)
+    match what {
+        "list" if fits && name == "" => return list_themes()?
+        "use" if fits && name != "" => return use_theme(name, if dark == light { .None } else { .Some(dark) })?
+        "add" if fits => return add_file(name, if replace { "replace" } else if both { "both" } else { "" })?
+        "check" if fits => return check_file(name)
+        "show" if fits && name != "" => {
+            let .Some(x) = theme_of(name) else { return 1 }
+            std.sys.Stdio.write_out(x.theme.write()) ?? ()
+            return 0
+        }
+        "remove" if fits && name != "" => {
+            // A broken file has no name that could be read, only its id.
+            let broken = yobu.base.Themes.load(yobu.base.themes_dir()).broken.any { x => x.file == "$name.json" }
+            let id = if broken { name } else { let .Some(x) = theme_of(name) else { return 1 }; x.id }
+            let _ = yobu.base.ask("theme_remove", .Some(yobu.base.Params { value: .Some(id.clone()) }))?
+            print("Removed $id")
+            return 0
+        }
+        _ => {}
+    }
+    std.sys.Stdio.eprintln("$THEME_HELP")
+    2
+}
+
+/// The theme that the user calls `name`. Without one, or when that may be several, it says so.
+fn theme_of(name: str) -> Option<yobu.base.Listed> needs { Sys } {
+    let there = yobu.base.Themes.load(yobu.base.themes_dir())
+    for x in there.broken { if x.file == "$name.json" { say("${x.file}: ${x.why}"); return .None } }
+    let .Some(i) = there.called(name) else { say("there is no theme called $name"); return .None }
+    let x = there.all[i].clone()
+    if x.id != name {
+        let ids = [y.id.clone() for y in there.all if yobu.base.same_name(y.theme.name, name)]
+        if ids.len() > 1 { say("several themes are called ${x.theme.name}. Say which one: ${std.text.join(ids, ", ")}"); return .None }
+    }
+    .Some(x)
+}
+
+/// `dark light`, or the one there is.
+priv fn sides(dark: bool, light: bool) -> str { if dark && light { "dark light" } else if dark { "dark" } else if light { "light" } else { "" } }
+
+fn list_themes() -> u8 needs { Sys } fails { yobu.base.Fault } {
+    let c = yobu.base.Config.load()?
+    let there = yobu.base.Themes.load(yobu.base.themes_dir())
+    let rows: Vec<(str, str, str, str)> = []
+    // The colours of the wallpaper come before every theme, where there are some.
+    let auto = yobu.base.one_of(["auto", "caelestia"], c.theme_source)
+    let wallpaper = yobu.base.scheme_colors(yobu.base.scheme_text()) is .Some(_)
+    if wallpaper { rows.push(("wallpaper", "", "The colors of the wallpaper", if auto { "(in use)" } else { "" })) }
+    for x in there.all {
+        let dark = x.theme.dark is .Some(_)
+        let light = x.theme.light is .Some(_)
+        let used = if auto && wallpaper { "" } else { sides(x.id == there.side_of(c, true), x.id == there.side_of(c, false)) }
+        let both = sides(dark, light)
+        let said = if used == "" { "" } else if used == both { "(in use)" } else { "(in use for $used)" }
+        rows.push((x.id.clone(), both, x.theme.name.clone(), said))
+    }
+    let wide: u64 = 0
+    for r in rows { wide = std.num.max(wide, r.0.len()) }
+    for r in rows { print("${r.0}${" ".repeat(wide + 2 - r.0.len())}${r.1}${" ".repeat(12 - r.1.len())}${r.2} ${r.3}".trim_end()) }
+    for x in there.broken { say("${x.file}: ${x.why}") }
+    0
+}
+
+fn use_theme(name: str, only: Option<bool>) -> u8 needs { Sys } fails { yobu.base.Fault } {
+    let now = yobu.base.ask("settings_get", .None)?
+    let config = try {
+        let c = std.json.Cursor.new(now)
+        std.json.decode<yobu.base.Config>(std.text.from_utf8_lossy(c.field("config")?.raw()?))?
+    } catch { std.json.Bad { .. } => fail fault("invalid answer from the Yobu daemon") }
+    let done = "Using the colors of the wallpaper"
+    if yobu.base.slug_of(name) == "wallpaper" {
+        if only is .Some(_) { return refuse("the colors of the wallpaper have no dark and light side") }
+        if yobu.base.scheme_colors(yobu.base.scheme_text()) is .None { return refuse("nothing makes colors from the wallpaper here: that is a part of Caelestia") }
+        config.theme_source = "auto"
+    } else {
+        let .Some(x) = theme_of(name) else { return 1 }
+        let dark = (x.theme.dark is .Some(_)) && (only ?? true)
+        let light = (x.theme.light is .Some(_)) && !(only ?? false)
+        if !dark && !light { return refuse("${x.theme.name} has no ${if only ?? true { "dark" } else { "light" }} side") }
+        config.choose(x.id, x.theme, only)
+        done = "Using ${x.theme.name} for ${sides(dark, light).replace(" ", " and ")}"
+    }
+    let _ = yobu.base.ask("settings_update", .Some(yobu.base.Params { config: .Some(config), base_revision: field_of(now, "revision")? }))?
+    print(done)
+    0
+}
+
+/// The text of a theme file, or of standard input for `-` and for no name.
+fn theme_text(path: str) -> Option<str> needs { Sys } {
+    let most = yobu.base.THEME_BYTES
+    let raw = if path == "" || path == "-" { try std.sys.Stdio.read_all_bytes(most) } else { try std.sys.Fs.read_regular_bounded(path, most) }
+    let .Ok(bytes) = move raw else { say("the file cannot be read, or has more than 256 KB"); return .None }
+    if (try bytes.to_str()) is .Ok(text) { return .Some(text) }
+    say("the file is not UTF-8 text")
+    .None
+}
+
+fn add_file(path: str, how: str) -> u8 needs { Sys } fails { yobu.base.Fault } {
+    let .Some(text) = theme_text(path) else { return 1 }
+    let got = yobu.base.ask("theme_add", .Some(yobu.base.Params { value: .Some(text), action: how.clone() }))?
+    let added = std.json.decode<yobu.base.Added>(got) catch { _ => fail fault("invalid answer from the Yobu daemon") }
+    if added.result == "taken" { return refuse("you have another theme called ${added.name} (${added.id}): say --replace or --both") }
+    print("${if added.result == "same" { "There already" } else { "Added" }}: ${added.name}\nTo use it: yobu theme use ${added.id}")
+    0
+}
+
+/// A theme that is hard to read is still one, so only a broken one is a failure.
+fn check_file(path: str) -> u8 needs { Sys } {
+    let .Some(text) = theme_text(path) else { return 1 }
+    let r = yobu.base.Theme.read(text) catch { flaw => return refuse(flaw.text()) }
+    let t = r.theme
+    print("${t.name}: ${sides(t.dark is .Some(_), t.light is .Some(_)).replace(" ", " and ")}")
+    if !r.strays.is_empty() { print("Yobu does not know, and ignores: ${std.text.join(r.strays, ", ")}") }
+    let hard = false
+    for dark in [true, false] {
+        let .Some(s) = t.side(dark) else { continue }
+        for w in s.weak() {
+            // Cut, not rounded: 4.49 is not 4.5.
+            let has = std.text.fmt_f64_fixed((w.has * 10.0).floor() / 10.0, 1)
+            print("Hard to read on the ${if dark { "dark" } else { "light" }} side: ${w.name} on ${w.on}, contrast $has instead of ${std.text.fmt_f64_fixed(w.needs, 1)}")
+            hard = true
+        }
+        let silent = s.silent()
+        if !silent.is_empty() { print("On the ${if dark { "dark" } else { "light" }} side Yobu uses its own colors for: ${std.text.join(silent, ", ")}") }
+    }
+    if !hard { print("All colors can be read") }
+    0
+}

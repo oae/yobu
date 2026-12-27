@@ -21,7 +21,9 @@ These are screenshots of the program itself in Hyprland, with made-up clips.
 - Recognises code languages, reads text in images and finds objects offline, with models inside the program.
 - Shows which application a copy came from, never a window or document title. A screenshot that comes through swappy
   or satty is called one and carries the application below that tool.
-- Skips password managers, and turns anything too large into a placeholder that expires after 24 hours.
+- Skips password managers, and whatever a program marks as not to be stored, as KeePassXC, 1Password and Bitwarden do
+  with passwords, and Firefox and Chromium with those and with every copy from a private window.
+- Turns anything too large into a placeholder that expires after 24 hours.
 - Without a key from the Secret Service it keeps history in memory only and says so. It never writes a plain database.
 
 ## Four small programs
@@ -87,6 +89,7 @@ yobu pause --minutes 10
 yobu status
 yobu doctor
 yobu settings
+yobu theme list
 yobu vision status
 ```
 
@@ -97,7 +100,26 @@ it, and `yobu toggle` does the same from a script. Arrows move across cards, typ
 pastes, Tab switches between cards and search, Ctrl+Tab cycles types, Ctrl+S toggles favourite, Ctrl+H shows or
 covers a secret, Alt switches favourites and all, Delete removes the item (while a search is typed, only with the
 cursor at its end) and Ctrl+Z brings it back within five seconds, Ctrl+1 to 9 activates a visible card, Ctrl+Enter or
-Ctrl+click on a link opens it.
+Ctrl+click opens a link, or uses a theme. What counts is the card you saw when the key went down, also when a new clip
+has just moved the row. If another program takes the clipboard before the paste, nothing is pasted and the shelf comes
+back for a few seconds to say so, while what you type still goes to your window.
+
+## Themes
+
+![One shelf, cut into the dark sides of the seven themes](assets/theme-bands.webp)
+
+Seven come with Yobu, each for light and dark, and there are the wallpaper's colours where Caelestia makes them. Choose
+one on the page Themes of the settings, or let the shelf follow the desktop. To use another one, made for Yobu, T3 Code
+or VS Code, copy it anywhere: its card has a button for that.
+
+Your own needs two colours, and Yobu works out the rest so that everything can be read:
+
+```json
+{ "yobu": 1, "name": "Midnight Lemon", "dark": { "canvas": "#15151f", "accent": "#ffd24a" } }
+```
+
+[The guide](docs/THEMES.md) shows how to make one, step by step, and [the specification](docs/THEME-SPEC.md) has every
+rule.
 
 ## Configuration
 

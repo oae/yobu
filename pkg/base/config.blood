@@ -34,6 +34,16 @@ pub struct CaptureConfig {
 @derive(std.Json, Copy, Eq, Show, std.Default)
 pub struct PluginConfig { pub enabled: bool = true, pub network: bool = false }
 
+/// Which theme each side has, by its id or its name (`Themes.called`), and which side is worn. `mode` is dark when a
+/// file does not say, so that a shelf from before there were themes stays as it was; a new installation's file says
+/// `desktop`.
+@derive(std.Json, Eq, Show, std.Default)
+pub struct ThemeConfig {
+    pub light: str = "yobu"
+    pub dark: str = "yobu"
+    pub mode: str = "dark"
+}
+
 @derive(std.Json, Eq, Show, std.Default)
 pub struct Config {
     pub edge: str = "right"
@@ -44,7 +54,10 @@ pub struct Config {
     pub max_unpinned_items: u64 = 1000
     pub soft_budget_mib: u64 = 256
     pub oversize_expiry_hours: u64 = 24
+    /// `auto` (and `caelestia`, which means the same): the wallpaper's colours, and the themes where there are none.
+    /// `theme`: always the themes. `builtin`: the Yobu theme.
     pub theme_source: str = "auto"
+    pub theme: ThemeConfig = ThemeConfig {}
     pub vision: VisionConfig = VisionConfig {}
     pub url_preview: UrlPreviewConfig = UrlPreviewConfig {}
     pub providers: Providers = Providers {}
@@ -67,7 +80,9 @@ fn has_control(s: str) -> bool {
 pub fn Config.validate(c: Config) fails { Fault } {
     if !one_of(["left", "right", "top", "bottom"], c.edge) { fail Fault { why: "edge must be left, right, top, or bottom" } }
     if c.monitor.len() > 128 || has_control(c.monitor) { fail Fault { why: "monitor name is invalid" } }
-    if !one_of(["auto", "caelestia", "builtin"], c.theme_source) { fail Fault { why: "theme source must be auto, caelestia, or builtin" } }
+    if !one_of(["auto", "caelestia", "builtin", "theme"], c.theme_source) { fail Fault { why: "theme source must be auto, caelestia, builtin, or theme" } }
+    for name in [c.theme.light.clone(), c.theme.dark.clone()] { if name.len() > NAME_LETTERS * 4 || has_control(name) { fail Fault { why: "a theme name is invalid" } } }
+    if !one_of(["desktop", "light", "dark"], c.theme.mode) { fail Fault { why: "theme mode must be desktop, light, or dark" } }
     if !within(c.retention_days, 1, 3650) || !within(c.max_unpinned_items, 1, 100000) || !within(c.soft_budget_mib, 16, 8192) || !within(c.oversize_expiry_hours, 1, 168) {
         fail Fault { why: "history settings are outside their safe bounds" }
     }
@@ -133,6 +148,7 @@ pub fn Config.write_into(c: Config, text: str) -> str fails { Fault } {
         ("edge", quoted(c.edge)), ("follow_focused_monitor", "${c.follow_focused_monitor}"), ("monitor", quoted(c.monitor))
         ("direct_paste", "${c.direct_paste}"), ("retention_days", "${c.retention_days}"), ("max_unpinned_items", "${c.max_unpinned_items}")
         ("soft_budget_mib", "${c.soft_budget_mib}"), ("oversize_expiry_hours", "${c.oversize_expiry_hours}"), ("theme_source", quoted(c.theme_source))
+        ("theme.light", quoted(c.theme.light)), ("theme.dark", quoted(c.theme.dark)), ("theme.mode", quoted(c.theme.mode))
         ("vision.enabled", "${c.vision.enabled}"), ("vision.ocr_enabled", "${c.vision.ocr_enabled}")
         ("vision.object_detection_enabled", "${c.vision.object_detection_enabled}")
         ("vision.analyze_local_image_files", "${c.vision.analyze_local_image_files}")

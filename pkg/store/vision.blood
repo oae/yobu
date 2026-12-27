@@ -5,45 +5,45 @@ namespace yobu.store
 const ENQUEUE: str = """
     INSERT INTO clip_vision(clip_id,revision,state,origin,requested_at)
     SELECT c.id,m.created_at,'queued',?2,?3*1000 FROM clips m INDEXED BY clips_list_idx CROSS JOIN clips c ON c.id=m.id
-    WHERE m.placeholder=0 AND m.sensitive=0 AND (c.kind='image' OR (?4 AND c.kind='file' AND c.mime='text/uri-list'))
+    WHERE m.placeholder=0 AND m.sensitive=0 AND m.id NOT $COVERED AND (c.kind='image' OR (?4 AND c.kind='file' AND c.mime='text/uri-list'))
     """
 const REQUEUE: str = """
     ON CONFLICT(clip_id) DO UPDATE SET revision=excluded.revision,state='queued',origin=excluded.origin,
       requested_at=excluded.requested_at,error_code=NULL
     """
 
-fn Store.enqueue(s: Store, only: str, id: i64, origin: str, files: bool, now: i64) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
-    let st = s.db.with("$ENQUEUE $only $REQUEUE", [id])?
+fn Db.enqueue(d: Db, only: str, id: i64, origin: str, files: bool, now: i64) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
+    let st = d.with("$ENQUEUE $only $REQUEUE", [id])?
     defer Stmt.close(move st)
     st.text(2, origin)
     st.int(3, now)
     st.int(4, if files { 1 } else { 0 })
-    st.done(s.db)?
+    st.done(d)?
 }
 
 /// Queues one clip; `origin` is `capture` or `manual`. False when it is not an image or a file, or is sensitive.
 pub fn Store.vision_enqueue(s: Store, id: i64, origin: str, now: i64) -> bool needs { Sqlite } fails { yobu.base.Fault } {
-    s.enqueue("AND m.id=?1", id, origin, true, now)? > 0
+    s.db.enqueue("AND m.id=?1", id, origin, true, now)? > 0
 }
 
 /// Queues the whole history, with local files or without.
 pub fn Store.vision_reindex(s: Store, files: bool, now: i64) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
-    s.enqueue("", 0, "bulk", files, now)?
+    s.db.enqueue("", 0, "bulk", files, now)?
 }
 
 /// Takes the next image: new copies first, then what the user asked for, then the history from its newest end. With a
-/// time in `since` only the first two, and only those from then on.
+/// time in `since` only the first two, and only those from then on. Its type and size come with its payload.
 pub fn Store.vision_next(s: Store, since: i64) -> Option<yobu.base.Job> needs { Sqlite } fails { yobu.base.Fault } {
     let st = s.db.with("""
         UPDATE clip_vision SET state='running',error_code=NULL,
           revision=(SELECT created_at FROM clips m INDEXED BY clips_list_idx WHERE m.id=clip_id)
         WHERE clip_id=(SELECT clip_id FROM clip_vision WHERE state='queued' AND (?1=0 OR origin<>'bulk' AND requested_at>=?1*1000)
           ORDER BY CASE origin WHEN 'capture' THEN 0 WHEN 'manual' THEN 1 ELSE 2 END,requested_at,clip_id DESC LIMIT 1)
-        RETURNING clip_id,revision,(SELECT mime FROM clips WHERE id=clip_id),(SELECT length(payload) FROM clips WHERE id=clip_id)
+        RETURNING clip_id,revision
         """, [since])?
     defer Stmt.close(move st)
     if !st.step()? { return .None }
-    let job = yobu.base.Job { job: "vision", id: "${st.int_at(0)}", revision: st.int_at(1), mime: st.text_at(2), size: st.int_at(3).to_u64() }
+    let job = yobu.base.Job { job: "vision", id: "${st.int_at(0)}", revision: st.int_at(1), size: 0 }
     let _ = st.step()?
     .Some(job)
 }
@@ -100,14 +100,6 @@ fn Store.keep_labels(s: Store, id: i64, labels: Vec<yobu.base.Label>) needs { Sq
     }
 }
 
-/// The text in the image looks like a secret: nothing of the analysis stays, and the clip is marked.
-pub fn Store.vision_drop_sensitive(s: Store, id: i64) needs { Sqlite } fails { yobu.base.Fault } {
-    s.db.whole<()>() {
-        let _ = s.db.run("UPDATE clips SET sensitive=1 WHERE id=?1", [id])?
-        let _ = s.db.run("DELETE FROM clip_vision WHERE clip_id=?1", [id])?
-    }?
-}
-
 /// At start: what the last run was working on waits again.
 pub fn Store.vision_reset(s: Store) needs { Sqlite } fails { yobu.base.Fault } {
     let _ = s.db.run("UPDATE clip_vision SET state='queued' WHERE state='running'", [])?
@@ -136,7 +128,7 @@ pub fn Store.vision_details(s: Store, id: i64) -> yobu.base.VisionDetails needs 
 pub fn Store.vision_status(s: Store) -> yobu.base.VisionStatus needs { Sqlite } fails { yobu.base.Fault } {
     let st = s.db.prepare("""
         SELECT (SELECT count(*) FROM clips WHERE kind IN ('image','file') AND (kind='image' OR mime='text/uri-list')
-            AND id NOT IN (SELECT id FROM clips INDEXED BY clips_list_idx WHERE sensitive OR placeholder)),
+            AND id NOT IN (SELECT id FROM clips INDEXED BY clips_list_idx WHERE sensitive OR placeholder OR id $COVERED)),
           count(*) FILTER (WHERE state='queued'),count(*) FILTER (WHERE state='running'),
           count(*) FILTER (WHERE state='complete'),count(*) FILTER (WHERE state='failed')
         FROM clip_vision INDEXED BY clip_vision_queue_idx

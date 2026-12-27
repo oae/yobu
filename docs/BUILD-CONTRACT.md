@@ -39,6 +39,16 @@ New:
   `{"event":"show","monitor":"DP-1"}`, `{"event":"toggle","monitor":"DP-1"}`, `{"event":"hide"}`,
   `{"event":"settings","monitor":"DP-1"}`, `{"event":"changed"}` (history or image results changed: re-query).
   An event line always has `event`; a reply always has `ok`.
+  `{"event":"scheme","dark":true}` says whether the desktop wants dark: on `attach`, before any other event, and when it
+  changes. Without `dark` the desktop does not say.
+- `theme_add {"id":"12"}` (a copied theme) or `{"value":"TEXT"}`: puts a theme with the user's own, always in Yobu's
+  format. The answer is `{"id":"sea","name":"Sea","result":"added"}`. `same`: it is there already, under this id, which may
+  be that of a built-in one. `taken`: `id` and `name` are those of another own theme that has the same name (spec 7.1), and
+  nothing was written; ask, and send it again with `"action":"replace"` or `"action":"both"` (it becomes "Sea 2"). For text that is no theme the `error` is `Flaw.text()`,
+  a sentence for the user; it may repeat words of the text, so it is never logged.
+- `theme_remove {"value":"sea"}`: deletes one of the user's own by its id. Data is null.
+- `desktop {"active":true}`: from `yobu ask-portal` (below), whether the desktop wants dark. Without `active` it does not say.
+  `{"action":"failed"}`: there was no answer, and the last one holds.
 - `show`, `toggle`, `hide`, `settings`: sent by the CLI and tray. The daemon records the focused window and
   monitor from Hyprland's socket, then sends the event to the attached shelf. With none attached it asks
   systemd over D-Bus to start `yobu-ui.service` and delivers the event on `attach`.
@@ -55,6 +65,9 @@ paused, except for pictures copied since 5 s before it opened. It is restarted a
 at once. A job whose worker dies is failed with `inference_failed`, never retried by itself. For 0.4 s after a request to
 show the shelf the lens is stopped (SIGSTOP, `calm_until`): its niceness means nothing to a program in another unit.
 
+An offer with the type `x-kde-passwordManagerHint` is not read (`wanted`), not even what that type says, so any value counts.
+Yobu offers a covered clip with it too, beside its own `application/x-yobu-clip`, which is looked for first (`is_ours`).
+
 A copy is left out when Hyprland runs but does not say within a second which window has the focus: it may be one of an
 excluded application. Without Hyprland the source is `unknown` and the copy is kept.
 When that window is a screenshot tool (`shot_tool`), a second question, `j/clients`, finds the other windows: a picture gets
@@ -65,6 +78,22 @@ the daemon binds the clipboard is dropped.
 A direct paste is Hyprland's `send_shortcut` with the code of a key. Hyprland presses it in the first layout of the keymap,
 whichever one is in use, so the daemon reads from the keymap where V is there (`key_of_v`). A V asked for by name can be
 another key: Hyprland looks it up in the layout in use and remembers the answer.
+The window has 35 ms to get its focus. Right before the keys the daemon looks once more whose the clipboard is: if another
+program took or emptied it, nothing is pressed and the request fails, which the shelf says. A program that only keeps the
+clipboard alive offers the same clip again, and that still counts as the chosen one (`held`): by its mark, or by its content
+where that has been read by then. It is not read while capture is paused, an excluded application is in front or it has only
+a password manager's mark, and a large picture may take longer than the 35 ms. Then it could be anything, and nothing is
+pressed. What still comes in from an offer that another one has replaced (`Pull.late`) says nothing about the clipboard.
+A shelf that comes back to say that something failed (`unasked`) leaves the keys to the window they are in: the person types on
+there, and an Enter meant for it must not paste what is first in the row now. It goes with its words, unless it is clicked or
+asked for before that.
+
+What a key or a click on the shelf means is in `sight.blood`: Ctrl+1 to 9, Enter and the mouse button mean the card that
+stood at that place in the last frame the compositor had drawn when they went down, not the one there in the newest list.
+Nobody has seen a place that is out of sight, so there the newest list counts. A card is no card where its buttons are, whether
+they show yet or not, nor for the second click of two on what has come to that place after the first, whether that was on a
+card or on a button of the empty shelf. A button of the mouse that is let go after the shelf has closed was no click: the
+compositor does that by itself.
 
 ## Previews: `yobu-lens preview`, started by the shelf
 
@@ -87,6 +116,49 @@ The shelf runs up to three at a time. YouTube, X and Reddit are asked at their o
 without what a copied link of theirs says about who shared it, everything else by its own page. A page that says no more
 than its site's name counts as none.
 It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes both with the clip.
+
+## Themes
+
+[THEME-SPEC.md](THEME-SPEC.md) has the format, every colour and every constant; the code is `yobu.base`'s `theme*.blood`,
+used by the daemon and the shelf alike. A theme file may come from anywhere: it is bounded, names no path and is never logged.
+
+- An item whose text is a theme has `metadata.theme`: `{"dark":SMALL,"light":SMALL,"name":"Sea"}`, without the side it does
+  not have; a SMALL is `{"accent":"#rrggbb","canvas":..,"card":..,"line":..,"muted":..,"onAccent":..,"text":..}`. In
+  everything else it is JSON code like any other. Items without a theme have no `theme` at all, and neither have secrets.
+  A theme is recognised when it is copied: one from before that gets its `theme` when it is copied again.
+- The daemon writes and deletes the files in `~/.config/yobu/themes`; the shelf only reads them, and watches the folder.
+- Choosing one is a change of the settings (`theme_source`, `[theme]`), saved with `settings_update` like any other. The
+  settings may hold the id of a theme or its name; `Themes.called` is the one place that says which theme is meant.
+- What the desktop wants comes from its settings portal on D-Bus: `color-scheme` is read when the daemon starts, and again
+  when the portal starts or says that it changed. The bus starts a portal for this only if `mode` is `desktop`.
+  The portal refuses a program it may not look at, as the daemon is one (`lock_down`). So the daemon only listens for
+  the change, and the short-lived `yobu ask-portal`, which holds nothing, asks and sends it the answer. It waits a minute
+  for a slow portal.
+- `yobu theme list`, `show` and `check` read the files themselves; `use`, `add` and `remove` ask the daemon. They exit with
+  0, with 1 and the reason on stderr when it was not done or the file is no theme, and with 2 when there is no such command.
+- `[theme] mode` is `dark` for a config file that does not say, so that no shelf changes with an update. The file of a new
+  installation says `desktop`.
+
+```
+Theme.read(text) -> Reading { theme, strays } fails { Flaw { line, why } }   // ours, T3 Code's and VS Code's
+Theme.write(t) -> str                                 // our format, tidy
+may_be_theme(text) -> bool                            // cheap: before reading what was copied
+Theme.card(t) -> ThemeCard                            // for metadata.theme
+Theme.side(t, dark) -> Option<Side>, Side.colors(s) -> Colors       // all 23 colours, about 40 us
+Side.weak(s) -> Vec<Weak { name, on, has, needs }>    // pairs that are hard to read
+Colors.telling(c, what: Telling) -> Colors            // what to draw a warning, a question, a covered clip, a note or a button
+                                                      // that deletes in: the theme's colours, or Yobu's where those could not
+                                                      // be read. The wallpaper's colours stay as they are
+Colors.small(c) -> SmallShelf, SmallShelf.colors(s) -> Colors       // a tile or a card, and back for drawing
+themes_dir() -> str, Themes.load(dir) -> Themes { all: Vec<Listed { id, own, theme }>, broken: Vec<Broken { file, why }> }
+Themes.called(t, name) -> Option<u64>, theme_called(dir, name) -> Option<Listed>   // by id, else by name; without the list
+Themes.side_of(t, config, dark) -> str                // the id of what a side wears, Yobu's own standing in
+slug_of(name) -> str, same_name(a, b) -> bool         // the id of a name; two names with one id are the same
+add_theme(dir, t, how) -> Added { id, name, result }, remove_theme(dir, id)
+Config.wear(c, desktop: Option<bool>, scheme_text(), themes_dir()) -> Worn { colors, dark }
+Config.choose(mut c, id, theme, only: Option<bool>)   // both sides it has, or one: .Some(true) is dark
+scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caelestia's file: the wallpaper's colours
+```
 
 ## Rules for the code
 
@@ -114,29 +186,55 @@ Store.open(path: str, key: [u8]) -> Store          // 32 raw bytes; refuses with
 Store.memory(why: str) -> Store                     // no key: in-memory, `why` becomes the warning
 Store.close(move s)
 Store.memory_only(s) -> bool, Store.warning(s) -> Option<str>
-Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fresh: bool }   // dedupe, then retention if fresh
+Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fresh: bool, rest: u64 }   // dedupe, then retention if fresh; a text is judged up to `rest`, 0 is all that is needed; c.theme comes back as metadata.theme
 Store.query(s, query: str, kind: str, limit: u64, now: i64) -> Vec<Item>   // complete items: actions, icons, prettified code preview
 Store.payload(s, id: i64) -> Option<Stored { mime: str, kind: str, bytes: Vec<u8>, created: i64, sensitive: bool }>
 Store.touch(s, id, now)                             // copied again from history: created_at and updated_at = now
-Store.set_favorite(s, id, on, now), Store.rename(s, id, title, now), Store.delete(s, id), Store.clear(s)
+Store.set_favorite(s, id, on, now), Store.rename(s, id, title, now)
+Store.delete(s, id), Store.clear(mut s, sure: bool) // also reaches a file that history had to leave; fails with ASKS before it loses favorites
 Store.prune(s, cfg, now)
 Store.classify(s, id, digest_of: i64 /*created*/, detector, language, confidence, title) -> bool
-Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s, since: i64) -> Option<Job>
+Store.vision_enqueue(s, id, origin: str, now) -> bool, Store.vision_next(s, since: i64) -> Option<Job>   // `id` and `revision` only
 Store.vision_finish(s, r: JobResult, now) -> bool   // false when the clip was copied again meanwhile
-Store.vision_drop_sensitive(s, id), Store.vision_reset(s) // running -> queued, at start
+Store.vision_reset(s)                               // running -> queued, at start
 Store.vision_details(s, id) -> VisionDetails, Store.vision_status(s) -> VisionStatus
 Store.vision_reindex(s, files: bool, now) -> u64, Store.vision_cancel(s, all: bool) -> u64, Store.vision_clear(s, id: Option<i64>) -> u64
-Store.unjudged(s, detector: i64) -> Option<Vec<i64>>  // clips `looks_sensitive` has to see again; none once Store.judged(s, detector)
-Store.words(s, id, most: i32) -> Vec<u8>, Store.plain(s, id) -> bool   // its text; whether it is there and no secret
+Store.waiting(s) -> Vec<i64>                        // clips whose text is not judged to its end: covered until `harmless` or `cover`
+Store.unjudged(s, detector: i64) -> Option<Vec<i64>>  // clips an older detector has seen; none once Store.judged(s, detector)
+Store.words(mut s, id, at: u64, most: u64) -> Vec<u8>, Store.plain(s, id) -> bool   // a piece of its text; whether it is there and no secret
+Store.harmless(mut s, id) -> i64, Store.cover(mut s, id)   // what the rest of its text is; when it was copied, if its language is worth a look
 Store.counts(s) -> Counts { items: u64, bytes: u64 }
-Store.sound(s) -> bool, Store.trial(s, now), Store.again(mut s), Store.mend(mut s, now)
+Store.sound(s) -> bool, Store.trial(s, now), Store.again(mut s), Store.afresh(mut s), Store.leave(mut s)
+Store.mend(mut s, sure: bool) -> Loss               // `sure`: also when the disk fails to read, which is DISK otherwise
+Store.aside(s) -> Option<i64>, Store.age(s, now), Store.drop_aside(s)    // `yobu.db-damaged`: since when, its end, away with it
+damaged(why: str) -> bool                           // whether a Fault with this sentence is the fault of the file
 ```
 
 After one page that it cannot read, SQLCipher refuses everything on that connection until the file is opened again
-(`again`), and that page itself comes as zeros. `sound` tells, and what hands out clips asks it. `mend` opens the file
-again and finds the clips whose card is on such a page (`bad`): no list has them from then on, retention passes them by,
-and they stay in the file. The daemon does this after every round of events that hurt the store. When `mend` fails, or a
-change fails once more after it, history goes on in memory (`App.mend`) and the file is left alone until the next start.
+(`again`), and that page itself comes as zeros. `sound` tells, and what hands out clips asks it.
+
+SQLite cannot delete or change a row whose content is on a damaged page, often not one next to it either, and an index
+or a small table with such a page can stop every new clip. So a damaged file does not stay in use: `mend` writes what
+can be read into `yobu.db-new` and renames that over `yobu.db`. A page counts as damaged only when it could not be read
+after all `PAUSES`, each time from the disk (`read_anew`). `Loss` says what the new file lacks: with any loss, the old one
+first gets a second name, `yobu.db-damaged`. A clip without its card is gone, one without its content has `payload` NULL
+and no `placeholder`. When too much would be lost, or marks that keep clips, or when the disk cannot read the file to its
+end (`legible`), it fails and changes nothing. A fault of the disk and a damaged page come with the same code, so only that
+second look tells them apart. **Every new table has to be copied in `Store.fill`**; the search indexes fill themselves by
+their triggers. What deletes for good has to call `drop_aside` too.
+
+In the daemon, whatever uses the store because of a request, a copy or a timer goes through `App.answer`, `App.tried` or
+`App.surely`: on a fault that is `damaged` they call `App.mend` and try again. The first time within ten seconds that only
+opens the file again (`afresh`), the second time it calls `Store.mend`. Only `damaged` may lead there: a full disk, a lock or
+too little memory costs the one change. When `mend` fails, the old file stays in use as long as `trial` can list it, and the
+next attempt is ten minutes later; otherwise, or when `App.surely` still cannot save a copy, history goes on in memory
+(`App.leave`). `App.go_back` then tries the file after 5 s, after 10 s and so on up to an hour, and `clear` opens it too.
+
+A clip is hidden if `clips.sensitive` is set **or** its id is in `clip_covered`: every new SQL that tells secrets apart has to
+ask for both. The second is for what is known only after a clip came, because changing its own row walks and writes the whole
+content, 15 ms for 4 MB. `App.rescan` judges long texts in pieces (`piece_sensitive`, `next_piece`), new ones back to back,
+the history with a tenth of the time. When a page of `clip_covered` is damaged nobody knows what it covered: every text waits
+again then, and a picture without a result stays covered.
 
 ## Opening links
 
@@ -149,4 +247,16 @@ As a systemd unit (`SYSTEMD_EXEC_PID` is its own id) the shelf puts `systemd-run
 Part of `yobu-shelf`. A change applies at once: the shelf wears it right away and `settings_update` follows 0.4 s
 later, with `base_revision`. A change that keeps less history deletes items at the daemon, so it is asked about
 first, like network permission, deleting the analysis and restoring the defaults. When another program changed the
-file, its settings are loaded and the window says so.
+file, the window shows its settings, and says so when a change made in the window was lost by that.
+
+The page Themes shows what `Themes.load` finds, and reads the folder again when a file in it changes. Pasting a theme and
+deleting one go through the daemon; a deleted one keeps its tile and its file for five seconds, for Undo, or until the
+page is left. It stays when it was chosen, added or changed again in that time: `theme_add` answers `same` and touches
+the file, and the shelf compares the file's time.
+
+The card of a copied theme sends `theme_add` with the item's id; `taken` makes the card ask. Once the theme is with the
+others the settings follow: through the window when it is open, else with `settings_get` and `settings_update`, and the
+shelf wears them when the daemon has saved them.
+
+The shelf and the window change their colours in one frame: `App.dress` marks everything, and nothing is shown before
+all of it is drawn anew.

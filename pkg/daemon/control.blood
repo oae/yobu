@@ -24,7 +24,8 @@ const MAX_PEERS: u64 = 64
 /// Answers that wait for their readers, in bytes, before no more payloads are handed out.
 const UNREAD: u64 = 134217728
 
-enum Answer { Data(str), Raw(str, Vec<u8>), Later }
+/// `Refused` may repeat words of a clip: it goes to the client that asked, and is never logged.
+enum Answer { Data(str), Raw(str, Vec<u8>), Refused(str), Later }
 
 fn App.accept(mut a: App) needs { Sys } {
     let door = std.os.from_raw(a.door)
@@ -89,9 +90,10 @@ fn next_line(mut p: Peer) -> Option<str> {
 
 fn App.work(mut a: App, i: u64) needs { Sys } {
     while next_line(mut a.peers[i]) is .Some(line) {
-        match try a.dispatch(i, line) {
+        match try a.answer(i, line) {
             .Ok(.Data(d)) => a.reply(i, d, "")
             .Ok(.Raw(d, bytes)) => { a.reply(i, d, ""); if !bytes.is_empty() { a.peers[i].out.push(bytes) } }
+            .Ok(.Refused(why)) => a.reply(i, "null", why)
             .Ok(.Later) => a.peers[i].busy = true
             .Err(f) => a.reply(i, "null", f.why)
         }
@@ -190,11 +192,22 @@ fn clip_id(p: yobu.base.Params) -> i64 fails { yobu.base.Fault } {
     std.num.parse_i64(p.id ?? "") catch { _ => fail yobu.base.Fault { why: "invalid clipboard item ID" } }
 }
 
-fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { yobu.base.Fault } {
+fn App.answer(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { yobu.base.Fault } {
     let r = std.json.decode<yobu.base.Request>(line) catch { _ => fail yobu.base.Fault { why: "invalid request" } }
     let p = r.params ?? yobu.base.Params {}
+    let got = try a.dispatch(i, r.method, p, line)
+    for _ in 0..TRIES {
+        // A question for the person is no fault, and a history in memory does not have the clip that was meant.
+        let again = got is .Err(f) && f.why != yobu.store.ASKS && a.mend(f.why) && (p.id is .None || !a.store.memory_only())
+        if !again { break }
+        got = try a.dispatch(i, r.method, p, line)
+    }
+    got?
+}
+
+fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str) -> Answer needs { Sys } fails { yobu.base.Fault } {
     let now = wall_seconds()
-    let data: str = match r.method {
+    let data: str = match method {
         "query" => a.query(p, now)?
         "action" => return a.action(i, p)?
         "payload" => {
@@ -221,10 +234,13 @@ fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { y
         "settings_update" => {
             let .Some(config) = p.config else { fail yobu.base.Fault { why: "invalid request" } }
             let revision = config.save(p.base_revision)?
-            a.config = config
+            a.adopt(config.clone())
             a.stamp = config_stamp()
-            a.store.prune(a.config, now)?
-            if !vision_on(a.config) { let _ = a.store.vision_cancel(true)? }
+            // These are saved: a second try of everything would find other settings than it was told.
+            a.tried<()> { x => try {
+                x.store.prune(x.config, now)?
+                if !vision_on(x.config) { let _ = x.store.vision_cancel(true)? }
+            } }?
             a.changed = true
             "{\"revision\":\"$revision\"}"
         }
@@ -245,14 +261,20 @@ fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { y
             let n = a.store.counts()?
             let memory_only = a.store.memory_only()
             let vision = a.store.vision_status()?
-            std.json.encode(yobu.base.Status { items: n.items, bytes: n.bytes, memory_only, warning: a.warning(), vision })
+            let warning = a.warning()
+            if warning is .None && a.store.aside() is .Some(_) { warning = .Some("A damaged history file is kept, because something was lost with it") }
+            std.json.encode(yobu.base.Status { items: n.items, bytes: n.bytes, memory_only, warning, vision })
         }
         "attach" => {
             if p.role != "shelf" { fail yobu.base.Fault { why: "unknown role" } }
             a.peers[i].shelf = true
+            a.peers[i].out.push(std.bytes.of_str("${std.json.encode(a.scheme())}\n"))
             "null"
         }
-        "show" | "toggle" | "hide" | "settings" => { if a.shelf(r.method, a.peers[i].number)? { "null" } else { return .Later } }
+        "show" | "toggle" | "hide" | "settings" => { if a.shelf(method, a.peers[i].number)? { "null" } else { return .Later } }
+        "desktop" => { if p.action == FAILED { a.asked_desktop() } else { a.desktop_wants(p.active) }; "null" }
+        "theme_add" => return a.theme_add(p)?
+        "theme_remove" => { yobu.base.remove_theme(yobu.base.themes_dir(), p.value ?? "")?; "null" }
         "job_next" => {
             let job = a.next_job(i)?
             // One that only gets failures is started less and less often.
@@ -265,17 +287,15 @@ fn App.dispatch(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { y
     .Data(data)
 }
 
-fn App.warning(a: App) -> Option<str> {
-    if !a.store.memory_only() { return .None }
+fn App.warning(a: App) -> Option<str> needs { std.sys.Clock } {
+    if !a.store.memory_only() { return if std.sys.Clock.now() < a.lost_until { .Some(a.lost.clone()) } else { .None } }
     .Some(if a.why == "" { "Secret Service unavailable; clipboard history is memory-only (waiting for the keyring)" } else { a.why.clone() })
 }
 
 fn App.query(mut a: App, p: yobu.base.Params, now: i64) -> str needs { Sys } fails { yobu.base.Fault } {
     let from = std.sys.Clock.now()
     let query = p.query.trim()
-    let got = try a.store.query(query, p.kind, p.limit ?? 80, now)
-    if got is .Err(_) && a.mend(true) { got = try a.store.query(query, p.kind, p.limit ?? 80, now) }
-    let items = got?
+    let items = a.store.query(query, p.kind, p.limit ?? 80, now)?
     std.json.encode(yobu.base.QueryResponse {
         items, query, memory_only: a.store.memory_only(), warning: a.warning(), elapsed_micros: (std.sys.Clock.now() - from) / 1000
     })
@@ -296,7 +316,7 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
     let now = wall_seconds()
     let extra = ""
     match p.action {
-        "copy" => { let _ = a.take_out(id, "")?; a.used(id)? }
+        "copy" => { let _ = a.take_out(id, "")?; a.used(id) }
         "paste" => {
             a.refresh()
             // The shelf pastes where the user was when it opened; anyone else, where they are now.
@@ -305,7 +325,7 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
             // The window has this long to get its focus. Meanwhile the clip is read and moves to the top.
             let due = std.sys.Clock.now() + 35 * MS
             let mods = a.take_out(id, if direct { to.class } else { "" })?
-            a.used(id)?
+            a.used(id)
             if direct {
                 a.pastes.push((a.peers[i].number, id, to.address.clone(), mods))
                 a.timers.set(AT_PASTE, .Some(due))
@@ -315,7 +335,7 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
         "open" => {
             let url = a.link(id)?
             let _ = a.take_out(id, "")?
-            a.used(id)?
+            a.used(id)
             extra = ",\"url\":${std.json.encode(url)}"
         }
         "favorite" => a.store.set_favorite(id, true, now)?
@@ -328,8 +348,27 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
             let url = if size > 16384 { "" } else { a.link(id) ?? "" }
             a.store.delete(id)?
             drop_previews(id, url)
+            a.changed = true
+            if a.out_of_reach() { fail yobu.base.Fault { why: "the clip is deleted from memory only: the history file, which cannot be used now, may have it too" } }
+            a.store.drop_aside()?
         }
-        "clear" => { a.store.clear()?; a.store.gone = []; drop_files("previews", ""); drop_files("url-previews", "") }
+        "clear" => {
+            // Even if it fails half way, some are gone.
+            a.changed = true
+            let done = try a.store.clear(std.sys.Clock.now() < a.sure_until)
+            let asks = if done is .Err(f) { f.why == yobu.store.ASKS } else { false }
+            a.sure_until = if asks { std.sys.Clock.now() + 60 * SECOND } else { 0 }
+            if asks { fail yobu.base.Fault { why: yobu.store.ASKS.clone() } }
+            a.store.gone = []
+            drop_files("previews", "")
+            drop_files("url-previews", "")
+            // A file that was too damaged is written anew by this.
+            if a.out_of_reach() && (a.keyless() || done is .Err(_)) { fail yobu.base.Fault { why: "only the history in memory is cleared: the history file cannot be used now" } }
+            done?
+            // A favorite picture may have lost its text with a damaged file.
+            a.vision_due = true
+            if std.mem.take(mut a.broken) { let key = a.store.key.clone(); a.unlock(key.view_of()) }
+        }
         _ => fail yobu.base.Fault { why: "unsupported clipboard action" }
     }
     // The room for a large clip goes once the answer is out; that of a copy, when the clipboard was read.
@@ -337,6 +376,9 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
     a.changed = true
     .Data("{\"action\":\"${p.action}\",\"activated\":$id$extra}")
 }
+
+/// Whether there is a history file that this history, which is in memory, says nothing about.
+fn App.out_of_reach(a: App) -> bool needs { Sys } { a.store.memory_only() && (std.sys.Fs.exists(database_path()) ?? true) }
 
 /// What was made for a clip goes with it: its own pictures, and those of the page `link` leads to.
 fn drop_previews(id: i64, link: str) needs { Sys } {

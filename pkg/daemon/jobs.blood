@@ -6,6 +6,8 @@ namespace yobu.daemon
 pub struct Work { pub vision: bool, pub id: i64, pub revision: i64, pub flags: yobu.base.VisionConfig }
 
 const JOB_LIMIT: u64 = 120000000000
+/// The error of a picture with a text that looks like a secret.
+const SECRET: str = "sensitive"
 const CODES: [str; 9] = [
     "image_too_large", "unsupported_source", "invalid_uri_list", "source_changed", "unsupported_image", "unsafe_dimensions"
     "decode_failed", "inference_failed", "cancelled"
@@ -13,13 +15,18 @@ const CODES: [str; 9] = [
 
 fn App.quiet(a: App) -> bool needs { std.sys.Clock } { a.config.vision.pause_while_yobu_visible && std.sys.Clock.now() < a.quiet_until }
 
+/// A clip for the lens. One that cannot be read must not hold up the others.
+fn App.job_clip(mut a: App, id: i64) -> Option<yobu.store.Stored> needs { Sys } {
+    a.tried<Option<yobu.store.Stored>> { x => try x.store.payload(id) } ?? .None
+}
+
 fn App.next_job(mut a: App, i: u64) -> Answer needs { Sys } fails { yobu.base.Fault } {
     if std.mem.take(mut a.peers[i].work) is .Some(w) { a.job_lost(w) }
     a.peers[i].worker = true
     a.refresh()
     while a.code.len() > 0 {
         let c = a.code.pop() ?? (0, 0)
-        let .Some(st) = a.store.payload(c.0)? else { continue }
+        let .Some(st) = a.job_clip(c.0) else { continue }
         if st.created != c.1 || st.sensitive { continue }
         let n = st.bytes.len()
         let sample = if n <= 2048 { st.bytes } else { edges(st.bytes.view_of()) }
@@ -33,7 +40,7 @@ fn App.next_job(mut a: App, i: u64) -> Answer needs { Sys } fails { yobu.base.Fa
             break
         }
         let w = Work { vision: true, id: std.num.parse_i64(j.id) ?? 0, revision: j.revision, flags: a.config.vision }
-        let .Some(st) = a.store.payload(w.id)? else { a.fail_work(w, "inference_failed"); continue }
+        let .Some(st) = a.job_clip(w.id) else { a.fail_work(w, "inference_failed"); continue }
         if st.kind == "file" && !a.config.vision.analyze_local_image_files { a.fail_work(w, "cancelled"); continue }
         j.job = "vision"
         j.size = st.bytes.len()
@@ -63,27 +70,50 @@ fn App.job_done(mut a: App, i: u64, line: str) needs { Sys } fails { yobu.base.F
     let .Some(w) = std.mem.take(mut a.peers[i].work) else { fail yobu.base.Fault { why: "there is no such job" } }
     a.timers.set(FD_SLOTS + a.peers[i].fd.to_u64(), .None)
     if r.job != (if w.vision { "vision" } else { "code" }) || r.id != "${w.id}" { a.job_lost(w); fail yobu.base.Fault { why: "there is no such job" } }
-    let now = wall_seconds()
     if !w.vision {
         let language = r.language ?? ""
         if !plain_word(language) { return }
-        if a.store.classify(w.id, w.revision, clip(r.detector, 64), language, std.num.clamp(r.confidence, 0.0, 1.0), language_title(language))? { a.changed = true }
-        return
-    }
-    a.changed = true
-    // The lens says only that the text looked like a secret, not what it was.
-    if r.error == .Some("sensitive") || yobu.base.looks_sensitive(std.bytes.of_str(r.ocr_text).view_of()) {
-        a.store.vision_drop_sensitive(w.id)?
-        drop_previews(w.id, "")
+        let kept = a.tried<bool> { x => try x.store.classify(w.id, w.revision, clip(r.detector, 64), language, std.num.clamp(r.confidence, 0.0, 1.0), language_title(language)) }?
+        if kept { a.changed = true }
         return
     }
     r.revision = w.revision
+    // The lens says only that the text looked like a secret, not what it was.
+    r.ocr_text = clip(r.ocr_text, 65536)
+    if r.error == .Some(SECRET) || yobu.base.any_secret(std.bytes.of_str(r.ocr_text).view_of()) {
+        a.keep_result(yobu.base.JobResult { job: "vision", id: r.id, error: .Some(SECRET.clone()) })
+        drop_previews(w.id, "")
+        return
+    }
     a.refresh()
     if a.config.vision != w.flags { r.error = .Some("cancelled") }
     if r.error is .Some(code) { a.fail_work(w, if yobu.base.one_of(CODES, code) { code } else { "inference_failed" }); return }
-    r.ocr_text = clip(r.ocr_text, 65536)
     r.labels.truncate(80)
-    let _ = a.store.vision_finish(r, now)?
+    a.keep_result(r)
+}
+
+/// Saves what was found in a picture. Until that works its clip counts as one that is being looked at.
+fn App.keep_result(mut a: App, r: yobu.base.JobResult) needs { Sys } {
+    if (try a.save_result(r)) is .Err(f) {
+        say(f.why)
+        a.unsaved.push(r.clone())
+        a.timers.set(AT_SAVE, .Some(std.sys.Clock.now() + 5 * SECOND))
+    }
+    a.changed = true
+}
+
+fn App.save_result(mut a: App, r: yobu.base.JobResult) needs { Sys } fails { yobu.base.Fault } {
+    a.tried<()> { x => try {
+        if r.error == .Some(SECRET) { x.store.cover(std.num.parse_i64(r.id) ?? 0)? } else { let _ = x.store.vision_finish(r, wall_seconds())? }
+    } }?
+}
+
+/// Tries that again. Once one still cannot be saved the others wait too.
+fn App.save_again(mut a: App) needs { Sys } {
+    for r in std.mem.take(mut a.unsaved) {
+        if !a.unsaved.is_empty() || (try a.save_result(r)) is .Err(_) { a.unsaved.push(r.clone()) }
+    }
+    if a.unsaved.is_empty() { a.changed = true } else { a.timers.set(AT_SAVE, .Some(std.sys.Clock.now() + 5 * SECOND)) }
 }
 
 fn plain_word(s: str) -> bool {
@@ -93,9 +123,7 @@ fn plain_word(s: str) -> bool {
 }
 
 fn App.fail_work(mut a: App, w: Work, code: str) needs { Sys } {
-    let r = yobu.base.JobResult { job: "vision", id: "${w.id}", revision: w.revision, error: .Some(code.clone()) }
-    let _ = a.store.vision_finish(r, wall_seconds()) catch { yobu.base.Fault { why } => { say(why); false } }
-    a.changed = true
+    a.keep_result(yobu.base.JobResult { job: "vision", id: "${w.id}", revision: w.revision, error: .Some(code.clone()) })
 }
 
 /// The worker went away with the job. It is never tried again by itself.
@@ -129,7 +157,13 @@ fn App.vision_command(mut a: App, p: yobu.base.Params, now: i64) -> str needs { 
             a.clip.own(TEXT, bytes, c.sensitive)?
             return "{\"copied\":${a.keep(c, now)?}}"
         }
-        "clear" => "{\"removed\":${a.store.vision_clear(if p.id is .None { .None } else { .Some(clip_id(p)?) })?}}"
+        "clear" => {
+            let n = a.store.vision_clear(if p.id is .None { .None } else { .Some(clip_id(p)?) })?
+            a.changed = true
+            if a.out_of_reach() { fail yobu.base.Fault { why: "this is forgotten in memory only: the history file, which cannot be used now, may have it too" } }
+            a.store.drop_aside()?
+            "{\"removed\":$n}"
+        }
         _ => fail yobu.base.Fault { why: "unsupported vision command" }
     }
     a.vision_due = true
@@ -173,6 +207,10 @@ fn App.hold_lens(mut a: App, on: bool) needs { std.sys.ProcSys } {
 fn start_lens() -> i32 needs { std.sys.Fs, std.sys.Process } {
     let c = std.sys.command(yobu.base.sibling("yobu-lens"))
     std.sys.arg(mut c, "work")
+    alone(c)
+}
+/// Starts a program that nobody waits for; answers its process id, or 0.
+fn alone(c: std.sys.Command) -> i32 needs { std.sys.Process } {
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: false, detached: true, reset_sigpipe: true }
     let child = std.sys.spawn_io(c, opts) catch { std.sys.IoError { .. } => return 0 }
     let_go(move child)

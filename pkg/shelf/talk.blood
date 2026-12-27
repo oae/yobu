@@ -3,7 +3,7 @@ namespace yobu.shelf
 
 /// What a request to the daemon was for; its answers come in the same order.
 @derive(Copy, Eq)
-pub enum Want { Nothing, Query, Back, Act, Open, Details, Scan, Settings, Save, Tally, Count }
+pub enum Want { Nothing, Query, Back, Act, Open, Details, Scan, Settings, Save, Tally, Count, Added, Removed, Offered, Mine, Kept }
 
 @derive(Copy, Eq)
 enum Stand { Asked, Ready, Failed }
@@ -162,10 +162,11 @@ fn App.obey(mut a: App, e: yobu.base.Event) needs { Sys } fails { std.os.Errno }
     let now = std.sys.Clock.now()
     match e.event {
         "show" => a.show(e.monitor, now)?
-        "toggle" => if a.open { a.hide() } else { a.show(e.monitor, now)? }
+        "toggle" => if a.open && !a.unasked { a.hide() } else { a.show(e.monitor, now)? }
         "hide" => a.hide()
         "settings" => { a.show(e.monitor, now)?; a.open_prefs()? }
         "changed" => if a.open { a.ask(); a.look_back() }
+        "scheme" => { a.desktop = e.dark; a.dress()? }
         _ => {}
     }
 }
@@ -199,6 +200,7 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
                 a.look.words = words
                 for i in 0..a.slots.len() { a.slots[i].fresh = false }
             }
+            a.unsaved = q.memory_only
             a.warn(q.warning ?? "")
         }
         .Back => {
@@ -223,17 +225,19 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
             if !r.ok { a.complain(why)?; return }
             a.tell(if r.data.contains("\"queued\":true") { "Queued for image analysis" } else { "This one is not analyzed" })?
         }
-        .Settings | .Save | .Tally | .Count => a.answer_prefs(want, r)?
+        .Settings | .Save | .Tally | .Count | .Added | .Removed => a.answer_prefs(want, r)?
+        .Offered | .Mine | .Kept => a.answer_offer(want, r)?
         .Nothing => {}
     }
 }
 pub fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
 
-/// Something asked for did not happen. A shelf that is closing comes back to say so.
+/// Something asked for did not happen. A shelf that is closing comes back to say so, and takes nothing from the window
+/// that the person has gone on to.
 fn App.complain(mut a: App, why: str) needs { Sys } fails { std.os.Errno } {
-    if !a.open { a.show("", std.sys.Clock.now())? }
-    a.tell(why)?
-    a.ask()
+    if a.open { a.ask() } else { a.show("", std.sys.Clock.now())?; a.unasked = true; a.s.listen(a.root, false) }
+    // The daemon's reasons begin small, because the command line puts its name before them.
+    a.tell(capital(why))?
 }
 
 /// Whether links may be looked at on the network.
@@ -387,7 +391,7 @@ fn App.preview_of(a: App, at: u64) -> Option<Extra> needs { std.sys.Fs, std.sys.
 /// All text that the card of an item may show.
 fn App.words_of(a: App, at: u64) -> str {
     let x = a.items[at]
-    let out = "${x.title}${x.preview}"
+    let out = if x.metadata.theme is .Some(t) { t.name.clone() } else { "${x.title}${x.preview}" }
     if x.kind == "file" || x.kind == "url" { out = unescape(out) }
     if x.source is .Some(s) { out.push(s.name) }
     if a.talk.seen.get_view(x.id) is .Some(s) {

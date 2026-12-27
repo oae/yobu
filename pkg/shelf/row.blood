@@ -154,8 +154,10 @@ fn App.lacks(a: App) -> Option<u64> needs { Cairo } {
     }
     best
 }
+/// Whether the next frame waits for a slot: it has no card yet, or one in other colours.
+fn App.is_due(a: App, i: u64) -> bool { let s = a.slots[i]; !s.drawn || a.recolor && (!s.fresh || s.turns) }
 /// Whether the card of an item has to wait for fonts.
-fn App.awaits(mut a: App, at: u64) -> bool needs { Cairo, Posix } { a.s.fonts.await(a.words_of(at), Type { mono: a.items[at].kind == "code" }) }
+fn App.awaits(mut a: App, at: u64) -> bool needs { Cairo, Posix } { a.s.fonts.await(a.words_of(at), Type { mono: a.items[at].kind == "code" && a.items[at].metadata.theme is .None }) }
 /// Has the fonts for other scripts loaded a moment before the first card that needs them comes into view.
 fn App.scout(mut a: App) needs { Cairo, Posix } {
     if a.s.fonts.came() { a.dirty = true }
@@ -340,7 +342,12 @@ pub fn App.pick(mut a: App, index: u64, follow: bool) needs { std.sys.Clock } {
         let id = if a.item_at(a.sel) is .Some(at) { a.items[at].id.clone() } else { "" }
         if id != a.look.peek { a.peek_at("") }
     }
+    a.still_asks()
     if follow {
+        // Chosen by hand: that is known before it is to see.
+        let id = a.id_at(a.sel)
+        a.sight_was.chosen = .Some(id.clone())
+        a.sight.chosen = .Some(id)
         let at = a.start(a.sel)
         let low = at + a.spot.pitch() + 48.0 - a.spot.reach()
         if a.scroll.to > at - 48.0 { a.roll_to(at - 48.0) } else if a.scroll.to < low { a.roll_to(low) }
@@ -370,7 +377,9 @@ pub enum Change {
 pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs { Sys } {
     let old = std.mem.take(mut a.items)
     let old_shown = std.mem.take(mut a.shown)
-    let chosen = if a.sel < old_shown.len() { old[old_shown[a.sel]].id.clone() } else { "" }
+    let chosen = id_in(old, old_shown, a.sel)
+    let hot = if a.hot is .Some(i) { id_in(old, old_shown, i) } else { "" }
+    let hot_was = id_in(old, old_shown, a.hot_was)
     let place: Map<str, u64> = Map.new()
     for i in 0..items.len() {
         if !under(a.tab, items[i]) { continue }
@@ -420,9 +429,17 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
     let index = if how == .Other { 0 } else { place.lookup(chosen) ?? a.sel }
     a.ring_was.show.jump(0.0)
     if place.contains(chosen) { a.ring.index = index }
+    a.hot = place.lookup(hot)
+    if place.lookup(hot_was) is .Some(i) { a.hot_was = i } else { a.hot_show.jump(0.0) }
+    if how == .Other { a.anew = true } else {
+        a.sight.lose(place)
+        a.sight_was.lose(place)
+        if !place.contains(a.held.id) { a.held.id = "" }
+    }
     a.pick(index, false)
     // The field says how many there are.
     a.stale.search = true
-    a.hot_again()
+    a.stale.bar = true
+    a.look_under()
     a.dirty = true
 }
