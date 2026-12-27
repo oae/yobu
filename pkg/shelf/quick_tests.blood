@@ -1,0 +1,201 @@
+/// Commands that follow each other faster than they move, and changes of tab and source: where the cards are, how much of them is
+/// there, and when.
+namespace yobu.shelf
+
+const MOTIONS: [str; 7] = ["yobu", "blood", "ocean", "grove", "ember", "iris", "t3-chat"]
+fn Desk.wear(mut d: Desk, name: str) { d.a.look.motion = yobu.base.Motion.of(name); d.a.look.pace = pace_of(d.a.look.motion) }
+fn near(x: f64, y: f64) -> bool { (x - y).abs() < 0.000001 }
+
+/// The dozen, of which the fifth is a link and the last another file.
+fn mixed() -> Vec<yobu.base.Item> {
+    let all = dozen()
+    all[4].kind = "url"
+    all[4].preview = "https://example.org/a"
+    all[11].kind = "file"
+    all[11].preview = "/a/more.txt"
+    all
+}
+const LINK: str = "8"
+/// The daemon answers for the tab that is chosen now.
+fn Desk.answers(mut d: Desk, all: Vec<yobu.base.Item>) needs { Sys } fails { std.os.Errno } {
+    let kind = d.a.kind()
+    let items = all.clone()
+    items.retain(|x| under(kind, x))
+    d.say(items)?
+}
+/// The rest of the time until the next frame, enough for all cards that are missing.
+fn Desk.idle(mut d: Desk) needs { Sys } fails { std.os.Errno } { d.a.recall(); while d.a.lacks() is .Some(i) { d.a.paint(i)?; d.look() } }
+/// Whether the card of `id` comes in where it belongs, `time` seconds after the change that brings it.
+fn Desk.comes(d: Desk, id: str, time: f64) -> bool {
+    let .Some(i) = d.a.slot_of(id) else { return false }
+    let there = ease(time / 0.075)
+    let (x, y) = d.a.card_at(i)
+    let (to_x, to_y) = d.a.spot.card(d.a.start(d.a.slots[i].index))
+    x == to_x && near(y, to_y + 4.0 * (1.0 - there)) && near(d.a.slots[i].part(), there) && !d.a.slots[i].late && !d.a.slots[i].hop
+}
+/// Whether the card of `id` has not been touched.
+fn Desk.stands(d: Desk, id: str) -> bool {
+    let .Some(i) = d.a.slot_of(id) else { return false }
+    let (x, y) = d.a.card_at(i)
+    let (to_x, to_y) = d.a.spot.card(d.a.start(d.a.slots[i].index))
+    x == to_x && y == to_y && d.a.slots[i].part() == 1.0 && !d.a.slots[i].leaving
+}
+/// Every card to see is at a place of the row and none over another.
+fn Desk.in_places(d: Desk) -> bool {
+    let all = d.seen()
+    for (id, x) in all {
+        let place = x / d.a.spot.pitch()
+        if place != place.round() { return false }
+        for (other, y) in all { if other != id && (x - y).abs() < 340.0 { return false } }
+    }
+    true
+}
+
+/// A tab shows what is here at once, and the daemon's answer the rest. For the eye both are one change: what is at its place stands,
+/// and what comes comes there.
+fn a_tab_is_one_change(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for name in MOTIONS {
+        d.wear(name)
+        d.say(mixed())?
+        let _ = d.rest()?
+        // The link goes from the fifth place to the first one, and the answer changes nothing in that.
+        d.a.choose_tab(2)
+        for n in 1..11 {
+            d.frame()?
+            assert d.comes(LINK, std.num.min(n.to_f64() * 0.01, 0.075)) && d.in_places()
+            if n == 3 { d.answers(mixed())? }
+        }
+        let _ = d.rest()?
+        // Back: the answer has all the others. What was the first card is the fifth again, and flies there no more than they do.
+        d.a.choose_tab(0)
+        assert d.stands(LINK) && d.a.shown.len() == 1
+        d.answers(mixed())?
+        d.idle()?
+        for n in 1..11 {
+            d.frame()?
+            for id in [PLAIN_ONE, NOTES] { assert d.comes(id, std.num.min(n.to_f64() * 0.01, 0.075)) }
+            assert d.in_places() && d.comes(LINK, std.num.min(n.to_f64() * 0.01, 0.075))
+        }
+        let _ = d.rest()?
+        // The favorite is the first card under both tabs, and stands still. The others go down, out of the way.
+        d.a.choose_tab(1)
+        for n in 1..20 {
+            d.frame()?
+            assert d.stands(SECRET) && d.in_places()
+            if n == 2 { d.answers(mixed())? }
+        }
+        d.a.choose_tab(0)
+        for n in 1..20 {
+            d.frame()?
+            assert d.stands(SECRET) && d.in_places()
+            if n == 2 { d.answers(mixed())? }
+        }
+        // The link goes out under the tab for files, and is back with the answer for links before it has gone.
+        d.a.choose_tab(7)
+        d.answers(mixed())?
+        d.pass(0.06)?
+        assert d.a.shown.len() == 2 && d.comes(NOTES, 0.06)
+        d.a.choose_tab(2)
+        assert d.a.shown.is_empty()
+        d.frame()?
+        let going = d.a.slot_of(LINK)
+        d.answers(mixed())?
+        d.idle()?
+        for n in 1..11 { d.frame()?; assert d.comes(LINK, std.num.min(n.to_f64() * 0.01, 0.075)) && d.in_places() }
+        assert going is .Some(_)
+        // What still goes out where it belongs turns around there, from as much of it as there is.
+        d.a.choose_tab(0)
+        d.answers(mixed())?
+        let _ = d.rest()?
+        d.a.choose_tab(2)
+        d.answers(mixed())?
+        d.pass(0.08)?
+        let left = d.a.part_of(d.a.slot_of(NOTES) ?? 0)
+        assert left > 0.3 && left < 0.7
+        d.a.choose_tab(0)
+        d.answers(mixed())?
+        for _ in 0..8 { d.frame()?; let now = d.a.part_of(d.a.slot_of(NOTES) ?? 0); assert now > left && d.in_places(); left = std.num.min(now, 0.999) }
+        assert d.stands(NOTES)
+        d.a.choose_tab(2)
+        d.answers(mixed())?
+        let _ = d.rest()?
+        // Another change replaces it at once, however far it was.
+        d.a.choose_tab(0)
+        d.answers(mixed())?
+        d.idle()?
+        d.pass(0.03)?
+        assert d.comes(PLAIN_ONE, 0.03)
+        d.a.choose_tab(7)
+        d.frame()?
+        assert d.comes(NOTES, 0.01) && d.in_places()
+        d.answers(mixed())?
+        let _ = d.rest()?
+    }
+    // With quick hands, and a daemon that answers at once or a little later.
+    for wait in [0u64, 1, 3, 5] {
+        for tab in [7u64, 2, 0, 1, 0, 2, 7, 0, 5, 0, 7, 1, 2, 0] {
+            d.a.choose_tab(tab)
+            for n in 0..6 { if n == wait { d.answers(mixed())? }; d.frame()?; assert d.in_places() }
+        }
+        let _ = d.rest()?
+        assert d.a.shown.len() == 12 && d.seen().len() >= 5
+    }
+    // A clip that is copied later comes as it always did, and the others make room.
+    d.arrive("13")?
+    d.frame()?
+    assert d.aside(PLAIN_ONE) > 200.0
+}
+
+/// The cards of another source come in the same way, those of another group too.
+fn a_source_is_one_change(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_emoji(dir)?
+    d.alt_digit(2)?
+    d.turn()
+    for n in 1..11 {
+        d.frame()?
+        for i in 0..5 { assert d.comes(d.a.id_at(i), std.num.min(n.to_f64() * 0.01, 0.075)) }
+    }
+    // The apple goes from the third place to the first.
+    let apple = d.a.id_at(2)
+    d.a.choose_tab(3)
+    for n in 1..11 { d.frame()?; assert d.a.id_at(0) == apple && d.comes(apple, std.num.min(n.to_f64() * 0.01, 0.075)) && d.in_places() }
+    // To the clips that are emoji, and to the clipboard.
+    d.a.choose_tab(1)
+    let some = dozen()
+    for x in mut some { x.kind = "emoji" }
+    d.say(some)?
+    for n in 1..11 { d.frame()?; assert d.comes(PLAIN_ONE, std.num.min(n.to_f64() * 0.01, 0.075)) && d.in_places() }
+    d.alt_digit(1)?
+    d.turn()
+    d.say(dozen())?
+    for n in 1..11 { d.frame()?; assert d.comes(PLAIN_ONE, std.num.min(n.to_f64() * 0.01, 0.075)) && d.in_places() }
+    // A search brightens what it finds a little, as it did.
+    d.press(Key { sym: 0x6f, text: "o" })?
+    let less = dozen()
+    let _ = try less.remove(1)
+    d.say(less)?
+    d.frame()?
+    let .Some(i) = d.a.slot_of("10") else { assert false; return }
+    assert d.a.slots[i].part() > DIM && d.a.slots[i].part() < 0.85 && d.a.slots[i].off.at == 0.0
+}
+
+enum Hasty { Tab, Source }
+fn in_haste(which: Hasty) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which {
+            .Tab => a_tab_is_one_change(dir)?
+            .Source => a_source_is_one_change(dir)?
+        }
+    }
+}
+test "a change of tab and the answer that belongs to it are one: no card flies, and what is at its place stands" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_haste(.Tab)? }
+}
+test "the cards of another source or group come in where they belong" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_haste(.Source)? }
+}

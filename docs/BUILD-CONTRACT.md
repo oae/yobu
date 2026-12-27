@@ -607,6 +607,9 @@ Its faint layers are drawn on a `Pen.fine_plate`, which is rounded to 8 bits onc
 - First goes what leaves, then the others move up (`App.move_up`), then comes what is new, when no other card is where it
   stands (`App.is_clear`). Another command on the way sends them on from where they are: no card ever jumps. One that would
   have to pass over others goes out where it is and comes in where it belongs (`part_ways`). Search results are there at once.
+- A change of tab or source is one change for the eye, although the daemon's answer comes after the cards that are here already
+  (`Talk.turned`, `Change.Rest`). A card at its place stands still. Any other comes in where it belongs, in 75 ms, from nothing
+  and from 4 px below: also one that was still going out somewhere else. None goes sideways, and the next change replaces it.
 - The row runs to the chosen card, but not past more than 90 (`LONG_WAY`): it would run faster than cards can be drawn, and stand
   empty on the way. From there the new cards take the places of the old ones with the next frame (`App.leap`).
 - The surface of a veil that is turned around stays: taken off and put on again it is missing for one frame.
