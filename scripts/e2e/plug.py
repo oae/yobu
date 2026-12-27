@@ -174,8 +174,9 @@ def every_call():
         for path in a.files:
             os.remove(path)
         return "no wall" if up != b"W" else ended(end) if end else said or "exit 0"
-    # Number 335 and 336 belong to the kernel's own probes: newer kernels answer them before any filter is asked.
-    fine = {(64, 0, 0): ["returned 8"], (64, 1, 1): ["returned 8"], (64, 231, 1): ["exit 1"], (64, 335, 1): ["SIGSYS", "exit 1"], (64, 336, 1): ["SIGSYS", "returned -71"]}
+    # Number 335 and 336 belong to the kernel's own probes: newer kernels answer them before any filter is asked, and one
+    # that is built without probes says that there is no such call (-38).
+    fine = {(64, 0, 0): ["returned 8"], (64, 1, 1): ["returned 8"], (64, 231, 1): ["exit 1"], (64, 335, 1): ["SIGSYS", "exit 1", "returned -38"], (64, 336, 1): ["SIGSYS", "returned -71", "returned -38"]}
     # The kernel cuts a number to 32 bits before it looks at it.
     fine |= {(64, high + 1, 1): ["returned 8", "SIGSYS"], (64, high + 231, 1): ["exit 1", "SIGSYS"]}
     for how in (ask, ask_awake):
