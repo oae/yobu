@@ -1,6 +1,7 @@
 namespace yobu.shelf
 
-fn Pen.shows(p: Pen, x: u64, y: u64) -> u32 needs { Cairo, std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(Cairo.pixels(p.s) + (y * Cairo.width(p.s).to_u64() + x) * 4).read() >> 24 }
+fn Pen.pixel(p: Pen, x: u64, y: u64) -> u32 needs { Cairo, std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(Cairo.pixels(p.s) + (y * Cairo.width(p.s).to_u64() + x) * 4).read() }
+fn Pen.shows(p: Pen, x: u64, y: u64) -> u32 needs { Cairo, std.Unsafe } { p.pixel(x, y) >> 24 }
 /// The least and the most of a drawing's own strength, over the points between two columns.
 fn Pen.strength(p: Pen, from: u64, to: u64) -> (u32, u32) needs { Cairo, std.Unsafe } {
     Cairo.surface_flush(p.s)
@@ -46,6 +47,38 @@ test "the lock, the words and the dots of a covered secret can be read with ever
             }
         }
         p.done()
+    }
+}
+
+test "the colours of a cover run evenly, without streaks" {
+    provide { std.sys.Host, std.Unsafe, Cairo } {
+        let p = Pen.plate(Fonts.open(), 1.0, 1.0, 1.5)
+        let most: u64 = 0
+        for id in yobu.base.BUILT_IN {
+            let .Some(t) = yobu.base.built_in(id) else { continue }
+            for dark in [true, false] {
+                let .Some(s) = t.side(dark) else { continue }
+                let look = Look { theme: s.colors(), motion: yobu.base.Motion.of(t.motion), icons: Icons.open(1.0) }
+                let c = p.cover_for(mut look, look.theme, 318.0, 268.0)
+                Cairo.surface_flush(c.plate.s)
+                for y in 40..360 {
+                    // How often green goes up and down again on the way from left to right.
+                    let turns: u64 = 0
+                    let up = true
+                    let was: u32 = 0
+                    for x in 30..440 {
+                        let now = c.plate.pixel(x, y) >> 8 & 255
+                        if now != was && (now > was) != up { turns += 1; up = !up }
+                        was = now
+                    }
+                    most = std.num.max(most, turns)
+                }
+                look.uncover()
+            }
+        }
+        p.done()
+        // Some for the curves that are drawn on it. With streaks there are a hundred.
+        assert most > 0 && most < 12
     }
 }
 

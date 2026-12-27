@@ -245,6 +245,7 @@ What a theme's motion draws itself is in `light.blood` and `cover.blood`, and on
 
 `Look.cover`, what lies over a secret at rest, is drawn once for a theme, a size and a scale. The lock, the words and the
 dots on it get the nearest colour that has a contrast of 4.75 with all that is behind them. The motion `yobu` has none.
+Its faint layers are drawn on a `Pen.fine_plate`, which is rounded to 8 bits once: rounded after each, they leave streaks.
 
 - The words of a secret are never on a surface that is seen while its cover moves: `turn_cover` takes them away before the
   first frame of the cover, and `step_veil` lets them come when it has gone.
