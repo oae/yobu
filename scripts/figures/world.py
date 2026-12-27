@@ -122,8 +122,10 @@ def compositor():
     hyprctl("eval", 'hl.monitor({ output = "WAYLAND-1", disabled = true })')
     seen = until("that is the only one", lambda: (lambda m: len(m) == 1 and m[0])(asked("monitors")))
     hyprctl("dispatch", f'hl.dsp.focus({{ monitor = "{SCREEN}" }})')
-    if (seen["width"], seen["height"], round(seen["refreshRate"])) != (5120, 2160, HZ):
-        sys.exit(f"the nested screen has {seen['width']}x{seen['height']} at {seen['refreshRate']:.0f} Hz")
+    size = f"{seen['width']}x{seen['height']} at {seen['refreshRate']:.0f} Hz"
+    if size != f"5120x2160 at {HZ} Hz":
+        sys.exit(f"the nested screen has {size}")
+    tell("", "screen", size)
 
 
 def world():
