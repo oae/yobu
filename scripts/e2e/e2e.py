@@ -60,13 +60,12 @@ class Shelf:
     """The shelf's side of the control socket."""
 
     def __init__(self, attach=True):
-        self.s = socket.socket(socket.AF_UNIX)
-        self.s.connect(RUN + "/yobu/control.sock")
+        self.s = (systemd.channel if attach else systemd.dial)(RUN + "/yobu/control.sock")
         self.s.settimeout(8)
         # `wants` is what the desktop wanted, each time it was said: dark, not dark, or None for neither.
         self.f, self.events, self.wants, self.seen = self.s.makefile("rb"), [], [], set()
         if attach:
-            self.ask("attach", role="shelf")
+            systemd.greet(self)
 
     def line(self):
         got = json.loads(self.f.readline())

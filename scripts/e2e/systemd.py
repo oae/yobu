@@ -1,7 +1,24 @@
 """How the daemon starts the shelf: a stand-in for the systemd of the person. `t` is e2e.py with its helpers."""
-import os, threading, time
+import os, socket, threading, time
 
 NAME = "org.freedesktop.systemd1"
+
+
+def dial(path):
+    """An ordinary connection to the daemon, as every command has one."""
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(path)
+    return s
+
+
+def channel(path):
+    """The shelf's own connection. The daemon hands none out yet: it is an ordinary one that says so in `greet`."""
+    return dial(path)
+
+
+def greet(shelf):
+    """What the shelf says and hears first on it."""
+    shelf.ask("attach", role="shelf")
 
 
 class Systemd:
