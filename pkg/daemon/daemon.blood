@@ -670,21 +670,23 @@ fn App.unlock(mut a: App, key: [u8]) needs { Sys } {
     let old = std.mem.replace(mut a.store, move disk)
     // With the clipboard off, what was only in memory is forgotten.
     let held = if !a.config.clipboard.enabled { [] } else { unload(mut old) catch { yobu.base.Fault { why } => { say(why); [] } } }
+    let marks = old.marks() catch { yobu.base.Fault { why } => { say(why); yobu.store.Marks {} } }
+    // Before the new one has read anything: what it keeps would lie behind the old one, and that place would not be given back.
+    yobu.store.Store.close(move old)
     a.why = ""
     a.idle()
-    let done = try a.surely<()> { x => try x.begin(held, old) }
+    let done = try a.surely<()> { x => try x.begin(held, marks) }
     if done is .Err(f) { say(f.why) }
-    yobu.store.Store.close(move old)
     a.plugins_anew()
     a.changed = true
     a.open_door()
 }
 
-/// The first steps with a history: what `before`, the one in memory, knows of the links that plugins wrote goes into it, and
-/// `held`, its clips.
-fn App.begin(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>, before: yobu.store.Store) needs { Sys } fails { yobu.base.Fault } {
+/// The first steps with a history: what the one in memory held goes into it, its clips, and its `marks` of the links that
+/// plugins wrote.
+fn App.begin(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>, marks: yobu.store.Marks) needs { Sys } fails { yobu.base.Fault } {
     a.store.trial(wall_seconds())?
-    a.store.learn(before)?
+    a.store.learn(marks)?
     a.carry(held)?
     a.store.prune(a.config, wall_seconds())?
     a.pruned_at = wall_seconds()
