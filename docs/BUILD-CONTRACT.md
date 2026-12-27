@@ -611,6 +611,9 @@ colours of `telling(.Allow)`. "Allow" counts for exactly what was on the screen:
 - 0.7 s have passed since then, and the button itself was shown as one that can be pressed before the press;
 - it was a click, or the Enter key after Tab had shown its line around the button. The space bar, a held key and a key that
   comes too early do nothing;
+- the shelf, which lies above every window, is closed. It closes when the page comes, and any program can open it again:
+  what is drawn then is not seen, and the page says so. After that, after a question, and when the window gets the keyboard
+  or the pointer back, the 0.7 s begin anew, for the second half of a double click on whatever lay over the button;
 - since that nothing changed: a new look (the folder changed, the daemon refused, the page was left) starts all of it anew.
   The same files again are as good as seen, and are allowed with the number of the new look.
 

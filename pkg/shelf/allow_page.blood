@@ -33,6 +33,8 @@ pub struct Viewed {
     priv ring: Stood = .No
     /// The press that is going on began on a button that had been shown.
     priv meant: bool = false
+    /// The shelf is open and may lie over the page: whatever is drawn now, nobody knows whether it can be seen.
+    priv covered: bool = false
     /// Its files changed while it was on its way here; the permission is on its way.
     priv stale: bool = false
     priv sent: bool = false
@@ -70,10 +72,7 @@ fn App.close_one(mut a: App) needs { Sys } {
 }
 /// The button cannot be pressed until all of the page was seen once more, or until its pause is over.
 fn App.not_ready(mut a: App) {
-    a.prefs.one.ready = false
-    a.prefs.one.button = .No
-    a.prefs.one.ring = .No
-    a.prefs.one.meant = false
+    a.prefs.one.wait()
     if a.prefs.focus == ALLOW_AT { a.no_focus() }
     a.prefs.pieces[VERDICT].stale = true
     a.prefs.dirty = true
@@ -102,6 +101,8 @@ pub fn App.look_came(mut a: App, r: yobu.base.Reply, list: std.bytes.Bytes) need
     a.prefs.one = Viewed { name: a.prefs.one.name.clone(), look: got, text, say: if why == "" { say } else { "" }, why }
     if list.len() > 0 && a.prefs.one.text == "" { a.prefs.one.why = "This list cannot be shown." }
     if a.prefs.page == ONE_PAGE { a.prefs.built = .None } else { a.turn_to(ONE_PAGE)? }
+    // Nothing should lie over what is to be read.
+    if !again && a.prefs.one.asks() { a.hide() }
     a.measure()
 }
 /// The answer to `plugin_allow`: `yobu.base.Install`.
@@ -133,16 +134,37 @@ fn Prefs.unseen(p: Prefs) -> Option<u64> {
     .None
 }
 /// Whether the button can be pressed.
-fn Prefs.can_allow(p: Prefs) -> bool { p.page == ONE_PAGE && p.built == .Some(ONE_PAGE) && p.one.asks() && p.one.ready && !p.one.sent && !p.one.stale && p.unseen() is .None }
+fn Prefs.can_allow(p: Prefs) -> bool { p.page == ONE_PAGE && p.built == .Some(ONE_PAGE) && p.one.asks() && p.one.ready && !p.one.sent && !p.one.stale && !p.one.covered && p.unseen() is .None }
 
+/// The shelf lies above every window, and any program can open it: where the settings are, nobody knows.
+fn App.mind_cover(mut a: App) {
+    let covered = a.prefs.page == ONE_PAGE && a.prefs.one.asks() && (a.open || a.root != 0 && a.reveal.at > 0.0)
+    if covered == a.prefs.one.covered { return }
+    a.prefs.one.covered = covered
+    a.wait_again()
+}
+/// Something may have lain over the page until now: the second half of a double click on that must not allow anything.
+fn App.wait_again(mut a: App) {
+    if a.prefs.page != ONE_PAGE { return }
+    a.prefs.one.wait()
+    a.prefs.dirty = true
+}
+fn Viewed.wait(mut v: Viewed) {
+    v.ready = false
+    v.ready_at = .None
+    v.button = .No
+    v.ring = .No
+    v.meant = false
+    v.drawn = []
+}
 /// A frame was drawn. It is answered when it was shown, if the compositor was asked to; else nobody knows when that is.
 fn App.note_page(mut a: App, answered: bool) {
     if a.prefs.page != ONE_PAGE || a.prefs.built != .Some(ONE_PAGE) || !a.prefs.one.asks() { return }
     if !answered { a.prefs.dirty = true; return }
     let n = a.prefs.lines.len()
-    let free = !a.prefs.asking && a.prefs.ask_show.at == 0.0
-    a.prefs.one.drawn = [free && a.prefs.stands_whole(LINES + i) for i in 0..n]
-    let can = free && a.prefs.can_allow() && a.prefs.stands_whole(VERDICT) && a.prefs.pieces[VERDICT].on.at == 1.0
+    if a.prefs.asking || a.prefs.ask_show.at != 0.0 || a.prefs.one.covered { a.prefs.one.wait(); return }
+    a.prefs.one.drawn = [a.prefs.stands_whole(LINES + i) for i in 0..n]
+    let can = a.prefs.can_allow() && a.prefs.stands_whole(VERDICT) && a.prefs.pieces[VERDICT].on.at == 1.0
     if !can { a.prefs.one.button = .No } else if a.prefs.one.button == .No { a.prefs.one.button = .Drawn }
     if !can || a.prefs.focus != ALLOW_AT { a.prefs.one.ring = .No } else if a.prefs.one.ring == .No { a.prefs.one.ring = .Drawn }
 }
@@ -174,7 +196,7 @@ fn App.count_seen(mut a: App, now: u64) {
 /// What stands beside the buttons, and whether the one that allows can be pressed. Both are drawn when they change.
 fn App.verdict_says(a: App) -> str {
     if a.prefs.verdict_h() == 0.0 { return "" }
-    let what = if a.prefs.one.sent { "One moment." } else if a.prefs.unseen() is .Some(_) { "There is more to see first." } else { "This allows exactly what stands here." }
+    let what = if a.prefs.one.sent { "One moment." } else if a.prefs.one.covered { "The shelf may cover a part. Close it first." } else if a.prefs.unseen() is .Some(i) { if a.prefs.lines[i].h > a.prefs.view().h { "Make this window larger: a part does not fit." } else { "There is more to see first." } } else { "This allows exactly what stands here." }
     "${if a.prefs.can_allow() { "1" } else { "0" }}$what"
 }
 fn App.click_verdict(mut a: App, cell: u64) needs { Sys } fails { std.os.Errno } {
@@ -273,7 +295,7 @@ fn App.one_lines(a: App, wide: f64) -> Vec<Line> needs { Sys } {
         for x in l.files { if x.name.ends_with(".img") { out.push(words("says", UNREADABLE)); break } }
         let size: u64 = 0
         for x in l.files { size += x.size }
-        if l.files.len() > 0 { out.push(own("files", if l.files.len() == 1 { "Its file" } else { "Its files" }, "${std.text.join([x.name.clone() for x in l.files], ", ")} (${bytes_text(size.to_i64())})", "")) }
+        if l.files.len() > 0 { out.push(own("files", if l.files.len() == 1 { "Its file" } else { "Its files" }, "${std.text.join([x.name.clone() for x in l.files], ", ")} (${bytes_text(size.to_i64()).replace(" ", "\u{a0}")})", "")) }
         if l.digest != "" { out.push(own("digest", "Digest", in_groups(l.digest), "")) }
     }
     if row.plugin != 0 && !v.name.starts_with("yobu/") { out.push(deed("remove", "Remove", "Yobu deletes its own copy and what you chose for it. Your folder stays.", "Remove")) }

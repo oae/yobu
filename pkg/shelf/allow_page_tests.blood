@@ -20,8 +20,10 @@ fn Office.read_on(mut o: Office) needs { Sys, std.sys.Clock.TestControl } fails 
     for _ in 0..60 { if o.a.prefs.unseen() is .None { return }; o.a.click_verdict(REST)?; o.pass(0.6)? }
     assert false
 }
+/// The daemon hears what comes of that.
+fn Office.poke(mut o: Office) needs { Sys } fails { std.os.Errno } { o.push()?; o.serve()? }
 /// Presses the mouse button where "Allow" stands, also when it cannot be pressed.
-fn Office.poke(mut o: Office) needs { Sys } fails { std.os.Errno } {
+fn Office.push(mut o: Office) needs { Sys } fails { std.os.Errno } {
     let (r, _, _) = o.a.prefs.spot(VERDICT)
     let (x, y) = (r.x + r.w - IN - 20.0, r.y + 36.0)
     o.down(x, y)?
@@ -43,6 +45,14 @@ fn allow_waits_until_all_was_seen(dir: str) needs { Sys, std.sys.Clock.TestContr
     o.a.no_focus()
     o.rest()?
     assert o.allowed() == 0 && o.a.prefs.page == ONE_PAGE
+    // A window that somebody made too small says so.
+    o.size(760.0, 190.0)?
+    o.rest()?
+    for _ in 0..40 { o.a.click_verdict(REST)?; o.pass(0.3)? }
+    assert !o.a.prefs.can_allow() && o.a.verdict_says() == "0Make this window larger: a part does not fit."
+    o.size(760.0, 608.0)?
+    o.a.prefs.roll.way.jump(0.0)
+    o.rest()?
     // Going on passes over nothing, and leads to the end.
     o.read_on()?
     assert o.a.prefs.roll.way.to > o.a.prefs.most() - EDGE - 1.0 && o.a.prefs.roll.way.to <= o.a.prefs.most()
@@ -57,11 +67,11 @@ fn allow_waits_until_all_was_seen(dir: str) needs { Sys, std.sys.Clock.TestContr
     o.rest()?
     assert o.a.prefs.can_allow() && o.a.prefs.one.button == .Shown && o.a.verdict_says() == "1This allows exactly what stands here."
     let (look, digest): (u64, str) = if o.a.prefs.one.look is .Some(l) { (l.look, l.digest.clone()) } else { (0, "") }
-    o.poke()?
+    o.push()?
     // A second click on the way does not ask again.
-    o.poke()?
+    o.push()?
     o.frame()?
-    o.poke()?
+    o.push()?
     o.rest()?
     let sent = o.asked("plugin_allow")
     assert sent.len() == 1 && sent[0].look == .Some(look) && sent[0].digest == digest
@@ -174,6 +184,66 @@ fn the_same_again_asks_for_nothing_twice(dir: str) needs { Sys, std.sys.Clock.Te
     assert sent.len() == 1 && sent[0].look == .Some(was + 1)
 }
 
+/// Any program can open the shelf over the page.
+fn what_the_shelf_may_cover_does_not_count(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 1100.0)?
+    o.ready_for()?
+    let (r, _, _) = o.a.prefs.spot(VERDICT)
+    let (x, y) = (r.x + r.w - IN - 20.0, r.y + 36.0)
+    o.down(x, y)?
+    // It opens between the press and letting go.
+    o.a.open = true
+    o.frame()?
+    o.up(x, y)?
+    o.rest()?
+    o.poke()?
+    assert o.allowed() == 0 && !o.a.prefs.can_allow() && o.a.verdict_says().contains("Close it first.")
+    // On its way out it still lies there.
+    o.a.open = false
+    o.a.root = 999
+    o.a.reveal.at = 0.5
+    o.rest()?
+    assert !o.a.prefs.can_allow()
+    o.a.root = 0
+    // The second half of a double click on it comes too early.
+    o.pass(0.4)?
+    o.poke()?
+    assert o.allowed() == 0 && !o.a.prefs.can_allow()
+    // A new page closes it. If it comes again, what is below it is not seen.
+    o.a.open = true
+    o.visit_again(CLEAN)?
+    assert !o.a.open && o.a.prefs.page == ONE_PAGE
+    o.a.open = true
+    o.rest()?
+    assert o.a.prefs.unseen() is .Some(_) && o.a.prefs.one.seen.is_empty()
+    o.a.open = false
+    o.rest()?
+    o.poke()?
+    o.serve()?
+    assert o.allowed() == 1
+}
+
+/// What lay over the page and is gone may have taken the first click.
+fn what_comes_back_waits_again(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 1100.0)?
+    let root = o.a.prefs.root
+    for back in 0..2u64 {
+        o.ready_for()?
+        if back == 0 { o.a.take_prefs(.Focus { root, on: false })?; o.a.take_prefs(.Focus { root, on: true })? } else { o.a.take_prefs(.Leave { root })?; o.a.take_prefs(.Move { root, x: 5.0, y: 5.0 })? }
+        o.pass(0.4)?
+        assert !o.a.prefs.can_allow() && o.a.prefs.unseen() is .None
+        o.poke()?
+        assert o.allowed() == 0
+        o.rest()?
+        assert o.a.prefs.can_allow() && o.a.prefs.one.button == .Shown
+        o.a.go_back()?
+        o.rest()?
+    }
+    o.ready_for()?
+    o.poke()?
+    assert o.allowed() == 1
+}
+
 fn a_refusal_is_told(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let o = Office.open(dir, 900.0, 1100.0)?
     o.ready_for()?
@@ -187,6 +257,77 @@ fn a_refusal_is_told(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { 
     o.poke()?
     o.rest()?
     assert o.allowed() == 1 && o.state_of(CLEAN) == "on"
+}
+
+/// What counts is only what was on the window, and one press for one look.
+fn only_what_was_shown_counts(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 1100.0)?
+    o.ready_for()?
+    // A frame that nobody answers says nothing, and neither does a line whose new drawing is not there yet.
+    assert o.a.prefs.stands_whole(LINES)
+    o.a.prefs.one.drawn = []
+    o.a.note_page(false)
+    assert o.a.prefs.one.drawn.is_empty()
+    o.a.prefs.pieces[LINES].stale = true
+    assert !o.a.prefs.stands_whole(LINES)
+    o.rest()?
+    // Other words in the same place were not seen.
+    o.a.prefs.one.say = "Something else."
+    o.a.words_changed()
+    assert !o.a.prefs.can_allow() && o.a.prefs.unseen() is .Some(_)
+    // The button goes down while its new colours are on their way to the window, and up when they are there.
+    for _ in 0..300 { if o.a.prefs.one.button != .Drawn { o.frame()?; o.serve()? } }
+    assert o.a.prefs.one.button == .Drawn
+    let (r, _, _) = o.a.prefs.spot(VERDICT)
+    let (x, y) = (r.x + r.w - IN - 20.0, r.y + 36.0)
+    o.down(x, y)?
+    o.pass(0.2)?
+    assert o.a.prefs.can_allow() && o.a.prefs.one.button == .Shown
+    o.up(x, y)?
+    o.serve()?
+    assert o.allowed() == 0
+    // An answer about another plugin changes nothing.
+    let was = o.a.prefs.one.look.clone()
+    let other = o.looks[0].clone()
+    other.name = "folder/dev.sample.other"
+    other.look = 77
+    o.a.look_came(yobu.base.Reply { ok: true, data: std.json.encode(other) }, std.bytes.Bytes.from_vec([]))?
+    assert o.a.prefs.one.look == was
+    // The files change while the daemon looks at them: it looks once more.
+    let _ = o.asked("")
+    for _ in 0..2 { o.a.prefs.plugins.look_at = .Some(std.sys.Clock.now()); o.frame()? }
+    o.rest()?
+    assert o.asked("plugin_look").len() == 2
+    o.rest()?
+    // The daemon takes its time: pressing again asks for nothing.
+    assert o.a.prefs.can_allow()
+    o.push()?
+    for _ in 0..200 { o.frame()? }
+    o.push()?
+    o.serve()?
+    assert o.allowed() == 1
+}
+
+/// A question lies over the page while it is asked.
+fn a_question_covers_the_page(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 1100.0)?
+    o.visit("folder/dev.sample.sort")?
+    o.rest()?
+    o.read_on()?
+    o.rest()?
+    let _ = o.asked("")
+    assert o.a.prefs.can_allow()
+    o.a.ask_about(.Remove)
+    o.rest()?
+    assert o.a.prefs.asking && !o.a.prefs.can_allow()
+    o.a.reply(0)?
+    for _ in 0..200 { if o.a.prefs.ask_show.at != 0.0 { o.frame()? } }
+    o.pass(0.4)?
+    o.poke()?
+    assert !o.a.prefs.can_allow() && o.allowed() == 0
+    o.rest()?
+    o.poke()?
+    assert o.allowed() == 1
 }
 
 fn leaving_the_page_ends_the_look(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
@@ -376,7 +517,7 @@ fn all_of_it_has_room(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     }
 }
 
-enum Way { Seen, Keys, Change, Same, Refused, Left, Which, List, Themes, Room }
+enum Way { Shown, Question, Cover, Back, Seen, Keys, Change, Same, Refused, Left, Which, List, Themes, Room }
 fn at_the_door(which: Way) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -384,6 +525,10 @@ fn at_the_door(which: Way) needs { Sys } fails { std.sys.IoError, std.os.Errno, 
     let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
     provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
         match which {
+            .Cover => what_the_shelf_may_cover_does_not_count(dir)?
+            .Back => what_comes_back_waits_again(dir)?
+            .Shown => only_what_was_shown_counts(dir)?
+            .Question => a_question_covers_the_page(dir)?
             .Seen => allow_waits_until_all_was_seen(dir)?
             .Keys => no_key_allows_by_accident(dir)?
             .Change => a_change_makes_it_void(dir)?
@@ -426,4 +571,16 @@ test "no drawing of the pages about plugins takes a colour from elsewhere" {
 }
 test "long names in every script have room in the narrowest window" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_the_door(.Room)? }
+}
+test "a page that the shelf may lie over cannot be allowed, and is not seen" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_the_door(.Cover)? }
+}
+test "after something lay over the page the button waits again" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_the_door(.Back)? }
+}
+test "only what was shown on the window counts" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_the_door(.Shown)? }
+}
+test "the button waits again after a question" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_the_door(.Question)? }
 }
