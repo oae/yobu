@@ -26,10 +26,78 @@ fn keys_before_the_buttons(dir: str) needs { Sys, std.sys.Clock.TestControl } fa
     } }
 }
 
+/// Words that begin on the page Plugins stay there however they come, and what plugins come meanwhile is searched too.
+fn words_and_plugins(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = many(dir)?
+    o.a.focus_on(Place { piece: SEARCH })?
+    for c in ["r", "e", "t"] { o.press(Key { sym: 0x100, text: c.clone() })?; o.pass(0.05)?; assert o.a.prefs.page == PLUGINS_PAGE }
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    o.a.prefs.pasting = o.a.prefs.typing
+    o.a.paste_prefs("ent")?
+    assert o.a.prefs.page == PLUGINS_PAGE && o.a.prefs.query == "retent"
+    o.a.deaf = false
+    o.a.take_prefs(.Preedit { text: "io" })?
+    o.a.take_prefs(.Preedit { text: "" })?
+    o.a.take_prefs(.Commit { text: "ion" })?
+    o.rest()?
+    assert o.a.prefs.page == PLUGINS_PAGE && o.a.prefs.query == "retention" && o.shown().is_empty()
+    for _ in 0..9 { o.press(Key { sym: BACKSPACE })?; o.pass(0.05)?; assert o.a.prefs.page == PLUGINS_PAGE }
+    assert o.a.prefs.query == "" && o.a.prefs.plugins.own
+    // Nothing has the words, until a plugin with them comes, and when it has gone.
+    o.type_in("quince")?
+    let without = o.there.plugins.clone()
+    for there in [false, true, false] {
+        o.there.plugins = without.clone()
+        if there { o.there.plugins.push(row_of("folder/dev.sample.quince", "Quince", "off", 30)) }
+        o.a.obey(yobu.base.Event { event: "sources" })?
+        o.rest()?
+        assert o.a.prefs.found[PLUGINS_PAGE] == there && (o.a.says(BARE) == "true") != there && (o.shown().len() == 1) == there
+        assert o.a.prefs.typing.piece == SEARCH && o.a.prefs.field.text == "quince"
+    }
+}
 
+/// Escape takes the words out while the caret is among them, and goes back to the row where it is not.
+fn escape_where_the_caret_is(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = many(dir)?
+    for caret in [true, false] {
+        o.type_in("clip")?
+        o.enter("clipboard")?
+        assert o.a.prefs.page == CLIPS_PAGE && o.a.prefs.query == "clip" && o.a.prefs.typing == NOWHERE
+        if caret {
+            o.a.focus_on(Place { piece: SEARCH })?
+            o.press(Key { sym: ESCAPE })?
+            o.rest()?
+            assert o.a.prefs.page == CLIPS_PAGE && o.a.prefs.query == "" && o.a.prefs.typing.piece == SEARCH
+        }
+        o.press(Key { sym: ESCAPE })?
+        o.rest()?
+        assert o.a.prefs.page == PLUGINS_PAGE && o.a.prefs.query == (if caret { "" } else { "clip" })
+    }
+}
 
+/// The page gets other lines: the caret does not go to another one than its own, and the pointer is no hand where nothing is.
+fn other_lines(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = many(dir)?
+    o.a.s.shape = 5000
+    o.a.s.hover = o.a.prefs.root
+    let (x, y) = o.middle(Place { piece: o.line("folder/dev.sample.sort") })
+    o.a.take_prefs(.Move { root: o.a.prefs.root, x, y })?
+    assert o.a.s.cursor == 4
+    o.there.plugins = []
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    assert o.a.prefs.at == NOWHERE && o.a.s.cursor == 1
+    o.a.turn_to(CLIPS_PAGE)?
+    o.rest()?
+    o.a.focus_on(Place { piece: o.line("items"), cell: 1 })?
+    assert o.a.prefs.typing.piece == o.line("items")
+    o.a.prefs.more = !o.a.prefs.more
+    o.a.words_changed()
+    assert o.a.prefs.typing == NOWHERE && o.a.prefs.blink_at is .None
+}
 
-enum Odd { Buttons }
+enum Odd { Buttons, Plugins, Escape, Lines }
 fn odd_moment(which: Odd) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -38,9 +106,21 @@ fn odd_moment(which: Odd) needs { Sys } fails { std.sys.IoError, std.os.Errno, s
     provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
         match which {
             .Buttons => keys_before_the_buttons(dir)?
+            .Plugins => words_and_plugins(dir)?
+            .Escape => escape_where_the_caret_is(dir)?
+            .Lines => other_lines(dir)?
         }
     }
 }
 test "keys that come before a question has its buttons do nothing" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { odd_moment(.Buttons)? }
+}
+test "words on the page Plugins stay there however they come, and find a plugin that comes later" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { odd_moment(.Plugins)? }
+}
+test "Escape on a page below takes the words out only where the caret is among them" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { odd_moment(.Escape)? }
+}
+test "a page that gets other lines leaves neither a caret nor a hand where nothing is" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { odd_moment(.Lines)? }
 }
