@@ -113,6 +113,9 @@ is in `~/.blood/bin`. `scripts/build-plugins.sh` writes
 real `build/yobu-plug` with the plugins in `build/test-plugins`, so both are
 built before them. `scripts/e2e.sh` runs the built programs together in a
 sandbox of their own; `scripts/e2e.sh measure` prints memory, wake-ups and times.
+Before a merge into `main` also run `rtk proxy scripts/figures.sh build OLD`, where
+the folder `OLD` has the programs as they were: it compares both with the figures
+in `README.md`, which have to hold.
 Tests use made-up data, private sockets and their own runtime folder, never the
 live clipboard, database, keyring or session.
 
