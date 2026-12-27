@@ -699,7 +699,8 @@ is meant by them, all rows stay.
   out (`why` of its answer), and that plugins with code are off.
 - A row that goes gives its surface back with the next frame (`Prefs.gone`), the one that moves the others: a surface that
   is destroyed is gone from the screen at once.
-- The folders that are watched are the first 64 by name (`watched`), as the daemon reads them.
+- The folders that are watched are the first 64 by name (`watched`). The daemon reads those of installed plugins before others:
+  when there are more than 64, a change in one that is not watched shows when the page opens again.
 - `Sought` and `App.draw_counts` (names with numbers, one of them chosen) know nothing of plugins, for another list that
   needs the same.
 
