@@ -618,8 +618,8 @@ open a new one comes in at the end where there is room for it, else with the nex
   and sends `plugin_told` when a frame with the whole words was on the screen.
 
 `Pen.show_emoji` draws the emoji of a card from the picture in the font and lets go of it. cairo would keep each one for as long as
-the shelf lives: after a walk through all emoji that was 75 MB, and is 4 now. Fonts that draw theirs in another way still go
-through cairo.
+the shelf lives: after a walk through all emoji that was 75 MB, and is 6 now, more than half of it pages of the font, which
+the kernel takes back when it needs the room. Fonts that draw theirs in another way still go through cairo.
 
 `Rows.of(fonts, text, type, wide)` in `rows.blood` cuts a long text into rows, at line ends and where one is full; `draw` lays
 out only those in view, and answers whether the last one was. A row that turns out wider in the font is halved then, so ask
