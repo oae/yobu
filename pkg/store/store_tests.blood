@@ -440,12 +440,12 @@ test "a damaged page costs the clips on it, and nothing more once the history ha
                 if !cards.any(|it| it.title == "mine") { mine += 1 }
                 // The damaged file is still there when it has more than the new one.
                 if loss.any() { assert std.bytes.eq(std.sys.Fs.read("$path-damaged")?, bad) } else { assert s.aside() is .None }
-                // Only then a secret may be readable: it is about to be judged again.
-                let again = s.unjudged(5)? is .Some(_)
-                if again { unsure += 1 }
+                // Nobody knows then what was covered: the texts wait again, and the pictures stay covered but for the one with a result.
+                let all = s.waiting()?.len() > 0
+                if all { unsure += 1; assert s.waiting()? == [i - 9 for i in 10..34i64 if i % 3 == 2] }
                 for it in cards {
                     let i = it.created_at
-                    assert it.kind == sample(i).kind && it.favorite == (i == 16) && (it.sensitive == (i == 20) || i == 20 && again) && it.size == body(i).len().to_i64()
+                    assert it.kind == sample(i).kind && it.favorite == (i == 16) && it.sensitive == (i == 20 || all && i != 13) && it.size == body(i).len().to_i64()
                     assert it.title == (if i == 16 { "mine" } else { "clip$i" })
                     let id = std.num.parse_i64(it.id)?
                     match try s.payload(id) {
@@ -757,6 +757,10 @@ test "a new detector goes through the clips with text once" {
         s.judged(2)?
         s.judged(1)?
         assert s.unjudged(2)? is .None && s.unjudged(3)? == .Some([shot, link])
+        // What the lens has found meanwhile in a picture counts, and then there is no text of it, nor is the picture one.
+        assert std.bytes.eq(s.words(shot, 0, 4)?, "the ")
+        s.cover(shot)?
+        assert s.words(shot, 4, 9)?.is_empty() && s.harmless(shot)? == 0 && !s.plain(shot)?
     }
 }
 
@@ -787,6 +791,9 @@ test "a long text is covered until it is judged to its end, and stays so if ther
             assert std.bytes.eq(s.words(2, 0, 4)?, "2 2 ")
             s.delete(2)?
             assert s.words(2, 4, 4)?.is_empty() && s.harmless(2)? == 0
+            // One that lost its content was judged by its card alone. When that comes back it waits again.
+            s.db.exec("UPDATE clips SET payload=NULL WHERE id=1")?
+            assert s.insert(text("1 ".repeat(9000)), yobu.base.Config {}, 7)? == Inserted { id: 1, fresh: false, rest: 15360 } && covered(s, 1) && s.waiting()? == [1, 3]
             s.cover(1)?
             assert covered(s, 1) && s.waiting()? == [3] && s.classify(1, 7, "d", "rust", 0.5, "Rust snippet")? == false
         }

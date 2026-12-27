@@ -34,9 +34,11 @@ plugins are all plausible.
   Clips are gone, favourites too, if the page held their card. One that lost only
   its content, or the end of its preview, stays in the list and cannot be copied;
   copied again, it is whole, and still a favourite, or a secret, if it was one.
-  Pictures whose text cannot be read are analyzed again. Damage to an index or to
-  the search costs nothing. Meanwhile, some two seconds and one more for every
-  100 MB, the shelf gets no answer, and what is copied then can be missed.
+  Pictures whose text cannot be read are analyzed again. If the list of what is
+  covered cannot be read, every text is covered until it is judged again, and so
+  are, from then on, the pictures and files that nothing is known about. Damage to
+  an index or to the search costs nothing. Meanwhile, some two seconds and one more
+  for every 100 MB, the shelf gets no answer, and what is copied then can be missed.
 - If something was lost, the shelf says what for a day, `yobu status` and the
   journal say so too, and the damaged file is kept beside the new one as
   `yobu.db-damaged`: with the same key, for its owner only, and for 14 days. It

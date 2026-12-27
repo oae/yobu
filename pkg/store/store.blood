@@ -414,12 +414,17 @@ fn Store.fill(mut s: Store, path: str, bare: bool) -> (Loss, Vec<i64>) needs { S
     for id in s.pour(to, "clip_vision_labels", 4, [by_clip, "SELECT * FROM clip_vision_labels NOT INDEXED WHERE clip_id=?1"], seen, ANY)?.gone { again.push(id) }
     // Nobody knows whether these pictures had a text. Those that still have their content are looked at again.
     for id in again { loss.unread += to.enqueue("AND m.id=?1 AND c.payload IS NOT NULL", id, "bulk", true, std.sys.Clock.wall().ns / 1000000000)? }
-    // Nobody knows what a lost row covered, so everything is judged again.
-    let judged = s.pour(to, "clip_covered", 2, ["SELECT * FROM clip_covered WHERE clip_id=?1"], here, ANY)?.gone.is_empty()
+    // Nobody knows what a lost row covered: a text is covered until it is judged again, a picture without a result stays so.
+    for id in s.pour(to, "clip_covered", 2, ["SELECT * FROM clip_covered WHERE clip_id=?1"], here, ANY)?.gone {
+        let _ = to.run("""
+            INSERT INTO clip_covered SELECT m.id,c.kind IN ('image','file') FROM clips m INDEXED BY clips_meta_idx CROSS JOIN clips c ON c.id=m.id
+            WHERE m.id=?1 AND m.sensitive=0 AND m.placeholder=0 AND m.id NOT IN (SELECT clip_id FROM clip_vision)
+            """, [id])?
+    }
     for (table, column, parent) in [
         ("clip_tags", "clip_id", "clips"), ("clip_tags", "tag_id", "tags"), ("clip_collections", "clip_id", "clips"), ("clip_collections", "collection_id", "collections")
     ] { to.exec("DELETE FROM $table WHERE $column NOT IN (SELECT id FROM $parent)")? }
-    if judged { for version in s.db.numbers("PRAGMA user_version")? { to.exec("PRAGMA user_version=$version")? } }
+    for version in s.db.numbers("PRAGMA user_version")? { to.exec("PRAGMA user_version=$version")? }
     to.exec("COMMIT")?
     (loss, got.torn)
 }
@@ -635,8 +640,8 @@ fn Store.put(s: Store, sql: str, digest: str, c: yobu.base.Capture, payload: [u8
     id
 }
 
-/// Keeps a capture, then makes room if it was new. Only the first piece of its text is judged by then: a new one that is
-/// longer is covered until `harmless` or `cover` says what the rest of it is.
+/// Keeps a capture, then makes room if it was new. Only the first piece of its text is judged by then: one that is longer is
+/// covered until `harmless` or `cover` says what the rest of it is, if it is new or had lost its content.
 pub fn Store.insert(mut s: Store, c: yobu.base.Capture, config: yobu.base.Config, now: i64) -> Inserted needs { Sqlite } fails { yobu.base.Fault } {
     match c.payload {
         .Some(bytes) => s.keep(c, bytes, std.hash.blake3(bytes), config, now)?
@@ -647,21 +652,33 @@ pub fn Store.insert(mut s: Store, c: yobu.base.Capture, config: yobu.base.Config
 fn Store.keep(mut s: Store, c: yobu.base.Capture, payload: [u8], digest: [u8; 32], config: yobu.base.Config, now: i64) -> Inserted needs { Sqlite } fails { yobu.base.Fault } {
     let name = yobu.base.hex(digest)
     let expires = now + config.oversize_expiry_hours.to_i64() * 3600
-    let old = s.put(AGAIN, name, c, payload, expires, now)?
-    if old != 0 && c.sensitive { s.cover(old)? }
-    if old != 0 { return Inserted { id: old, fresh: false, rest: 0 } }
     let first = yobu.base.piece_at(0)
     let rest = if c.sensitive || c.placeholder || c.kind == "image" || c.kind == "file" || payload.len() <= first { 0u64 } else { yobu.base.next_piece(payload[0..first]) }
-    s.top = if rest == 0 { s.put(FRESH, name, c, payload, expires, now)? } else {
+    if rest > 0 && s.whole(name)? { rest = 0 }
+    let (id, fresh) = if rest == 0 { s.place(name, c, payload, expires, now)? } else {
         // Both or none: a daemon that ends in between must not leave a text that looks as if it had been judged.
-        s.db.whole<i64>() {
-            let id = s.put(FRESH, name, c, payload, expires, now)?
-            let _ = s.db.run("INSERT INTO clip_covered VALUES(?1,0)", [id])?
-            id
+        s.db.whole<(i64, bool)>() {
+            let got = s.place(name, c, payload, expires, now)?
+            let _ = s.db.run("INSERT OR IGNORE INTO clip_covered VALUES(?1,0)", [got.0])?
+            got
         }?
     }
-    s.prune(config, now)?
-    Inserted { id: s.top, fresh: true, rest }
+    if fresh { s.top = id; s.prune(config, now)? } else if c.sensitive { s.cover(id)? }
+    Inserted { id, fresh, rest }
+}
+
+/// The row that had these bytes, or a new one, and whether it is new.
+fn Store.place(s: Store, digest: str, c: yobu.base.Capture, payload: [u8], expires: i64, now: i64) -> (i64, bool) needs { Sqlite } fails { yobu.base.Fault } {
+    let old = s.put(AGAIN, digest, c, payload, expires, now)?
+    if old != 0 { (old, false) } else { (s.put(FRESH, digest, c, payload, expires, now)?, true) }
+}
+
+/// Whether there is a clip with these bytes that still has them. Of one without them only the card was judged.
+fn Store.whole(s: Store, digest: str) -> bool needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.prepare("SELECT 1 FROM clips WHERE digest=?1 AND typeof(payload)<>'null'")?
+    defer Stmt.close(move st)
+    st.text(1, digest)
+    st.step()?
 }
 
 /// Applies the retention settings: age, then number, then size, from the oldest. Favourites and members of a
@@ -819,11 +836,11 @@ pub fn Store.classify(s: Store, id: i64, digest_of: i64, detector: str, language
 /// The clips whose text is not judged to the end, the newest last.
 pub fn Store.waiting(s: Store) -> Vec<i64> needs { Sqlite } fails { yobu.base.Fault } { s.db.numbers("SELECT clip_id FROM clip_covered WHERE found=0 ORDER BY clip_id")? }
 
-/// The text of the clip is judged to the end, and there is nothing in it. If it was covered until now, and the model may
-/// have a look at its language, this answers when it was copied, otherwise 0.
+/// The text of the clip is judged to the end, and there is nothing in it. If it was covered only until then, and the model may
+/// have a look at its language, this answers when it was copied, otherwise 0. What somebody else has found stays.
 pub fn Store.harmless(mut s: Store, id: i64) -> i64 needs { Sqlite } fails { yobu.base.Fault } {
     s.db.put_down()
-    if s.db.run("DELETE FROM clip_covered WHERE clip_id=?1", [id])? == 0 { return 0 }
+    if s.db.run("DELETE FROM clip_covered WHERE clip_id=?1 AND found=0", [id])? == 0 { return 0 }
     let st = s.db.with("SELECT m.created_at FROM clips m INDEXED BY clips_meta_idx CROSS JOIN clips c ON c.id=m.id WHERE m.id=?1 AND m.sensitive=0 AND c.kind IN ('text','code')", [id])?
     defer Stmt.close(move st)
     if st.step()? { st.int_at(0) } else { 0 }
@@ -856,7 +873,8 @@ pub fn Store.judged(s: Store, detector: i64) needs { Sqlite } fails { yobu.base.
 }
 
 /// What a detector reads of a clip: `most` bytes from `at` on of the text found in its picture, or of its own. One that
-/// lost its content still shows what its card says; nothing if the clip is gone. To be followed by the next piece, `harmless` or `cover`: until then the text stays open.
+/// lost its content still shows what its card says; nothing if the clip is gone, or a picture whose text is forgotten. To be
+/// followed by the next piece, `harmless` or `cover`: until then the text stays open.
 pub fn Store.words(mut s: Store, id: i64, at: u64, most: u64) -> Vec<u8> needs { Sqlite } fails { yobu.base.Fault } {
     let out = s.db.piece(id, at, most)?
     s.sure()?
