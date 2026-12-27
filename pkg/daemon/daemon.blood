@@ -26,6 +26,7 @@ const AT_SCAN: u64 = 5
 const AT_SAVE: u64 = 6
 const AT_BACK: u64 = 7
 const AT_PLUG: u64 = 8
+const AT_OLD: u64 = 10
 const FD_SLOTS: u64 = 16
 
 const MS: u64 = 1000000
@@ -47,6 +48,10 @@ pub linear struct App {
     config: yobu.base.Config
     /// The time and size of config.toml when `config` was read.
     stamp: (i64, u64)
+    /// Why config.toml cannot be read, while it cannot. Nothing is copied then: it may say that nothing should be.
+    unread: str = ""
+    /// When clips that are too old were looked for last.
+    pruned_at: i64 = 0
     clip: Clip
     bus: Bus = Bus {}
     key: Keyring = Keyring {}
@@ -167,12 +172,16 @@ fn take_door() -> i32 needs { Sys } fails { yobu.base.Fault } {
 
 pub fn run() -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
     let door = take_door()?
-    let config = yobu.base.Config.load()?
+    let stamp = config_stamp()
+    let (config, unread) = match try yobu.base.Config.load() {
+        .Ok(c) => (c, "")
+        .Err(f) => { say("warning: ${unreadable(f.why)}"); (yobu.base.Config {}, f.why.clone()) }
+    }
     for name in ["previews", "url-previews", "file-previews"] { std.sys.Fs.remove_tree("${yobu.base.runtime_dir()}/$name") ?? () }
     let clip = Clip.open(yobu.wire.display_path() ?? "") catch { _ => fail yobu.base.Fault { why: "unable to reach the Wayland compositor" } }
     let poll = std.sys.Poll.open() catch { _ => fail yobu.base.Fault { why: "unable to watch for events" } }
     let store = yobu.store.Store.memory("starting")?
-    let a = App { store, config, clip, poll, timers: std.sys.TimerHeap.new(), door, stamp: (0, 0) }
+    let a = App { store, config, clip, poll, timers: std.sys.TimerHeap.new(), door, stamp, unread }
     let code = try a.serve()
     if a.lens_held { a.hold_lens(false) }
     if code is .Ok(_) { std.sys.Fs.remove(yobu.base.socket_path()) ?? () }
@@ -185,7 +194,6 @@ fn App.serve(mut a: App) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.
     let signals = std.sys.Signals.open([.Term, .Int]) catch { _ => fail yobu.base.Fault { why: "unable to watch for signals" } }
     defer std.sys.Signals.close(move signals) ?? ()
     if std.sys.Signals.poll_fd(signals) is .Some(fd) { a.watch(fd.raw_fd(), SIGNALS, false) }
-    a.stamp = config_stamp()
     a.watch(a.clip.conn.sock, WAYLAND, false)
     a.join_bus()
     let ready: Vec<std.sys.PollEvent> = []
@@ -241,6 +249,7 @@ fn App.deadline(mut a: App, slot: u64) needs { Sys } {
     else if slot == AT_SCAN { a.rescan() catch { yobu.base.Fault { why } => say(why) } }
     else if slot == AT_SAVE { a.save_again() }
     else if slot == AT_BACK { a.go_back() }
+    else if slot == AT_OLD { a.prune_old() }
     else if slot == AT_REST {
         a.rested = true
         // A picture that was still being made when the shelf closed.
@@ -265,22 +274,80 @@ fn config_stamp() -> (i64, u64) needs { std.sys.Fs, std.sys.Env } {
     (st.modified.ns, st.len)
 }
 
-/// Reads config.toml again when it changed. A broken edit keeps the settings in use.
+/// Reads config.toml again when it changed. A broken edit keeps the settings in use, but until it is mended nothing is copied.
 fn App.refresh(mut a: App) needs { Sys } {
     let now = config_stamp()
-    if now == a.stamp { return }
+    let same = now == a.stamp
+    // A file that could not be read may be allowed to be read by now, and look no different.
+    if same && a.unread == "" { return }
     a.stamp = now
     match try yobu.base.Config.load() {
         .Ok(c) => a.adopt(c)
-        .Err(f) => say("${f.why}; the previous settings stay in use")
+        .Err(f) => {
+            if same && f.why == a.unread { return }
+            say("warning: ${unreadable(f.why)}")
+            a.unread = f.why.clone()
+            a.end_pulls()
+            a.changed = true
+        }
     }
 }
 /// These settings are in use from now on.
 fn App.adopt(mut a: App, move c: yobu.base.Config) needs { Sys } {
     let follow = follows_desktop(c) && !follows_desktop(a.config)
+    let (clipboard, links) = (a.config.clipboard.enabled, a.config.link_previews())
     a.config = c
+    if a.unread != "" { a.unread = ""; a.changed = true }
     // The portal may not have been worth starting before. Without a bus it is asked when there is one.
     if follow { a.ask_desktop() }
+    if links && !a.config.link_previews() { drop_files("url-previews", "") }
+    if clipboard != a.config.clipboard.enabled { a.turned() }
+}
+
+/// Whether what is copied is read at all.
+fn App.copies(a: App) -> bool { a.config.clipboard.enabled && a.unread == "" }
+
+/// The clipboard was just switched off, or on again. Off, all work on clips ends; what waits stands in the history file, and
+/// goes on when it is on again.
+fn App.turned(mut a: App) needs { Sys } {
+    a.idle()
+    if a.config.clipboard.enabled {
+        let done = try a.tried<()> { x => try x.look_through() }
+        if done is .Err(f) { say(f.why) }
+    } else {
+        a.end_pulls()
+        for folder in ["previews", "url-previews"] { drop_files(folder, "") }
+    }
+    a.changed = true
+    let _ = a.tell(yobu.base.Event { event: "sources" })
+}
+
+/// Forgets what waits to be judged, or for the lens.
+fn App.idle(mut a: App) {
+    a.code.clear()
+    a.fresh.clear()
+    a.unjudged.clear()
+    a.judging = Judging {}
+    a.vision_due = false
+    a.vision_new = false
+    a.timers.set(AT_SCAN, .None)
+}
+
+/// What still comes in from other programs is not wanted any more.
+fn App.end_pulls(mut a: App) needs { std.sys.Poll, std.os.Libc } {
+    while a.clip.pulls.len() > 0 {
+        let fd = a.clip.pulls[0].fd
+        a.forget(fd)
+        if a.clip.take_pull(fd) is .Some(p) { a.moved += p.data.len() }
+    }
+}
+
+/// Lets clips go whose time is over, though nothing new came to push them out.
+fn App.prune_old(mut a: App) needs { Sys } {
+    a.pruned_at = wall_seconds()
+    let done = try a.tried<()> { x => try x.store.prune(x.config, wall_seconds()) }
+    if done is .Err(f) { say(f.why) }
+    if !a.store.gone.is_empty() { a.changed = true }
 }
 
 // The clipboard.
@@ -325,9 +392,10 @@ fn App.excluded(a: App, from: yobu.base.Source) -> bool {
 fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
     if is_ours(o.mimes.view_of()) { a.held = a.taken; return }
     a.held = 0
+    a.refresh()
+    if !a.copies() { return }
     let ways = wanted(o.mimes.view_of())
     if ways.is_empty() || paused() { return }
-    a.refresh()
     let win = active_window() catch { yobu.base.Fault { why } => { say("$why; a copy was left out"); return } }
     let front = win ?? Win.default()
     // A screenshot tool only hands on a picture of what is below it. That is left out if it may show an excluded one.
@@ -367,6 +435,9 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
         let Pull { data, mime, limit, from, shot, late, .. } = p
         // Such a program has taken over what is no clip.
         if a.is_given(data.view_of()) { if a.held == 0 && !late { a.held = -1 }; return }
+        // It may have been switched off since these bytes were asked for.
+        a.refresh()
+        if !a.copies() { return }
         if capture_of(mime, data.into_vec(), limit, false, from) is .Some(c) {
             if c.kind == "file" && names_local(c.preview) { c.title = "Local file" }
             if c.kind == "image" && shot { c.title = yobu.base.SCREENSHOT.clone() }
@@ -379,8 +450,11 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
 }
 
 /// Stores a capture and queues what the models should look at.
-fn App.keep(mut a: App, c: yobu.base.Capture, now: i64) -> i64 needs { Sys } fails { yobu.base.Fault } {
-    let kept = a.store.insert(c, a.config, now)?
+fn App.keep(mut a: App, c: yobu.base.Capture, now: i64) -> i64 needs { Sys } fails { yobu.base.Fault } { a.take_in(c, now, .None)? }
+
+/// The same for what a plugin made: `by` is its name.
+fn App.take_in(mut a: App, c: yobu.base.Capture, now: i64, by: Option<str>) -> i64 needs { Sys } fails { yobu.base.Fault } {
+    let kept = match by { .Some(plugin) => a.store.insert_made(c, a.config, now, plugin)?, .None => a.store.insert(c, a.config, now)? }
     // An open shelf hears of a long text when it is judged, a moment later: it would only show it covered.
     if kept.rest > 0 { a.fresh.push((kept.id, kept.rest)); a.timers.set(AT_SCAN, .Some(0)) } else { a.changed = true }
     if c.sensitive && !kept.fresh { drop_previews(kept.id, if c.kind == "url" { std.text.from_utf8_lossy(c.payload ?? []) } else { "" }) }
@@ -389,7 +463,7 @@ fn App.keep(mut a: App, c: yobu.base.Capture, now: i64) -> i64 needs { Sys } fai
     if c.theme is .Some(_) { let _ = a.store.classify(kept.id, now, "yobu", "json", 1.0, language_title("json"))?; return kept.id }
     let waiting = false
     for q in mut a.code { if q.0 == kept.id { q.1 = now; waiting = true } }
-    if kept.fresh && kept.rest == 0 && !waiting && (c.kind == "text" || c.kind == "code") { a.guess(kept.id, now) }
+    if kept.fresh && kept.rest == 0 && !waiting && (c.kind == "code" || c.kind == "text" && !one_word(c.payload ?? [])) { a.guess(kept.id, now) }
     if !a.config.image_search() { return kept.id }
     let file = c.kind == "file" && a.config.vision.analyze_local_image_files && names_an_image((c.payload ?? []).view_of())
     if c.kind == "image" || file {
@@ -428,8 +502,11 @@ fn App.is_given(a: App, bytes: [u8]) -> bool needs { std.sys.Clock } {
     a.given is .Some(g) && std.sys.Clock.now() < g.1 && std.hash.blake3(bytes) == g.0
 }
 
-/// The shelf was asked to come. Old clips that nobody has seen for a day may go once it is there.
-fn App.shelf_opens(mut _a: App) needs { Sys } {}
+/// The shelf was asked to come. Once it is there, clips whose time is over go, if nobody has looked for them for a day.
+fn App.shelf_opens(mut a: App) needs { Sys } {
+    let since = wall_seconds() - a.pruned_at
+    if since < 0 || since >= 86400 { a.timers.set(AT_OLD, .Some(a.calm_until)) }
+}
 
 /// Moves the clip that was just taken out to the top. It is on the clipboard already, so a failure here takes nothing away.
 fn App.used(mut a: App, id: i64) needs { Sys } {
@@ -489,9 +566,9 @@ fn App.read_bus(mut a: App) -> bool needs { Sys } fails { yobu.base.Fault } {
 
 fn App.on_message(mut a: App, m: Msg) needs { Sys } fails { yobu.base.Fault } {
     if m.kind == CALL {
-        let count = if m.member.starts_with("Get") { (a.store.counts() ?? yobu.store.Counts { items: 0, bytes: 0 }).items } else { 0 }
+        let note = if m.member.starts_with("Get") { a.tray_note() } else { "" }
         // Anyone on the bus can call: what makes no sense is refused, and costs nobody the bus.
-        let clicked = tray_call(mut a.bus, m, count) catch { yobu.base.Fault { .. } => { a.bus.refuse(m) ?? (); false } }
+        let clicked = tray_call(mut a.bus, m, note) catch { yobu.base.Fault { .. } => { a.bus.refuse(m) ?? (); false } }
         if clicked { a.toggle_shelf() }
         return
     }
@@ -569,25 +646,33 @@ fn App.unlock(mut a: App, key: [u8]) needs { Sys } {
     let disk = saved(key) catch { yobu.base.Fault { why } => { a.in_memory("History is memory-only: $why"); return } }
     a.timers.set(AT_KEY, .None)
     let old = std.mem.replace(mut a.store, move disk)
-    let held = unload(mut old) catch { yobu.base.Fault { why } => { say(why); [] } }
-    yobu.store.Store.close(move old)
+    // With the clipboard off, what was only in memory is forgotten.
+    let held = if !a.config.clipboard.enabled { [] } else { unload(mut old) catch { yobu.base.Fault { why } => { say(why); [] } } }
     a.why = ""
-    a.code.clear()
-    a.fresh.clear()
-    a.judging = Judging {}
-    let done = try a.surely<()> { x => try x.begin(held) }
+    a.idle()
+    let done = try a.surely<()> { x => try x.begin(held, old) }
     if done is .Err(f) { say(f.why) }
+    yobu.store.Store.close(move old)
     a.plugins_anew()
     a.changed = true
     a.open_door()
 }
 
-/// The first steps with a history.
-fn App.begin(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>) needs { Sys } fails { yobu.base.Fault } {
+/// The first steps with a history: what `before`, the one in memory, knows of the links that plugins wrote goes into it, and
+/// `held`, its clips.
+fn App.begin(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>, before: yobu.store.Store) needs { Sys } fails { yobu.base.Fault } {
     a.store.trial(wall_seconds())?
+    a.store.learn(before)?
     a.carry(held)?
-    a.store.vision_reset()?
     a.store.prune(a.config, wall_seconds())?
+    a.pruned_at = wall_seconds()
+    a.look_through()?
+}
+
+/// Goes on with what waits in the history: pictures for the lens, and texts that are not judged to their end.
+fn App.look_through(mut a: App) needs { Sys } fails { yobu.base.Fault } {
+    if !a.config.clipboard.enabled { return }
+    a.store.vision_reset()?
     a.vision_due = a.store.vision_waits()?
     a.unsure()?
 }
@@ -725,7 +810,7 @@ fn App.carry(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>) needs {
         let from = x.0.source ?? yobu.base.Source {}
         let .Some(c) = capture_of(x.1.mime, x.1.bytes.clone(), x.1.bytes.len(), x.1.sensitive, from) else { continue }
         if x.0.title == yobu.base.SCREENSHOT { c.title = yobu.base.SCREENSHOT.clone() }
-        let id = a.keep(c, x.0.created_at)?
+        let id = a.take_in(c, x.0.created_at, x.0.metadata.made)?
         if x.0.title != c.title { a.store.rename(id, x.0.title, x.0.created_at)? }
         if x.0.favorite { a.store.set_favorite(id, true, x.0.created_at)? }
     }
