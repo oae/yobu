@@ -551,7 +551,7 @@ the history has clips of its kind (`has` of the answer to `query`), and All and 
 open a new one comes in at the end and none goes. `sources` is asked before `query`, so the bar is right in the first frame.
 
 - With one source the mark of Yobu stands before the field, with two to six their icons do. When there are more, the first five
-  have one and "…" has the place of the sixth. On a side edge the icons, or that mark, have a line of their own above the field,
+  have one and "…" has the place of the sixth; on a narrow screen it comes sooner. On a side edge the icons, or that mark, have a line of their own above the field,
   with settings and close, and there is room for two lines of tabs, so that no card moves when the source changes. Everything in
   the bar is `BAR` high.
 - "…" and Alt+0 open the panel with all sources (`chooser.blood`). It lies over the row, inside of the body of the shelf, and
@@ -570,6 +570,8 @@ open a new one comes in at the end and none goes. `sources` is asked before `que
 - The words that show for a moment ("Deleted Ctrl+Z" and all others) stand in the bar (`App.beside`): after the tabs, and on a
   side edge after the icons or at the end of the field. `measure_tabs` keeps what those about a deletion need, with 14 px on
   each side, from the first frame on: a field that is a little shorter, then shorter names of the tabs. Nothing moves for them.
+  On a narrow screen the marks of the tabs stand closer together for it, and `icons_fit` leaves some icons to "…", three places at
+  least, so that eight tabs have 32 px each. Only below some 900 px do the words lie on the last marks.
   Longer ones take two lines, and what does not fit then lies over the end of the tabs, never over a card or a warning.
 - Hyprland shows the last row of pixels twice when a surface is no whole number of pixels high, as with a scale of 1.6.
   So a part of the bar is drawn with `sketch_part` and `finish_part`: it has a row more then, with nothing in it, and what

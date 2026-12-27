@@ -84,11 +84,17 @@ fn source_mark(card: yobu.base.SourceCard) -> str {
     if card.name == EMOJI { return "emoji" }
     if !yobu.base.one_of(yobu.base.ICONS, card.icon) { "" } else if card.icon == "text" { "text" } else { "lang-${card.icon}" }
 }
-/// Which of `n` sources have an icon. Beside "…" the last one is for a `guest`, if that has no place of its own.
-fn with_icon(n: u64, guest: u64) -> Vec<u64> {
+/// How many places for icons a bar of this width has, when eight tabs, 32 px each, and the words about a deletion are to have theirs.
+fn icons_fit(bar: f64, words: f64) -> u64 {
+    let left = bar - TOOLS - 24.0 - words - APART * 2.0 - LEAST - 284.0
+    std.num.clamp((left / TAB_LINE).floor(), 3.0, ICONS_MOST.to_f64()).to_u64()
+}
+/// Which of `n` sources have an icon where there are `most` places. Beside "…" the last one is for a `guest`, if that has no
+/// place of its own.
+fn with_icon(n: u64, guest: u64, most: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     if n < 2 { return out }
-    let own = if n > ICONS_MOST { ICONS_MOST - 1 } else { n }
+    let own = if n > most { most - 1 } else { n }
     for i in 0..own { out.push(i) }
     if guest >= own && guest < n { out[own - 1] = guest }
     out
@@ -346,13 +352,14 @@ fn App.light_to(mut a: App, now: bool) {
 fn App.icons_now(mut a: App) -> Vec<u64> {
     let guest = AWAY
     for i in 0..a.sources.len() { if a.sources[i].card.plugin == a.guest { guest = i } }
-    let icons = with_icon(a.sources.len(), guest)
+    let most = if a.spot.side || a.undo_w == 0.0 { ICONS_MOST } else { icons_fit(a.spot.head.w, a.undo_w) }
+    let icons = with_icon(a.sources.len(), guest, most)
     if a.src >= a.sources.len() || icons.is_empty() || icons.contains(a.src) { return icons }
     a.guest = a.sources[a.src].card.plugin
-    with_icon(a.sources.len(), a.src)
+    with_icon(a.sources.len(), a.src, most)
 }
 /// How many places the icons take, with that of "…", and where this one is.
-fn App.places(a: App) -> u64 { a.icons.len() + if a.sources.len() > ICONS_MOST { 1 } else { 0 } }
+fn App.places(a: App) -> u64 { a.icons.len() + if !a.icons.is_empty() && a.sources.len() > a.icons.len() { 1 } else { 0 } }
 fn App.more_at(a: App) -> Option<Rect> { if a.icon_at.len() > a.icons.len() { .Some(a.icon_at[a.icons.len()]) } else { .None } }
 /// Which of the icons is that of the chosen source.
 fn App.lit_icon(a: App) -> u64 {

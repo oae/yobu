@@ -85,10 +85,13 @@ test "the clipboard has a tab for what it has clips of, and always for all and t
     assert names(clip_tabs(["emoji"], true, "emoji")) == "All Emoji"
 }
 test "six sources have an icon, and from seven on five of them, the last one for a guest" {
-    assert with_icon(0, 0).is_empty() && with_icon(1, 0).is_empty()
-    for guest in [0u64, 1, 5, AWAY] { assert with_icon(2, guest) == [0, 1] && with_icon(6, guest) == [0, 1, 2, 3, 4, 5] }
-    for guest in [0u64, 3, 4, 9, AWAY] { assert with_icon(7, guest) == [0, 1, 2, 3, 4] && with_icon(9, guest) == [0, 1, 2, 3, 4] }
-    assert with_icon(9, 5) == [0, 1, 2, 3, 5] && with_icon(7, 6) == [0, 1, 2, 3, 6] && with_icon(9, 8) == [0, 1, 2, 3, 8]
+    assert with_icon(0, 0, 6).is_empty() && with_icon(1, 0, 6).is_empty()
+    for guest in [0u64, 1, 5, AWAY] { assert with_icon(2, guest, 6) == [0, 1] && with_icon(6, guest, 6) == [0, 1, 2, 3, 4, 5] }
+    for guest in [0u64, 3, 4, 9, AWAY] { assert with_icon(7, guest, 6) == [0, 1, 2, 3, 4] && with_icon(9, guest, 6) == [0, 1, 2, 3, 4] }
+    assert with_icon(9, 5, 6) == [0, 1, 2, 3, 5] && with_icon(7, 6, 6) == [0, 1, 2, 3, 6] && with_icon(9, 8, 6) == [0, 1, 2, 3, 8]
+    // On a narrow screen there are fewer, and the clipboard keeps its own.
+    assert with_icon(4, AWAY, 4) == [0, 1, 2, 3] && with_icon(5, AWAY, 4) == [0, 1, 2] && with_icon(5, 4, 4) == [0, 1, 4] && with_icon(4, 3, 3) == [0, 3]
+    assert icons_fit(5000.0, 146.0) == 6 && icons_fit(1052.0, 146.0) == 6 && icons_fit(924.0, 146.0) == 4 && icons_fit(860.0, 146.0) == 3 && icons_fit(300.0, 146.0) == 3
 }
 
 /// The tabs follow the kinds of clips there are, without moving under the pointer.
@@ -224,7 +227,7 @@ fn Desk.says_in_the_bar(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fa
 /// Everything in the bar has one height and one line, on every edge and with however many sources, and nothing lies on another.
 fn the_bar_lines_up(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.open(dir)?
-    for edge in ["bottom", "left"] { for wide in [1280.0f64, 1440.0, 1920.0, 3200.0, 5120.0] { for n in [1u64, 2, 3, 6, 9] { for has in ["text", "text image", "favorite url image code color emoji file"] {
+    for edge in ["bottom", "left"] { for wide in [960.0f64, 1024.0, 1152.0, 1280.0, 1440.0, 1920.0, 3200.0, 5120.0] { for n in [1u64, 2, 3, 6, 9] { for has in ["text", "text image", "favorite url image code color emoji file"] {
         d.has = []
         for kind in has.split(" ") { d.has.push(kind.clone()) }
         d.a.cfg.edge = edge.clone()
@@ -239,7 +242,9 @@ fn the_bar_lines_up(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { s
         d.say(dozen())?
         let _ = d.rest()?
         let all = d.in_bar()
-        assert d.a.icon_at.len() == (if n == 1 { 0 } else { std.num.min(n, 6) }) && d.a.tab_at.len() == d.a.tabs.len() && all[0].w >= LEAST
+        // On a narrow screen there are fewer, and all tabs stay.
+        let most: u64 = if side || wide > 1120.0 { 6 } else if wide == 1024.0 { 4 } else { 3 }
+        assert d.a.icon_at.len() == (if n == 1 { 0 } else { std.num.min(n, most) }) && d.a.tab_at.len() == d.a.tabs.len() && all[0].w >= LEAST
         let c = d.a.spot.body
         for i in 0..all.len() {
             assert all[i].h == BAR && all[i].x >= c.x + 20.0 - 0.01 && all[i].x + all[i].w <= c.x + c.w - 20.0 + 0.01
@@ -256,7 +261,7 @@ fn the_bar_lines_up(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { s
         d.says_in_the_bar()?
         // At 1920 the long names stay, and the field is a little shorter, as far as they may push it; where there is less room the
         // names are short from the start. So it is with Noto Sans, with and without its semi-bold; other fonts may be wider.
-        if !side && n == 1 && d.a.tabs.len() == 8 && d.a.undo_w == 146.0 { assert if wide == 1920.0 { d.a.pack == 0 && d.a.field_w >= BESIDE[0] && d.a.field_w < FIELD } else if wide < 1920.0 { d.a.pack == 2 } else { d.a.pack == 0 && d.a.field_w == FIELD } }
+        if !side && n == 1 && d.a.tabs.len() == 8 && d.a.undo_w == 146.0 { assert if wide == 1920.0 { d.a.pack == 0 && d.a.field_w >= BESIDE[0] && d.a.field_w < FIELD } else if wide < 1920.0 { d.a.pack == (if wide < 1280.0 { 3 } else { 2 }) } else { d.a.pack == 0 && d.a.field_w == FIELD } }
     } } } }
 }
 
