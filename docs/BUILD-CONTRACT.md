@@ -115,7 +115,7 @@ image is the last step:
 6. Every descriptor from 2 on is closed. Every signal does what it does in a new program and none is held back, whatever
    the starter had; but the five of a crash get a handler that ends the process, on a stack of its own, from its beginning
    each time. The kernel forgets the places in the C library that it writes to.
-7. It asks to be killed when whoever started it ends, and only then looks whether that is still `STARTER`.
+7. It asks to be killed when the thread that started it ends, and only then looks whether its process is still `STARTER`.
 8. Landlock, with every right that the kernel knows; `plug.py` says when the kernel or its header knows a newer one. A
    second thread, which Landlock would leave out, ends the process before that. The processor's own clock is off, too, on
    ARM from Linux 6.12 on.
@@ -127,8 +127,9 @@ image is the last step:
     and every other register empty, the vector ones too.
 
 A step that fails ends it with 9. A crash of the image ends it with 1, as no answer does, and the kernel's log says nothing
-of it; a forbidden call is a line there. No digest is asked for anywhere else, so who starts it says what may run. A limit
-ends the process, so no plugin sees one.
+of it. A forbidden call is a line there, and so are, on x64, `sgdt` with its like and a touch of the old vsyscall page, both
+with registers of the plugin in them. No digest is asked for anywhere else, so who starts it says what may run. A limit ends
+the process, so no plugin sees one.
 
 `YOBU_QUIET=1 scripts/build-plug.sh` builds one that also gets a core of its own while it runs, and a processor that does
 not guess for it. That is off, because it costs time. The core: when others compute, every third click waits for more than
