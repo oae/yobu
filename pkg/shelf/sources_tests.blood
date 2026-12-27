@@ -175,6 +175,26 @@ fn the_bar_lines_up(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { s
     } } } }
 }
 
+/// With a scale like 1.6 the compositor shows the last row of a drawing twice in some places, so there is nothing in it, and what
+/// stands above it ends at a whole pixel.
+fn sharp_ends(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_emoji(dir)?
+    d.a.s.sheets[0].scale = 1.6
+    d.a.take(.Screens)?
+    d.a.warn("Made-up warning")
+    let _ = d.rest()?
+    for n in [d.a.parts.search, d.a.parts.glow, d.a.parts.light, d.a.parts.banner] {
+        let .Some(i) = d.a.s.slab_of(n.buffer) else { return assert false }
+        let (at, wide, high) = (d.a.s.mem.at + d.a.s.slabs[i].at, n.pixels_w.to_u64(), n.pixels_h.to_u64())
+        assert high == 72 && n.h == BAR + 1.0
+        for y in 0..high {
+            // Four rows of seventy are round at the ends; in the middle every one is as full as the others.
+            let c = std.ffi.MutPtr.from_raw<u32>(at + (y * wide + 35) * 4).read() >> 24
+            assert (c == 255) == (y < 70) && (c == 0) == (y >= 70)
+        }
+    }
+}
+
 /// Another source comes with its own cards, field and tabs in one frame, and none of what was there before.
 fn another_source_at_once(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.with_emoji(dir)?
@@ -500,7 +520,7 @@ fn what_is_off_is_off(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     assert d.a.talk.links.is_empty() && d.a.talk.seen.get_view("11") is .None
 }
 
-enum Case { Tabs, Bar, Switch, Old, Entry, Late, None, News, Off }
+enum Case { Tabs, Bar, Sharp, Switch, Old, Entry, Late, None, News, Off }
 fn on_its_own(which: Case) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -510,6 +530,7 @@ fn on_its_own(which: Case) needs { Sys } fails { std.sys.IoError, std.os.Errno, 
         match which {
             .Tabs => tabs_come_and_go(dir)?
             .Bar => the_bar_lines_up(dir)?
+            .Sharp => sharp_ends(dir)?
             .Switch => another_source_at_once(dir)?
             .Old => keys_for_an_old_drawing(dir)?
             .Entry => an_entry_is_pasted(dir)?
@@ -525,6 +546,9 @@ test "tabs come at the end while the shelf is open, and in their order with the 
 }
 test "everything in the bar has one height and stands beside the other, however many sources there are" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_its_own(.Bar)? }
+}
+test "the parts of the bar end sharply with a scale that is no whole number" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_its_own(.Sharp)? }
 }
 test "nothing of one source is in a frame of the next" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_its_own(.Switch)? }
