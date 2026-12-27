@@ -127,8 +127,9 @@ fn tabs_come_and_go(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { s
     d.alt()?
     assert d.a.kind() == ""
     // Not after another key or a click, nor for one that was held when the shelf got the keys.
-    for how in ["key", "click", "late"] {
+    for how in ["key", "click", "late", "focus"] {
         if how != "late" { d.press(Key { sym: ALT_L })? }
+        if how == "focus" { d.a.take(.Focus { root: d.a.root, on: false })?; d.a.take(.Focus { root: d.a.root, on: true })? }
         if how == "key" { d.press(Key { sym: RIGHT, alt: true })? }
         if how == "click" { let _ = d.click(3.0, 3.0)? }
         d.a.take(.Release { key: Key { sym: ALT_L, alt: true } })?
@@ -299,6 +300,12 @@ fn Desk.entry_said(mut d: Desk) -> str needs { Sys } {
     }
     out
 }
+/// Whether the daemon was asked since the last time to paste anything, a clip or an entry.
+fn Desk.pastes(mut d: Desk) -> bool needs { Sys } {
+    let part: [u8; 65536] = [0; 65536]
+    let n = std.num.max(Posix.recv(d.ends[1], mut part, 65536, 0x40) ?? 0, 0).to_u64()
+    std.text.from_utf8_lossy(part[0..n]).contains("\"paste\"")
+}
 fn an_entry_is_pasted(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.with_emoji(dir)?
     d.a.go_source(1)?
@@ -335,7 +342,7 @@ fn late_text(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.E
     // Large enough for the settings beside the shelf.
     d.a.s.screens[0].w = 5120.0
     d.a.s.screens[0].h = 2160.0
-    for then in ["nothing", "source", "opening", "closing", "settings", "settings and back", "source and back"] { for what in ["paste", "character", "same batch", "timer", "answer"] {
+    for then in ["nothing", "source", "opening", "closing", "settings", "settings and back", "source and back"] { for what in ["paste", "character", "same batch", "timer", "answer", "picture"] {
         d.a.hide()
         let _ = d.rest()?
         d.a.show("made-up", std.sys.Clock.now())?
@@ -355,7 +362,13 @@ fn late_text(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.E
         let told = d.a.s.ime_told
         assert told > 0 && d.a.s.ime_on
         match what {
-            "paste" => d.a.fetched_for = d.a.here(.Search)
+            "paste" => {
+                let (out, into) = yobu.wire.pipe()?
+                yobu.wire.shut(into)
+                d.a.s.clips.inflow = out
+                d.a.fetched_for = d.a.here(.Search)
+            }
+            "picture" => d.a.sheet_for = d.a.here(.Search)
             "timer" => d.a.ask_later()
             "answer" => { d.a.ask(); assert d.a.talk.asking }
             _ => { d.a.take(.Preedit { text: "ha" })?; assert d.a.query.half == "ha" }
@@ -369,13 +382,13 @@ fn late_text(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.E
             _ => { d.a.open_prefs()?; if then == "settings and back" { d.a.close_prefs()? } }
         }
         let stays = then == "nothing"
-        assert d.a.query.half == (if stays && what != "paste" && what != "timer" && what != "answer" { "ha" } else { "" })
+        assert d.a.query.half == (if stays && (what == "character" || what == "same batch") { "ha" } else { "" })
         // The field that has the caret now.
         let words = if stays || then == "settings" || then == "settings and back" { "a" } else { "" }
         assert d.a.query.text == words
         if then != "nothing" && d.a.open && d.a.prefs.root == 0 { d.a.s.focus = d.a.root; d.a.type_on(true) }
         match what {
-            "paste" => { d.a.pasted("late")?; assert d.a.query.text == (if stays { "alate" } else { words }) }
+            "paste" => { assert (d.a.s.clips.inflow >= 0) == stays; d.a.pasted("late")?; d.a.s.fetch_no_more(); assert d.a.query.text == (if stays { "alate" } else { words }) }
             // The input method had not heard of the change yet when it wrote this.
             "character" => {
                 d.turn()
@@ -388,7 +401,14 @@ fn late_text(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.E
                     assert d.a.query.text == "${words}new"
                 }
             }
-            "same batch" => { d.a.take(.Commit { text: "late" })?; assert d.a.query.text == (if stays { "alate" } else { words }) }
+            "same batch" => { d.a.take(.Preedit { text: "ha" })?; assert d.a.query.half == (if stays { "ha" } else { "" }); d.a.take(.Commit { text: "late" })?; assert d.a.query.text == (if stays { "alate" } else { words }) }
+            // What was found out about a picture is shown over the row that it was asked for in.
+            "picture" => {
+                let data = std.json.encode(yobu.base.VisionDetails { analyzed_at: .Some(1), error_code: .None, id: "3", labels: [], object_model: "", ocr_model: "", ocr_text: "Made up", state: "ready" })
+                d.a.answer(.Details, yobu.base.Reply { ok: true, data })?
+                assert d.a.report.open == stays
+                if stays { d.a.close_report() }
+            }
             "timer" => if then == "closing" || then == "source" { assert d.a.talk.ask_at is .None }
             _ => {
                 // The answer to the old question is not the answer to the new one.
@@ -400,6 +420,96 @@ fn late_text(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.E
         d.turn()
         if d.a.prefs.root != 0 { d.a.close_prefs()? }
     } }
+}
+/// Where something was asked for is another place after each of these, and what waits there is let go, whoever looks at it later.
+fn another_place(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_emoji(dir)?
+    let first = d.a.here(.Search)
+    assert first == d.a.here(.Search) && first != d.a.here(.Settings) && first != Where {}
+    d.a.query.half = "ha"
+    d.a.leave_here()
+    assert d.a.query.half == ""
+    d.a.go_source(1)?
+    let list = d.a.here(.Search)
+    assert list != first && list.opening == first.opening
+    d.a.go_source(0)?
+    assert d.a.here(.Search) == first
+    d.a.hide()
+    d.a.show("made-up", std.sys.Clock.now())?
+    assert d.a.here(.Search) != first
+}
+/// A key means what it says only where that is there.
+fn keys_have_their_place(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_emoji(dir)?
+    // Held down it goes there once, and not back and forth.
+    d.press(Key { sym: 0x32, alt: true, again: true })?
+    assert d.a.at_clips()
+    // A card that was not drawn yet has been seen by nobody.
+    assert d.a.card_whole(1) != ""
+    let drawn = std.mem.replace(mut d.a.sight.cards, [])
+    d.a.flying = false
+    assert d.a.card_whole(1) == "" && d.digit(2)? == ""
+    d.a.sight.cards = move drawn
+    // `:` goes to the emoji only as the first letter, and only from the clipboard.
+    d.a.type_on(true)
+    d.letter("a")?
+    d.letter(":")?
+    assert d.a.at_clips() && d.a.query.text == "a:"
+    d.a.query.set("")
+    d.letter(":")?
+    assert d.a.at_list() && d.a.query.text == ""
+    d.letter(":")?
+    assert d.a.at_list() && d.a.query.text == ":"
+    d.a.query.set("")
+    d.a.ask()
+    let _ = d.rest()?
+    // There are no favorites in a list.
+    d.alt()?
+    assert names(d.a.tabs) == "All" && d.a.at_list() && d.a.tab == 0
+    // One that does not stand on its card as it is has no number.
+    assert is_entry(d.a.items[4]) && d.a.card_whole(2) == "e:7:1:2" && d.a.stands_whole(d.a.items[2]) && !d.a.stands_whole(d.a.items[4])
+    d.a.scroll.jump(d.a.spot.most(5))
+    d.frame()?
+    d.frame()?
+    assert d.a.card_whole(4) == "" && d.a.card_whole(3) == "e:7:1:3"
+    // The id of an entry names its list and how that was at the time.
+    assert d.a.line_of("e:7:1:2") == .Some(2)
+    for id in ["e:7:2:2", "e:8:1:2", "e:7:1:5", "e:7:1:", "e:7:1:-1", "e:7:1:x", "e:7:12", "2", ""] { assert d.a.line_of(id) is .None }
+    // Clips that come now are for nobody.
+    d.a.talk.stale = false
+    d.say(dozen())?
+    assert d.a.items.len() == 5 && is_entry(d.a.items[0])
+    // From the clipboard to the list, and a key at once: nobody has seen what is there now, and what was there before is gone.
+    for key in ["enter", "digit"] {
+        d.alt_digit(1)?
+        d.say(dozen())?
+        let _ = d.rest()?
+        let _ = d.did()
+        d.alt_digit(2)?
+        d.press(if key == "enter" { Key { sym: ENTER } } else { Key { sym: 0x31, ctrl: true } })?
+        assert !d.pastes()
+        d.frame()?
+        d.a.take(.Frame { root: d.a.root })?
+        assert d.a.at_list() && d.a.open
+        d.alt_digit(1)?
+        d.press(if key == "enter" { Key { sym: ENTER } } else { Key { sym: 0x31, ctrl: true } })?
+        assert !d.pastes()
+        d.say(dozen())?
+    }
+    // A list that was asked for before the plugin changed is not the list of now.
+    let now = switched_on(2)
+    now[1].turn = 2
+    now[1].digest = "another"
+    d.offer(switched_on(1), [])?
+    d.offer(switched_on(2), [])?
+    d.a.talk.lists.clear()
+    d.a.want_list(1)
+    d.offer(now, [])?
+    d.a.want_list(1)
+    d.hand_over(LIST)?
+    assert d.a.sources[1].list is .None
+    d.hand_over("🐌\tsnail\n")?
+    assert d.a.sources[1].list is .Some(l) && l.len() == 1
 }
 /// The input method has heard `serial` changes of ours, and says `text`.
 fn Desk.writes(mut d: Desk, text: str, serial: u32) needs { Sys } fails { std.os.Errno } {
@@ -508,19 +618,22 @@ fn what_is_off_is_off(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     // A link of a plugin is not opened either.
     d.a.talk.wants.clear()
     d.a.deed(2, "open")?
-    assert !d.asked(.Open)
+    assert !d.a.talk.wants.contains(.Open) && d.a.open
     d.a.deed(1, "open")?
     assert d.a.talk.wants.contains(.Open)
     // Switched off while the shelf is open: nothing that was found out is there any more.
     d.a.show("made-up", std.sys.Clock.now())?
     d.say(row.clone())?
+    let (out, into) = yobu.wire.pipe()?
+    yobu.wire.shut(into)
+    d.a.talk.lookups[1].pipe.fd = out
     d.a.settle_preview("11", .Ready, yobu.base.Preview {}, .Some(yobu.base.UrlPreview { title: "From the site", description: "", image_path: "", w: 0, h: 0, host: "example.org" }))
     d.a.cfg.clipboard.enabled = false
     d.a.dress()?
-    assert d.a.talk.links.is_empty() && d.a.talk.seen.get_view("11") is .None
+    assert d.a.talk.links.is_empty() && d.a.talk.seen.get_view("11") is .None && !d.a.talk.lookups[1].pipe.open()
 }
 
-enum Case { Tabs, Bar, Sharp, Switch, Old, Entry, Late, None, News, Off }
+enum Case { Tabs, Bar, Sharp, Switch, Old, Entry, Late, Place, Keys, None, News, Off }
 fn on_its_own(which: Case) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -535,6 +648,8 @@ fn on_its_own(which: Case) needs { Sys } fails { std.sys.IoError, std.os.Errno, 
             .Old => keys_for_an_old_drawing(dir)?
             .Entry => an_entry_is_pasted(dir)?
             .Late => late_text(dir)?
+            .Place => another_place(dir)?
+            .Keys => keys_have_their_place(dir)?
             .None => nothing_switched_on(dir)?
             .News => news_once(dir)?
             .Off => what_is_off_is_off(dir)?
@@ -561,6 +676,12 @@ test "an entry of a list is pasted as it stands on its card" {
 }
 test "what comes in late never lands in another field" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_its_own(.Late)? }
+}
+test "another source or opening is another place, and nothing waits any more" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_its_own(.Place)? }
+}
+test "keys count where they belong, and for what was seen" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_its_own(.Keys)? }
 }
 test "with nothing switched on the shelf says so, and where to change it" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_its_own(.None)? }
