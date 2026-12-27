@@ -77,7 +77,7 @@ fn Strip.drop(s: Strip) needs { Cairo } { s.age.drop(); s.does.drop() }
 fn App.strip_for(a: App, item: yobu.base.Item) -> Strip needs { Sys } {
     let t = a.look.worn_by(item)
     let age = lay(a.s.fonts, if is_entry(item) { "" } else { ago(std.num.max(a.look.now - item.created_at, 0)) }, Type { px: 13.0, weight: 500, color: t.muted }, [])
-    let does = if a.look.offer.asks == item.id { ANSWERS[a.look.offer.mark].clone() } else if a.conf().direct_paste { "Paste" } else { "Copy" }
+    let does = if a.look.offer.asks == item.id { ANSWERS[a.look.offer.mark].clone() } else if !a.stands_whole(item) { "Show all" } else if a.conf().direct_paste { "Paste" } else { "Copy" }
     let l = lay(a.s.fonts, does, Type { px: 13.0, weight: 600, color: t.on_accent }, [])
     let chip = (8.0 + 15.0 + 5.0 + l.w + 9.0).ceil()
     Strip { age, does: l, w: (SOFT + age.w + 9.0).ceil() + chip, chip, t }
@@ -131,7 +131,25 @@ fn App.deed_box(a: App, i: u64) -> Rect {
     rect(x + r.x, y - 3.5, r.w, FOOT)
 }
 
-fn App.tab_name(a: App, tab: u64) -> str { match a.pack { 0 => a.tabs[tab].name.clone(), 3 => "", _ => a.tabs[tab].short.clone() } }
+fn App.tab_name(a: App, tab: u64) -> str {
+    let t = a.tabs[tab]
+    match a.pack {
+        0 => t.name.clone()
+        // Only the marks: without one it is the first letter.
+        3 => if t.mark == "" { std.text.upper(first_of(t.name)) } else { "" }
+        _ => t.short.clone()
+    }
+}
+/// What stands on a tab: its name, and how wide its mark is with the gap after it. A group of a list that somebody wrote has none.
+fn App.tab_words(a: App, tab: u64, color: u32, weight: i32) -> (Text, f64) needs { Cairo, std.Unsafe } {
+    let side = a.spot.side
+    let mark: f64 = if a.tabs[tab].mark == "" { 0.0 } else if side { 16.0 + 5.0 } else if a.pack == 3 { 18.0 } else { 18.0 + 9.0 }
+    let look = Type { px: if side { 12.0 } else { 14.0 }, weight, color }
+    // On a side edge all tabs are as wide as each other, and no name leaves its own.
+    if side { look = look.within(a.tab_at[tab].w - mark - TAB_AIR, 1) }
+    (lay(a.s.fonts, a.tab_name(tab), look, []), mark)
+}
+const TAB_AIR: f64 = 12.0
 /// Where the tabs are, each from the first one's left end, and how wide the search field is. It keeps its width (`keep`) while
 /// the shelf is open.
 fn App.measure_tabs(mut a: App, keep: bool) needs { Sys } {
@@ -149,8 +167,8 @@ fn App.measure_tabs(mut a: App, keep: bool) needs { Sys } {
         a.tab_at.clear()
         let x: f64 = 0.0
         for tab in 0..a.tabs.len() {
-            let l = lay(a.s.fonts, a.tab_name(tab), Type { px: 14.0, weight: 600 }, [])
-            let w = l.w.ceil() + (if pack == 2 { 14.0 } else { 28.0 }) + (if pack == 3 { 18.0 } else { 27.0 })
+            let (l, mark) = a.tab_words(tab, 0, 600)
+            let w = if pack == 3 { 46.0 } else { l.w.ceil() + mark + if pack == 2 { 14.0 } else { 28.0 } }
             l.drop()
             a.tab_at.push(rect(x, 0.0, w, BAR))
             x += w + 4.0
@@ -211,7 +229,7 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
     p.mark(mut a.look.icons, "do-search", rect(lead + 15.0, 12.0, 20.0, 20.0), if a.typing { t.accent_text } else { t.muted })
     let end: f64 = 15.0
     if a.query.text != "" && a.shown.len() > 0 {
-        let l = p.lay("${a.shown.len()}${if a.talk.more { "+" } else { "" }}", Type { px: 13.0, weight: 500, color: t.muted }, [])
+        let l = p.lay("${if a.asks_history() { a.shown.len() } else { a.hits.len() }}${if a.talk.more { "+" } else { "" }}", Type { px: 13.0, weight: 500, color: t.muted }, [])
         p.show(l, w - 16.0 - l.w, 22.0 - l.h / 2.0)
         end += l.w + 12.0
         l.drop()
@@ -247,13 +265,11 @@ fn App.query_hit(a: App, x: f64) -> u64 needs { Cairo, std.Unsafe } {
 
 /// One tab's mark and name in the middle of `r`.
 fn App.draw_tab(mut a: App, p: Pen, tab: u64, r: Rect, color: u32, weight: i32) needs { Sys } {
-    let side = a.spot.side
-    let size: f64 = if side { 16.0 } else { 18.0 }
-    let gap: f64 = if side { 5.0 } else if a.pack == 3 { 0.0 } else { 9.0 }
-    let l = p.lay(a.tab_name(tab), Type { px: if side { 12.0 } else { 14.0 }, weight, color }, [])
-    let x = r.x + (r.w - l.w - size - gap) / 2.0
-    p.mark(mut a.look.icons, a.tabs[tab].mark.clone(), rect(x, r.y + (r.h - size) / 2.0, size, size), color)
-    p.show(l, x + size + gap, r.y + (r.h - l.h) / 2.0)
+    let size: f64 = if a.spot.side { 16.0 } else { 18.0 }
+    let (l, mark) = a.tab_words(tab, color, weight)
+    let x = r.x + (r.w - l.w - mark) / 2.0
+    if mark > 0.0 { p.mark(mut a.look.icons, a.tabs[tab].mark.clone(), rect(x, r.y + (r.h - size) / 2.0, size, size), color) }
+    p.show(l, x + mark, r.y + (r.h - l.h) / 2.0)
     l.drop()
 }
 fn App.draw_tabs(mut a: App) needs { Sys } fails { std.os.Errno } {

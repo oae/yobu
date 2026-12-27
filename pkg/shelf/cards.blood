@@ -32,6 +32,7 @@ pub struct Look {
 /// The colours of an item's card: the theme's, unless the card asks or says why it shows nothing, and the theme would
 /// hide that.
 fn Look.worn_by(look: Look, item: yobu.base.Item) -> yobu.base.Colors {
+    if is_foreign(item) { return look.theme.telling(.Allow) }
     if item.placeholder { look.theme.telling(.Refused) }
     else if secret(item) && covers(item, look.peek) { look.theme.telling(.Covered) }
     else if look.offer.asks == item.id { look.theme.telling(.CardQuestion) }
@@ -243,9 +244,9 @@ pub fn Pen.card(p: Pen, mut look: Look, item: yobu.base.Item, w: f64, h: f64, ex
     p.fill(rect(0.0, 0.0, w, h), round(ROUND), t.card)
 
     let (glyph, name) = what(item, language, folder)
-    // An entry of a list has a group and a name, and no age.
+    // An entry of a list has a source, a group and a name, and no age.
     let entry = is_entry(item)
-    if entry && item.subtitle != "" { name = item.subtitle.clone() }
+    if entry { glyph = item.icon.clone(); name = item.subtitle.clone() }
     p.mark(mut look.icons, glyph, rect(16.0, 14.0, 18.0, 18.0), if item.placeholder { t.danger } else { t.accent_text })
     let age = p.lay(if entry { "" } else { ago(std.num.max(look.now - item.created_at, 0)) }, SMALL.in_color(t.muted), [])
     p.show(age, w - 16.0 - age.w, 23.0 - age.h / 2.0)
@@ -338,8 +339,19 @@ fn Pen.centred(p: Pen, mut look: Look, w: f64, h: f64, glyph: str, color: u32, w
     k.drop()
 }
 
+/// What an entry pastes, in the middle; or how it begins, when that is not all of it.
+fn Pen.entry_part(p: Pen, look: Look, item: yobu.base.Item, w: f64, h: f64) needs { Cairo, std.Unsafe } {
+    let t = look.theme
+    let box = entry_box(w, h)
+    if on_card(p.fonts, item, w, h, t.text) is .Some(l) { p.show(l, box.x, HEAD + (h - HEAD - FOOT - l.h) / 2.0); l.drop(); return }
+    let style = CODE.in_color(t.text)
+    style.exact = true
+    p.flow(item.preview, box, style, [], t.card)
+}
+
 fn Pen.body(p: Pen, mut look: Look, item: yobu.base.Item, w: f64, h: f64, extra: Option<view Extra>, folder: bool, language: str) needs { Cairo, std.Unsafe, std.sys.Env } {
     let t = look.theme
+    if is_entry(item) { p.entry_part(look, item, w, h); return }
     let box = rect(18.0, HEAD + 10.0, w - 36.0, h - HEAD - FOOT - 22.0)
     if item.placeholder { p.centred(mut look, w, h, "warning", t.danger, "Too large to keep", item.preview, false); return }
     if secret(item) {

@@ -10,8 +10,12 @@ const SQUARE: u32 = 0x2e80
 /// An emoji is a little wider than that.
 const PICTURE: u32 = 0x1f000
 
-/// `from`: where each row begins in `text`. `row` is the height of one.
-pub struct Rows { priv text: str = "", priv from: Vec<u64> = [], priv look: Type = Type {}, pub wide: f64 = 0.0, pub row: f64 = 0.0, priv base: f64 = 0.0 }
+/// How wide the sign is that stands where a line ends.
+const LINE_END: f64 = 16.0
+
+/// `from`: where each row begins in `text`. `row` is the height of one. `ends`: the colour of a sign where a line of the text ends,
+/// so that it is told from a row that was only full; 0 for none.
+pub struct Rows { priv text: str = "", priv from: Vec<u64> = [], priv look: Type = Type {}, pub wide: f64 = 0.0, pub row: f64 = 0.0, priv base: f64 = 0.0, pub ends: u32 = 0 }
 
 /// `look` says the font, its size and its colour, and whether a row may end inside of a word (`anywhere`).
 pub fn Rows.of(fonts: Fonts, text: str, look: Type, wide: f64) -> Rows needs { Cairo, std.Unsafe } {
@@ -53,8 +57,8 @@ fn Rows.cut(mut r: Rows, fonts: Fonts) needs { Cairo, std.Unsafe } {
         if size > 1 { c = letter_at(b, at, size) }
         // A tab is one space wide at least.
         let one = if c == 9 { ((w + space) / tab).ceil() * tab - w } else if c < SQUARE && widths[c.to_u64()] >= 0.0 { widths[c.to_u64()] } else { letter(fonts, r.look, mut widths, c) }
-        // A space that has no room does not begin a row.
-        if w + one > r.wide && at > start && c != 32 {
+        // A space that has no room does not begin a row, unless every sign is to be seen.
+        if w + one > r.wide && at > start && (c != 32 || r.look.exact && r.look.anywhere) {
             // After the last word, unless that leaves half of the row empty.
             if gap > start && gap_w > r.wide * 0.5 && !(r.look.anywhere || c >= SQUARE) {
                 w -= gap_w
@@ -124,6 +128,7 @@ pub fn Rows.draw(mut r: Rows, p: Pen, box: Rect, push: f64) -> bool needs { Cair
     while i < r.from.len() && i.to_f64() * r.row < push + box.h {
         let (from, to) = r.bytes(i)
         let y = box.y + i.to_f64() * r.row - push
+        let end: f64 = 0.0
         if from < to {
             let l = lay(p.fonts, r.text[from..to], r.look, [])
             // The end of a row may be a space, which has a width too.
@@ -134,10 +139,20 @@ pub fn Rows.draw(mut r: Rows, p: Pen, box: Rect, push: f64) -> bool needs { Cair
                 continue
             }
             p.show(l, box.x, y + r.base - Cairo.text_base(l.l).to_f64() / PANGO * l.k)
+            end = l.w
             l.drop()
         }
+        if r.ends != 0 && i + 1 < r.from.len() && to < r.from[i + 1] { p.line_end(box.x + end + 4.0, y + (r.row / 2.0).round(), r.ends) }
         i += 1
     }
     p.restore()
     r.tall() - push <= box.h + 0.5
+}
+/// A small arrow down and back, as on the key.
+fn Pen.line_end(p: Pen, x: f64, y: f64, color: u32) needs { Cairo } {
+    p.color(color)
+    Cairo.new_path(p.c)
+    for (i, dx, dy) in [(0i32, 9.0f64, -4.0f64), (1, 9.0, 1.5), (1, 1.0, 1.5), (0, 4.0, -1.5), (1, 1.0, 1.5), (1, 4.0, 4.5)] { if i == 0 { Cairo.move_to(p.c, x + dx, y + dy) } else { Cairo.line_to(p.c, x + dx, y + dy) } }
+    Cairo.set_line_width(p.c, 1.2)
+    Cairo.stroke(p.c)
 }

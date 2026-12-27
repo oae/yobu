@@ -7,6 +7,8 @@ pub enum Want {
     Nothing, Query, Back, Act, Open, Details, Scan, Settings, Save, Tally, Count, Added, Removed, Offered, Mine, Kept, Status, Cleared
     /// `sources`, and `source_data` with a list behind its answer.
     Sources, Source
+    /// `query`, only to know which kinds of clips there are.
+    Kinds
     /// `plugins`, what changes one of them, `plugin_look` with a list behind its answer, `plugin_allow`.
     Plugins, Plugin, Look, Allowed
     /// `run`, and `run_result` with two texts behind its answer. The end of one is an `Act`, and so is `entry`.
@@ -76,7 +78,9 @@ pub fn App.send(mut a: App, method: str, move p: yobu.base.Params, want: Want) -
 
 /// The row nears its end: more of the history, if there is any.
 pub fn App.ask_more(mut a: App) needs { Sys } {
-    if !a.talk.more || a.talk.asking || a.scroll.to + a.spot.reach() * 2.0 < a.most() { return }
+    if a.scroll.to + a.spot.reach() * 2.0 < a.most() { return }
+    if !a.asks_history() { a.more_entries(PAGE); return }
+    if !a.talk.more || a.talk.asking { return }
     a.talk.more = false
     a.talk.many += PAGE
     a.ask()
@@ -154,13 +158,13 @@ fn App.leave_out(mut a: App, mut items: Vec<yobu.base.Item>) {
 }
 /// Another tab or a search need not list what was copied again: looks for it among the newest.
 fn App.look_back(mut a: App) needs { Sys } {
-    if a.talk.undo.len() > 0 && a.at_clips() && (a.tab != 0 || a.query.text != "") { let _ = a.send("query", yobu.base.Params { limit: .Some(PAGE) }, .Back) }
+    if a.talk.undo.len() > 0 && a.asks_history() && (a.tab != 0 || a.query.text != "") { let _ = a.send("query", yobu.base.Params { limit: .Some(PAGE) }, .Back) }
 }
 
 /// Asks for the items that match the search text, now or when the answer on its way is in. Those of a list are here.
 pub fn App.ask(mut a: App) needs { Sys } {
     a.talk.ask_at = .None
-    if !a.asks_history() { a.fill_list(); return }
+    if !a.asks_history() { a.fill_list(.Refresh); return }
     if a.talk.asking && a.talk.daemon.open() { a.talk.stale = true; return }
     a.talk.stale = false
     if a.send("query", yobu.base.Params { query: a.query.text.clone(), kind: a.kind(), limit: .Some(a.talk.many) }, .Query) { a.talk.asking = true } else { a.ask_later() }
@@ -263,7 +267,7 @@ fn App.obey(mut a: App, e: yobu.base.Event) needs { Sys } fails { std.os.Errno }
         }
         "hide" => a.hide()
         "settings" => { a.show(e.monitor, now)?; a.open_prefs()? }
-        "changed" => if a.open && a.asks_history() { a.ask(); a.look_back() }
+        "changed" => if !a.open {} else if a.asks_history() { a.ask(); a.look_back() } else { a.ask_kinds() }
         "scheme" => { a.desktop = e.dark; a.dress()? }
         "sources" => { a.sources_changed(); a.plugins_changed() }
         "ran" => a.made_ran(e.run ?? 0)?
@@ -327,6 +331,7 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
         .Settings | .Save | .Tally | .Count | .Added | .Removed | .Status | .Cleared => a.answer_prefs(want, r)?
         .Offered | .Mine | .Kept => a.answer_offer(want, r)?
         .Sources => a.sources_came(r)?
+        .Kinds => if r.ok { let q = std.json.decode<yobu.base.QueryResponse>(r.data) catch { std.json.Bad { .. } => return }; a.has_kinds(q.has) }
         .Plugins => a.plugins_came(r)?
         .Plugin => a.plugin_done(r)?
         .Allowed => a.allowed(r)?
@@ -518,7 +523,7 @@ fn App.preview_of(a: App, item: yobu.base.Item) -> Option<Extra> needs { std.sys
 /// All text that the card of an item may show.
 fn App.words_of(a: App, at: u64) -> str {
     let x = a.items[at]
-    let out = if x.metadata.theme is .Some(t) { t.name.clone() } else { "${x.title}${x.preview}" }
+    let out = if x.metadata.theme is .Some(t) { t.name.clone() } else if is_entry(x) { "${x.title}${x.subtitle}${x.preview}" } else { "${x.title}${x.preview}" }
     if x.kind == "file" || x.kind == "url" { out = unescape(out) }
     if x.source is .Some(s) { out.push(s.name) }
     if a.talk.seen.get_view(x.id) is .Some(s) {

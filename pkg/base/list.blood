@@ -33,19 +33,20 @@ pub fn List.read(raw: [u8]) -> List fails { Fault } {
     if raw.len() > LIST_BYTES { fail not("the list is larger than 1 MB") }
     let text = std.text.from_utf8_slice(raw) catch { _ => fail not("the list is not UTF-8 text") }
     let l = List { shown: "", index: std.bytes.Bytes.new(), rows: [], groups: [""] }
+    let known: Map<str, u32> = Map.new()
     let at: u64 = 0
     while at < text.len() {
         if l.rows.len() == LIST_ENTRIES { fail not("the list has more than 5,000 entries") }
         let end = std.text.find_byte_in(text, at, text.len(), '\n')
-        l.add(text[at..end]) catch { Fault { why } => fail Fault { why: "line ${l.rows.len() + 1}: $why" } }
+        l.add(text[at..end], mut known) catch { Fault { why } => fail Fault { why: "line ${l.rows.len() + 1}: $why" } }
         at = end + 1
     }
     if l.rows.is_empty() { fail not("the list is empty") }
     l
 }
 
-/// One line: text, names, words, group, skin tones.
-fn List.add(mut l: List, line: str) fails { Fault } {
+/// One line: text, names, words, group, skin tones. `known`: where the groups so far are in `List.groups`.
+fn List.add(mut l: List, line: str, mut known: Map<str, u32>) fails { Fault } {
     let at: u64 = 0
     let marked = part(line, '\t', mut at)
     if at > line.len() { fail not("a text and a name are needed") }
@@ -83,8 +84,10 @@ fn List.add(mut l: List, line: str) fails { Fault } {
         l.index.push_byte(NAME)
     }
     if words != "" { l.index.push_byte(WORDS); push_words(mut l.index, words); l.index.push_byte(' ') }
-    if group != "" { l.groups.push(group.to_owned()) }
-    row.group = l.groups.len().to_u32() - 1
+    if group != "" {
+        row.group = known.lookup(group) ?? l.groups.len().to_u32()
+        if row.group == l.groups.len().to_u32() { known.insert(group.to_owned(), row.group); l.groups.push(group.to_owned()) }
+    } else if !l.rows.is_empty() { row.group = l.rows[l.rows.len() - 1].group }
 
     if tones != "" && !are_tones(l.shown[row.text.to_u64()..row.name.to_u64()], tones) { fail not("skin tones are the emoji in 5 of them, for two people with the 20 mixed ones") }
     l.shown.push(tones)
@@ -190,20 +193,57 @@ pub fn List.tones(l: List, i: u32) -> Vec<str> {
     out
 }
 
-/// How often an entry was used: of those that have the typed words whole the one used most comes first, and so of the others.
-pub fn List.used(mut l: List, text: str, times: u32) {
-    for i in 0..l.rows.len() { if l.text(i.to_u32()) == text { l.rows[i].uses = times } }
+/// The emoji in the skin tone `tone`, 1 to 5 from light to dark; the text itself for 0, or when it has none.
+pub fn List.toned(l: List, i: u32, tone: u32) -> view str {
+    let r = l.rows[i.to_u64()]
+    if tone == 0 || tone > 5 || r.toneless { return l.text(i) }
+    let end = if i.to_u64() + 1 < l.rows.len() { l.rows[i.to_u64() + 1].text.to_u64() } else { l.shown.len() }
+    let from = r.tones.to_u64()
+    if from == end { return l.text(i) }
+    for _ in 1..tone { from = std.text.find_byte_in(l.shown, from, end, ' ') + 1 }
+    l.shown[from..std.text.find_byte_in(l.shown, from, end, ' ')]
+}
+
+/// What the uses of an entry are counted by, as in `EntryUse`: always its own text, in no skin tone.
+pub fn List.digest(l: List, i: u32) -> str { hex(std.hash.blake3(std.bytes.of_str(l.text(i)))[0..16]) }
+/// How often each entry was used, all others never: of those that have the typed words whole the one used most comes first, and
+/// so of the others.
+pub fn List.used(mut l: List, uses: Vec<EntryUse>) {
+    let times: Map<str, u32> = Map.new()
+    for u in uses { times.insert(u.entry.clone(), u.times) }
+    for i in 0..l.rows.len() { l.rows[i].uses = if uses.is_empty() { 0 } else { times.lookup(l.digest(i.to_u32())) ?? 0 } }
+}
+/// It was used once more.
+pub fn List.was_used(mut l: List, i: u32) { l.rows[i.to_u64()].uses = std.u32.saturating_add(l.rows[i.to_u64()].uses, 1) }
+/// How many entries are shown.
+pub fn List.there(l: List) -> u64 {
+    let n: u64 = 0
+    for r in l.rows { if !r.hidden { n += 1 } }
+    n
+}
+/// The headings in the order of the list, and how many entries stand under each.
+pub fn List.groups(l: List) -> Vec<(str, u64)> {
+    let many: Vec<u64> = [0 for _ in 0..l.groups.len()]
+    for r in l.rows { if !r.hidden { many[r.group.to_u64()] += 1 } }
+    [(l.groups[i].clone(), many[i]) for i in 1..l.groups.len() if many[i] > 0]
 }
 /// Leaves an entry out from now on.
 pub fn List.hide(mut l: List, i: u32) { l.rows[i.to_u64()].hidden = true }
 /// Leaves out its skin tones only.
 pub fn List.hide_tones(mut l: List, i: u32) { l.rows[i.to_u64()].toneless = true }
 
-/// At most `most` entries that have for each typed word one that begins with it. First those that have every typed word
+/// At most `most` entries, of those under the heading `group` unless that is "", that have for each typed word one that begins
+/// with it. The entry whose own text was typed comes first, in whatever skin tone. Then come those that have every typed word
 /// whole. In both what was used most, then those with the typed as a whole name, as the beginning of one, with its words
 /// in the names, then the others, each in the order of the list. With nothing typed that is every entry.
-pub fn List.search(l: List, typed: str, most: u64) -> Vec<u32> {
+pub fn List.search(l: List, typed: str, group: str, most: u64) -> Vec<u32> {
+    let only: u32 = 0
+    if group != "" {
+        for i in 1..l.groups.len() { if l.groups[i] == group { only = i.to_u32() } }
+        if only == 0 { return [] }
+    }
     let cut = typed[..typed.floor_char_boundary(std.num.min(typed.len(), 200))]
+    let whole = typed.trim_view()
     let asked = std.bytes.Bytes.new()
     asked.push_byte(NAME)
     push_words(mut asked, cut)
@@ -211,7 +251,7 @@ pub fn List.search(l: List, typed: str, most: u64) -> Vec<u32> {
     // Rank, uses and place in one number each, so that sorting only compares numbers.
     let keys: Vec<u64> = []
     if asked.len() == 1 {
-        for i in 0..l.rows.len() { keys.push(l.key(0, i)) }
+        for i in 0..l.rows.len() { keys.push(l.key(1, 0, i)) }
     } else {
         // Where each word begins, with the space before it, and where it ends.
         let words: Vec<(u64, u64)> = []
@@ -232,21 +272,44 @@ pub fn List.search(l: List, typed: str, most: u64) -> Vec<u32> {
             at = std.bytes.find(l.index, at, l.index.len(), asked.view_range(a, b))
             if at == l.index.len() { break }
             while i + 1 < l.rows.len() && l.rows[i + 1].index.to_u64() <= at { i += 1 }
-            if l.rank(i, asked, words) is .Some(rank) { keys.push(l.key(rank, i)) }
+            if l.rank(i, asked, words) is .Some(rank) && !same_sign(l.text(i.to_u32()), whole) { keys.push(l.key(rank / 4 + 1, rank % 4, i)) }
             at = l.index_end(i)
         }
+        for i in 0..l.rows.len() { if same_sign(l.text(i.to_u32()), whole) { keys.push(l.key(0, 0, i)) } }
     }
     let out: Vec<u32> = []
     keys.sort_u64()
     for k in keys {
         if out.len() == most { break }
         let i = k & 0xffff
-        if !l.rows[i].hidden { out.push(i.to_u32()) }
+        if !l.rows[i].hidden && (only == 0 || l.rows[i].group == only) { out.push(i.to_u32()) }
     }
     out
 }
-/// `rank` comes from `List.rank`: its highest bit counts for more than how often the entry was used, the others for less.
-fn List.key(l: List, rank: u64, i: u64) -> u64 { rank / 4 << 62 | (0xffffffff - l.rows[i].uses.to_u64()) << 30 | rank % 4 << 16 | i }
+/// `first` counts for more than how often the entry was used, `then` for less.
+fn List.key(l: List, first: u64, then: u64, i: u64) -> u64 { first << 62 | (0xffffffff - l.rows[i].uses.to_u64()) << 30 | then << 16 | i }
+/// Whether both are the same text, apart from skin tones and the mark for colour.
+fn same_sign(a: str, b: str) -> bool {
+    if a == "" || b == "" || a.byte(0) != b.byte(0) { return false }
+    let x: u64 = 0
+    let y: u64 = 0
+    loop {
+        let c = plain_char(a, mut x)
+        let d = plain_char(b, mut y)
+        if c != d { return false }
+        if c == 0 { return true }
+    }
+}
+/// The next character of `s` that is neither of these, 0 at the end; `at` goes behind it.
+fn plain_char(s: str, mut at: u64) -> u32 {
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        at += d.len
+        let c: u32 = d.c
+        if c != 0xfe0f && !is_tone(c) { return c }
+    }
+    0
+}
 fn List.index_end(l: List, i: u64) -> u64 { if i + 1 < l.rows.len() { l.rows[i + 1].index.to_u64() } else { l.index.len() } }
 
 /// How well entry `i` fits, 0 is best: `.None` when a typed word begins none of its own, 4 more when one only begins them.

@@ -205,10 +205,15 @@ fn App.lacks(a: App) -> Option<u64> needs { Cairo } {
 /// Whether the next frame waits for a slot: it has no card yet, or one in other colours.
 fn App.is_due(a: App, i: u64) -> bool { let s = a.slots[i]; !s.drawn || a.recolor && (!s.fresh || s.turns) }
 /// Whether the card of an item has to wait for fonts.
-fn App.awaits(mut a: App, at: u64) -> bool needs { Cairo, Posix } { a.s.fonts.await(a.words_of(at), Type { mono: a.items[at].kind == "code" && a.items[at].metadata.theme is .None }) }
+fn App.awaits(mut a: App, at: u64) -> bool needs { Cairo, Posix } {
+    let words = a.words_of(at)
+    let code = a.items[at].kind == "code" && a.items[at].metadata.theme is .None
+    // The text of an entry stands in either.
+    a.s.fonts.await(words, Type { mono: code }) || is_entry(a.items[at]) && a.items[at].kind == "text" && a.s.fonts.await(words, Type { mono: true })
+}
 /// Has the fonts for other scripts loaded a moment before the first card that needs them comes into view.
-fn App.scout(mut a: App) needs { Cairo, Posix } {
-    if a.s.fonts.came() { a.dirty = true }
+fn App.scout(mut a: App) needs { Sys } {
+    if a.s.fonts.came() { a.fonts_came() }
     let to = std.num.min(a.index_at(std.num.max(a.scroll.at, a.scroll.to) + a.spot.reach()) + AHEAD, a.shown.len())
     while a.scouted < to { let _ = a.awaits(a.shown[a.scouted]); a.scouted += 1 }
 }
@@ -466,7 +471,7 @@ pub fn App.roll_to(mut a: App, to: f64) needs { std.sys.Clock } {
     a.dirty = true
 }
 
-/// Chooses a card; `follow` scrolls just far enough to show all of it and some of the next.
+/// Chooses a card; `follow` scrolls just far enough to show all of it, and some of the next where there is room for that.
 pub fn App.pick(mut a: App, index: u64, follow: bool) needs { std.sys.Clock } {
     let n = a.shown.len()
     a.sel = if n == 0 { 0 } else { std.num.min(index, n - 1) }
@@ -480,8 +485,12 @@ pub fn App.pick(mut a: App, index: u64, follow: bool) needs { std.sys.Clock } {
         a.sight_was.chosen = .Some(id.clone())
         a.sight.chosen = .Some(id)
         let at = a.start(a.sel)
-        let low = at + a.spot.pitch() + 48.0 - a.spot.reach()
-        if a.scroll.to > at - 48.0 { a.roll_to(at - 48.0) } else if a.scroll.to < low { a.roll_to(low) }
+        // What the card with its ring leaves of the list, which is little on a low screen.
+        let long = a.spot.pitch() - GAP + CLEAR * 2.0
+        let left = std.num.max(a.spot.reach() - long, 0.0)
+        let before = std.num.min(48.0, left / 2.0)
+        let low = at + long + std.num.min(GAP - CLEAR * 2.0 + 48.0, left - before) - a.spot.reach()
+        if a.scroll.to > at - before { a.roll_to(at - before) } else if a.scroll.to < low { a.roll_to(low) }
     }
     a.dirty = true
 }

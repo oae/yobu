@@ -28,6 +28,9 @@ const WAY_H: f64 = 36.0
 const AIR: f64 = 10.0
 
 const ALL_CLIPS: str = "Search all clips"
+/// The same at a list.
+const ALL_OF_IT: str = "Search all"
+const ELSEWHERE: str = "It may be in another tab."
 const NO_WORDS: str = "Clear search"
 const PLUGINS: str = "Plugins"
 const FEWER: str = "Fewer letters often find more."
@@ -96,7 +99,7 @@ fn says(kind: str, word: str, m: Mood) -> Says {
             marks
             title: if all { "Nothing found for " } else { "No $things found for " }
             word: word.clone()
-            hint: if m.unsaved { gone } else if all { FEWER.clone() } else { "It may be in another tab." }
+            hint: if m.unsaved { gone } else if all { FEWER.clone() } else { ELSEWHERE.clone() }
             ways: if all { [NO_WORDS.clone()] } else { [ALL_CLIPS.clone(), NO_WORDS.clone()] }
             why: m.unsaved
         }
@@ -107,8 +110,13 @@ fn says(kind: str, word: str, m: Mood) -> Says {
     Says { marks, title: if all { "Copy something" } else { "No $things yet" }, hint: how.clone() }
 }
 
-/// At a list, where only a search finds nothing.
-fn says_of_list(word: str) -> Says { Says { marks: ["do-search", "text", "emoji"], title: if word == "" { "Nothing here" } else { "Nothing found for " }, word: word.clone(), hint: FEWER.clone(), ways: if word == "" { [] } else { [NO_WORDS.clone()] } } }
+/// At a list, where only a search finds nothing. `all`: under the tab for all of it.
+fn says_of_list(word: str, all: bool) -> Says {
+    let ways: Vec<str> = []
+    if !all { ways.push(ALL_OF_IT.clone()) }
+    if word != "" { ways.push(NO_WORDS.clone()) }
+    Says { marks: ["do-search", "text", "emoji"], title: if word == "" { "Nothing here" } else { "Nothing found for " }, word: word.clone(), hint: if all { FEWER.clone() } else { ELSEWHERE.clone() }, ways }
+}
 /// Every source is switched off.
 fn says_of_none() -> Says { Says { marks: ["clipboard", "text", "emoji"], title: "Nothing is switched on", hint: "Choose what this shelf shows.", ways: [PLUGINS.clone()] } }
 
@@ -169,7 +177,9 @@ fn App.look_empty(mut a: App) needs { Sys } fails { std.os.Errno } {
     if !a.filled || a.talk.asking || away && a.warning == "" { return }
     // Every answer sets the time anew, and so does every minute.
     if a.empty.looked != a.look.now { a.empty.looked = a.look.now; a.empty.paused = paused_now() }
-    let new = if a.sources.is_empty() { says_of_none() } else if !a.asks_history() { says_of_list(a.query.text.trim()) } else { says(a.kind(), a.query.text.trim(), Mood { away, paused: a.empty.paused, unsaved: a.unsaved }) }
+    let new = if a.sources.is_empty() { says_of_none() } else if !a.asks_history() { says_of_list(a.query.text.trim(), a.group() == "") } else { says(a.kind(), a.query.text.trim(), Mood { away, paused: a.empty.paused, unsaved: a.unsaved }) }
+    // The clips of one kind stand beside the entries of a list there, and all of those are meant.
+    if a.at_list() && a.asks_history() { for w in mut new.ways { if w == ALL_CLIPS { w = ALL_OF_IT.clone() } } }
     if new.hint == FEWER {
         new.hint = advice(new.word, a.empty.missed, a.empty.advised)
         a.empty.missed = new.word.clone()
@@ -491,7 +501,7 @@ fn App.go_way(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
     // An Enter still held down is not for the card that comes.
     a.s.repeat_at = .None
     if now.ways[i] == PLUGINS { a.open_plugins()?; return }
-    if now.ways[i] == ALL_CLIPS { a.choose_tab(0); return }
+    if now.ways[i] == ALL_CLIPS || now.ways[i] == ALL_OF_IT { a.choose_tab(0); return }
     a.query.set("")
     a.asked_other()
 }

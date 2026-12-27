@@ -1,29 +1,201 @@
-/// The full view: all of a text over the row, in the place and with the motion of the sheet about a picture.
+/// The full view: all of an entry over the row, sign by sign, in the place and with the motion of the sheet about a picture. It
+/// opens for what cannot stand on a card as it is.
+///
+/// Enter goes on by a screen there. It pastes only once the end has stood in a frame that the compositor has shown, and that a
+/// moment ago: no key that was meant for something else, and none that is held, pastes what nobody has read.
 namespace yobu.shelf
 
 pub struct Full {
     pub open: bool = false
     pub show: Spring = Spring { pull: 44.0, near: 0.004 }
+    /// What it shows. Its text is what will be pasted.
+    priv item: Option<yobu.base.Item> = .None
+    priv rows: Rows = Rows {}
+    /// The colour the rows are in.
+    priv ink: u32 = 0
+    /// Where its card stood along the row.
+    priv from: f64 = 0.0
+    /// How far it has been rolled, and can be.
+    priv roll: Spring = Spring { pull: 40.0, near: 0.4 }
+    priv most: f64 = 0.0
+    /// Whether its end stood in the frame drawn last, or in one that was shown, and when that was.
+    priv end: Stood = .No
+    priv end_at: u64 = 0
+    priv opened_at: u64 = 0
+    /// To be drawn again.
+    pub stale: bool = false
 }
-pub fn Full.still(f: Full) -> bool { f.show.still() }
+pub fn Full.still(f: Full) -> bool { f.show.still() && f.roll.still() }
 
-/// Shows all of `text`; Enter there does what it does with the item `id`.
-pub fn App.open_full(mut _a: App, _id: str, _title: str, _text: str) needs { Sys } fails { std.os.Errno } {}
+/// What can be pressed on it. `CLOSE_PAGE` and `OUTSIDE` are those of the sheet about a picture.
+const GO_ON: u64 = 2
+const LETTERS: Type = Type { px: 14.0, mono: true, exact: true, anywhere: true }
+/// The room between the text and the ground it stands on.
+const FULL_IN: f64 = 16.0
+
+/// Shows all of the entry `item`.
+pub fn App.open_full(mut a: App, move item: yobu.base.Item) needs { Sys } fails { std.os.Errno } {
+    let at = a.place_of(item.id)
+    a.full = Full { open: true, show: a.full.show, from: if at == AWAY { 0.0 } else { a.start(at) - a.scroll.at }, item: .Some(move item), stale: true, opened_at: std.sys.Clock.now() }
+    a.full.show.to = 1.0
+    // What an input method still writes would land in the search behind it.
+    a.type_on(false)
+    a.look_under()
+    a.dirty = true
+}
 pub fn App.close_full(mut a: App) needs { std.sys.Clock } {
     if !a.full.open { return }
     a.full.open = false
     a.full.show.to = 0.0
+    a.full.end = .No
     a.look_under()
     a.dirty = true
 }
 
+fn App.full_box(a: App) -> Rect { a.sheet_box(a.full.from) }
+/// Where its text stands on the sheet, with the ground behind it.
+fn App.full_text(a: App) -> Rect { let b = a.full_box(); let out = a.full_edge(); rect(out, 68.0, b.w - out * 2.0, b.h - 68.0 - 72.0) }
+fn App.full_edge(a: App) -> f64 { if a.spot.side { 10.0 } else { PAD } }
+fn App.full_button(a: App, which: u64) -> Rect {
+    let b = a.full_box()
+    if which == CLOSE_PAGE { rect(b.w - 58.0, 14.0, 44.0, 44.0) } else { rect(a.full_edge(), b.h - 56.0, 136.0, 38.0) }
+}
+/// Its end was to see long enough: what is asked for now is meant.
+fn App.was_read(a: App) -> bool needs { std.sys.Clock } { a.full.open && a.full.end == .Shown && std.sys.Clock.now() >= a.full.end_at + TWICE }
+/// How far a screen goes on: whole rows, and the last one stays to see.
+fn App.full_screen(a: App) -> f64 {
+    let row = std.num.max(a.full.rows.row, 1.0)
+    ((a.full_text().h - FULL_IN * 2.0) / row).floor() * row - row
+}
+/// The compositor has shown the last frame.
+fn App.full_seen(mut a: App) needs { std.sys.Clock } { if a.full.end == .Drawn { a.full.end = .Shown; a.full.end_at = std.sys.Clock.now() } }
+
+/// Pastes or copies it once it was read, and before that goes on by a screen.
+fn App.go_on(mut a: App, name: str) needs { Sys } fails { std.os.Errno } {
+    if !a.was_read() { a.roll_full(a.full_screen()); return }
+    let .Some(item) = a.full.item else { return }
+    if a.give_entry(item.clone(), name)? { a.close_full() }
+}
 /// A key while it is open; true when it was meant for the full view.
-pub fn App.press_full(mut a: App, _k: Key) -> bool needs { Sys } fails { std.os.Errno } { a.full.open }
+pub fn App.press_full(mut a: App, k: Key) -> bool needs { Sys } fails { std.os.Errno } {
+    if !a.full.open { return false }
+    match k.sym {
+        ESCAPE => a.close_full()
+        RETURN | ENTER => if !k.again { a.go_on("paste")? }
+        0x63 if k.ctrl && !k.alt && !k.logo => if !k.again { a.go_on("copy")? }
+        DOWN | RIGHT => a.roll_full(3.0 * a.full.rows.row)
+        UP | LEFT => a.roll_full(-3.0 * a.full.rows.row)
+        PAGE_DOWN => a.roll_full(a.full_screen())
+        PAGE_UP => a.roll_full(-a.full_screen())
+        HOME => a.roll_full(-a.full.most)
+        END => a.roll_full(a.full.most)
+        _ => {}
+    }
+    true
+}
 /// What is under the pointer while it is open, and a click on that.
-pub fn App.full_at(_a: App, _x: f64, _y: f64) -> u64 { 0 }
-pub fn App.click_full(mut _a: App, _n: u64) needs { Sys } fails { std.os.Errno } {}
-pub fn App.roll_full(mut _a: App, _by: f64) needs { std.sys.Clock } {}
+pub fn App.full_at(a: App, x: f64, y: f64) -> u64 {
+    let b = a.full_box()
+    if !b.has(x, y) { return OUTSIDE }
+    for i in [CLOSE_PAGE, GO_ON] { if a.full_button(i).has(x - b.x, y - b.y) { return i } }
+    0
+}
+pub fn App.click_full(mut a: App, n: u64) needs { Sys } fails { std.os.Errno } {
+    // The second click of the two that opened it.
+    if std.sys.Clock.now() < a.full.opened_at + TWICE { return }
+    if n == GO_ON { a.go_on("paste")? } else if n != 0 { a.close_full() }
+}
+pub fn App.roll_full(mut a: App, by: f64) {
+    if !a.full.open { return }
+    let to = std.num.clamp(a.full.roll.to + by, 0.0, a.full.most)
+    if to == a.full.roll.to { return }
+    a.full.roll.to = to
+    a.dirty = true
+}
 
 /// Moves it by one frame, and puts it in its place.
-pub fn App.step_full(mut a: App, dt: f64) { a.full.show.step(dt) }
-pub fn App.lay_full(mut _a: App, _dx: f64, _dy: f64) needs { Sys } fails { std.os.Errno } {}
+pub fn App.step_full(mut a: App, dt: f64) {
+    // It comes when its fonts are there and the text is cut.
+    if a.full.rows.wide > 0.0 || !a.full.open { a.full.show.step(dt) }
+    if !a.full.roll.still() { a.full.roll.step(dt); a.full.stale = true }
+    if !a.full.open && a.full.show.at <= 0.0 && a.full.item is .Some(_) { a.full = Full {} }
+}
+pub fn App.lay_full(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno } {
+    if a.full.open && a.full.stale { a.draw_full()? }
+    let shown = a.full.show.at
+    let n = a.parts.full
+    let b = a.full_box()
+    let (ix, iy) = a.spot.away(shown * 0.03 + 0.97)
+    let x = b.x + dx + ix
+    let y = b.y + dy + iy
+    if !a.put(mut n, x, y, shown) {
+        // While it goes it needs no new drawing.
+        if a.full.open { a.draw_full()?; n = a.parts.full } else { shown = 0.0 }
+        let _ = a.put(mut n, x, y, shown)
+    }
+    a.parts.full = n
+    // On its way in, and under a shelf that still moves, it can be seen but not read.
+    if a.full.end == .Drawn && !(a.full.show.at == 1.0 && a.reveal.still()) { a.full.end = .No }
+    if a.full.end == .No && a.full.open && a.full.show.at == 1.0 && a.reveal.still() && a.full.roll.still() && a.full.most - a.full.roll.at < 0.5 { a.full.end = .Drawn }
+}
+
+fn App.draw_full(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let .Some(item) = a.full.item else { return }
+    // Drawn when the fonts have come, which makes a frame of its own.
+    if a.s.fonts.await(item.preview, LETTERS) || a.s.fonts.await(item.title, LEAD) { a.full.stale = true; return }
+    a.full.stale = false
+    let t = a.look.theme.telling(.Allow)
+    let b = a.full_box()
+    let ground = a.full_text()
+    let inner = rect(ground.x + FULL_IN, ground.y + FULL_IN, ground.w - FULL_IN * 2.0, ground.h - FULL_IN * 2.0)
+    // The sign at the end of a line needs a place too.
+    if a.full.rows.wide != inner.w - LINE_END || a.full.ink != t.text {
+        a.full.rows = Rows.of(a.s.fonts, item.preview, LETTERS.in_color(t.text), inner.w - LINE_END)
+        a.full.rows.ends = t.muted
+        a.full.ink = t.text
+        a.full.most = std.num.max(a.full.rows.tall() - inner.h, 0.0)
+        a.full.roll.to = std.num.min(a.full.roll.to, a.full.most)
+        a.full.roll.at = std.num.min(a.full.roll.at, a.full.most)
+        a.full.end = .No
+    }
+    let k = a.s.sketch(b.w, b.h, a.scale)?
+    let p = k.pen
+    let all = rect(0.0, 0.0, b.w, b.h)
+    p.fill(all, round(26.0), t.card)
+    p.outline(all, 26.0, t.line, 1.0)
+    let edge = if a.spot.side { 18.0 } else { PAD }
+    let head = p.lay(item.title, LEAD.in_color(t.text).within(b.w - edge - 70.0, 1), [])
+    p.show(head, edge, 36.0 - head.h / 2.0)
+    head.drop()
+    let close = a.full_button(CLOSE_PAGE)
+    let near = a.hand.at == .Full(CLOSE_PAGE)
+    if near { p.fill(close, round(15.0), t.raised) }
+    p.mark(mut a.look.icons, "do-close", close.inset(12.0), if near { t.text } else { t.soft })
+
+    p.fill(ground, round(14.0), t.well)
+    // What goes on is seen to go on: it goes out in the edge of the ground, and only a row that is not whole goes out with it.
+    let _ = a.full.rows.draw(p, rect(inner.x, ground.y, inner.w, ground.h), a.full.roll.at - FULL_IN)
+    // More rows than were counted, when one turned out too wide.
+    let most = std.num.max(a.full.rows.tall() - inner.h, 0.0)
+    if most != a.full.most { a.full.most = most; a.full.end = .No }
+    if a.full.roll.at > 0.5 { p.fade_down(rect(inner.x, ground.y, inner.w, FULL_IN), [(0.0, t.well), (1.0, t.well & 0xffffff00)]) }
+    let part = inner.h - a.full_screen() - a.full.rows.row
+    if a.full.roll.at < most - 0.5 { p.fade_down(rect(inner.x, inner.y + inner.h - part, inner.w, part + FULL_IN), [(0.0, t.well & 0xffffff00), (1.0, t.well)]) }
+
+    let q = a.full_button(GO_ON)
+    p.fill(q, round(13.0), if a.hand.at == .Full(GO_ON) { t.accent_lit() } else { t.accent })
+    let does = if a.full.roll.to < most - 0.5 { "Show more" } else if a.conf().direct_paste { "Paste" } else { "Copy" }
+    let l = p.lay(does, Type { px: 14.0, weight: 600, color: t.on_accent }, [])
+    let x = q.x + (q.w - l.w - 23.0) / 2.0
+    p.mark(mut a.look.icons, "enter", rect(x, q.y + (q.h - 16.0) / 2.0, 16.0, 16.0), t.on_accent)
+    p.show(l, x + 23.0, q.y + (q.h - l.h) / 2.0)
+    l.drop()
+    let lines: u64 = 1
+    for c in std.bytes.of_str(item.preview) { if c == 10 { lines += 1 } }
+    let size = p.lay("${plural(lines, "line", "lines")} · ${bytes_text(item.preview.len().to_i64())}", SMALL.in_color(t.muted), [])
+    p.show(size, b.w - edge - size.w, q.y + (q.h - size.h) / 2.0)
+    size.drop()
+    let n = a.parts.full
+    a.s.finish(k, mut n, b.w, b.h)
+    a.parts.full = n
+}

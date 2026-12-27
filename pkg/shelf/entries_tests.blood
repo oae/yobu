@@ -1,0 +1,453 @@
+/// A list on the shelf: its tabs, its cards, what may be pasted from a card, and the full view.
+namespace yobu.shelf
+
+fn list_of(text: str) -> yobu.base.List fails { yobu.base.Fault } { yobu.base.List.read(std.bytes.of_str(text).view_of())? }
+/// `n` entries under each group, for each of `groups`.
+fn grouped(groups: [(str, u64)]) -> str {
+    let out = ""
+    for (name, n) in groups { for i in 0..n { out.push("sign${out.len()}\tname ${name} $i\t\t$name\n") } }
+    out
+}
+fn tabs_for(name: str, text: str, copied: bool, chosen: str) -> Vec<Tab> fails { yobu.base.Fault } {
+    let card = source_card(7, name, "Made up", 2)
+    list_tabs(Source { card, list: .Some(list_of(text)?), ready: true }, copied, chosen)
+}
+
+test "a list has a tab for all of it and for its six largest groups, in their order" {
+    let many = grouped([("One", 3), ("Two", 1), ("Three", 5), ("Four", 3), ("Five", 9), ("Six", 3), ("Seven", 3), ("Eight", 2)])
+    assert names(tabs_for(SIGNS, many, false, "")?) == "All One Three Four Five Six Seven"
+    // The chosen one stays, and of those that are as large as each other the first ones have a tab.
+    assert names(tabs_for(SIGNS, many, true, "Two")?) == "All Copied One Two Three Four Five Six Seven"
+    assert names(tabs_for(SIGNS, grouped([("A", 1), ("B", 1), ("C", 1), ("D", 1), ("E", 1), ("F", 1), ("G", 1), ("H", 2)]), false, "")?) == "All A B C D E H"
+    // None that would be the same as All, or that has the name of a tab of Yobu's own.
+    assert names(tabs_for(SIGNS, grouped([("One", 3)]), false, "")?) == "All"
+    assert names(tabs_for(SIGNS, "a\tone\nb\ttwo\n", false, "")?) == "All"
+    assert names(tabs_for(SIGNS, grouped([("All", 3), ("Copied", 3), ("One", 3)]), true, "")?) == "All Copied One"
+    let long = tabs_for(SIGNS, grouped([("A group with a name that has no end", 2), ("One", 1)]), false, "")?
+    assert long[1].name == "A group with a name that…" && long[1].short == "A group with…" && long[1].group == "A group with a name that has no end" && long[1].mark == ""
+    // The emoji have short names and a mark for each.
+    let emoji = tabs_for(EMOJI, grouped([("Smileys & Emotion", 2), ("People & Body", 2), ("Unheard of", 2)]), true, "")?
+    assert names(emoji) == "All Copied Smileys People Unheard of" && emoji[2].group == "Smileys & Emotion" && emoji[2].name == "Smileys & Emotion" && emoji[2].mark == "emoji" && emoji[3].mark == "person" && emoji[4].mark == ""
+    // Before it can be shown there is none.
+    assert list_tabs(Source { card: source_card(7, EMOJI, "Emoji", 2) }, true, "").is_empty()
+}
+
+test "a card stands for what it pastes only when all of that is on it, sign by sign" {
+    provide { Cairo, std.Unsafe, std.sys.SystemFs, std.sys.SystemEnv } {
+        let fonts = Fonts.open()
+        let card = source_card(8, SIGNS, "Signs", 3)
+        for (text, stands) in [
+            ("→", true), ("¯\\\\_(ツ)_/¯", true), ("git status --short", true), ("Made up words that take more than one line on the card, and more than two", true)
+            ("one\\ntwo", false), ("one\\ttwo", false), ("one  two", false)
+            // A line that ends without a space looks as if one was there.
+            ("a-word-with-many-parts-that-does-not-stand-on-one-line-of-a-card", false), ("averyveryveryverylongwordwithoutanypartsatallthatcannotstandononelineofacard", false)
+        ] {
+            let l = list_of("$text\tname\n")?
+            let item = entry_item(Source { card: card.clone() }, l, 0)
+            for (w, h) in [(300.0f64, 300.0f64), (420.0, 360.0)] {
+                let got = on_card(fonts, item, w, h, 0)
+                assert (got is .Some(_)) == stands
+                if got is .Some(x) { assert x.w <= w - 36.0 && x.h <= h - HEAD - FOOT; x.drop() }
+            }
+        }
+        let long = ""
+        for i in 0..120 { long.push(" word$i") }
+        let l = list_of("${long.trim()}\tname\n👋\twave\t\t\t👋🏻 👋🏼 👋🏽 👋🏾 👋🏿\n")?
+        assert on_card(fonts, entry_item(Source { card: card.clone() }, l, 0), 300.0, 300.0, 0) is .None
+        // An emoji is as large as the one of a clip, in the tone that is chosen.
+        let own = Source { card: source_card(7, EMOJI, "Emoji", 2), tone: 3 }
+        let wave = entry_item(own, l, 1)
+        assert wave.preview == "👋🏽" && wave.kind == "emoji" && wave.icon == "emoji" && wave.subtitle == "Emoji" && !is_foreign(wave)
+        assert on_card(fonts, wave, 300.0, 300.0, 0) is .Some(x) && x.h > 76.0
+        assert is_foreign(entry_item(Source { card: card.clone() }, l, 1)) && !is_foreign(clip("text", false))
+    }
+}
+
+/// The clipboard, the emoji and a list that somebody else wrote.
+fn Desk.with_signs(dir: str, signs: str) -> Desk needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_emoji(dir)?
+    d.offer(switched_on(3), [])?
+    d.a.want_list(2)
+    d.hand_over(signs)?
+    d.a.go_source(2)?
+    let _ = d.rest()?
+    let _ = d.did()
+    d
+}
+/// All cards on the screen are clips (0), or entries whose group is `group`.
+fn Desk.only(d: Desk, clips: bool, group: str) -> bool {
+    for (id, _) in d.seen() {
+        if id.starts_with("e:") == clips { return false }
+        for x in d.a.items { if x.id == id && !clips && group != "" && x.subtitle != group { return false } }
+    }
+    true
+}
+
+/// The tabs of the emoji: the groups are here, what was copied has to be asked for, and neither is ever seen under the other.
+fn tabs_of_the_emoji(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.offer(switched_on(2), [])?
+    let _ = d.rest()?
+    // The first time: neither tabs nor cards, until the list is there. Then both come with one frame.
+    d.a.go_source(1)?
+    d.pass(0.03)?
+    for _ in 0..6 {
+        d.frame()?
+        assert d.a.tabs.is_empty() && d.a.parts.tabs.strength() == 0 && d.a.parts.glow.strength() == 0 && d.cards() == (0, 0) && d.a.empty.says is .None
+    }
+    d.hand_over(LIST)?
+    d.frame()?
+    assert names(d.a.tabs) == "All Copied Animals Food Other" && d.cards().1 == 5 && d.a.parts.tabs.strength() > 0
+    let _ = d.rest()?
+    assert d.a.parts.tabs.strength() == OPAQUE && d.a.parts.glow.strength() == OPAQUE && d.a.glow.on == 0
+    for to in [2u64, 3, 4, 2, 0, 3] {
+        d.a.choose_tab(to)
+        let group = d.a.group()
+        assert d.a.shown.len() == (if to == 0 { 5 } else if to == 4 { 1 } else { 2 }) && !d.a.talk.asking
+        for _ in 0..30 { d.frame()?; assert d.only(false, group) && d.cards().1 > 0 }
+    }
+    // What is typed is searched for in the group, and stays for the next one.
+    d.letter("p")?
+    let _ = d.rest()?
+    assert d.a.shown.len() == 1 && d.a.items[0].title == "pear"
+    d.a.choose_tab(2)
+    let _ = d.rest()?
+    assert d.a.shown.is_empty() && d.a.empty.says is .Some(s) && s.title == "Nothing found for " && s.ways == ["Search all", "Clear search"] && s.hint == "It may be in another tab."
+    d.a.go_way(0)?
+    let _ = d.rest()?
+    assert d.a.tab == 0 && d.a.shown.len() == 1 && d.a.query.text == "p"
+    d.a.query.set("")
+    d.a.asked_other()
+    // To what was copied and back: clips there, entries here, and no frame with both.
+    for _ in 0..2 {
+        d.a.choose_tab(1)
+        assert d.a.asks_history() && d.a.talk.asking && d.a.shown.is_empty()
+        d.frame()?
+        assert d.cards().1 == 0
+        let some = dozen()
+        for x in mut some { x.kind = "emoji" }
+        d.say(some)?
+        for _ in 0..30 { d.frame()?; assert d.only(true, "") && d.cards().0 > 0 }
+        assert d.a.sel == 0 && !is_entry(d.a.items[0])
+        d.a.choose_tab(3)
+        for _ in 0..30 { d.frame()?; assert d.only(false, "Food") && d.cards().1 == 2 }
+    }
+    // Left before the answer came, and that answer is for nobody.
+    d.a.choose_tab(1)
+    d.a.choose_tab(0)
+    d.say(dozen())?
+    d.frame()?
+    assert d.only(false, "") && d.a.shown.len() == 5
+    // A clip there is one like any other: it can be deleted, and that be undone.
+    d.a.choose_tab(1)
+    let some = dozen()
+    for x in mut some { x.kind = "emoji" }
+    d.say(some)?
+    let _ = d.rest()?
+    d.press(Key { sym: DELETE })?
+    assert d.a.shown.len() == 11 && d.a.talk.undo.len() == 1
+    d.press(Key { sym: 0x7a, ctrl: true })?
+    assert d.a.shown.len() == 12 && d.a.talk.undo.is_empty()
+    // The tab is there only when something was copied, and while the clipboard is on.
+    d.has = ["text"]
+    d.a.go_source(0)?
+    d.say(dozen())?
+    d.a.go_source(1)?
+    let _ = d.rest()?
+    assert names(d.a.tabs) == "All Animals Food Other"
+    // An emoji is copied elsewhere: the tab comes at the end.
+    d.a.obey(yobu.base.Event { event: "changed" })?
+    assert d.asked(.Kinds)
+    d.has = ["text", "emoji"]
+    d.answer(.Kinds, [])?
+    assert names(d.a.tabs) == "All Animals Food Other Copied" && d.a.tab == 0 && d.a.shown.len() == 5
+    d.offer([switched_on(2)[1].clone()], [])?
+    let _ = d.rest()?
+    assert !d.a.has_copied()
+    d.a.hide()
+    d.a.show("made-up", std.sys.Clock.now())?
+    let _ = d.rest()?
+    assert names(d.a.tabs) == "All Animals Food Other" && d.cards().1 == 5
+}
+
+fn tone_and_use(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.direct_paste = false
+    d.offer(switched_on(2), [])?
+    d.a.want_list(1)
+    let list = "👍\tthumbs up\t\tPeople\t👍🏻 👍🏼 👍🏽 👍🏾 👍🏿\n👋\twave\t\tPeople\t👋🏻 👋🏼 👋🏽 👋🏾 👋🏿\n🦊\tfox\t\tAnimals\n"
+    let l = list_of(list) catch { yobu.base.Fault { .. } => return assert false }
+    d.data(list, [yobu.base.EntryUse { entry: l.digest(2), times: 2 }, yobu.base.EntryUse { entry: l.digest(1), times: 5 }], 2)?
+    d.a.go_source(1)?
+    let _ = d.rest()?
+    let _ = d.did()
+    // What was used most stands first, and what its card shows is pasted. It counts as itself, whatever its tone.
+    assert [x.preview.clone() for x in d.a.items] == ["👋🏼", "🦊", "👍🏼"]
+    d.press(Key { sym: ENTER })?
+    assert d.entry_said() == "7 1 paste 👋🏼;"
+    // Nothing moves under the hand; the next time it is counted.
+    for _ in 0..5 { d.press(Key { sym: 0x32, ctrl: true })? }
+    assert d.a.items[0].preview == "👋🏼"
+    d.a.choose_tab(1)
+    d.a.go_source(0)?
+    d.a.go_source(1)?
+    assert d.a.items[0].preview == "🦊" && d.a.items[1].preview == "👋🏼"
+    let _ = d.rest()?
+    let _ = d.did()
+    // Another tone is chosen in the settings. The cards that were seen are not what would be pasted now.
+    d.a.sources_changed()
+    let data = std.json.encode(yobu.base.Sources { sources: switched_on(2), tools: [], looks: [], news: [] })
+    d.a.answer(.Sources, yobu.base.Reply { ok: true, data })?
+    assert d.a.talk.lists.len() == 1
+    d.data("", [yobu.base.EntryUse { entry: l.digest(0), times: 9 }], 5)?
+    d.press(Key { sym: ENTER })?
+    d.press(Key { sym: 0x31, ctrl: true })?
+    assert d.entry_said() == ""
+    let _ = d.rest()?
+    assert [x.preview.clone() for x in d.a.items] == ["👍🏿", "👋🏿", "🦊"]
+    d.press(Key { sym: 0x63, ctrl: true })?
+    assert d.entry_said() == "7 1 copy 👍🏿;" && d.a.note == "Copied"
+    // And back to none.
+    d.offer(switched_on(2), [])?
+    assert d.a.sources[1].tone == 0
+}
+
+/// A long list: the row has only what is near, and its end is where the list ends.
+fn a_long_list(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let many = ""
+    for i in 0..3000 { many.push("sign$i\tname $i\t\t${if i % 3 == 0 { "Third" } else { "Rest" }}\n") }
+    let d = Desk.with_signs(dir, many)?
+    assert d.a.items.len() == PAGE && d.a.hits.len() == 3000
+    // An arrow held down goes on without a stop, and no card stands still or jumps on the way.
+    let last = d.a.scroll.at
+    for i in 0..500 {
+        d.press(Key { sym: RIGHT, again: i > 0 })?
+        assert d.a.sel == i + 1 && d.a.items.len() < i + 1 + PAGE * 2
+        d.frame()?
+        assert d.a.scroll.at >= last && d.cards().1 >= 4
+        last = d.a.scroll.at
+    }
+    d.press(Key { sym: END })?
+    assert d.a.sel == 2999 && d.a.items.len() == 3000 && d.a.items[2999].title == "name 2999"
+    let _ = d.rest()?
+    let _ = d.did()
+    d.press(Key { sym: ENTER })?
+    assert d.entry_said() == "8 1 paste sign2999;"
+    d.press(Key { sym: HOME })?
+    let _ = d.rest()?
+    d.a.choose_tab(2)
+    assert d.a.hits.len() == 2000 && d.a.items.len() == PAGE && d.a.items[0].title == "name 2999" && d.a.items[1].title == "name 1"
+    // The field says how many there are, not how many are near.
+    d.letter("1")?
+    assert d.a.hits.len() > PAGE && d.a.shown.len() == PAGE && !d.a.talk.more
+}
+
+/// What does not stand on its card is pasted only by a key that was pressed after its end had been seen for a moment.
+fn read_before_it_is_pasted(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let long = ""
+    for i in 0..55 { long.push("echo made up $i\\n") }
+    long.push("the end")
+    let text = long.replace("\\n", "\n")
+    let d = Desk.with_signs(dir, "→\tarrow\n$long\tall of them\none  two\tgap\n${"word-".repeat(30)}end\tone long word\n")?
+    // The card of what stands on it can be pasted at once, also by its number; the others cannot.
+    d.press(Key { sym: ENTER })?
+    d.press(Key { sym: 0x31, ctrl: true })?
+    assert d.entry_said() == "8 1 paste →;8 1 paste →;" && !d.a.full.open
+    for n in [2u32, 3, 4] {
+        assert d.a.card_whole(n.to_u64() - 1) == ""
+        d.press(Key { sym: 0x30 + n, ctrl: true })?
+        assert d.entry_said() == "" && !d.a.full.open
+    }
+    for how in ["enter", "ctrl", "copy", "click"] {
+        d.a.pick(1, true)
+        let _ = d.rest()?
+        let _ = d.did()
+        d.a.type_on(true)
+        match how {
+            "enter" => d.press(Key { sym: ENTER })?
+            "ctrl" => d.press(Key { sym: ENTER, ctrl: true })?
+            "copy" => d.press(Key { sym: 0x63, ctrl: true })?
+            _ => { let (x, y) = d.a.spot.card(d.a.start(1) - d.a.scroll.at); let _ = d.click(x + 60.0, y + 90.0)? }
+        }
+        assert d.a.full.open && d.entry_said() == "" && !d.a.typing
+        // Held down, or pressed again before anything of it was to see, it does nothing.
+        for _ in 0..200 { d.press(Key { sym: ENTER, again: true })?; d.frame()? }
+        assert d.a.full.roll.to == 0.0 && d.a.full.open && d.a.full.show.at == 1.0 && d.a.full.end == .No
+        // Each press goes on by a screen, and none of them pastes.
+        let screens: u64 = 0
+        while d.a.full.roll.to < d.a.full.most {
+            let from = d.a.full.roll.to
+            d.press(Key { sym: ENTER })?
+            // Whole rows, and the last one that was to see is the first one now.
+            let (to, row, high) = (d.a.full.roll.to, d.a.full.rows.row, d.a.full_text().h - FULL_IN * 2.0)
+            assert to > from && to - from <= high - row && (to == d.a.full.most || (to / row).floor() * row == to && to - from > high - row * 3.0)
+            screens += 1
+        }
+        assert screens > 3 && d.entry_said() == ""
+        // The end is on its way: not yet, nor when it was just seen.
+        d.press(Key { sym: ENTER })?
+        d.frame()?
+        d.press(Key { sym: 0x63, ctrl: true })?
+        while d.a.full.end != .Shown { d.frame()?; assert d.entry_said() == "" || d.a.full.open }
+        d.press(Key { sym: ENTER })?
+        assert !d.pastes() && d.a.full.open
+        d.pass(0.45)?
+        d.press(Key { sym: ENTER, again: true })?
+        assert !d.pastes() && d.a.full.open
+        // Back up and down again it still was read.
+        d.press(Key { sym: if how == "copy" { 0x63 } else { ENTER }, ctrl: how == "copy" })?
+        assert d.entry_said() == "8 1 ${if how == "copy" { "copy" } else { "paste" }} $text;" && !d.a.full.open && d.a.note == "Copied"
+        let _ = d.rest()?
+        assert d.a.full.item is .None && d.a.parts.full.strength() == 0
+    }
+    // Two spaces: all of it is there from the start, and still a second press of the same hand does not count.
+    d.a.pick(2, true)
+    let _ = d.rest()?
+    d.press(Key { sym: ENTER })?
+    // The sheet opens over the card it is about.
+    let (x, _) = d.a.spot.card(d.a.start(2) - d.a.scroll.at)
+    assert d.a.full_box().x == std.num.min(x, d.a.spot.head.x + d.a.spot.head.w - d.a.full_box().w).round() && d.a.full_box().x > d.a.spot.head.x
+    d.frame()?
+    d.press(Key { sym: ENTER })?
+    assert d.a.full.open && d.a.full.most == 0.0 && d.entry_said() == ""
+    d.pass(1.0)?
+    d.press(Key { sym: ENTER })?
+    assert d.entry_said() == "8 1 paste one  two;"
+    let _ = d.rest()?
+    // Escape takes away the view and leaves the shelf, a second one closes it. No letter lands in the search behind the view.
+    d.press(Key { sym: ENTER })?
+    d.letter("x")?
+    d.a.take(.Commit { text: "late" })?
+    d.a.take(.Preedit { text: "la" })?
+    d.press(Key { sym: TAB, ctrl: true })?
+    d.press(Key { sym: DELETE })?
+    d.alt_digit(1)?
+    assert d.a.full.open && d.a.query.text == "" && d.a.query.half == "" && d.a.at_list() && d.a.tab == 0 && d.a.shown.len() == 4
+    d.press(Key { sym: ESCAPE })?
+    assert !d.a.full.open && d.a.open
+    let _ = d.rest()?
+    d.press(Key { sym: ESCAPE })?
+    assert !d.a.open
+}
+/// Groups of a list that somebody wrote have no mark: their tab has only a name, in the middle, and it never leaves its place.
+fn names_in_the_bar(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let groups: [(str, u64)] = [("Kaomoji", 3), ("A name of twenty-four le", 3), ("WWWWWWWWWWWWWWWWWWWWWWWW", 3), ("Čárky a háčky", 3), ("x", 3), ("Five", 3)]
+    let d = Desk.with_signs(dir, grouped(groups))?
+    assert d.a.tabs.len() == 7 && d.a.tabs[2].name == "A name of twenty-four le" && d.a.tabs[2].short == "A name of tw…"
+    let seen: Vec<u64> = []
+    for (edge, wide) in [(Edge.Bottom, 3000.0f64), (.Bottom, 1700.0), (.Bottom, 1200.0), (.Bottom, 900.0), (.Right, 460.0)] {
+        d.a.spot = Spot.new(edge, wide, if edge == .Right { 1200.0 } else { 520.0 }, false, true, 2)
+        d.a.lay_bar(false)
+        seen.push(d.a.pack)
+        for i in 0..d.a.tabs.len() {
+            let r = d.a.tab_at[i]
+            for weight in [500i32, 600] {
+                let (l, mark) = d.a.tab_words(i, 0xff, weight)
+                // The name with its mark has air on both sides, and marks are for tabs that have one.
+                assert l.w + mark <= r.w - 8.0 && l.w > 0.0 == (d.a.pack < 3 || i > 0) && mark > 0.0 == (i == 0)
+                l.drop()
+            }
+            if i > 0 && r.y == d.a.tab_at[i - 1].y { assert r.x >= d.a.tab_at[i - 1].x + d.a.tab_at[i - 1].w }
+        }
+        if d.a.pack == 3 { assert d.a.tab_name(0) == "" && d.a.tab_name(1) == "K" && d.a.tab_name(4) == "Č" && d.a.tab_name(5) == "X" }
+    }
+    assert seen == [0, 1, 2, 3, 1]
+}
+/// The chosen card stands whole in the list, also on a screen that has room for just one.
+fn whole_on_a_low_screen(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_signs(dir, grouped([("One", 30)]))?
+    for (edge, w, h) in [(Edge.Right, 468.0f64, 620.0f64), (.Right, 468.0, 675.0), (.Left, 468.0, 720.0), (.Right, 468.0, 1080.0), (.Bottom, 420.0, 520.0), (.Bottom, 1920.0, 520.0)] {
+        d.a.spot = Spot.new(edge, w, h, false, true, 2)
+        for i in [0u64, 1, 2, 3, 9, 8, 7, 29, 28, 12, 0] {
+            d.a.pick(i, true)
+            let from = d.a.start(i) - d.a.scroll.to
+            assert from >= 0.0 && from + d.a.spot.pitch() - GAP + CLEAR * 2.0 <= d.a.spot.reach()
+            // Where there is room, one sees that it goes on.
+            if d.a.spot.reach() > d.a.spot.pitch() + 100.0 && i > 0 && i < 29 { assert from >= 48.0 && from + d.a.spot.pitch() + 48.0 <= d.a.spot.reach() }
+        }
+    }
+}
+/// It goes with the list, and the pointer finds what is on it.
+fn the_view_and_its_list(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_signs(dir, "one\\ntwo\tlines\n")?
+    for how in ["switched off", "another list", "closing", "outside", "cross"] {
+        d.a.go_source(2)?
+        while d.a.sources[2].list is .None { d.hand_over("one\\ntwo\tlines\n")? }
+        let _ = d.rest()?
+        d.press(Key { sym: ENTER })?
+        d.pass(1.0)?
+        assert d.a.full.open && d.a.was_read()
+        let b = d.a.full_box()
+        // Over the row, inside of the panel, and the text inside of the sheet.
+        let r = d.a.full_text()
+        assert b.x >= d.a.spot.body.x && b.x + b.w <= d.a.spot.body.x + d.a.spot.body.w && r.x > 0.0 && r.y + r.h < d.a.full_button(GO_ON).y
+        match how {
+            "switched off" => d.offer(switched_on(1), [])?
+            "another list" => { let now = switched_on(3); now[2].turn = 2; now[2].digest = "another"; d.offer(now, [])? }
+            "closing" => { d.a.hide(); d.a.show("made-up", std.sys.Clock.now())? }
+            "outside" => { let _ = d.click(d.a.spot.head.x + 4.0, d.a.spot.head.y + 4.0)? }
+            _ => { let c = d.a.full_button(CLOSE_PAGE); let _ = d.click(b.x + c.x + 20.0, b.y + c.y + 20.0)? }
+        }
+        assert !d.a.full.open
+        d.press(Key { sym: ENTER })?
+        assert how == "outside" || how == "cross" || !d.pastes()
+        d.a.close_full()
+        d.say(dozen())?
+        d.offer(switched_on(3), [])?
+        let _ = d.rest()?
+        let _ = d.did()
+    }
+    // A click on the button, but not with the second of the two that opened it.
+    d.a.go_source(2)?
+    while d.a.sources[2].list is .None { d.hand_over("one\\ntwo\tlines\n")? }
+    let _ = d.rest()?
+    let (x, y) = d.a.spot.card(0.0)
+    let _ = d.click(x + 60.0, y + 90.0)?
+    let _ = d.click(x + 60.0, y + 90.0)?
+    let (b, q) = (d.a.full_box(), d.a.full_button(GO_ON))
+    let _ = d.click(b.x + q.x + 9.0, b.y + q.y + 9.0)?
+    assert d.a.full.open && !d.pastes()
+    d.pass(1.0)?
+    let _ = d.click(b.x + q.x + 9.0, b.y + q.y + 9.0)?
+    assert d.a.note == "Copied" && !d.a.full.open
+}
+
+enum Trying { Tabs, Names, Low, Tone, Long, Read, View }
+fn with_a_list(which: Trying) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which {
+            .Tabs => tabs_of_the_emoji(dir)?
+            .Names => names_in_the_bar(dir)?
+            .Low => whole_on_a_low_screen(dir)?
+            .Tone => tone_and_use(dir)?
+            .Long => a_long_list(dir)?
+            .Read => read_before_it_is_pasted(dir)?
+            .View => the_view_and_its_list(dir)?
+        }
+    }
+}
+test "the groups of the emoji are tabs beside the clips that are emoji, and neither is seen under the other" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_a_list(.Tabs)? }
+}
+test "the name of a group stays inside of its tab, with a mark or without one" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_a_list(.Names)? }
+}
+test "the chosen card stands whole in the list, also where there is room for only one" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_a_list(.Low)? }
+}
+test "an emoji is pasted in the tone its card shows, and what was used most comes first the next time" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_a_list(.Tone)? }
+}
+test "a long list goes on while an arrow is held, up to its real end" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_a_list(.Long)? }
+}
+test "what does not stand on its card is pasted only after its end was seen" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_a_list(.Read)? }
+}
+test "the full view goes with its list, and is closed and used with the pointer" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_a_list(.View)? }
+}

@@ -26,7 +26,7 @@ const LEFT_BUTTON: u32 = 272
 pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
     match e {
         .Ready { root, w, h } => if root == a.root { a.furnish(w, h)? }
-        .Frame { root } => if root == a.root { a.flying = false; a.news_seen(); a.look_under() }
+        .Frame { root } => if root == a.root { a.flying = false; a.news_seen(); a.full_seen(); a.look_under() }
         .Closed { root } => if root == a.root {
             // Its monitor went away.
             a.tear_down()
@@ -122,8 +122,9 @@ pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     a.tip_over(at)
     if at == .Settings || at == .Close || was == .Settings || was == .Close { a.stale.buttons = true }
     if at is .Page(_) || was is .Page(_) { a.stale.report = true }
+    if at is .Full(_) || was is .Full(_) { a.full.stale = true }
     a.dirty = true
-    a.s.point_with(match at { .Nothing => 1, .Search => 9, .Page(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, _ => 4 })
+    a.s.point_with(match at { .Nothing => 1, .Search => 9, .Page(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, .Full(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, _ => 4 })
 }
 /// The pointer has rested on a card for a moment: its buttons come.
 pub fn App.warm(mut a: App) {
@@ -248,12 +249,15 @@ pub fn App.choose_tab(mut a: App, tab: u64) needs { Sys } {
     if a.tab == tab || tab >= a.tabs.len() { return }
     a.peek_at("")
     a.drop_made()
+    let clips = a.asks_history()
     a.tab = tab
     a.stale.tabs = true
     a.glow_to(false)
-    // What is here shows at once; the daemon knows the rest.
-    a.fill(a.items.clone(), .Tab)
     a.talk.many = PAGE
+    if !clips && !a.asks_history() { a.fill_list(.Tab); return }
+    // No clip stands under a tab of a list, and no entry under one of clips. Else what is here shows at once; the daemon knows
+    // the rest.
+    if clips != a.asks_history() { a.clear_row(); a.await_row() } else { a.fill(a.items.clone(), .Tab) }
     a.ask()
 }
 
@@ -347,7 +351,9 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     if k.alt && !k.ctrl && !k.logo && digit != 0 { if !k.again { a.go_number(digit.to_i64())? }; return }
     if k.ctrl && !k.alt && !k.logo {
         if k.sym == 0x66 { a.type_on(true); return }
-        if k.sym == 0x7a && a.talk.undo.len() > 0 && a.at_clips() { a.undo(); return }
+        if k.sym == 0x7a && a.talk.undo.len() > 0 && a.asks_history() { a.undo(); return }
+        // Of the text in the field only what is picked there.
+        if k.sym == 0x63 && !(a.typing && a.query.at != a.query.from) { if !k.again { a.deed(a.place_of(a.chosen_seen()), "copy")? }; return }
         if k.sym == 0x73 { a.deed(a.sel, "star")?; return }
         if k.sym == 0x68 {
             if a.item_at(a.sel) is .Some(at) && a.items[at].sensitive && !a.items[at].placeholder {
@@ -370,7 +376,11 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         RIGHT | DOWN => { if a.sel + 1 < n { a.pick(a.sel + 1, true) }; return }
         LEFT | UP => { if a.sel > 0 { a.pick(a.sel - 1, true) } else { a.type_on(true) }; return }
         HOME => { a.pick(0, true); return }
-        END => { a.pick(if n == 0 { 0 } else { n - 1 }, true); return }
+        END => {
+            a.more_entries(a.hits.len())
+            a.pick(std.num.max(a.shown.len(), 1) - 1, true)
+            return
+        }
         PAGE_DOWN => { a.pick(a.sel + a.screenful(), true); return }
         PAGE_UP => { a.pick(a.sel - std.num.min(a.sel, a.screenful()), true); return }
         DELETE => { a.deed(a.sel, "delete")?; return }

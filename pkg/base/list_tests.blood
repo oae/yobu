@@ -6,7 +6,10 @@ fn refusal(text: str) -> str {
     match try made(text) { .Ok(_) => "", .Err(e) => e.why }
 }
 /// The texts found for `typed`, with blanks between.
-fn found(l: List, typed: str, most: u64) -> str { std.text.join([l.text(i).to_owned() for i in l.search(typed, most)], " ") }
+fn found(l: List, typed: str, most: u64) -> str { found_in(l, "", typed, most) }
+fn found_in(l: List, group: str, typed: str, most: u64) -> str { std.text.join([l.text(i).to_owned() for i in l.search(typed, group, most)], " ") }
+/// What the daemon says of an entry that was used so often.
+fn use_of(text: str, times: u32) -> EntryUse { EntryUse { entry: hex(std.hash.blake3(std.bytes.of_str(text))[0..16]), times } }
 
 test "letters: one i for all four of the Turkish, no accents, no capitals" {
     for (typed, compared) in [("ISIRIK", " isirik"), ("ısırık", " isirik"), ("İstanbul", " istanbul"), ("i\u{307}stanbul", " istanbul"), ("KALP kalp", " kalp kalp"), ("Şifre-ÇÖĞÜ", " sifre cogu")
@@ -105,11 +108,10 @@ test "lists: whole words first, in both what was used most, then by where the ty
     for none in ["eart", "heartx", "heart cat", "->", "❤", "\u{200b}", "red heart love cat"] { assert found(l, none, 99) == "" }
     // Nothing typed: everything in the order of the list.
     assert found(l, "", 99) == "1 6 2 3 4 5 7 8 9" && found(l, "  ", 3) == "1 6 2"
-    l.used("3", 5)
-    l.used("6", 9)
-    l.used("gone", 9)
+    l.used([use_of("3", 5), use_of("6", 9), use_of("gone", 9)])
     assert found(l, "heart", 99) == "3 4 2 1 5 6 9" && found(l, "kalp", 99) == "3 2 1" && found(l, "hear", 3) == "6 3 2" && found(l, "", 3) == "6 3 1"
-    l.used("6", 0)
+    // What is said later takes the place of all that was said before.
+    l.used([use_of("3", 5)])
     // An emoji that the font does not have.
     l.hide(2)
     assert found(l, "heart", 99) == "3 4 1 5 6 9" && found(l, "", 3) == "3 1 6"
@@ -129,9 +131,44 @@ test "lists: signs are found by names that are nothing but signs" {
     assert found(l, "plus!", 9) == "➕" && found(l, "?", 9) == ""
 }
 
+test "lists: a search stays in one group, and only what is shown is counted there" {
+    let l = made("1\tred heart\t\tSmileys\n2\tcat\t\tNature\n3\ttree\n4\tbroken heart\t\tSmileys\n5\theart suit\t\tGames\n6\tnothing")?
+    // A heading that comes a second time goes on with the same group.
+    assert l.group(3) == "Smileys" && l.group(2) == "Nature" && l.group(5) == "Games"
+    assert l.groups() == [("Smileys", 2), ("Nature", 2), ("Games", 2)] && made("a\tb")?.groups().is_empty()
+    assert found_in(l, "Smileys", "heart", 9) == "1 4" && found_in(l, "Games", "heart", 9) == "5" && found_in(l, "Nature", "heart", 9) == ""
+    assert found_in(l, "Nature", "", 9) == "2 3" && found_in(l, "Smileys", "", 1) == "1" && found_in(l, "Nowhere", "", 9) == "" && found_in(l, "nature", "", 9) == ""
+    l.used([use_of("4", 1)])
+    assert found_in(l, "Smileys", "", 9) == "4 1" && found(l, "", 9) == "4 1 2 3 5 6"
+    for i in 1u32..3 { l.hide(i) }
+    assert l.groups() == [("Smileys", 2), ("Games", 2)] && found_in(l, "Nature", "", 9) == ""
+}
+
+test "lists: what is typed whole is the entry itself, in any skin tone" {
+    let l = made("🙂\tslight smile\n❤\u{fe0f}\tred heart\n👍\tup\t\t\t👍🏻 👍🏼 👍🏽 👍🏾 👍🏿\n404\tpage 404 not found\n4\t404\n→\tarrow\nls -la\tlist all")?
+    for (typed, text) in [("🙂", "🙂"), (" 🙂 ", "🙂"), ("❤\u{fe0f}", "❤\u{fe0f}"), ("❤", "❤\u{fe0f}"), ("👍", "👍"), ("👍🏽", "👍"), ("→", "→"), ("ls -la", "ls -la")] { assert found(l, typed, 9) == text }
+    // It comes before one that has it as a name, whatever was used most, and once.
+    l.used([use_of("4", 9)])
+    assert found(l, "404", 9) == "404 4" && found(l, "404", 1) == "404"
+    for typed in ["🙂🙂", "👎", "l", "\u{fe0f}", "🏽", "=>"] { assert !(found(l, typed, 9)).contains("🙂") && !(found(l, typed, 9)).contains("👍") }
+}
+
+test "lists: an entry in a tone, and what its uses are counted by" {
+    let l = made("👍\tup\t\t\t👍🏻 👍🏼 👍🏽 👍🏾 👍🏿\n🍎\tapple")?
+    assert l.toned(0, 0) == "👍" && l.toned(0, 1) == "👍🏻" && l.toned(0, 5) == "👍🏿" && l.toned(0, 6) == "👍" && l.toned(1, 3) == "🍎"
+    assert l.digest(0) == use_of("👍", 1).entry && l.digest(0).len() == 32 && l.digest(1) != l.digest(0)
+    // Counted here until the daemon says it again.
+    assert found(l, "", 9) == "👍 🍎"
+    l.was_used(1)
+    assert found(l, "", 9) == "🍎 👍"
+    // The font has no picture for its tones.
+    l.hide_tones(0)
+    assert l.toned(0, 3) == "👍"
+}
+
 test "lists: long searches are cut and never trap" {
     let l = made("a\tone two\tthree")?
-    for typed in ["t ".repeat(5000), "ş".repeat(5000), "two ".repeat(5000)] { let _ = l.search(typed, 9) }
+    for typed in ["t ".repeat(5000), "ş".repeat(5000), "two ".repeat(5000)] { let _ = l.search(typed, "", 9) }
     assert found(l, "t ".repeat(5000), 9) == "a"
 }
 
@@ -172,9 +209,9 @@ test "lists: whatever is broken in a file, it is refused or can be searched" {
         taken += 1
         for i in 0..l.len().to_u32() {
             assert l.tones(i).is_empty() || l.tones(i).len() == 5
-            assert l.text(i) != "" && l.search(l.name(i), 99).contains(i)
+            assert l.text(i) != "" && l.search(l.name(i), "", 99).contains(i)
         }
-        assert l.search("", 99).len() == l.len()
+        assert l.search("", "", 99).len() == l.len()
     }
     assert taken > 1000 && taken < 19000
 }
@@ -203,22 +240,22 @@ test "the emoji: every line is sound, and people find what they mean" {
         assert l.len() > 1900 && l.group(0) == "Smileys & Emotion"
         for (typed, first) in [("red heart", "❤️"), ("kırmızı kalp", "❤️"), ("KIRMIZI KALP", "❤️"), ("grinning", "😀"), ("cat", "🐈"), ("kedi", "🐈"), ("köpek", "🐕"), ("kopek", "🐕"), ("türkiye", "🇹🇷"), ("TÜRKİYE", "🇹🇷"), ("turkey", "🦃"), ("1st place", "🥇")
             , ("usa", "🇺🇸"), ("turkish flag", "🇹🇷"), ("türkiye bayrağı", "🇹🇷"), ("almanya bayragi", "🇩🇪"), ("thumbsup", "👍"), ("!", "❗"), ("?", "❓"), ("$$", "💲"), (":)", "🙂")] {
-            assert l.text(l.search(typed, 1)[0]) == first
+            assert l.text(l.search(typed, "", 1)[0]) == first
         }
         for (typed, one) in [("turkey", "🇹🇷"), ("ışık", "🚥"), ("IŞIK", "☀️"), ("lol", "🤣"), ("us", "🇺🇸"), ("kalp", "🫀")] { assert " ${found(l, typed, 99)} ".contains(" $one ") }
         // Nobody has used one yet: a good one is first nearly always, and never below the fifth. Once used it is first.
         let first: u64 = 0
         for (typed, good) in TYPED {
-            let five = l.search(typed, 5)
+            let five = l.search(typed, "", 5)
             let at = five.len()
             for i in 0..five.len() { if at == five.len() && " $good ".contains(" ${l.text(five[i])} ") { at = i } }
             assert at < five.len()
             if at == 0 { first += 1 }
             let from: u64 = 0
             let one = part(good, ' ', mut from)
-            l.used(one, 1)
-            assert l.text(l.search(typed, 1)[0]) == one
-            l.used(one, 0)
+            l.used([use_of(one, 1)])
+            assert l.text(l.search(typed, "", 1)[0]) == one
+            l.used([])
         }
         assert first > 100
         let all: u64 = 0
@@ -229,7 +266,7 @@ test "the emoji: every line is sound, and people find what they mean" {
             assert l.name(i) != "" && l.plain(i)
         }
         assert all == 3963
-        for i in l.search("waving hand", 1) { assert l.tones(i)[0] == "👋🏻" && l.tones(i)[4] == "👋🏿" }
+        for i in l.search("waving hand", "", 1) { assert l.tones(i)[0] == "👋🏻" && l.tones(i)[4] == "👋🏿" }
         // The host takes only an id of two parts or more.
         let card = std.sys.Fs.read_text("assets/plugins/emoji/plugin.json")?
         assert card.contains("\"id\": \"app.yobu.emoji\"") && card.contains("\"list\": \"items.tsv\"")
