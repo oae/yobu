@@ -583,7 +583,7 @@ open a new one comes in at the end and none goes. `sources` is asked before `que
   close: it ends a paste on its way into the field, a half written character and a question that waits. From the input
   method only what follows the last `Stage.type_anew` counts. There are three fields (`Into`): the search, that of the settings
   and that of the panel. Each opening of the panel is a place of its own, and `App.leave_text` ends what was on its way whenever
-  the keyboard goes from one of them to another. While the shelf closes no field
+  the keyboard goes from one of them to another; a key that is still down then repeats no more. While the shelf closes no field
   takes anything.
 - `App.enter_source` takes the cards away before anything new is drawn: no frame has something of two sources. That frame
   waits up to 12 ms for the new cards (`TURN`), and the shelf goes on without them when they take longer. A frame takes as many of them
