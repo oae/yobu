@@ -151,8 +151,10 @@ test "posts: the address to ask is the site's own, only for a post or a video, a
 }
 
 test "posts: the words of one, without its markup and its shortened links" {
-    assert post_words("<blockquote class=\"twitter-tweet\"><p lang=\"en\" dir=\"ltr\">Idea -&gt; done &amp;amp; <a href=\"https://x.com/b\">@b</a><br><br>It&#39;s <b>up</b> to you <a href=\"https://t.co/Xy\">https://t.co/Xy</a> <a href=\"https://t.co/Zz\">pic.x.com/Zz</a></p>&mdash; Someone (@some_one) <a href=\"x\">May 1, 2026</a></blockquote>") == "Idea -> done &amp; @b  It's up to you  "
-    for odd in ["", "<p", "<p>", "<p>a", "<p>a<", "<p>a<a href=x", "<p>a</p", "no markup at all", "<pre>a</pre>", "<p>a<a>b"] { assert post_words(odd).len() < 3 }
+    assert read_post("<blockquote class=\"twitter-tweet\"><p lang=\"en\" dir=\"ltr\">Idea -&gt; done &amp;amp; <a href=\"https://x.com/b\">@b</a><br><br>It&#39;s <b>up</b> to you <a href=\"https://t.co/Xy\">https://t.co/Xy</a> <a href=\"https://t.co/Zz\">pic.x.com/Zz</a></p>&mdash; Someone (@some_one) <a href=\"x\">May 1, 2026</a></blockquote>") == ("Idea -> done &amp; @b  It's up to you  ", true)
+    for odd in ["", "<p", "<p>", "<p>a", "<p>a<", "<p>a<a href=x", "<p>a</p", "no markup at all", "<pre>a</pre>", "<p>a<a>b"] { assert read_post(odd).0.len() < 3 && !read_post(odd).1 }
+    // Only a link stands for a picture, not words that look like one.
+    for no in ["pic.x.com/a", "a<br>pic.twitter.com/a", "<a href='https://x.com/b'>@b</a>pic.x.com/a", "&gt;pic.x.com/a", "<a href='https://t.co/a'>https://t.co/a</a>"] { assert !read_post("<p dir=ltr>$no</p>").1 }
 }
 
 test "references: names, numbers and what is neither" {
@@ -191,6 +193,7 @@ fn env(dir: str) -> std.sys.EnvMap fails { std.Malformed } {
 }
 
 const ON: str = "[providers.url_preview]\nnetwork = true\n"
+const X_ON: str = "[providers.url_preview]\nnetwork = true\n[providers.x_pictures]\nnetwork = true\n"
 
 test "nothing is resolved or fetched unless link previews are on, and an older file has not switched them off" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Dns.Memory, yobu.base.Posix } {
@@ -225,7 +228,8 @@ test "a preview is private, is read back without the network, and a planted link
         Answer { url: "https://publish.x.com/oembed?omit_script=1&dnt=1&url=https%3A%2F%2Fx.com%2Fi%2Fstatus%2F20", pin: "1.1.1.1", meta: "200\napplication/json; charset=utf-8\n\n"
             body: html_page(r#"{"url":"https:\/\/x.com\/some_one\/status\/20","author_name":"Some One","html":"\u003Cblockquote\u003E\u003Cp dir=\"ltr\"\u003EJust setting &amp; up\u003Cbr\u003Ehere \u003C\/p\u003E&mdash; Some One\u003C\/blockquote\u003E","height":null}"#) }
         Answer { url: "https://short.test/a", pin: "1.1.1.1", meta: "301\n\nhttps://x.com/some_one/status/20\n" }
-        Answer { url: "https://x.com/some_one/status/20", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>X</title>") }
+        Answer { url: "https://short.test/b", pin: "1.1.1.1", meta: "301\n\nhttps://x.com/some_one?t=token\n" }
+        Answer { url: "https://x.com/some_one?t=token", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>Never asked for</title>") }
         Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dold", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
             body: html_page(r#"{"title":"Old","author_name":"Someone","thumbnail_url":"https://www.a.test/old/hqdefault.jpg"}"#) }
         Answer { url: "https://www.a.test/old/hq720.jpg", pin: "1.1.1.1", meta: "404\nimage/jpeg\n\n", done: false }
@@ -241,7 +245,7 @@ test "a preview is private, is read back without the network, and a planted link
         Answer { url: "https://www.reddit.com/oembed?url=https%3A%2F%2Fwww.reddit.com%2Fr%2Fa%2Fcomments%2Fb2%2F", pin: "1.1.1.1", meta: "403\n\n\n", done: false }
         Answer { url: "https://www.reddit.com/r/a/comments/b2/", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>From the page</title>") }
         Answer { url: "https://mute.test/", pin: "1.1.1.1", meta: "200\n\n\n", body: html_page("<title>Says nothing about itself</title>") }
-        Answer { url: "https://x.com/some_one", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>X</title>") }
+        Answer { url: "https://x.com/some_one", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>Never asked for</title>") }
         Answer { url: "https://www.reddit.com/oembed?url=https%3A%2F%2Fwww.reddit.com%2Fr%2Fmade_up%2Fcomments%2Fb1%2Fc_d%2F", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
             body: html_page(r#"{"author_name":"someone","html":"\u003cblockquote\u003e","title":"A made-up post","height":500}"#) }
     ]
@@ -278,7 +282,7 @@ test "a preview is private, is read back without the network, and a planted link
             // The page of a post says nothing without scripts, so it is not asked at all.
             assert (try preview("https://x.com/some_one/status/21?s=46&t=token")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
             assert preview("https://www.reddit.com/r/a/comments/b2/?share_id=token&utm_source=share")?.title == "From the page"
-            assert (try preview("https://x.com/some_one?s=21")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
+            for u in ["https://x.com/some_one?s=21", "https://short.test/b"] { assert (try preview(u)).err() == .Some(yobu.base.Fault { why: "not_a_page" }) }
             assert preview("https://old.reddit.com/r/made_up/comments/b1/c_d/")? == yobu.base.UrlPreview { title: "A made-up post", description: "r/made_up · u/someone", host: "reddit.com", image_path: "" }
         }
         let none: Vec<Answer> = []
@@ -287,6 +291,91 @@ test "a preview is private, is read back without the network, and a planted link
             std.sys.Fs.rename("$base.json", "$dir/moved")?
             std.sys.Fs.symlink("$dir/moved", "$base.json")?
             assert (try preview("https://www.a.test/x")).err() == .Some(yobu.base.Fault { why: "unexpected request" })
+        }
+    }
+}
+
+fn preview(url: str) -> yobu.base.UrlPreview needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Dns, Curl, yobu.base.Posix } fails { yobu.base.Fault } {
+    provide { std.sys.Stdio.Capture } {
+        let p = seek(url, false)?
+        // Who does not ask for it gets one answer.
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "?") == ""
+        p
+    }
+}
+/// The preview, and what was told before it.
+fn early(url: str) -> (yobu.base.UrlPreview, str) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Dns, Curl, yobu.base.Posix } fails { yobu.base.Fault } {
+    provide { std.sys.Stdio.Capture } { let p = seek(url, true)?; (p, std.sys.Stdio.Capture.stdout_text() ?? "?") }
+}
+
+/// Whether the picture of a link is still to be asked for.
+fn still_asked(url: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if cached("${yobu.base.runtime_dir()}/url-previews/${yobu.base.revision_of(url)}.json") is .Some(k) { k.post != "" } else { false }
+}
+
+fn post(n: u64, words: str) -> Answer {
+    Answer { url: "https://publish.x.com/oembed?omit_script=1&dnt=1&url=https%3A%2F%2Fx.com%2Fi%2Fstatus%2F$n", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
+        body: html_page("{\"author_name\":\"Some One\",\"html\":\"<blockquote><p>$words</p></blockquote>\"}") }
+}
+fn told(n: u64, status: str) -> Answer { Answer { url: "https://api.fxtwitter.com/2/status/$n", pin: "1.1.1.1", meta: "200\napplication/json\n\n", body: html_page("{\"code\":200,\"status\":$status}") } }
+
+test "the picture of an X post: only when allowed, only when it has one, only from X" {
+    let png = image.png_encode(image.Image { w: 1, h: 1, pixels: [10, 20, 30, 255] })?
+    let pic = "<a href='https://t.co/a'>pic.twitter.com/a</a>"
+    let photo = "{\"possibly_sensitive\":false,\"media\":{\"all\":[{\"type\":\"photo\",\"url\":\"https://pbs.twimg.com/media/a.jpg?name=orig\",\"width\":2}]}}"
+    let answers: Vec<Answer> = [
+        post(1, "A photo $pic"), told(1, photo)
+        post(2, "A film <a href='https://t.co/b'>pic.x.com/b</a>")
+        told(2, "{\"media\":{\"all\":[{\"type\":\"video\",\"url\":\"https://video.twimg.com/b.mp4\",\"thumbnail_url\":\"https://pbs.twimg.com/media/a.jpg\"}]}}")
+        // Words alone, and a link of the post's own: nobody else is asked.
+        post(3, "No photo, pic.twitter.com/a or &gt;pic.x.com/a <a href='https://t.co/c'>https://t.co/c</a>")
+        // Not from X, marked by X as sensitive, without anything, gone, and no answer at all: the words stay.
+        post(4, "Else $pic"), told(4, "{\"media\":{\"all\":[{\"url\":\"https://www.a.test/i.png\"}]}}")
+        post(5, "Else $pic"), told(5, photo.replace("false", "true"))
+        post(6, "Else $pic"), told(6, "{\"media\":{},\"possibly_sensitive\":null}")
+        post(7, "Else $pic"), told(7, "null")
+        post(8, "Else $pic")
+        post(9, "Else $pic"), told(9, "{\"media\":{\"all\":[{\"url\":\"https://pbs.twimg.com.a.test/i.png\"}]}}")
+        // X's picture host sends to another one, and does not answer.
+        post(10, "Else $pic"), told(10, "{\"media\":{\"all\":[{\"url\":\"https://pbs.twimg.com/away.png\"}]}}")
+        Answer { url: "https://pbs.twimg.com/away.png?name=small", pin: "1.1.1.1", meta: "302\n\nhttps://www.a.test/i.png\n" }
+        Answer { url: "https://pbs.twimg.com/media/a.jpg?name=small", pin: "1.1.1.1", meta: "200\nimage/png\n\n", body: png.clone() }
+        Answer { url: "https://www.a.test/i.png", pin: "1.1.1.1", meta: "200\nimage/png\n\n", body: png.clone() }
+    ]
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Dns.Memory, yobu.base.Posix } {
+        let _ = yobu.base.Posix.umask(0o077)
+        for h in ["publish.x.com", "api.fxtwitter.com", "pbs.twimg.com", "www.a.test", "pbs.twimg.com.a.test"] { std.sys.DnsTable.set(h, ["1.1.1.1"]) }
+        for (conf, wide) in [(ON, 0u32), (X_ON, 1)] {
+            let t = std.r#test.TempDir.with_prefix("yobu-x")?
+            let dir = t.path().clone()
+            defer std.r#test.TempDir.close_quiet(move t)
+            std.sys.Fs.make_dir_all("$dir/config/yobu")?
+            std.sys.write_text("$dir/config/yobu/config.toml", conf)?
+            provide { std.sys.Env.Fixed(env(dir)?), Canned(answers) } {
+                // The words come before the picture does, and once it is there both come at once.
+                std.sys.DnsTable.set("x.com", ["1.1.1.1"])
+                let first = std.json.encode(yobu.base.UrlPreview { title: "Some One", description: "A photo", host: "x.com", image_path: "" })
+                for again in [false, true] {
+                    let (p, before) = early("https://x.com/some_one/status/1")?
+                    assert p.w == wide && before == (if wide == 1 && !again { "$first\n" } else { "" })
+                }
+                for (n, words) in [(1u64, "A photo"), (2, "A film")] {
+                    let p = preview("https://x.com/some_one/status/$n?s=46")?
+                    assert p.title == "Some One" && p.description == words && p.w == wide && (p.image_path != "") == (wide == 1)
+                }
+                assert early("https://x.com/some_one/status/3")?.1 == ""
+                for n in 4u64..11 {
+                    let p = preview("https://x.com/some_one/status/$n?s=46")?
+                    // Only where nobody answered is the picture asked for again.
+                    assert p.description == "Else" && p.image_path == "" && still_asked("https://x.com/some_one/status/$n?s=46") == (wide == 0 || n == 8 || n == 10)
+                }
+            }
+            // The switch counts for the links that were looked up before it, and X is not asked again.
+            std.sys.write_text("$dir/config/yobu/config.toml", X_ON)?
+            let late: Vec<Answer> = [told(1, photo), told(8, photo), answers[answers.len() - 2].clone()]
+            provide { std.sys.Env.Fixed(env(dir)?), Canned(late) } {
+                for n in [1u64, 8] { let p = preview("https://x.com/some_one/status/$n?s=46")?; assert p.w == 1 && p.title == "Some One" && !still_asked("https://x.com/some_one/status/$n?s=46") }
+            }
         }
     }
 }

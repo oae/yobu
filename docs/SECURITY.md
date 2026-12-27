@@ -19,6 +19,13 @@ plugins are all plausible.
   that site's own oEmbed address, a video by its name and an X post by its
   number alone. What a copied link of theirs says about who shared it is never
   sent, unless a shortened link leads there.
+  X tells programs a post's words only. With one more permission, off by
+  default (`providers.x_pictures.network`), FxTwitter is asked for the picture:
+  it is not part of X, and learns the number of the post and the address the
+  question comes from. It is asked only about posts that X says have a picture.
+  From its answer only an address on X's own picture host is asked, without
+  following a redirect, and none of a post marked as sensitive. The settings
+  window asks before it gives this permission.
 - SQLCipher is mandatory for persistent mode. Secret Service failure, or a
   history file that its key does not open or that is too damaged, triggers
   memory-only mode and a visible warning. The file is left as it is, but for

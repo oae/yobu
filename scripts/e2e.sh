@@ -35,8 +35,8 @@ if [[ ! $work/compositor -nt $here/e2e/compositor.c ]]; then
 fi
 [[ $work/wall -nt $here/e2e/wall.c ]] || cc -O2 -Wall -Wextra -o "$work/wall" "$here/e2e/wall.c"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=made-up \
-  -addext 'subjectAltName=DNS:page.test' -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
-printf '127.0.0.1 localhost\n93.184.216.34 page.test\n' >"$work/hosts"
+  -addext 'subjectAltName=DNS:page.test,DNS:publish.x.com,DNS:api.fxtwitter.com,DNS:pbs.twimg.com' -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
+printf '127.0.0.1 localhost\n93.184.216.34 page.test publish.x.com api.fxtwitter.com pbs.twimg.com\n' >"$work/hosts"
 printf 'hosts: files\n' >"$work/nsswitch.conf"
 
 old=()

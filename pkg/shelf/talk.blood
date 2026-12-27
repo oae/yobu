@@ -21,7 +21,13 @@ enum Stand { Asked, Ready, Failed }
 struct Seen { created: i64, stand: Stand = .Asked, preview: yobu.base.Preview = yobu.base.Preview {}, link: Option<yobu.base.UrlPreview> = .None }
 
 /// A program that asks a site about one link, so a slow site holds up nothing but itself.
-pub struct Lookup { pub pipe: Pipe = Pipe {}, priv id: str = "", pub end: Option<u64> = .None }
+pub struct Lookup {
+    pub pipe: Pipe = Pipe {}
+    priv id: str = ""
+    pub end: Option<u64> = .None
+    /// The words are there already, and the picture is still on its way: it holds up no other link.
+    priv told: bool = false
+}
 
 /// A deleted item, its place, and until when it can be brought back.
 pub struct Gone { pub item: yobu.base.Item, pub at: u64, pub until: u64 }
@@ -47,7 +53,9 @@ pub struct Talk {
     pub lens: Pipe = Pipe {}
     pub lens_owes: u64 = 0
     pub lens_end: Option<u64> = .None
-    pub lookups: Vec<Lookup> = [Lookup {}, Lookup {}, Lookup {}]
+    pub lookups: Vec<Lookup> = [Lookup {}, Lookup {}, Lookup {}, Lookup {}, Lookup {}, Lookup {}]
+    /// Whether X posts were looked up with their pictures.
+    priv pictures: bool = false
     /// Links that wait for one of them.
     pub links: Vec<str> = []
     /// What was deleted from the row, but not from the history yet, the last one at the end.
@@ -92,6 +100,8 @@ pub fn Talk.undo_at(t: Talk) -> Option<u64> { if t.undo.len() == 0 { .None } els
 pub fn App.really_delete(mut a: App, now: u64) needs { Sys } {
     while a.talk.undo.len() > 0 && a.talk.undo[0].until <= now {
         let .Ok(g) = try a.talk.undo.remove(0) else { return }
+        // What a program still finds out about it would stay behind.
+        for i in 0..a.talk.lookups.len() { if a.talk.lookups[i].id == g.item.id { a.late_link(i) } }
         if a.send("action", yobu.base.Params { id: .Some(g.item.id.clone()), action: "delete" }, .Act) || a.unsaved { continue }
         a.talk.late.push(g.item.id)
         a.talk.late_at = .Some(std.sys.Clock.now() + SECOND / 5)
@@ -362,6 +372,12 @@ pub fn App.want_preview(mut a: App, at: u64) needs { Sys } {
     if a.items[at].placeholder || a.items[at].sensitive && (kind == "url" || a.items[at].id != a.look.peek) || kind != "image" && kind != "file" && !(kind == "url" && a.cfg.link_previews() && a.items[at].metadata.quiet != .Some(true)) { return }
     let id = a.items[at].id.clone()
     let created = a.items[at].created_at
+    let pictures = a.cfg.x_pictures()
+    if pictures && !a.talk.pictures {
+        // Allowed just now: what shows without a picture may have one.
+        for x in a.items { if x.kind == "url" && (if a.talk.seen.get_view(x.id) is .Some(s) { if s.link is .Some(l) { l.image_path == "" } else { false } } else { false }) { let _ = a.talk.seen.remove(x.id) } }
+    }
+    a.talk.pictures = pictures
     if a.talk.seen.get_view(id) is .Some(s) {
         // The lens keeps only the newest pictures: one that is gone is made again.
         let path = if s.link is .Some(l) { l.image_path.clone() } else { s.preview.path.clone() }
@@ -385,6 +401,9 @@ pub fn App.want_preview(mut a: App, at: u64) needs { Sys } {
 fn App.settle_preview(mut a: App, id: str, stand: Stand, move preview: yobu.base.Preview, move link: Option<yobu.base.UrlPreview>) {
     let created = if a.talk.seen.get_view(id) is .Some(s) { s.created } else { return }
     a.talk.seen.insert(id.clone(), Seen { created, stand, preview, link })
+    // A card that shows an earlier answer fades to this one, unless that knew more.
+    let more = if a.talk.seen.get_view(id) is .Some(s) { if s.link is .Some(l) { l.image_path != "" } else { true } } else { false }
+    for i in 0..a.slots.len() { if a.slots[i].id == id && stand == .Ready && (more || !a.slots[i].pictured) { a.slots[i].whole = false } }
     a.dirty = true
 }
 
@@ -410,6 +429,10 @@ pub fn App.next_links(mut a: App) needs { Sys } {
     if a.lacks() is .Some(i) { if !a.slots[i].drawn { return } }
     for i in 0..a.talk.lookups.len() {
         while !a.talk.lookups[i].pipe.open() && a.talk.links.len() > 0 {
+            // Three at a time, without those that have told their words.
+            let busy: u64 = 0
+            for x in a.talk.lookups { if x.pipe.open() && !x.told { busy += 1 } }
+            if busy >= 3 { return }
             let .Some(n) = a.first_waiting() else {
                 // All of them have left the row: they are asked for again when they come back.
                 for id in std.mem.take(mut a.talk.links) { let _ = a.talk.seen.remove(id) }
@@ -420,22 +443,29 @@ pub fn App.next_links(mut a: App) needs { Sys } {
             for x in a.items { if x.id == id { url = x.preview.trim().clone(); break } }
             if url == "" || url.contains("\n") || url.ends_with("…") { a.settle_preview(id, .Failed, yobu.base.Preview {}, .None); continue }
             reap()
-            a.talk.lookups[i] = Lookup { pipe: Pipe.start([yobu.base.sibling("yobu-link")], true), id, end: .Some(std.sys.Clock.now() + 20 * SECOND) }
-            if !a.talk.lookups[i].pipe.say(url) { a.end_link(i, .None) }
+            a.talk.lookups[i] = Lookup { pipe: Pipe.start([yobu.base.sibling("yobu-link"), "early"], true), id, end: .Some(std.sys.Clock.now() + 20 * SECOND) }
+            if !a.talk.lookups[i].pipe.say(url) { a.late_link(i) }
         }
     }
 }
-fn App.end_link(mut a: App, i: u64, move got: Option<yobu.base.UrlPreview>) needs { Sys } {
-    let was = std.mem.replace(mut a.talk.lookups[i], Lookup {})
-    was.pipe.close(true)
-    let stand: Stand = if got is .Some(_) { .Ready } else { .Failed }
-    a.settle_preview(was.id, stand, yobu.base.Preview {}, got)
-}
+/// Every answer replaces the one before it, and the program ends after the last.
 pub fn App.hear_link(mut a: App, i: u64) needs { Sys } {
     let alive = a.talk.lookups[i].pipe.fill()
-    if a.talk.lookups[i].pipe.line() is .Some(line) { a.end_link(i, (try std.json.decode<yobu.base.UrlPreview>(line)).ok()) } else if !alive { a.end_link(i, .None) }
+    while a.talk.lookups[i].pipe.line() is .Some(line) {
+        let p = std.json.decode<yobu.base.UrlPreview>(line) catch { std.json.Bad { .. } => continue }
+        a.talk.lookups[i].told = true
+        a.settle_preview(a.talk.lookups[i].id.clone(), .Ready, yobu.base.Preview {}, .Some(p))
+    }
+    if !alive { a.late_link(i) }
 }
-pub fn App.late_link(mut a: App, i: u64) needs { Sys } { a.end_link(i, .None) }
+/// Nothing more comes for a link: what is there stays.
+pub fn App.late_link(mut a: App, i: u64) needs { Sys } {
+    let was = std.mem.replace(mut a.talk.lookups[i], Lookup {})
+    was.pipe.close(true)
+    // It may have been asked for anew after its words came: then they are not there any more.
+    let asked = if a.talk.seen.get_view(was.id) is .Some(s) { s.stand == .Asked } else { false }
+    if asked { a.settle_preview(was.id, .Failed, yobu.base.Preview {}, .None) }
+}
 
 pub fn App.hear_lens(mut a: App) needs { Sys } {
     let alive = a.talk.lens.fill()
@@ -476,17 +506,27 @@ pub fn App.late_lens(mut a: App) needs { Sys } {
 }
 
 /// The settings do not let links be looked up any more, or pictures be read, or they do again: what the shelf shows of them goes.
+/// A program that looks a link up has read the settings when it began, so it goes too.
 fn App.look_ups(mut a: App) needs { Sys } {
     let links = a.cfg.link_previews()
     let reads = a.cfg.image_search()
     let off = a.talk.links_on && !links
-    if links == a.talk.links_on && reads == a.talk.reads_on { return }
+    let no_pictures = a.talk.pictures && !a.cfg.x_pictures()
+    if links == a.talk.links_on && reads == a.talk.reads_on && !no_pictures { return }
     a.talk.links_on = links
     a.talk.reads_on = reads
-    if off {
-        a.talk.links.clear()
-        for i in 0..a.talk.lookups.len() { a.talk.lookups[i].pipe.close(true); a.talk.lookups[i] = Lookup {} }
-        for x in a.items { if x.kind == "url" { let _ = a.talk.seen.remove(x.id) } }
+    if off || no_pictures {
+        a.talk.pictures = false
+        for i in 0..a.talk.lookups.len() {
+            let was = std.mem.replace(mut a.talk.lookups[i], Lookup {})
+            was.pipe.close(true)
+            // Its words were not there yet: they are asked for anew.
+            if !was.told { let _ = a.talk.seen.remove(was.id) }
+        }
+        if off {
+            a.talk.links.clear()
+            for x in a.items { if x.kind == "url" { let _ = a.talk.seen.remove(x.id) } }
+        }
         reap()
     }
     for x in mut a.slots { x.fresh = false }

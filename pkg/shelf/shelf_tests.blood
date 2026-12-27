@@ -705,6 +705,29 @@ fn a_deleted_theme(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { st
     assert d.asked(.Offered) && d.a.talk.wants[n - 2] == .Removed
 }
 
+/// What lets something out of this computer is asked about first.
+fn asked_before_it_goes_out(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.prefs.lines = lines_of(LINKS_PAGE)
+    let asked: Vec<str> = []
+    for i in 0..d.a.prefs.lines.len() {
+        let key = d.a.prefs.lines[i].key.clone()
+        if key != "network" && key != "x" { continue }
+        asked.push(key.clone())
+        for yes in [0u64, 1] {
+            d.a.prefs.conf = yobu.base.Config {}
+            d.a.click_line(i, 0)?
+            assert d.a.prefs.asking && !flag(mut d.a.prefs.conf, key, .None)
+            d.a.reply(yes)?
+            assert !d.a.prefs.asking && flag(mut d.a.prefs.conf, key, .None) == (yes == 1)
+        }
+        // Taking it back needs no question.
+        d.a.click_line(i, 0)?
+        assert !d.a.prefs.asking && !flag(mut d.a.prefs.conf, key, .None)
+    }
+    assert asked == ["network", "x"]
+}
+
 /// The card of a copied theme asks: Enter gives the marked answer then, and its key says which.
 fn a_question_on_a_card(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.open(dir)?
@@ -1186,7 +1209,7 @@ fn heard(end: i32) -> str needs { Posix } {
     std.text.from_utf8_lossy(part[0..n])
 }
 
-enum Trial { Leaves, Bytes, Anew, Again, Goes, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked }
+enum Trial { Leaves, Bytes, Anew, Again, Goes, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked, Leave }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     // The path of a socket has at most 107 bytes.
@@ -1214,6 +1237,7 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Bare => on_the_empty_shelf(dir)?
             .Theme => a_deleted_theme(dir)?
             .Asked => a_question_on_a_card(dir)?
+            .Leave => asked_before_it_goes_out(dir)?
             .Keys => keys_mean_what_was_drawn(dir)?
             .Click => a_click_means_what_was_drawn(dir)?
             .Far => far_places_follow_the_list(dir)?
@@ -1290,4 +1314,7 @@ test "a click where a button of a card stands or comes, and the second click of 
 }
 test "a closed shelf comes back to say what went wrong without taking the keys, and goes again" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Refused)? }
+}
+test "a network permission is asked about before it is given" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Leave)? }
 }

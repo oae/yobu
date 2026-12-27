@@ -188,8 +188,9 @@ def start_keyring():
 
 
 def page():
-    """A web page at a public address, on this sandbox's own network. Answers the command lines that tell which one."""
-    picture, told = written("hi"), []
+    """A web page at a public address, on this sandbox's own network, and what stands for X and FxTwitter. Answers the command
+    lines that tell which page, and the hosts asked."""
+    picture, told, hosts = written("hi"), [], []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -200,7 +201,18 @@ def page():
                     continue
                 if "page.test/" in line:
                     told.append(line)
-            body, kind = (picture, "image/png") if self.path == "/p.png" else (b"<title>x</title><meta property='og:title' content=\"Made up, isn't it\"><meta property='og:image' content='/p.png'>", "text/html")
+            host = self.headers["Host"]
+            hosts.append(host)
+            if host == "publish.x.com":
+                # The words of a made-up post, with a picture in it when its number is even.
+                shown = "<a href='https://t.co/a'>pic.twitter.com/a</a>" if int(self.path.split("%2F")[-1]) % 2 == 0 else ""
+                body, kind = json.dumps({"author_name": "Some One", "html": f"<blockquote><p>Made up {shown}</p></blockquote>"}).encode(), "application/json"
+            elif host == "api.fxtwitter.com":
+                if self.path.endswith("/40"):
+                    time.sleep(1)
+                body, kind = json.dumps({"code": 200, "status": {"media": {"all": [{"type": "photo", "url": "https://pbs.twimg.com/p.png?name=orig"}]}}}).encode(), "application/json"
+            else:
+                body, kind = (picture, "image/png") if self.path.startswith("/p.png") else (b"<title>x</title><meta property='og:title' content=\"Made up, isn't it\"><meta property='og:image' content='/p.png'>", "text/html")
             self.send_response(200)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
@@ -215,7 +227,7 @@ def page():
     context.load_cert_chain("/tmp/work/cert.pem", "/tmp/work/key.pem")
     server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    return told
+    return told, hosts
 
 
 def settle(shelf, change):
@@ -773,7 +785,7 @@ def test():
     refused = subprocess.run([BIN + "/yobu-link"], input="https://page.test/a?b=1\n", capture_output=True, text=True)
     ok("no permission, no network", refused.returncode == 1 and json.loads(refused.stdout) == {"error": "disabled"} and not os.path.exists(pages), refused.stdout)
     ok("the command line says so too", cli("url-preview", link["id"]) == (1, "", "yobu: remote URL previews are disabled"))
-    told = page()
+    told, hosts = page()
     settle(shelf, lambda c: c["providers"]["url_preview"].update(network=True))
     copy("https://bob:hunter2hunter2@page.test/for-one-only")
     hidden = shelf.newest(lambda i: i["sensitive"], "a link can be a secret", kind="url")
@@ -789,6 +801,31 @@ def test():
     ok("an address in the local network is refused", json.loads(local.stdout) == {"error": "not_public"}, local.stdout)
     shelf.act(link["id"], "delete")
     ok("a deleted link takes its page along", os.listdir(pages) == [])
+
+    # The picture of an X post comes from another service: only with a permission of its own, only when there is one.
+    def post(n, *how):
+        hosts.clear()
+        out = subprocess.run([BIN + "/yobu-link", *how], input=f"https://x.com/some_one/status/{n}?s=46\n", capture_output=True, text=True).stdout
+        return [json.loads(x) for x in out.splitlines()], list(hosts)
+    got, asked_of = post(20, "early")
+    ok("X alone gives the words of a post", [(x["title"], x["description"], x["imagePath"]) for x in got] == [("Some One", "Made up", "")] and asked_of == ["publish.x.com"], (got, asked_of))
+    settle(shelf, lambda c: c["providers"]["x_pictures"].update(network=True))
+    got, asked_of = post(20, "early")
+    ok("with its permission the words come first, then the picture", [x["w"] > 0 for x in got] == [False, True] and got[1]["title"] == "Some One" and asked_of == ["api.fxtwitter.com", "pbs.twimg.com"], (got, asked_of))
+    got, asked_of = post(20)
+    ok("which stays for the session", len(got) == 1 and got[0]["w"] > 0 and asked_of == [], (got, asked_of))
+    got, asked_of = post(21, "early")
+    ok("nobody else hears of a post without a picture", len(got) == 1 and got[0]["imagePath"] == "" and asked_of == ["publish.x.com"], (got, asked_of))
+    for name in os.listdir(pages):
+        os.remove(f"{pages}/{name}")
+    copy("https://x.com/some_one/status/40")
+    slow = shelf.newest(lambda i: i["preview"].endswith("/40"), "a post is a link", kind="url")
+    asked = subprocess.Popen([BIN + "/yobu-link", "early"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    print("https://x.com/some_one/status/40", file=asked.stdin, flush=True)
+    ok("the words of a post wait for nothing", json.loads(asked.stdout.readline())["description"] == "Made up" and len(os.listdir(pages)) == 1)
+    shelf.act(slow["id"], "delete")
+    asked.communicate(timeout=9)
+    ok("a picture that comes after its link was deleted stays away", os.listdir(pages) == [], os.listdir(pages))
 
     # Plugins. The doctor runs one to find out whether this system lets them; what they can and cannot do is in plug.py.
     left = os.listdir("/tmp")

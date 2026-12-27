@@ -53,18 +53,19 @@ pub fn only_name(title: str, host: str) -> bool {
 }
 
 /// The first paragraph of an embedded post: its words, without the markup and without the shortened links, that
-/// say nothing.
-pub fn post_words(html: str) -> str {
+/// say nothing, and whether one of those stands for a picture.
+pub fn read_post(html: str) -> (str, bool) {
     let s = std.bytes.of_str(html)
     let n = s.len()
     let at: u64 = 0
     while at < n && !is_tag(s, at, "<p") { at += 1 }
     at = std.bytes.find_byte(s, at, n, '>')
-    if at >= n { return "" }
+    if at >= n { return ("", false) }
     at += 1
     let end = closing(s, at, "</p")
     let out = ""
     let link: Option<u64> = .None
+    let pictured = false
     while at < end {
         let to = std.bytes.find_byte(s, at, end, '<')
         out.push(std.text.from_utf8_lossy(s[at..to]))
@@ -74,13 +75,15 @@ pub fn post_words(html: str) -> str {
         else if is_tag(s, to, "</a") {
             if link is .Some(from) {
                 let shown = out[from..out.len()].clone()
-                for short in ["https://t.co/", "pic.twitter.com/", "pic.x.com/"] { if shown.starts_with(short) { out = out[0..from].clone(); break } }
+                let picture = shown.starts_with("pic.twitter.com/") || shown.starts_with("pic.x.com/")
+                if picture || shown.starts_with("https://t.co/") { out = out[0..from].clone() }
+                pictured = pictured || picture
             }
             link = .None
         }
         at = std.num.min(std.bytes.find_byte(s, to, end, '>') + 1, end)
     }
-    unescape(out)
+    (unescape(out), pictured)
 }
 
 fn keep(mut slot: str, value: str) { if slot == "" { slot = unescape(value) } }

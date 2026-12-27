@@ -142,8 +142,15 @@ network = true
 ```
 
 They use HTTPS only, refuse private addresses and keep what they fetch until the daemon restarts. The daemon itself
-cannot open a network connection. A site that turns programs away shows as its name and address; X gives a post's
-words, not its pictures.
+cannot open a network connection. A site that turns programs away shows as its name and address.
+
+X gives a post's words, not its picture. Yobu can ask [FxTwitter](https://github.com/FxEmbed/FxEmbed) for it, a free
+service that is not part of X. It learns which post it is and your internet address, so this has a switch of its own:
+
+```toml
+[providers.x_pictures]
+network = true
+```
 
 ## Development
 
