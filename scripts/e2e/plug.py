@@ -1,6 +1,6 @@
 """The wall of yobu-plug and what happens before it, tried with machine code that only wants out (hostile.c) and with the
 oddest plugins there are. scripts/e2e.sh runs this inside its sandbox. Everything here is made up."""
-import collections, fcntl, os, platform, random, re, resource, select, shutil, signal, socket, struct, subprocess, sys, termios, time
+import collections, fcntl, os, platform, random, re, resource, select, shutil, signal, socket, struct, subprocess, sys, tempfile, termios, time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -228,8 +228,9 @@ def broken_images():
         "a place far away": with_(28, 1, 0xfffffff8), "too short": good[:-1], "too long": good + b"\0",
     }
     def ask(b):
-        path = f"/tmp/broken-{image.digest(b)[:16]}.img"
-        with open(path, "wb") as f:
+        # Some of them are the same, and are asked at the same time: each has a file of its own.
+        fd, path = tempfile.mkstemp(".img", "broken-", "/tmp")
+        with open(fd, "wb") as f:
             f.write(b)
         return start(request("", ""), once((path, image.digest(b))))
     for (what, b), came in zip(bad.items(), many.map(ask, bad.values())):
