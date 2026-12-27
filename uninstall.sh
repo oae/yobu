@@ -33,6 +33,14 @@ if [ "${1:-}" = "--purge" ]; then
     for name in yobu.db yobu.db-new yobu.db-damaged; do
         rm -f "$DATA_HOME/yobu/$name" "$DATA_HOME/yobu/$name-shm" "$DATA_HOME/yobu/$name-wal"
     done
+    # Yobu's own copies of plugins that were allowed, each in a folder called after its digest. What is in
+    # ~/.config/yobu/plugins is yours and stays.
+    for copy in "$DATA_HOME"/yobu/plugins/*; do
+        name=${copy##*/}
+        name=${name%.new}
+        case $name in *[!0-9a-f]*) continue ;; esac
+        [ "${#name}" -ne 64 ] || [ -L "$copy" ] || rm -rf -- "$copy"
+    done
     printf 'Removed the Yobu database. Remove its Secret Service item manually if desired.\n'
 fi
 
