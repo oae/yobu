@@ -1,0 +1,658 @@
+/// The panel with all sources: what opens and closes it, what its field gets and what never comes there, and how it stands on every
+/// screen.
+namespace yobu.shelf
+
+const TITLES: [str; 9] = ["Clipboard", "Emoji", "Signs", "Calculator", "Letters", "Quotes", "Calendar", "Scala snippets", "Ärzte"]
+/// The first `n` of the clipboard and of plugins that nobody made; from the tenth on they are all called alike.
+fn titled(n: u64) -> Vec<yobu.base.SourceCard> {
+    let out: Vec<yobu.base.SourceCard> = []
+    for i in 0..n { out.push(source_card(if i == 0 { 0 } else { i.to_i64() + 20 }, if i == 0 { CLIPBOARD } else { "folder/made.up$i" }, if i < TITLES.len() { TITLES[i].clone() } else { "Plugin $i" }, i.to_i64() + 1)) }
+    out
+}
+fn Desk.with_titled(dir: str, n: u64) -> Desk needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.offer(titled(n), [])?
+    let _ = d.rest()?
+    d.a.cfg.direct_paste = false
+    let _ = d.did()
+    d
+}
+/// The panel opens, and stands.
+fn Desk.choosing(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    if !d.a.chooser.open { d.alt_digit(0)? }
+    d.turn()
+    let _ = d.rest()?
+    assert d.a.chooser.open && d.a.chooser.node.strength() == OPAQUE && !d.a.chooser.stale
+}
+fn Desk.types(mut d: Desk, words: str) needs { Sys } fails { std.os.Errno } { for c in words.chars() { let s = ""; s.push_char(c); d.press(Key { sym: 0x100, text: s })? } }
+/// The titles in its rows, with a mark before the chosen one.
+fn Desk.rows(d: Desk) -> str {
+    let out = ""
+    for i in d.a.chooser.rows {
+        if out != "" { out.push(", ") }
+        if d.a.sources[i].card.plugin == d.a.chooser.on { out.push(">") }
+        out.push(d.a.sources[i].card.title)
+    }
+    out
+}
+/// The title of the source that the shelf shows.
+fn Desk.now(d: Desk) -> str { d.a.sources[d.a.src].card.title.clone() }
+/// The middle of row `n`, and of the place of "…".
+fn Desk.row_at(d: Desk, n: u64) -> (f64, f64) { let b = d.a.chooser_box(); (b.x + b.w / 2.0, b.y + ROWS_AT + n.to_f64() * ROW + ROW / 2.0 - d.a.chooser.roll.at) }
+fn Desk.dots(d: Desk) -> (f64, f64) {
+    let .Some(r) = d.a.more_at() else { return (0.0, 0.0) }
+    (d.a.spot.head.x + r.x + 9.0, d.a.spot.head.y + r.y + 9.0)
+}
+/// The pixel at `x`, `y` of the panel. A drawing as large as this one is given back when nothing moves: `Desk.redrawn` makes it again.
+fn Desk.pixel(d: Desk, x: f64, y: f64) -> u32 needs { std.Unsafe } {
+    let n = d.a.chooser.node
+    let .Some(i) = d.a.s.slab_of(n.buffer) else { return 0 }
+    std.ffi.MutPtr.from_raw<u32>(d.a.s.mem.at + d.a.s.slabs[i].at + ((y * d.a.scale).round().to_u64() * n.pixels_w.to_u64() + (x * d.a.scale).round().to_u64()) * 4).read()
+}
+
+fn Desk.redrawn(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } { let _ = d.rest()?; d.a.draw_chooser()? }
+
+/// "…" is there from the seventh source on, and beside it a source without an icon of its own gets the fifth place.
+fn a_place_for_guests(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_titled(dir, 6)?
+    let six = d.a.field_at()
+    assert d.a.icons == [0, 1, 2, 3, 4, 5] && d.a.more_at() is .None && d.a.spotted(d.a.spot.head.x + 5.0 * TAB_LINE + 9.0, d.a.spot.head.y + 9.0) == .Source(5)
+    d.offer(titled(9), [])?
+    let _ = d.rest()?
+    // Nothing moves away for it: it has the place of the sixth.
+    assert same_box(d.a.field_at(), six) && d.a.icons == [0, 1, 2, 3, 4] && d.a.more_at() is .Some(r) && same_box(r, d.a.icon_at[5]) && r.x == 5.0 * TAB_LINE
+    let (x, y) = d.dots()
+    assert d.a.spotted(x, y) == .More
+    // With the keys.
+    d.alt_digit(8)?
+    let _ = d.rest()?
+    assert d.now() == "Scala snippets" && d.a.icons == [0, 1, 2, 3, 7] && d.a.src_glow.x.at == 4.0 * TAB_LINE && d.a.parts.light.strength() == OPAQUE
+    // The light stays where it is for the next one, with the mark of that one.
+    d.alt_digit(9)?
+    assert d.now() == "Ärzte" && d.a.icons[4] == 8 && d.a.src_glow.on == 4 && d.a.src_glow.new
+    let _ = d.rest()?
+    // So it does for another mark of the same one, with a list or without.
+    for icon in ["rust", "python"] {
+        let other = titled(9)
+        other[8].icon = icon.clone()
+        assert !d.a.src_glow.new
+        d.offer(other, [])?
+        assert d.a.src_glow.new
+        while !d.a.talk.lists.is_empty() { d.hand_over(LIST)? }
+        let _ = d.rest()?
+    }
+    d.alt_digit(8)?
+    let _ = d.rest()?
+    // It keeps the place while others are looked at, and gives it to the next one without.
+    for n in [1u32, 3] { d.alt_digit(n)?; let _ = d.rest()?; assert d.a.icons == [0, 1, 2, 3, 7] && d.a.src_glow.x.at == (n - 1).to_f64() * TAB_LINE }
+    for (words, icons) in [("calen", [0u64, 1, 2, 3, 6]), ("letters", [0u64, 1, 2, 3, 4]), ("quo", [0u64, 1, 2, 3, 5]), ("emo", [0u64, 1, 2, 3, 5])] {
+        d.choosing()?
+        d.types(words)?
+        assert d.enter()? == ""
+        let _ = d.rest()?
+        assert d.a.icons == icons && d.a.src_glow.x.at == d.a.icon_at[d.a.lit_icon()].x && !d.a.chooser.open
+    }
+    // It goes with its plugin.
+    let less = titled(9)
+    let _ = less.remove(5) ?? less[0].clone()
+    d.offer(less, [])?
+    assert d.a.icons == [0, 1, 2, 3, 4]
+    // The shelf opens as ever, also when it had not quite closed.
+    for slow in [true, false] {
+        d.alt_digit(8)?
+        assert d.a.icons[4] != 4
+        d.a.hide()
+        if slow { let _ = d.rest()? } else { d.pass(0.05)? }
+        assert (d.a.root == 0) == slow
+        d.a.show("made-up", std.sys.Clock.now())?
+        if slow { d.size()? }
+        assert d.a.icons == [0, 1, 2, 3, 4] && d.a.guest == 0
+        d.say(dozen())?
+        let _ = d.rest()?
+        assert d.a.src_glow.on == 0 && d.a.src_glow.x.at == 0.0
+    }
+    // With the clipboard switched off all of them are plugins.
+    let plugins = titled(9)
+    let _ = plugins.remove(0) ?? plugins[0].clone()
+    d.offer(plugins, [])?
+    let _ = d.rest()?
+    assert d.a.icons == [0, 1, 2, 3, 4] && d.now() == "Emoji"
+}
+
+/// What opens it and what closes it, and that nothing else happens then.
+fn it_opens_and_closes(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    // With one source there is nothing to choose from, with two there is.
+    let d = Desk.with_titled(dir, 1)?
+    d.alt_digit(0)?
+    assert !d.a.chooser.open && d.a.query.text == ""
+    d.offer(titled(2), [])?
+    d.choosing()?
+    assert d.rows() == ">Clipboard, Emoji"
+    d.press(Key { sym: ESCAPE })?
+    d.offer(titled(9), [])?
+    let _ = d.rest()?
+    // Held down it opens once.
+    d.press(Key { sym: 0x30, alt: true, again: true })?
+    assert !d.a.chooser.open
+    for typing in [false, true] {
+        d.a.type_on(typing)
+        for open in ["key", "click"] { for close in ["escape", "key", "beside", "dots", "gone"] {
+            let _ = d.rest()?
+            // Nothing of it is there while it is closed, and no time is set for it.
+            assert d.a.chooser.node.surface == 0 && d.a.still() && (d.a.blink_at is .Some(_)) == typing
+            let (x, y) = d.dots()
+            if open == "key" { d.alt_digit(0)? } else { assert d.click(x, y)? == ""; assert d.click(x, y)? == "" }
+            assert d.a.chooser.open && !d.a.typing && d.a.chooser.show.at < 0.5
+            let shades: u64 = 0
+            let last: u32 = 0
+            while !d.a.still() || d.a.dirty { d.frame()?; let now = d.a.chooser.node.strength(); assert now >= last; if now > last { shades += 1; last = now } }
+            assert shades >= 4 && last == OPAQUE && d.a.parts.tabs.strength() == OPAQUE && d.a.parts.search.strength() == OPAQUE && d.a.parts.icons.strength() == OPAQUE
+            // The cards step back, and none of them is the chosen one.
+            assert d.a.slots[0].card.strength() < OPAQUE / 2 && d.a.ring.node.strength() == 0 && d.a.blink_at is .Some(_)
+            d.a.s.repeat_at = .Some(0)
+            match close {
+                "escape" => d.press(Key { sym: ESCAPE })?
+                "key" => d.alt_digit(0)?
+                // On a card, twice.
+                "beside" => { if open == "click" { d.wait(1) }; let (x, y) = d.a.spot.card(d.a.start(2)); for _ in 0..2 { assert d.click(x + 100.0, y + 150.0)? == "" } }
+                // "…" again, and quickly on what is there.
+                "dots" => { d.wait(1); assert d.click(x, y)? == "" }
+                _ => { d.offer(titled(1), [])?; assert !d.a.chooser.open; d.offer(titled(9), [])? }
+            }
+            assert !d.a.chooser.open && d.a.open && d.did() == "" && d.a.typing == typing && d.now() == "Clipboard" && d.a.s.repeat_at is .None
+            d.a.s.repeat_at = .None
+            let faint = false
+            while !d.a.still() || d.a.dirty { d.frame()?; let now = d.a.chooser.node.strength(); if now > 0 && now < OPAQUE / 2 { faint = true } }
+            assert faint && d.a.chooser.node.surface == 0 && d.a.ring.node.strength() == OPAQUE
+            d.wait(1)
+        } }
+    }
+    // Held down longer the key does not close it again, and no other one goes anywhere.
+    d.choosing()?
+    for n in [0u32, 3] { d.press(Key { sym: 0x30 + n, alt: true, again: true })? }
+    assert d.a.chooser.open && d.now() == "Clipboard"
+    d.alt_digit(0)?
+    let _ = d.rest()?
+    d.wait(1)
+    // What the mouse began on the row below it ends: a click, and pulling the row along.
+    let root = d.a.root
+    let (cx, cy) = (d.a.spot.card(d.a.start(1)).0 + 100.0, d.a.spot.list.y + 150.0)
+    for pulls in [false, true] {
+        d.a.take(.Move { root, x: cx, y: cy })?
+        d.a.take(.Down { root, button: LEFT_BUTTON, x: cx, y: cy })?
+        assert d.a.slots.any(|s| s.press.to < 1.0)
+        if pulls { d.a.take(.Move { root, x: cx - 60.0, y: cy })?; assert d.a.hand.dragging }
+        let at = d.a.scroll.to
+        d.alt_digit(0)?
+        assert d.a.hand.down == .Nothing && !d.a.hand.dragging && !d.a.slots.any(|s| s.press.to < 1.0)
+        d.a.take(.Move { root, x: cx - 90.0, y: cy })?
+        d.a.take(.Up { root, button: LEFT_BUTTON, x: cx - 90.0, y: cy })?
+        assert d.a.chooser.open && d.did() == "" && d.a.scroll.to == at
+        // The next click on it counts at once.
+        let (x, y) = d.row_at(0)
+        assert d.click(x, y)? == "" && !d.a.chooser.open
+        let _ = d.rest()?
+        d.wait(1)
+    }
+    // It waits for its drawing before it moves.
+    d.a.chooser.open = true
+    d.a.chooser.show.to = 1.0
+    d.a.step_chooser(0.1)
+    assert d.a.chooser.show.at == 0.0
+    d.a.close_chooser()
+    // Not under a sheet.
+    d.a.open_report(yobu.base.VisionDetails { analyzed_at: .Some(1), error_code: .None, id: "3", labels: [], object_model: "", ocr_model: "", ocr_text: "Made up", state: "ready" })
+    d.alt_digit(0)?
+    d.a.open_chooser()
+    assert !d.a.chooser.open
+}
+
+/// What the keys and the pointer do on it.
+fn it_finds_and_goes(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_titled(dir, 9)?
+    d.choosing()?
+    assert d.rows() == ">Clipboard, Emoji, Signs, Calculator, Letters, Quotes, Calendar, Scala snippets, Ärzte"
+    for (key, want) in [(DOWN, "Emoji"), (DOWN, "Signs"), (UP, "Emoji"), (UP, "Clipboard"), (UP, "Clipboard"), (TAB, "Emoji"), (BACK_TAB, "Clipboard"), (PAGE_DOWN, "Quotes"), (PAGE_DOWN, "Ärzte"), (DOWN, "Ärzte"), (PAGE_UP, "Calculator")] {
+        d.press(Key { sym: key })?
+        let _ = d.rest()?
+        assert d.rows().contains(">$want") && d.a.chooser.glow.at == d.a.chooser.glow.to
+    }
+    d.types("CAL")?
+    assert d.rows() == ">Calculator, Calendar, Scala snippets"
+    d.types(" s")?
+    assert d.rows() == ">Scala snippets"
+    for _ in 0..5 { d.press(Key { sym: BACKSPACE })? }
+    assert d.a.chooser.field.text == "" && d.rows().starts_with(">Clipboard, Emoji")
+    d.types("arzt")?
+    assert d.rows() == ">Ärzte"
+    // The search below it has heard nothing of all that.
+    assert d.a.query.text == "" && d.a.tab == 0 && d.now() == "Clipboard"
+    // Nothing is found, and Enter does nothing.
+    d.types("q")?
+    assert d.rows() == "" && d.a.chooser_box().h == ROWS_AT + ROW + CHOOSER_IN
+    for key in [DOWN, UP, PAGE_DOWN, TAB, ENTER] { d.press(Key { sym: key })? }
+    assert d.enter()? == "" && d.a.chooser.open && d.now() == "Clipboard"
+    let _ = d.rest()?
+    assert d.a.chooser.node.h == d.a.chooser_box().h
+    d.press(Key { sym: 97, ctrl: true })?
+    d.types("cal")?
+    d.press(Key { sym: DOWN })?
+    // One that is held down was meant for something else.
+    d.press(Key { sym: ENTER, again: true })?
+    assert d.a.chooser.open
+    d.press(Key { sym: ENTER })?
+    assert d.now() == "Calendar" && d.a.query.text == "" && !d.a.chooser.open && d.a.s.repeat_at is .None
+    let _ = d.rest()?
+    // The one that is shown is the chosen one now, whether it has an icon or not.
+    d.choosing()?
+    assert d.rows().contains(">Calendar")
+    assert d.enter()? == "" && !d.a.chooser.open && d.now() == "Calendar"
+    // A click, and the second one of two. The words of the search stay with their source.
+    d.alt_digit(1)?
+    d.a.type_on(true)
+    d.types("a")?
+    d.say(dozen())?
+    d.choosing()?
+    assert d.rows().starts_with(">Clipboard")
+    let (x, y) = d.row_at(2)
+    d.a.take(.Move { root: d.a.root, x, y })?
+    assert d.rows().contains(">Signs")
+    // It lies still while keys are pressed, and counts again when it moves.
+    d.press(Key { sym: DOWN })?
+    d.pass(0.2)?
+    assert d.rows().contains(">Calculator")
+    d.a.take(.Move { root: d.a.root, x: x + 1.0, y })?
+    assert d.rows().contains(">Signs")
+    // Let go on another row it was no click.
+    d.a.take(.Down { root: d.a.root, button: LEFT_BUTTON, x, y })?
+    d.a.take(.Up { root: d.a.root, button: LEFT_BUTTON, x, y: y + ROW })?
+    d.a.take(.Down { root: d.a.root, button: LEFT_BUTTON, x, y })?
+    d.types("c")?
+    d.a.take(.Up { root: d.a.root, button: LEFT_BUTTON, x, y })?
+    assert d.a.chooser.open && d.now() == "Clipboard"
+    d.press(Key { sym: BACKSPACE })?
+    d.offer(titled(9), [])?
+    assert d.click(x, y)? == "" && d.now() == "Signs" && d.a.query.text == "" && d.a.typing
+    d.a.go_source(0)?
+    d.say(dozen())?
+    d.a.held.until = std.sys.Clock.now() + TWICE
+    d.frame()?
+    d.frame()?
+    // Alt and a number goes there from here too, with the words of the search and not with those typed here.
+    d.types("b")?
+    d.say(dozen())?
+    d.choosing()?
+    d.types("cal")?
+    d.alt_digit(1)?
+    assert !d.a.chooser.open && d.now() == "Clipboard" && d.a.query.text == "b"
+    d.choosing()?
+    d.types("cal")?
+    d.alt_digit(8)?
+    assert !d.a.chooser.open && d.now() == "Scala snippets" && d.a.query.text == "b"
+    d.offer(titled(7), [])?
+    d.choosing()?
+    d.alt_digit(9)?
+    assert d.a.chooser.open
+    // Alt alone, and Ctrl with a number, mean nothing here, and `:` is a sign like others.
+    d.alt()?
+    assert d.a.kind() == "" && d.digit(1)? == "" && d.a.chooser.open
+    d.types(":")?
+    assert d.a.chooser.field.text == ":" && d.a.chooser.open
+}
+/// A double click on a row, and one beside the panel, are not for the card that lies there.
+fn no_second_click(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_titled(dir, 9)?
+    for beside in [false, true] {
+        d.a.go_source(1)?
+        d.choosing()?
+        let (x, y) = if beside { let c = d.a.spot.card(d.a.start(2)); (c.0 + 100.0, c.1 + 150.0) } else { d.row_at(0) }
+        if !beside { assert d.a.spot.list.has(x, y) }
+        assert d.click(x, y)? == ""
+        if beside { d.a.go_source(0)? }
+        d.say(dozen())?
+        d.frame()?
+        d.frame()?
+        if !beside { assert d.click(x, y)? == "" && d.now() == "Clipboard" }
+        d.wait(1)
+        d.pass(0.3)?
+        assert d.click(x, y)?.starts_with("paste ")
+        d.wait(1)
+    }
+}
+
+/// What is written for the panel comes into its field or nowhere, and nothing that was on its way into the search comes into it.
+fn each_field_its_own(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_titled(dir, 9)?
+    d.a.s.screens[0].w = 5120.0
+    d.a.s.screens[0].h = 2160.0
+    // `then` happens before it comes: to the panel, or to the search while the panel opens.
+    for then in ["nothing", "escape", "choose", "beside", "again", "closing", "opening", "another source", "settings", "settings and back", "to the panel"] { for what in ["paste", "character", "same batch"] {
+        d.a.hide()
+        let _ = d.rest()?
+        d.a.show("made-up", std.sys.Clock.now())?
+        if !d.a.ready { d.size()? }
+        d.say(dozen())?
+        let _ = d.rest()?
+        d.turn()
+        d.a.s.focus = d.a.root
+        d.a.type_on(true)
+        d.types("a")?
+        d.say(dozen())?
+        d.a.s.ime = 4000
+        d.a.s.kinds.insert(4000, .Ime)
+        d.a.type_on(true)
+        d.frame()?
+        let search = then == "to the panel"
+        if !search { d.choosing()?; d.types("cal")?; let _ = d.rest()? }
+        let told = d.a.s.ime_told
+        assert told > 0 && d.a.s.ime_on && d.a.chooser.open == !search
+        if what == "paste" {
+            let (out, into) = yobu.wire.pipe()?
+            yobu.wire.shut(into)
+            d.a.s.clips.inflow = out
+            d.a.fetched_for = d.a.here(if search { .Search } else { .Chooser })
+        } else {
+            d.a.take(.Preedit { text: "ha" })?
+            assert (if search { d.a.query.half.clone() } else { d.a.chooser.field.half.clone() }) == "ha" && (if search { "" } else { d.a.query.half.clone() }) == ""
+        }
+        match then {
+            "nothing" => {}
+            "escape" => d.press(Key { sym: ESCAPE })?
+            "choose" => d.press(Key { sym: ENTER })?
+            "beside" => { d.wait(1); d.tap((d.a.spot.card(d.a.start(2)).0 + 100.0, d.a.spot.list.y + 100.0))? }
+            "again" => { d.press(Key { sym: ESCAPE })?; d.press(Key { sym: 0x30, alt: true })? }
+            "closing" => d.a.hide()
+            "opening" => { d.a.hide(); d.a.show("made-up", std.sys.Clock.now())? }
+            "another source" => d.a.go_source(1)?
+            "to the panel" => d.press(Key { sym: 0x30, alt: true })?
+            _ => { d.a.open_prefs()?; if then == "settings and back" { d.a.close_prefs()? } }
+        }
+        d.a.s.focus = if d.a.prefs.root != 0 { d.a.prefs.root } else { d.a.root }
+        let stays = then == "nothing"
+        let words = match then { "choose" | "closing" | "opening" | "another source" => "", _ => "a" }
+        let here = match then { "again" | "to the panel" => "", _ => "cal" }
+        assert d.a.query.text == words && d.a.query.half == "" && (d.a.chooser.field.half == "ha") == (stays && what != "paste")
+        assert !d.a.chooser.open || d.a.chooser.field.text == here
+        match what {
+            "paste" => { assert (d.a.s.clips.inflow >= 0) == stays; d.a.pasted("late")?; d.a.s.fetch_no_more() }
+            // The input method had not heard of the change yet when it wrote this.
+            "character" => { d.turn(); d.frame()?; d.writes("late", told)? }
+            _ => { d.a.take(.Preedit { text: "ha" })?; d.a.take(.Commit { text: "late" })? }
+        }
+        assert d.a.query.text == words && d.a.query.half == "" && d.a.chooser.field.half == ""
+        assert !d.a.chooser.open || d.a.chooser.field.text == (if stays { "callate" } else { here })
+        d.turn()
+        // From then on it counts where the keys are.
+        if what == "character" && d.a.open && d.a.prefs.root == 0 {
+            d.frame()?
+            d.writes("new", d.a.s.ime_told)?
+            assert d.a.query.text == (if d.a.chooser.open || !d.a.typing { words } else { "${words}new" }) && (!d.a.chooser.open || d.a.chooser.field.text.ends_with("new"))
+        }
+        if d.a.prefs.root != 0 { d.a.close_prefs()? }
+        assert d.a.prefs.field.text == ""
+    } }
+    // A sheet that was asked for does not come over it.
+    if d.a.chooser.open { d.alt_digit(0)? }
+    // Each opening is a place of its own, whatever source lies below, and a text for it goes nowhere else when it has closed.
+    d.a.type_on(true)
+    d.alt_digit(0)?
+    let first = d.a.here(.Chooser)
+    assert first != d.a.here(.Search)
+    d.alt_digit(0)?
+    d.a.fetched_for = first
+    d.a.pasted("late")?
+    assert d.a.chooser.field.text == "" && !d.a.query.text.contains("late")
+    // The settings have the keyboard while they are open, and a click into the field does not take it from them.
+    d.alt_digit(0)?
+    assert first != d.a.here(.Chooser)
+    d.types("cal")?
+    d.a.open_prefs()?
+    let start = (d.a.chooser_box().x + CHOOSER_IN + FIELD_IN + 1.0, d.a.chooser_box().y + CHOOSER_IN + 20.0)
+    for shut in [false, true] {
+        if shut { d.a.close_prefs()? }
+        d.redrawn()?
+        d.tap(start)?
+        assert d.a.chooser.open && d.a.s.ime_on == shut && d.a.chooser.field.at == (if shut { 0 } else { 3 })
+    }
+    d.alt_digit(0)?
+    d.a.sheet_for = d.a.here(.Search)
+    d.alt_digit(0)?
+    let data = std.json.encode(yobu.base.VisionDetails { analyzed_at: .Some(1), error_code: .None, id: "3", labels: [], object_model: "", ocr_model: "", ocr_text: "Made up", state: "ready" })
+    d.a.answer(.Details, yobu.base.Reply { ok: true, data })?
+    assert !d.a.report.open && d.a.chooser.open
+}
+
+/// The world changes while it is open.
+fn others_come_and_go(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_titled(dir, 9)?
+    d.choosing()?
+    d.types("cal")?
+    d.press(Key { sym: DOWN })?
+    // Another one is switched on before it, and the chosen one stays that.
+    let more = titled(9)
+    more.insert(1, source_card(77, "folder/another", "Local notes", 10)) ?? ()
+    d.offer(more, [])?
+    assert d.rows() == "Local notes, Calculator, >Calendar, Scala snippets" && d.a.chooser.glow.at == 2.0 * ROW
+    // It goes: nothing is chosen any more, and Enter takes no other one for it.
+    let less = titled(9)
+    let _ = less.remove(6) ?? less[0].clone()
+    d.offer(less, [])?
+    assert d.rows() == "Calculator, Scala snippets"
+    let _ = d.rest()?
+    assert d.enter()? == "" && d.a.chooser.open && d.now() == "Clipboard"
+    d.press(Key { sym: DOWN })?
+    assert d.rows() == ">Calculator, Scala snippets"
+    // The one that the shelf shows goes: the panel stays open with what is typed in it.
+    d.press(Key { sym: ENTER })?
+    assert d.now() == "Calculator"
+    d.choosing()?
+    d.types("s")?
+    d.offer(titled(3), [])?
+    assert d.a.chooser.open && d.now() == "Clipboard" && d.a.chooser.field.text == "s" && d.rows() == ">Signs"
+    d.types("i")?
+    assert d.a.chooser.field.text == "si" && d.a.query.text == ""
+    // The clipboard is empty under it. What the shelf says then lies below the panel, which was there before.
+    d.offer(titled(9), [])?
+    let before = d.a.chooser.node.surface
+    d.say([])?
+    let _ = d.rest()?
+    assert d.a.empty.says is .Some(_) && d.a.chooser.node.surface != before && d.a.chooser.node.surface > d.a.empty.nodes[FRONT].surface && d.a.chooser.node.strength() == OPAQUE
+    assert d.a.empty.nodes[FRONT].strength() < OPAQUE / 2
+    // Other colours, and another scale.
+    for how in ["colours", "scale"] {
+        d.redress(how)?
+        if how == "colours" { d.a.chooser.stale = false; d.a.redraw()?; assert d.a.chooser.stale }
+        d.redrawn()?
+        assert d.a.chooser.node.strength() == OPAQUE && d.pixel(d.a.chooser_box().w / 2.0, 6.0) == 0xff000000 | d.a.look.theme.raised >> 8
+    }
+    // What a plugin can do now is said when it has closed: nobody would see it below it.
+    d.offer(titled(9), [yobu.base.News { plugin: 28, turn: 1, title: "Ärzte" }])?
+    d.pass(1.0)?
+    assert d.a.note != "Ärzte can be used now"
+    d.press(Key { sym: ESCAPE })?
+    d.pass(1.0)?
+    assert d.a.note == "Ärzte can be used now"
+    // `yobu show emoji` goes there from it too.
+    d.a.type_on(true)
+    d.choosing()?
+    d.types("cal")?
+    d.a.go_named(EMOJI)?
+    assert !d.a.chooser.open && d.now() == "Clipboard"
+    d.a.sources[1].card.name = EMOJI.clone()
+    d.choosing()?
+    d.a.go_named(EMOJI)?
+    assert !d.a.chooser.open && d.now() == "Emoji"
+    d.alt_digit(1)?
+    let _ = d.rest()?
+    // The shelf closes: the panel goes along with it as it is, and nothing of it is left.
+    for how in ["hidden", "daemon", "outside", "called back", "screen"] {
+        if d.a.root == 0 { d.a.talk.daemon = Pipe.dial("$dir/door"); d.a.show("made-up", std.sys.Clock.now())?; d.size()?; d.offer(titled(9), [])?; d.say(dozen())? }
+        // The search has the keyboard before.
+        d.a.type_on(true)
+        d.choosing()?
+        d.types("cal")?
+        let _ = d.rest()?
+        let (turn, node) = (d.a.chooser.turn, d.a.chooser.node.surface)
+        match how {
+            "hidden" | "called back" => d.a.hide()
+            "daemon" => { d.a.talk.daemon.close(false); let _ = d.a.hear()? }
+            "outside" => d.a.take(.Outside)?
+            // Another screen, on which it stands as it was.
+            _ => { d.a.take(.Closed { root: d.a.root })?; assert d.a.chooser.node.surface == 0; d.size()?; let _ = d.rest()?; assert d.a.chooser.node.surface != node && d.a.chooser.open && d.rows() == ">Calculator, Calendar, Scala snippets" && d.a.chooser.node.strength() == OPAQUE; continue }
+        }
+        assert !d.a.open && d.a.blink_at is .None
+        // It is not drawn again on its way out, whatever still comes.
+        d.press(Key { sym: ENTER })?
+        d.turn()
+        d.a.take(.Preedit { text: "late" })?
+        d.a.take(.Commit { text: "late" })?
+        assert d.a.blink_at is .None && d.a.chooser.field.half == "" && d.a.chooser.field.text == "cal"
+        d.a.chooser.stale = true
+        d.frame()?
+        assert d.a.chooser.stale && d.a.chooser.node.strength() == OPAQUE && d.a.src == 0 && !d.a.typing
+        if how == "called back" {
+            d.a.show("made-up", std.sys.Clock.now())?
+            assert !d.a.chooser.open && !d.a.typing && d.a.blink_at is .None
+            d.say(dozen())?
+        }
+        let _ = d.rest()?
+        assert !d.a.chooser.open && d.a.chooser.node.surface == 0 && d.a.chooser.field.text == "" && d.a.blink_at is .None && d.a.chooser.turn == turn
+    }
+}
+
+/// Wherever the shelf stands and however low the screen is, the panel is inside of it, and every row can be reached and is to see as a
+/// whole.
+fn it_has_room(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for edge in ["bottom", "top", "left", "right"] { for (wide, high, scale) in [(1920.0f64, 1080.0f64, 1.0f64), (5120.0, 2160.0, 1.6), (1024.0, 600.0, 1.0), (800.0, 480.0, 1.6)] { for n in [2u64, 7, 9, 60] {
+        d.a.cfg.edge = edge.clone()
+        d.a.tear_down()
+        d.a.open = false
+        d.a.s.screens[0].w = (wide / scale).round()
+        d.a.s.screens[0].h = (high / scale).round()
+        d.a.show("made-up", std.sys.Clock.now())?
+        d.offer(titled(n), [])?
+        let side = edge == "left" || edge == "right"
+        let deep = std.num.clamp((if side { d.a.s.screens[0].w } else { d.a.s.screens[0].h }) - 40.0, 200.0, DEEP) + SPARE
+        d.a.s.sheets[0].scale = scale
+        let got: Vec<Input> = []
+        d.a.s.sized(d.a.root, (if side { deep } else { d.a.s.screens[0].w }) + d.a.s.sheets[0].past_x, (if side { d.a.s.screens[0].h } else { deep }) + d.a.s.sheets[0].past_y, mut got)
+        for e in got { d.a.take(e)? }
+        d.say(dozen())?
+        let _ = d.rest()?
+        d.choosing()?
+        let b = d.a.chooser_box()
+        let body = d.a.spot.body
+        assert b.x == d.a.spot.head.x && b.y == d.a.spot.head.y + BAR + 8.0 && b.x + b.w <= body.x + body.w - 19.0 && b.y + b.h <= body.y + body.h - 2.0
+        assert if side { b.w == d.a.spot.head.w } else { b.w == std.num.min(420.0, d.a.spot.head.w) }
+        // What it covers there has rounder ends, or ends lower.
+        for n in [d.a.parts.search, d.a.parts.tabs, d.a.parts.glow] { assert n.strength() == (if side { 0 } else { OPAQUE }) }
+        assert d.a.parts.icons.strength() == OPAQUE && d.a.parts.light.strength() == OPAQUE && d.a.parts.buttons.strength() == OPAQUE
+        assert d.a.chooser.node.w - b.w < 1.01 && d.a.chooser.node.h - b.h < 1.01
+        // All of them where there is room, else part of one more, so that it is seen to go on.
+        let part = (b.h - ROWS_AT) / ROW
+        if n == 2 && b.h >= ROWS_AT + 2.0 * ROW { assert b.h == ROWS_AT + 2.0 * ROW + CHOOSER_IN } else if part < n.to_f64() { assert part - part.floor() > 0.2 && part - part.floor() < 0.6 }
+        for down in [true, false] { for i in 0..n {
+            let at = if down { i } else { n - 1 - i }
+            assert d.a.chosen_row() == .Some(at)
+            let y = at.to_f64() * ROW - d.a.chooser.roll.to
+            assert y >= -0.01 && y + ROW <= b.h - ROWS_AT + 0.01 && d.a.chooser.roll.to >= 0.0
+            // And the way on shows.
+            if at + 1 < n { assert y + ROW < b.h - ROWS_AT - 9.0 }
+            if at > 0 { assert y >= CHOOSER_IN - 0.01 }
+            d.press(Key { sym: if down { DOWN } else { UP } })?
+        } }
+        // The wheel goes to both ends and not further.
+        for (by, end) in [(100.0f64, n.to_f64() * ROW + CHOOSER_IN - (b.h - ROWS_AT)), (-100.0, 0.0)] {
+            d.a.wheel(b.x + 50.0, b.y + 100.0, by)
+            let _ = d.rest()?
+            assert (d.a.chooser.roll.at - std.num.max(end, 0.0)).abs() < 0.01 && d.a.scroll.at == 0.0
+        }
+        d.press(Key { sym: ESCAPE })?
+        let _ = d.rest()?
+    } } }
+}
+
+/// What it looks like, where a number tells: the chosen row, a hit, the end that goes out, and its rows of one height whatever letters
+/// they have.
+fn as_it_is_drawn(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_titled(dir, 9)?
+    let odd = titled(9)
+    for (i, title) in [(2u64, "קבצים"), (3, "Калькулятор"), (4, "絵文字"), (5, "A name that is a good deal longer than the panel with all of the sources is wide"), (6, "\u{202e}Turned"), (7, "ไทย")] { odd[i].title = title.clone() }
+    d.offer(odd, [])?
+    d.choosing()?
+    d.redrawn()?
+    let t = d.a.look.theme
+    let raised = 0xff000000 | t.raised >> 8
+    let hover = 0xff000000 | t.hover >> 8
+    // The ground of a row, right of its left end.
+    for n in 0..6 { assert d.pixel(CHOOSER_IN + 5.0, ROWS_AT + n.to_f64() * ROW + 24.0) == (if n == 0 { hover } else { raised }) }
+    d.press(Key { sym: DOWN })?
+    d.redrawn()?
+    for n in 0..6 { assert d.pixel(CHOOSER_IN + 5.0, ROWS_AT + n.to_f64() * ROW + 24.0) == (if n == 1 { hover } else { raised }) }
+    // No name comes near the key at the end of its row, and none runs out of it to the left.
+    for n in 0..6 { for y in 4..44 {
+        let at = ROWS_AT + n.to_f64() * ROW + y.to_f64()
+        for x in [CHOOSER_IN + FIELD_IN - 5.0, d.a.chooser_box().w - CHOOSER_IN - 15.0 - 46.0, d.a.chooser_box().w - CHOOSER_IN - 5.0] { assert d.pixel(x, at) == (if n == 1 { hover } else { raised }) }
+    } }
+    assert row_name("Plain Ärzte") == "Plain Ärzte" && row_name("קבצים") == theirs("קבצים") && row_name("\u{202e}Turned") == theirs("\u{202e}Turned")
+    // Where a hit is, its ground shows; without one there is none.
+    let hit = 0xff000000 | mix(t.raised, t.accent, 0.17) >> 8
+    for (words, want) in [("moj", true), ("", false)] {
+        for _ in 0..3 { d.press(Key { sym: BACKSPACE })? }
+        d.types(words)?
+        d.redrawn()?
+        let found = false
+        for y in 0..48 { for x in 57..120 { if d.pixel(x.to_f64(), ROWS_AT + y.to_f64()) == hit { found = true } } }
+        assert found == want
+    }
+    // The caret blinks.
+    let had = false
+    let had_not = false
+    for _ in 0..80 { d.frame()?; if d.pixel(CHOOSER_IN + FIELD_IN, CHOOSER_IN + 22.0) == 0xff000000 | t.accent >> 8 { had = true } else { had_not = true } }
+    assert had && had_not
+}
+
+enum Panel { Guests, Life, Finds, Twice, Fields, Changes, Room, Drawn }
+fn panel_alone(which: Panel) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which {
+            .Guests => a_place_for_guests(dir)?
+            .Life => it_opens_and_closes(dir)?
+            .Finds => it_finds_and_goes(dir)?
+            .Twice => no_second_click(dir)?
+            .Fields => each_field_its_own(dir)?
+            .Changes => others_come_and_go(dir)?
+            .Room => it_has_room(dir)?
+            .Drawn => as_it_is_drawn(dir)?
+        }
+    }
+}
+test "the last place of the bar is for a way to all sources, and the one before it for a guest" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { panel_alone(.Guests)? }
+}
+test "the panel with all sources opens and closes, and nothing else happens" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { panel_alone(.Life)? }
+}
+test "the panel with all sources finds one by its name and goes there" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { panel_alone(.Finds)? }
+}
+test "the second of two clicks on the panel is not for the card below it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { panel_alone(.Twice)? }
+}
+test "what comes in late for the panel or the search never lands in the other one" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { panel_alone(.Fields)? }
+}
+test "sources, the daemon and the shelf come and go while the panel is open" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { panel_alone(.Changes)? }
+}
+test "the panel has room on every edge and screen, and every row of it can be reached" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { panel_alone(.Room)? }
+}
+test "the rows of the panel have one height and one line, whatever their letters" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { panel_alone(.Drawn)? }
+}
