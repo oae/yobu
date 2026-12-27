@@ -247,8 +247,10 @@ What a theme's motion draws itself is in `light.blood` and `cover.blood`, and on
 dots on it get the nearest colour that has a contrast of 4.75 with all that is behind them. The motion `yobu` has none.
 Its faint layers are drawn on a `Pen.fine_plate`, which is rounded to 8 bits once: rounded after each, they leave streaks.
 
-- The words of a secret are never on a surface that is seen while its cover moves: `turn_cover` takes them away before the
-  first frame of the cover, and `step_veil` lets them come when it has gone.
+- The words of a secret are never on a surface that is seen while its cover moves, also not behind another one: `turn_cover`
+  takes them away before the first frame of the cover, and `step_veil` lets them come when it has gone. A shown secret that
+  the tab, the search or another program takes away is covered first (`turn_cards`) and goes as that. A file marked as one
+  has no cover, but what is in it is gone at once too.
 - The shelf comes and goes as a whole: nothing on it is faint on the way, and nothing shines through it.
 - First goes what leaves, then the others move up (`App.move_up`), then comes what is new, when no other card is where it
   stands (`App.is_clear`). Another command on the way sends them on from where they are: no card ever jumps. One that would

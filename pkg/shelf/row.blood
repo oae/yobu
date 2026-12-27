@@ -281,7 +281,8 @@ fn App.lay_card(mut a: App, i: u64, dx: f64, dy: f64, fade: f64, row: Rect) need
     // Its place belongs to another item already, so one that leaves keeps the drawing it has.
     let gone = a.slots[i].leaving
     let size = a.slots[i].press.at
-    let covered = a.slots[i].covered && a.slots[i].over_show.still()
+    // Nothing is left behind the upper one, least of all words that wait for their cover to go.
+    let covered = a.slots[i].over_show.at == 1.0
     let card = a.slots[i].card
     let low = if live && !covered { fade * show } else { 0.0 }
     if !a.s.place(mut card, x, y, size, low, row) {
@@ -542,9 +543,17 @@ fn App.part_ways(mut a: App) {
     }
 }
 
+/// Draws the cards that show something else from now on: what one may not show any more is gone with the next frame.
+fn App.turn_cards(mut a: App) needs { Sys } fails { std.os.Errno } {
+    for i in 0..a.slots.len() { if a.slots[i].turns && a.slots[i].drawn && !a.slots[i].leaving { a.paint(i)? } }
+}
+
 /// Puts new items in the row. Cards that stay slide to their new places once those that go have gone. The answer to
 /// another question takes the place of the last one at once.
 pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs { Sys } {
+    // A shown clip that goes now takes its cover along, not its words.
+    if a.look.peek != "" && !items.any(|x| x.id == a.look.peek && under(a.tab, x)) { a.peek_at("") }
+    a.turn_cards() ?? ()
     let old = std.mem.take(mut a.items)
     let old_shown = std.mem.take(mut a.shown)
     let chosen = id_in(old, old_shown, a.sel)
