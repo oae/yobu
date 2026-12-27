@@ -2,27 +2,75 @@
 namespace yobu.daemon
 
 /// Where the answer of a plugin goes.
+@derive(Copy)
 pub enum Errand {
     /// The fields of a plugin.json, to `card_read`.
     Card(u64)
     /// What a text tool made of a text, to `made_done`.
     Text(u64)
+    /// Whether this system can shut in a plugin at all, to `sealed_known`.
+    Sealed
 }
 
 struct Runner {
     now: Option<(Run, Errand)> = .None
     waiting: Vec<(Ask, Errand)> = []
+    /// When the one that runs wants to be looked at again, at the latest.
+    at: u64 = 0
 }
 
-/// Asks a plugin, now or when those before it are done. The answer comes to `arrived`.
-fn App.send(mut _a: App, move _ask: Ask, _errand: Errand) needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+/// Asks a plugin, now or when those before it are done. The answer always comes, and to `arrived`, but never before this has
+/// returned.
+fn App.send(mut a: App, move ask: Ask, move errand: Errand) needs { Sys } {
+    a.runner.waiting.push((ask, errand))
+    if a.runner.now is .None { a.start_next() }
+}
 
-/// One of the pipes of the plugin that runs has something (`PLUG`), or its time has come (`AT_PLUG`).
-fn App.on_plug(mut _a: App) needs { Sys } {}
+/// Starts the first one that waits. One that cannot be started has failed, which is said in the next round.
+fn App.start_next(mut a: App) needs { Sys } {
+    if a.runner.waiting.is_empty() { return }
+    let (ask, errand) = a.runner.waiting.remove(0) catch { std.NotFound { .. } => return }
+    let now = std.sys.Clock.now()
+    let run = Run.start(yobu.base.sibling("yobu-plug"), ask, mut a.poll, std.sys.Token { raw: PLUG << 32 }, now) catch { yobu.base.Fault { why } => Run.failed(why) }
+    a.runner.at = if run.is_over() { 0 } else { now + PLUG_TIME }
+    a.runner.now = .Some((run, errand))
+    a.plug_due()
+}
+
+/// One of the pipes of the plugin that runs has something (`PLUG`), or its time has come (`AT_PLUG`), which is also that of the
+/// next plugin folder that is to be read.
+fn App.on_plug(mut a: App) needs { Sys } {
+    a.run_on()
+    a.read_on()
+    a.plug_due()
+}
+
+fn App.run_on(mut a: App) needs { Sys } {
+    let .Some((run, errand)) = std.mem.take(mut a.runner.now) else { return }
+    match run.turn(mut a.poll, std.sys.Clock.now()) {
+        .Wait(at) => {
+            a.runner.at = at
+            a.runner.now = .Some((run, errand))
+        }
+        .Done(reply) => {
+            a.arrived(errand, reply)
+            // Whoever got the answer may have asked again already.
+            if a.runner.now is .None { a.start_next() }
+        }
+    }
+}
+
+/// Sets the one deadline for both.
+fn App.plug_due(mut a: App) {
+    let at: Option<u64> = if a.runner.now is .Some(_) { .Some(a.runner.at) } else { .None }
+    if a.folder.has_more() { at = .Some(0) }
+    a.timers.set(AT_PLUG, at)
+}
 
 fn App.arrived(mut a: App, errand: Errand, reply: Reply) needs { Sys } {
     match errand {
         .Card(number) => a.card_read(number, reply)
         .Text(run) => a.made_done(run, reply)
+        .Sealed => a.sealed_known(reply)
     }
 }
