@@ -1,7 +1,9 @@
 """Pictures of known text for scripts/figures.sh: 36 in many layouts and ten 4K screenshots, the ones the README was written
 with. Inside the sandbox it gives them to the lens, one picture to each, in the place of the daemon."""
-import json, os, random, shutil, socket, subprocess, sys, threading, time
+import json, os, random, shutil, socket, subprocess, sys, time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import calm
 
 FONTS = "/usr/share/fonts/"
 F = dict(ui="cantarell/Cantarell-VF.otf", lib="liberation/LiberationSans-Regular.ttf", ser="liberation/LiberationSerif-Regular.ttf", mono="liberation/LiberationMono-Regular.ttf",
@@ -205,7 +207,7 @@ def errors(truth, text):
 
 
 def read(program, picture, tag):
-    """One picture through a lens of its own: seconds from handing it over to its answer, seconds of processor time, and the text."""
+    """One picture through a lens of its own: seconds from handing it over to its answer, and the text."""
     run = f"/tmp/run/{tag}"
     shutil.rmtree(run, True)
     os.makedirs(run + "/yobu", 0o700)
@@ -229,9 +231,8 @@ def read(program, picture, tag):
                 line.sendall(json.dumps({"ok": True, "data": job, "error": None}).encode() + b"\n" + data)
             else:
                 line.sendall(b'{"ok":true,"data":null,"error":null}\n')
-        _, _, used = os.wait4(lens.pid, 0)
-        lens.returncode = 0
-    return took[1] - took[0], used.ru_utime + used.ru_stime, text[0]
+        lens.wait()
+    return took[1] - took[0], text[0]
 
 
 def right(names, jobs):
@@ -239,7 +240,7 @@ def right(names, jobs):
     truth = json.load(open("/tmp/kept/pictures/truth.json"))
     work = [(name, p) for p in truth if not p.startswith("4k") for name in names]
     with ThreadPoolExecutor(jobs) as pool:
-        texts = list(pool.map(lambda w: read(f"/tmp/programs/{w[0]}", "/tmp/kept/pictures/" + w[1], "-".join(w))[2], work))
+        texts = list(pool.map(lambda w: read(f"/tmp/programs/{w[0]}", "/tmp/kept/pictures/" + w[1], "-".join(w))[1], work))
     with ProcessPoolExecutor(jobs) as pool:
         for (name, p), (bad, all_) in zip(work, pool.map(errors, [truth[p] for _, p in work], texts)):
             yield name, "wrong", [bad, all_, p]
@@ -247,18 +248,19 @@ def right(names, jobs):
 
 def slow(names, rounds):
     """The ten 4K screenshots, one at a time."""
-    truth = json.load(open("/tmp/kept/pictures/truth.json"))
+    calm.start(300)
+    truth, texts = json.load(open("/tmp/kept/pictures/truth.json")), {}
     for i in range(rounds):
         for k, p in enumerate(sorted(p for p in truth if p.startswith("4k"))):
             for name in names if (i + k) % 2 == 0 else names[::-1]:
-                # The lens never waits for anything but a processor: when it waited, other programs had them all, and it reads again.
-                tries = []
-                while len(tries) < 3 and not (tries and tries[-1][0] < tries[-1][1] * 1.05 + 0.1):
-                    tries.append(read(f"/tmp/programs/{name}", "/tmp/kept/pictures/" + p, "one"))
-                took, cpu, text = min(tries, key=lambda t: t[0] - t[1])
-                yield name, "reading", [took, cpu, len(text), p]
-                if took >= cpu * 1.05 + 0.1:
-                    yield "", "busy", "reading"
+                (took, texts[name, p]), hindered = calm.calmly(lambda: read(f"/tmp/programs/{name}", "/tmp/kept/pictures/" + p, "one"))
+                yield name, "reading", [took, p]
+                yield name, "hindered", ["reading", hindered]
+    # Quick because it did not read them would not be quick.
+    with ProcessPoolExecutor() as pool:
+        for (name, p), (bad, all_) in zip(texts, pool.map(errors, [truth[p] for _, p in texts], texts.values())):
+            yield name, "wrong in 4K", [bad, all_, p]
+    yield "", "quickest", calm.quickest()
 
 
 if __name__ == "__main__":

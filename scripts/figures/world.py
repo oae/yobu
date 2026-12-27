@@ -1,8 +1,8 @@
 """What scripts/figures.py runs inside its sandbox: a nested Hyprland, a bus and a keyring of its own, and Yobu in it with
 made-up clips. What it finds goes to /tmp/out/<name>.jsonl, one list a line: [program, figure, value]."""
-import ctypes, json, os, shutil, signal, socket, subprocess, sys, threading, time
+import ctypes, json, os, select, shutil, signal, socket, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import clips, wayland
+import calm, clips, wayland
 
 RUN, SCREEN, HZ = "/tmp/run", "FIGURES", 165
 SOCKET, MARK = RUN + "/yobu/control.sock", "YOBU_FIGURES"
@@ -12,7 +12,7 @@ BACKSPACE = 14
 GPU_ENV = dict(os.environ, WLR_RENDERER="gles2", WLR_RENDER_DRM_DEVICE=os.environ.get("GPU", ""))
 libc = ctypes.CDLL(None)
 LOG = open("/tmp/out/world.log", "a")
-OUT = open(f"/tmp/out/{'-'.join(sys.argv[1:3])}.jsonl", "a") if sys.argv[1:2] != ["systemd"] else None
+OUT = open(f"/tmp/out/{'-'.join(sys.argv[1:3])}.jsonl", "a")
 
 COMPOSITOR = """
 hl.monitor({ output = "", mode = "1920x1080@60", position = "0x0", scale = 1 })
@@ -26,6 +26,7 @@ hl.config({
 hl.layer_rule({ name = "yobu-blur", match = { namespace = "^yobu.*$" }, blur = true, ignore_alpha = 0.1 })
 """ % (SCREEN, HZ)
 SETTINGS = """edge = "bottom"
+retention_days = 3650
 max_unpinned_items = %d
 soft_budget_mib = 512
 theme_source = "builtin"
@@ -36,7 +37,8 @@ BUS = """<busconfig><type>session</type><listen>unix:path=/tmp/run/bus</listen><
 <allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"""
 
 
-kept_back = None  # what is found while a list, until it is known whether other programs disturbed it
+HOLDS = {"small": 1000, "big": 4258}  # clips in each history: with fewer everything would be faster
+kept_back = None  # while a list, what is found goes there
 
 
 def tell(program, figure, value):
@@ -44,6 +46,26 @@ def tell(program, figure, value):
         kept_back.append((program, figure, value))
     else:
         print(json.dumps([program, figure, value]), file=OUT, flush=True)
+
+
+def fault(what):
+    """Something is wrong with the program: the run fails, whatever the figures say."""
+    print(json.dumps(["", "fault", what]), file=OUT, flush=True)
+
+
+def calmly(measure, *args, gpu=False):
+    """Tells what `measure` finds, once other programs left it alone, and with every value how much they were in the way."""
+    def act():
+        global kept_back
+        kept_back = []
+        measure(*args)
+        return kept_back
+    global kept_back
+    found, hindered = calm.calmly(act, gpu)
+    kept_back = None
+    for program, figure, value in found:
+        tell(program, figure, value)
+        tell(program, "hindered", [figure, hindered])
 
 
 def until(what, test, seconds=60.0):
@@ -100,7 +122,8 @@ def compositor():
     hyprctl("eval", 'hl.monitor({ output = "WAYLAND-1", disabled = true })')
     seen = until("that is the only one", lambda: (lambda m: len(m) == 1 and m[0])(asked("monitors")))
     hyprctl("dispatch", f'hl.dsp.focus({{ monitor = "{SCREEN}" }})')
-    tell("", "screen", f"{seen['width']}x{seen['height']} at {seen['refreshRate']:.0f} Hz")
+    if (seen["width"], seen["height"], round(seen["refreshRate"])) != (5120, 2160, HZ):
+        sys.exit(f"the nested screen has {seen['width']}x{seen['height']} at {seen['refreshRate']:.0f} Hz")
 
 
 def world():
@@ -125,6 +148,7 @@ def world():
     point(screen, 5000, 300)
     for name in os.environ["PROGRAMS"].split():
         shutil.copytree(f"/tmp/programs/{name}", f"/tmp/{name}")
+    tell("", "ready", True)
     return screen
 
 
@@ -138,13 +162,16 @@ def point(screen, x, y):
 def systemd():
     """Stands in for the systemd of the person: StartUnit starts the shelf of the program that is being measured."""
     from gi.repository import Gio, GLib
-    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
     node = Gio.DBusNodeInfo.new_for_xml('<node><interface name="org.freedesktop.systemd1.Manager"><method name="StartUnit"><arg type="s" direction="in"/>'
                                         '<arg type="s" direction="in"/><arg type="o" direction="out"/></method></interface></node>')
 
     def call(bus, sender, path, name, method, args, answer):
         program, env = json.load(open("/tmp/shelf.json"))
-        subprocess.Popen([program], env=env, stdout=LOG, stderr=LOG)
+        if args[0] == "yobu-ui.service":
+            shelf = subprocess.Popen([program], env=env, stdout=LOG, stderr=LOG)
+            threading.Thread(target=shelf.wait, daemon=True).start()
+        else:
+            fault(f"{args[0]} is asked for, which is not started here: what it costs is missing in the figures")
         answer.return_value(GLib.Variant("(o)", ("/org/freedesktop/systemd1/job/1",)))
 
     Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.systemd1", 0, lambda bus, _: bus.register_object("/org/freedesktop/systemd1", node.interfaces[0], call), None, None)
@@ -193,11 +220,14 @@ class Yobu:
 
     def __init__(self, name, history, vision=True, unit=True):
         self.name, self.bin, self.home, self.history = name, f"/tmp/{name}", f"/tmp/homes/{name}/{history}", history
-        self.data = self.home + "/.local/share/yobu"
-        if not os.path.exists(self.home):
-            os.makedirs(self.home + "/.config/yobu")
-            if os.path.exists(f"/tmp/kept/{name}/{history}"):
-                shutil.copytree(f"/tmp/kept/{name}/{history}", self.data)
+        self.data, self.kept = self.home + "/.local/share/yobu", f"/tmp/kept/{name}/{history}"
+        self.kept = os.path.exists(self.kept) and self.kept
+        if not self.kept and sys.argv[1] != "fill":
+            sys.exit(f"{name} has no {history} history")
+        if self.kept and (history == "small" or not os.path.exists(self.data)):
+            shutil.rmtree(self.data, True)
+            shutil.copytree(self.kept, self.data)
+        os.makedirs(self.home + "/.config/yobu", exist_ok=True)
         open(self.home + "/.config/yobu/config.toml", "w").write(SETTINGS % (5000 if history == "big" else 2000, str(vision).lower()))
         self.env = {**{k: v for k, v in os.environ.items() if k not in ["GPU", "PROGRAMS"]}, "HOME": self.home, MARK: "1"}
         trim = {"MALLOC_TRIM_THRESHOLD_": "131072"}
@@ -220,11 +250,15 @@ class Yobu:
             sys.exit(f"the daemon of {self.name} ended by itself")
         try:
             line = Line()
-            if not json.loads(line.raw("status"))["data"]["memoryOnly"]:
-                return line
-            line.close()
+            status = json.loads(line.raw("status"))["data"]
         except (OSError, ValueError):
-            pass
+            return
+        if status["memoryOnly"]:
+            line.close()
+        elif self.kept and status["items"] < HOLDS[self.history]:
+            sys.exit(f"{self.name} has {status['items']} clips of {HOLDS[self.history]}")
+        else:
+            return line
 
     def toggle(self):
         os.posix_spawn(self.bin + "/yobu", ["yobu", "toggle"], self.env)
@@ -239,18 +273,34 @@ class Yobu:
             until("the shelf ends", lambda: not self.shelf())
 
     def quiet(self):
-        """Nothing waits for the lens."""
-        until("the lens is done", lambda: (lambda v: v["queued"] + v["running"] == 0)(self.line.ask("status")["vision"]), 600)
-        until("the lens is gone", lambda: all(name_of(p) != "yobu-lens" for p in alive()))
+        """Nothing waits for the lens and none is there, for half a second: it is started a moment after a copy."""
+        since, end = time.monotonic(), time.monotonic() + 600
+        while time.monotonic() - since < 0.5:
+            read = self.line.ask("status")["vision"]
+            if read["queued"] + read["running"] or any(name_of(p) == "yobu-lens" for p in alive()):
+                since = time.monotonic()
+            if since > end:
+                sys.exit("the lens is never done")
+            time.sleep(0.02)
 
     def stop(self, how=signal.SIGTERM):
+        """Ends it. What it leaves running would count as part of the next one."""
         self.end_shelf()
         self.line.close()
         self.daemon.send_signal(how)
         self.daemon.wait(20)
+        end = time.monotonic() + 3
+        while (left := alive()) and time.monotonic() < end:
+            time.sleep(0.02)
+        if left and how == signal.SIGTERM:
+            fault(f"{self.name} leaves running when it ends: {', '.join(map(name_of, left))}")
+        for p in left:
+            os.kill(p, signal.SIGKILL)
+        until("nothing of it is left", lambda: not alive())
 
 
-# What belongs to Yobu: programs from its folder or its plugins', what those started, and what has the mark they were started with.
+# What belongs to Yobu: programs from its folder or its plugins', what those started, what has the mark they were started with, and what has lost
+# its parent: of the programs that this script starts only wl-copy does that.
 def name_of(p):
     """yobu-shelf, or plugins/emoji/run, or bwrap for a program that is not Yobu's own."""
     try:
@@ -258,6 +308,16 @@ def name_of(p):
     except OSError:
         return "?"
     return where.split("/", 3)[3] if where.startswith(("/tmp/new/", "/tmp/old/")) else os.path.basename(where)
+
+
+GONE = FileNotFoundError, ProcessLookupError  # what a process that has ended answers. Any other error ends the run: it would count as nothing
+
+
+def marked(p):
+    try:
+        return f"{MARK}=1".encode() in open(f"/proc/{p}/environ", "rb").read().split(b"\0")
+    except PermissionError:
+        return True  # it hides itself, as programs of Yobu do and none that this script starts
 
 
 def alive():
@@ -268,9 +328,11 @@ def alive():
             if state[0] in "ZX":
                 continue
             parent[p] = int(state[1])
-            if os.readlink(f"/proc/{p}/exe").startswith(("/tmp/new/", "/tmp/old/", "/tmp/homes/")) or f"{MARK}=1".encode() in open(f"/proc/{p}/environ", "rb").read().split(b"\0"):
+            where = os.readlink(f"/proc/{p}/exe")
+            alone = parent[p] == 1 and p != os.getpid() and where != "/usr/bin/wl-copy"
+            if where.startswith(("/tmp/new/", "/tmp/old/", "/tmp/homes/")) or alone or marked(p):
                 own.add(p)
-        except OSError:
+        except GONE:
             pass
     more = True
     while more:
@@ -286,21 +348,20 @@ def memory():
     for p in alive():
         try:
             of = {l.split()[0][:-1]: int(l.split()[1]) / 1024 for l in open(f"/proc/{p}/smaps_rollup").readlines()[1:]}
-        except OSError:
+        except GONE:
             continue
         pss += of["Pss"]
         private += of["Anonymous"]
         parts[name_of(p)] = parts.get(name_of(p), 0) + of["Pss"]
+    if "yobu" not in parts:
+        sys.exit("there is no daemon to measure")
     return pss, private, parts
 
 
 def cpu():
-    """Processor time of Yobu so far, in ms, with that of the processes it started and saw end."""
-    s = 0
-    for p in alive():
-        s += time.clock_gettime(~p << 3 | 2) * 1000
-        s += sum(map(int, open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[13:15])) * 1000 / os.sysconf("SC_CLK_TCK")
-    return s
+    """Processor time of Yobu so far, in ms, with that of the processes it started that have ended: process 1 has those it did not wait for."""
+    of_children = lambda p: sum(map(int, open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[13:15])) * 1000 / os.sysconf("SC_CLK_TCK")
+    return of_children(1) + sum(time.clock_gettime(~p << 3 | 2) * 1000 + of_children(p) for p in alive())
 
 
 def wakes():
@@ -310,7 +371,7 @@ def wakes():
         for t in os.listdir(f"/proc/{p}/task"):
             try:
                 got[p, t] = next(int(l.split()[1]) for l in open(f"/proc/{p}/task/{t}/status") if l.startswith("voluntary"))
-            except OSError:
+            except GONE:
                 pass
     return got
 
@@ -348,10 +409,11 @@ def fill(name, history):
     line.close()
     y.quiet()
     got, want = y.line.ask("status"), len({d for _, d in what})
-    if got["items"] != want:
-        sys.exit(f"{got['items']} of {want} clips were kept")
+    if got["items"] != want or want != HOLDS[history]:
+        sys.exit(f"{got['items']} of {want} clips were kept, {HOLDS[history]} are expected")
     tell(name, "filled " + history, [got["items"], got["bytes"]])
     y.stop()
+    shutil.rmtree(f"/tmp/kept/{name}/{history}.part", True)
     shutil.copytree(y.data, f"/tmp/kept/{name}/{history}.part")
     os.rename(f"/tmp/kept/{name}/{history}.part", f"/tmp/kept/{name}/{history}")
 
@@ -375,6 +437,43 @@ def look(y, screen, times, colds):
             tell(y.name, f"{what} {name}", value)
         return changes[-1]
 
+    def open_and_close():
+        see("opening", 600, 1500, 4, 660, 480, y.toggle)
+        see("closing", 600, 1500, 4, 660, 380, y.toggle)
+
+    shown = set()
+
+    def search(key):
+        if key in shown:
+            # Its pictures were seen in a disturbed try: a daemon that has just started has none to show, and they fade in again.
+            y.toggle()
+            time.sleep(0.6)
+            y.end_shelf()
+            y.stop()
+            y.start()
+            y.toggle()
+            time.sleep(1.5)
+        if key in PICTURES:
+            shown.add(key)
+        last = see("search", 600, 1700, 4, 400, 480, lambda: screen.key(key, True))
+        if key in PICTURES:
+            tell(y.name, "pictures last", last)
+        screen.key(key, False)
+        screen.key(BACKSPACE)
+        time.sleep(0.3)
+
+    def scroll():
+        for way in [1, -1]:
+            see("scrolling", 600, 1900, 1300, 2, 1150, lambda: fingers(way), before=1000)
+            time.sleep(0.3)
+
+    def cold():
+        y.end_shelf()
+        time.sleep(0.3)
+        see("cold", 600, 1500, 4, 660, 480, y.toggle)
+        y.toggle()
+        time.sleep(0.5)
+
     time.sleep(1.2)
     y.toggle()
     until("the shelf is there", y.shelf)
@@ -382,31 +481,19 @@ def look(y, screen, times, colds):
     y.toggle()
     time.sleep(0.6)
     for _ in range(times):
-        see("opening", 600, 1500, 4, 660, 480, y.toggle)
-        see("closing", 600, 1500, 4, 660, 380, y.toggle)
+        calmly(open_and_close, gpu=True)
     y.toggle()
     time.sleep(0.8)
     for key in KEYS:
-        last = see("search", 600, 1700, 4, 400, 480, lambda: screen.key(key, True))
-        if key in PICTURES:
-            tell(y.name, "pictures last", last)
-        screen.key(key, False)
-        screen.key(BACKSPACE)
-        time.sleep(0.3)
+        calmly(search, key, gpu=True)
     point(screen, 3000 + 2500, 1900)
     time.sleep(0.4)
-    for way in [1, -1]:
-        see("scrolling", 600, 1900, 1300, 2, 1150, lambda: fingers(way), before=1000)
-        time.sleep(0.3)
+    calmly(scroll, gpu=True)
     point(screen, 5000, 300)
     y.toggle()
     time.sleep(0.6)
     for _ in range(colds):
-        y.end_shelf()
-        time.sleep(0.3)
-        see("cold", 600, 1500, 4, 660, 480, y.toggle)
-        y.toggle()
-        time.sleep(0.5)
+        calmly(cold, gpu=True)
 
 
 def scroller():
@@ -429,17 +516,18 @@ def big(y, round_):
     y.start()
     time.sleep(0.5)
 
-    def timed(what, n, f):
-        for i in range(n):
+    def timed(what, queries, least):
+        once("query", query=queries[0], limit=100)
+        for query in queries:
             t = time.perf_counter()
-            f(i)
-            tell(y.name, what, (time.perf_counter() - t) * 1000)
+            got = once("query", query=query, limit=100)
+            t = time.perf_counter() - t
+            got = json.loads(got)
+            if not got["ok"] or len(got["data"]["items"]) < least:
+                sys.exit(f"{y.name} finds no {least} clips for the figure {what}: {got['error']}")
+            tell(y.name, what, t * 1000)
 
-    once("query", query="", limit=100)
-    timed("newest", 20, lambda i: once("query", query="", limit=100))
-    once("query", query="l", limit=100)
-    timed("letter", 10, lambda i: once("query", query="lhtfkgsmwb"[i], limit=100))
-    for i in range(8):
+    def copied(i):
         text = f"fresh clip {round_} {i} {time.time()}".encode()
         p = subprocess.Popen(["wl-copy", "--type", clips.TEXT], stdin=subprocess.PIPE)
         p.stdin.write(text)
@@ -451,6 +539,11 @@ def big(y, round_):
         tell(y.name, "copy", (time.perf_counter() - t) * 1000)
         p.wait()
 
+    calmly(timed, "newest", [""] * 20, 100)
+    calmly(timed, "letter", "lhtfkgsmwb", 1)
+    for i in range(8):
+        calmly(copied, i)
+
 
 def paste(y, screen, what, pictures):
     """Two pictures of 5 MB put back on the clipboard in turn, until their last byte has arrived."""
@@ -461,7 +554,8 @@ def paste(y, screen, what, pictures):
     line.close()
     time.sleep(0.6)
     into = [bytearray(1 << 20)]
-    for i in range(12):
+
+    def back(i):
         end = time.monotonic() + 0.25
         while time.monotonic() < end:
             screen.read(20)
@@ -471,8 +565,10 @@ def paste(y, screen, what, pictures):
         line.s.sendall(json.dumps({"method": "action", "params": {"id": ids[i % 2], "action": "copy"}}).encode() + b"\n")
         while screen.selection == was:
             screen.read(2000)
+            if wayland.now() - t > 10000:
+                sys.exit(f"{y.name} does not put a picture back")
         fd, size = screen.ask("image/png"), 0
-        while got := os.readv(fd, into):
+        while select.select([fd], [], [], 10)[0] and (got := os.readv(fd, into)):
             size += got
         took = wayland.now() - t
         os.close(fd)
@@ -482,77 +578,42 @@ def paste(y, screen, what, pictures):
         line.f.readline()
         line.close()
 
+    for i in range(12):
+        calmly(back, i)
 
-def hundred(y, screen, round_):
+
+def hundred(y, screen):
     """Processor time of all of Yobu for 100 copied texts, until nothing is left to do."""
-    line = Line(attach=True)
+    line, last = Line(attach=True), " ".join(clips.WORDS)
     y.quiet()
-    time.sleep(0.3)
-    was = cpu()
-    for i in range(100):
-        copy(screen, line, clips.TEXT, f"copy {round_} {i}: {clips.WORDS[i % 30]} {' '.join(clips.WORDS[:i % 30])}".encode())
-    y.quiet()
-    time.sleep(0.5)
-    tell(y.name, "processor", cpu() - was)
+
+    def copies():
+        was, now = cpu(), time.time()
+        for i in range(100):
+            copy(screen, line, clips.TEXT, f"copy {now} {i}: {last[:i * 7 % 200]}".encode())
+        y.quiet()
+        tell(y.name, "processor", cpu() - was)
+
+    calmly(copies)
     line.close()
 
 
-# Milliseconds this program waits for a processor each time it wants to run: 0.0001 to 0.03 on a machine with some to spare, 1 and more on a full one.
-CALM = 0.05
-
-
-def waits():
-    """Nanoseconds waited so far, and how often it ran."""
-    return [int(x) for x in open("/proc/self/schedstat").read().split()[1:]] if os.path.exists("/proc/self/schedstat") else [0, time.monotonic_ns()]
-
-
-def room(patience):
-    """Waits until the machine has processors to spare, for at most so many seconds. Returns how many are left."""
-    total = lambda: int(open("/proc/pressure/cpu").readline().rsplit("=", 1)[1]) / 1e6 if os.path.exists("/proc/pressure/cpu") else 0
-    end = time.monotonic() + patience
-    while (left := end - time.monotonic()) > 0:
-        was = total()
-        time.sleep(0.5)
-        if total() - was < 0.5 * 0.25:
-            break
-    return max(left, 0)
-
-
 def times(patience, rounds, openings, colds, *stages):
-    """Every stage so many times with each program in turn, the short ones twice as often when there is more than one round. What other
-    programs disturbed is measured again, three times at most."""
-    global kept_back
+    """Every stage so many times with each program in turn, the short ones twice as often when there is more than one round."""
     screen, names = world(), os.environ["PROGRAMS"].split()
     pictures = [clips.noise(i, 2560, 700) for i in (5, 6)]
-    start("/tmp/host", env=GPU_ENV)  # keeps the GPU awake, see there
+    calm.start(patience, GPU_ENV)
     time.sleep(1)
-    patience, found = float(patience), {s: [] for s in stages}
-    rounds = {s: int(rounds) * (2 if int(rounds) > 1 and s != "look" else 1) for s in stages}
     do = {"look": lambda y, n: look(y, screen, int(openings), int(colds)), "big": big, "paste": lambda y, _: paste(y, screen, "paste", pictures),
-          "paste-unit": lambda y, _: paste(y, screen, "paste unit", pictures), "hundred": lambda y, n: hundred(y, screen, n)}
-    for n in range(max(rounds.values()) + 3):
-        for stage in stages:
-            if sum(wait < CALM for wait, _ in found[stage]) >= rounds[stage] or n >= rounds[stage] + 3:
-                continue
-            patience, worst, kept_back = room(patience), 0, []
+          "paste-unit": lambda y, _: paste(y, screen, "paste unit", pictures), "hundred": lambda y, _: hundred(y, screen)}
+    for n in range(int(rounds) * 2 if int(rounds) > 1 else 1):
+        for stage in stages if n < int(rounds) else [s for s in stages if s != "look"]:
             for name in names if n % 2 == 0 else names[::-1]:
-                was = waits()
                 # The big history was measured as the units start Yobu, the others before the units had these settings.
                 y = Yobu(name, "big" if stage == "big" else "small", vision=not stage.startswith("paste"), unit=stage not in ["look", "paste"])
                 do[stage](y, n)
                 y.stop()
-                now = waits()
-                worst = max(worst, (now[0] - was[0]) / (now[1] - was[1]) / 1e6)
-            found[stage].append((worst, kept_back))
-            kept_back = None
-            tell("", "waited", [stage, worst])
-    for stage, tries in found.items():
-        for wait, values in sorted(tries, key=lambda t: t[0])[:rounds[stage]]:
-            for value in values:
-                tell(*value)
-            if wait >= CALM:
-                for figure in {v[1] for v in values}:
-                    tell("", "busy", figure)
+    tell("", "quickest", calm.quickest())
 
 
 # Memory and wake-ups.
@@ -570,13 +631,13 @@ def rest(name, how, starts, minute):
         waiting = memory()
         y.toggle()
         time.sleep(1.5)
-        if not y.shelf():
-            sys.exit("the shelf does not come")
         # The lens has just made the small pictures and leaves. If it stays, it counts.
         end = time.monotonic() + 3
         while time.monotonic() < end and any(name_of(p) == "yobu-lens" for p in alive()):
             time.sleep(0.05)
         opened = memory()
+        if "yobu-shelf" not in opened[2]:
+            sys.exit("the shelf does not come")
         y.toggle()
         if i >= 0:
             tell(name, how + " waiting", waiting)
@@ -589,7 +650,7 @@ def rest(name, how, starts, minute):
             time.sleep(12)
             tell(name, how + " closed", memory())
             was, began = wakes(), time.monotonic()
-            time.sleep(15)
+            time.sleep(30)
             tell(name, how + " idle wakes", woken(was, time.monotonic() - began))
         else:
             time.sleep(0.5)

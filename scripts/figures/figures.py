@@ -12,23 +12,27 @@ TOOLS = ["bwrap", "taskset", "Hyprland", "hyprctl", "dbus-daemon", "gnome-keyrin
 
 class Figure:
     """What is measured. `found`: its name in what the sandboxes write. `readme`: the first cell of its row in README.md, or a pattern in the text there.
-    `noise`: how much more than the README says, and than the old programs need, it may be before it counts as worse. `slow`: left out by --quick."""
+    `noise`: how much more than the README says, and than the old programs need, it may be before it counts as worse. `most`: more than that is too much, whatever it is compared with.
+    `slow`: left out by --quick."""
 
-    def __init__(self, name, found, unit, noise, readme=None, take=statistics.median, pick=None, slow=False):
+    def __init__(self, name, found, unit, noise, readme=None, take=statistics.median, pick=None, slow=False, most=None):
         self.name, self.found, self.unit, self.noise, self.readme, self.take, self.slow = name, found, unit, noise, readme, take, slow
-        self.pick, self.said, self.words = pick or (lambda v: v), None, ""
+        self.pick, self.most, self.said, self.words = pick or (lambda v: v), most, None, ""
 
 
 # Seconds it may wait for a machine that is too busy, rounds with each program in turn, openings and starts of the shelf in a round, and what is done in it.
-QUICK = ["60", "1", "4", "3", "look", "big", "paste", "hundred"]
+QUICK = ["120", "1", "6", "4", "look", "big", "paste", "hundred"]
 FULL = ["900", "3", "8", "8", "look", "big", "paste", "paste-unit", "hundred"]
 STAGES = {"newest": "big", "letter": "big", "copy": "big", "paste": "paste", "paste unit": "paste-unit", "processor": "hundred"}  # the others are found in "look"
 LOOSE = 2  # times as much noise in the one round of --quick
+HOLDS, NOT_COMPARED, TOO_BUSY, BROKEN = "holds", "not compared", "TOO BUSY", "BROKEN"
 PSS, PRIVATE = (lambda v: v[0]), (lambda v: v[1])
+wrong = lambda v: 100 * sum(x[0] for x in v) / sum(x[1] for x in v)
 # Where the noise comes from: the same programs as old and new, 2026-12-27, on the machine the README was written on. In 99 of 100 draws of a full run out of
 # eight rounds the medians were not further apart than: first movement 0.2 ms, opening 0.5, not running yet 5, closing 0.4, search 1.7, new pictures 4,
 # newest 0.1, letter 0.2, copy 0.3, 5 MB 2.0 and as installed 2.8, processor time 50 ms, late frames 0.5, 0.4, 0.8 and 2. The second number is above that.
 # Memory is the same to 0.1 MB from run to run, but as in the README's runs the kernel may or may not give the daemon a page of 2 MB; as installed it never does.
+# There PSS still moves by up to 0.6 MB with what else on this machine has the same libraries in memory. What is private does not.
 # The first number leaves room for the README's rounding and for another day: its programs gave 5.7 to 5.9, 139.1 to 139.6, 21 to 29, 102.4 to 102.8, 79 to 81,
 # 0.85 to 0.92, 7.6 to 8.0, 2.9 to 3.3, 15.6 to 18.5 ms and 3.4 to 3.8 s.
 FIGURES = [
@@ -44,10 +48,10 @@ FIGURES = [
     Figure("One letter searched in them", "letter", "ms", (.8, .4), "One letter searched in them"),
     Figure("A new copy added to them and listed", "copy", "ms", (.6, .4), "A new copy added to them and listed"),
     Figure("Reading the text in a 4K screenshot", "reading", "s", (.3, .2), "Reading the text in a 4K screenshot, 3,200 characters", pick=PSS, slow=True),
-    Figure("Wrong characters in 36 pictures", "wrong", "%", (.05, .02), "Wrong characters in that text (36 pictures)", slow=True,
-           take=lambda v: 100 * sum(x[0] for x in v) / sum(x[1] for x in v)),
+    Figure("Wrong characters in 36 pictures", "wrong", "%", (.05, .02), "Wrong characters in that text (36 pictures)", slow=True, take=wrong),
     Figure("5 MB picture back to the clipboard", "paste", "ms", (2.5, 2.5), "5 MB picture back to the clipboard"),
     # Not in the README: only compared with the old programs.
+    Figure("Wrong characters in the 4K screenshots", "wrong in 4K", "%", (0, .1), slow=True, take=wrong, most=2),
     Figure("Frames late in an opening", "opening late", "", (0, 1), take=statistics.fmean),
     Figure("Frames late in a closing", "closing late", "", (0, 1), take=statistics.fmean),
     Figure("Frames late in a search", "search late", "", (0, 1.5), take=statistics.fmean),
@@ -57,14 +61,14 @@ FIGURES = [
     Figure("Memory while waiting, private", "readme waiting", "MB", (0, 2.2), pick=PRIVATE),
     Figure("Memory with the shelf open, private", "readme open", "MB", (0, 2.2), pick=PRIVATE),
     Figure("Memory closed for a minute, private", "readme closed", "MB", (0, 2.2), pick=PRIVATE, slow=True),
-    Figure("Memory while waiting, as installed", "unit waiting", "MB", (0, .3), pick=PSS),
+    Figure("Memory while waiting, as installed", "unit waiting", "MB", (0, .5), pick=PSS),
     Figure("Memory while waiting, as installed, private", "unit waiting", "MB", (0, .2), pick=PRIVATE),
-    Figure("Memory with the shelf open, as installed", "unit open", "MB", (0, .5), pick=PSS),
+    Figure("Memory with the shelf open, as installed", "unit open", "MB", (0, 1), pick=PSS),
     Figure("Memory with the shelf open, as installed, private", "unit open", "MB", (0, .3), pick=PRIVATE),
-    Figure("Memory closed for a minute, as installed", "unit closed", "MB", (0, .3), pick=PSS, slow=True),
+    Figure("Memory closed for a minute, as installed", "unit closed", "MB", (0, .5), pick=PSS, slow=True),
     Figure("Memory closed for a minute, as installed, private", "unit closed", "MB", (0, .2), pick=PRIVATE, slow=True),
-    Figure("Wake-ups a minute while the closed shelf waits", "unit closed wakes", "", (0, 5), slow=True),
-    Figure("Wake-ups a minute when it has left", "unit idle wakes", "", (0, 5), slow=True),
+    Figure("Wake-ups a minute while the closed shelf waits", "unit closed wakes", "", (0, 5), slow=True, most=15),
+    Figure("Wake-ups a minute when it has left", "unit idle wakes", "", (0, 5), slow=True, most=15),
     Figure("Processor time for 100 copies", "processor", "ms", (0, 60)),
 ]
 
@@ -98,18 +102,20 @@ def cores():
 
 class Run:
     def __init__(self, names, kept, gpu, out=None):
-        self.names, self.kept, self.gpu, self.found, self.failed = names, kept, gpu, collections.defaultdict(list), []
+        self.names, self.kept, self.gpu, self.found, self.failed, self.twice = names, kept, gpu, collections.defaultdict(list), [], []
         self.out = out or work + "/out"
         shutil.rmtree(self.out, True)
 
-    def box(self, what, args, on, names=None, writes=False, seconds=600):
-        """One sandbox: a home, a runtime folder, a bus, a network and a compositor of its own. Nothing of the session is in it."""
-        out = f"{self.out}/{what}"
+    def box(self, what, args, on, names=None, writes=False, seconds=600, again=False):
+        """One sandbox: a home, a runtime folder, a bus, a network and a compositor of its own. Nothing of the session is in it. When its compositor,
+        bus or keyring does not start, it gets a second try; what fails after that has to do with Yobu."""
+        out = f"{self.out}/{what}" + "-again" * again
+        calm = f"{work}/kept/calm-{min(on)}-{os.uname().release}"  # how quick these cores are when nobody else needs them, as far as earlier runs know
         os.makedirs(out)
         devices = [x for d in ["/dev/dri", *glob.glob("/dev/nvidia[0-9]*"), "/dev/nvidiactl", "/dev/nvidia-modeset", "/dev/nvidia-uvm"] if os.path.exists(d) for x in ("--dev-bind", d, d)]
         kept = [x for n, where in self.kept.items() for x in ("--bind" if writes else "--ro-bind", where, "/tmp/kept/" + n)]
         env = dict(PATH="/usr/bin", LANG="C.UTF-8", HOME="/tmp/home", XDG_RUNTIME_DIR="/tmp/run", DBUS_SESSION_BUS_ADDRESS="unix:path=/tmp/run/bus",
-                   DBUS_SYSTEM_BUS_ADDRESS="unix:path=/nonexistent", GPU=self.gpu or "", PROGRAMS=" ".join(names or self.names))
+                   DBUS_SYSTEM_BUS_ADDRESS="unix:path=/nonexistent", GPU=self.gpu or "", PROGRAMS=" ".join(names or self.names), CALM=open(calm).read() if os.path.exists(calm) else "")
         box = subprocess.Popen(
             ["taskset", "-c", ",".join(map(str, sorted(on))), "bwrap", "--die-with-parent", "--new-session", "--unshare-user", "--uid", "1000", "--gid", "1000", "--unshare-pid", "--unshare-ipc", "--unshare-net",
              "--cap-add", "CAP_SYS_PTRACE", "--ro-bind", "/", "/", "--dev", "/dev", *devices, "--proc", "/proc", *(x for d in ["home", "root", "run", "tmp", "var/tmp"] for x in ("--tmpfs", "/" + d)),
@@ -122,9 +128,15 @@ class Run:
             box.kill()
             box.wait()
             code = f"not done after {seconds} s"
-        for f in glob.glob(out + "/*.jsonl"):
-            for program, figure, value in map(json.loads, open(f)):
-                self.found[program, figure].append(value)
+        found = [json.loads(l) for f in glob.glob(out + "/*.jsonl") for l in open(f)]
+        if code and not again and "world.py" in args[0] and ["", "ready", True] not in found:
+            return self.box(what, args, on, names, writes, seconds, True)
+        for program, figure, value in found:
+            self.found[program, figure].append(value)
+            if figure == "fault":
+                self.failed.append(value)
+            if figure == "quickest":
+                open(calm, "w").write(" ".join(map(str, value)))
         if code:
             last = [l for l in open(out + "/errors").read().strip().splitlines() if l][-1:]
             self.failed.append(f"{what}: {(last or [code])[0]}")
@@ -137,7 +149,7 @@ def host():
     run = lambda *a: subprocess.run(a, capture_output=True, text=True, check=True).stdout.strip()
     version = max((n for n in run("pkg-config", "--list-package-names").split() if n.startswith("wlroots-")), key=lambda n: [int(x) for x in re.findall(r"\d+", n)])
     run("wayland-scanner", "server-header", run("pkg-config", "--variable=pkgdatadir", "wayland-protocols") + "/stable/xdg-shell/xdg-shell.xml", work + "/xdg-shell-protocol.h")
-    run("cc", "-O2", "-DWLR_USE_UNSTABLE", "-I" + work, "-o", work + "/host", here + "/host.c", *run("pkg-config", "--cflags", "--libs", version, "wayland-server").split())
+    run("cc", "-O2", "-DWLR_USE_UNSTABLE", "-I" + work, "-o", work + "/host", here + "/host.c", *run("pkg-config", "--cflags", "--libs", version, "wayland-server", "libdrm").split())
 
 
 def programs(folder, name):
@@ -209,7 +221,7 @@ def measure(names, quick, say):
         else:
             kept["pictures"] = drawn()
     for old in os.listdir(work + "/kept"):
-        if old != "key" and f"{work}/kept/{old}" not in kept.values() and not (quick and old.startswith("pictures")):
+        if old != "key" and not old.startswith("calm") and f"{work}/kept/{old}" not in kept.values() and not (quick and old.startswith("pictures")):
             shutil.rmtree(f"{work}/kept/{old}")
 
     with ThreadPoolExecutor(16) as pool:
@@ -248,35 +260,50 @@ def measure(names, quick, say):
     return run
 
 
+def calm_values(f, run, name):
+    """What was found for a figure while others left the machine alone, when that is half of it or more. Otherwise all of it, and that it is not to be trusted."""
+    found = [f.pick(v) for v in run.found.get((name, f.found), [])]
+    hindered = [much for what, much in run.found.get((name, "hindered"), []) if what == f.found]
+    calm = [v for v, much in zip(found, hindered) if much < 1]
+    return (calm, False) if calm and 2 * len(calm) >= len(found) else (found, bool(hindered))
+
+
 def judge(f, run, names, quick):
-    """All that was found for a figure, its value for each of the programs, the limit, and whether the new one keeps to it. Nothing when it was not measured."""
-    got = {n: [f.pick(v) for v in run.found.get((n, f.found), [])] for n in names}
+    """What was found for a figure, its value for each of the programs, the limit, and a verdict. Nothing when it was not measured. Others can only make things
+    slower: what holds although they did holds. But when the old programs were slowed down, nobody knows whether the new ones are as quick as those."""
+    values = {n: calm_values(f, run, n) for n in names}
+    got = {n: v for n, (v, _) in values.items()}
     if not all(got.values()):
         return None
     now, loose = {n: f.take(v) for n, v in got.items()}, LOOSE if quick else 1
-    limits = ([f.said + f.noise[0] * loose] if f.said else []) + ([now["old"] + f.noise[1] * loose] if "old" in now else [])
-    return got, now, min(limits, default=None), not limits or now["new"] <= min(limits)
+    own = ([f.said + f.noise[0] * loose] if f.said is not None else []) + ([f.most] if f.most is not None else [])
+    limit = min(own + ([now["old"] + f.noise[1] * loose] if "old" in now else []), default=None)
+    if limit is None:
+        return got, now, limit, NOT_COMPARED
+    if now["new"] <= limit:
+        return got, now, limit, HOLDS if own or not values["old"][1] else TOO_BUSY
+    return got, now, limit, TOO_BUSY if values["new"][1] else BROKEN + ", the old too" * ("old" in now and bool(own) and now["old"] > min(own))
 
 
 def times(run, names, quick, on, say):
     """What is about time. What does not hold is measured once more and counts as broken only when it does not hold again."""
     patience, rounds, openings, colds, *stages = QUICK if quick else FULL
-    how, failed = ["/tmp/figures/world.py", "times", patience, rounds, openings, colds], len(run.failed)
+    how = ["/tmp/figures/world.py", "times", patience, rounds, openings, colds]
     if not run.box("times", how + stages, on, seconds=3600):
-        say("once more after a failure: " + run.failed[-1])
-        if not run.box("times-again", how + stages, on, seconds=3600):
-            return
-        del run.failed[failed:]
-    bad = {f.found: STAGES.get(f.found, "look") for f in FIGURES if (j := judge(f, run, names, quick)) and not j[3]}
+        return
+    bad = {f.found: STAGES.get(f.found, "look") for f in FIGURES if (j := judge(f, run, names, quick)) and j[3] not in (HOLDS, NOT_COMPARED)}
     if not bad:
         return
     say("measuring again what does not hold: " + ", ".join(f.name for f in FIGURES if f.found in bad))
     again = Run(run.names, run.kept, run.gpu, run.out + "/again")
-    if again.box("times", how + [s for s in stages if s in bad.values()], on, seconds=3600):
+    run.twice = sorted(f.name for f in FIGURES if f.found in bad)
+    good = again.box("times", how + [s for s in stages if s in bad.values()], on, seconds=3600)
+    run.failed += again.failed
+    if good:
         for n in names:
             for figure in bad:
                 run.found[n, figure] = again.found[n, figure]
-        run.found["", "busy"] = [x for x in run.found["", "busy"] if x not in bad] + [x for x in again.found["", "busy"] if x in bad]
+            run.found[n, "hindered"] = [x for x in run.found[n, "hindered"] if x[0] not in bad] + [x for x in again.found[n, "hindered"] if x[0] in bad]
 
 
 def amount(f, v):
@@ -306,11 +333,11 @@ def main():
     run = measure(names, args.quick, lambda text: print(f"[{time.monotonic() - began:4.0f} s] {text}", file=sys.stderr, flush=True))
     table(run, names, args.quick)
     print(f"{time.monotonic() - began:.0f} s; load of the machine {load:.0f} before and {os.getloadavg()[0]:.0f} after, {os.cpu_count()} processors.")
-    sys.exit(bool(run.failed or run.broken))
+    sys.exit(1 if run.failed or run.broken else 2 if run.busy else 0)
 
 
 def table(run, names, quick):
-    rows, run.broken, values = [], [], {}
+    rows, run.broken, run.busy, values = [], [], [], {}
     for f in FIGURES:
         result = judge(f, run, names, quick)
         if quick and f.slow:
@@ -319,12 +346,13 @@ def table(run, names, quick):
             rows.append([f.name, f.words, "", "", "", "", "NOT MEASURED"])
             run.broken.append(f.name)
         else:
-            got, now, limit, good = result
-            spread = "" if f.found == "wrong" else " to ".join(amount(f, x).removesuffix(" " + f.unit) for x in quarters(got["new"]))
-            verdict = "holds" if good else "TOO BUSY" if f.found in run.found["", "busy"] else "BROKEN"
-            rows.append([f.name, f.words, amount(f, now["old"]) if "old" in now else "", amount(f, now["new"]), spread, "" if limit is None else amount(f, limit), "" if limit is None else verdict])
-            values[f.name] = {"now": now, "all": got, "readme": f.said, "limit": limit, "holds": good}
-            if not good:
+            got, now, limit, verdict = result
+            spread = "" if f.take is wrong else " to ".join(amount(f, x).removesuffix(" " + f.unit) for x in quarters(got["new"]))
+            rows.append([f.name, f.words, amount(f, now["old"]) if "old" in now else "", amount(f, now["new"]), spread, "" if limit is None else amount(f, limit), verdict])
+            values[f.name] = {"now": now, "all": got, "readme": f.said, "limit": limit, "verdict": verdict}
+            if verdict == TOO_BUSY:
+                run.busy.append(f.name)
+            elif verdict not in (HOLDS, NOT_COMPARED):
                 run.broken.append(f.name)
     size = {n: {x: weight(f"{work}/programs/{n}/{x}") for x in os.listdir(f"{work}/programs/{n}")} for n in names}
     for x in sorted(set().union(*size.values())):
@@ -346,17 +374,18 @@ def table(run, names, quick):
         for n in names:
             if run.found.get((n, found)):
                 print(f"Memory {what}, {n}, as installed: " + ", ".join(f"{p} {mb:.1f} MB" for p, mb in run.found[n, found][-1][2].items()))
-    again = sorted({stage for stage, wait in run.found["", "waited"] if wait >= 0.05})
-    if again:
-        print("Disturbed by programs that needed the processors, and measured again: " + ", ".join(again) + ".")
-    if run.found.get(("new", "reading")):
-        print(f"Characters read in a 4K screenshot: {statistics.fmean(v[2] for v in run.found['new', 'reading']):,.0f} on average.")
-    for f in run.failed:
+    if run.found.get(("new", "wrong in 4K")):
+        print(f"Characters in a 4K screenshot: {statistics.fmean(v[1] for v in run.found['new', 'wrong in 4K']):,.0f} on average.")
+    if run.twice:
+        print("Did not hold at first and was measured again: " + "; ".join(run.twice) + ".")
+    if "old" not in names:
+        print("Not compared: README.md says nothing about it. Give a folder with older programs.")
+    for f in dict.fromkeys(run.failed):
         print("FAILED:", f)
     if run.broken:
         print("Not passed: " + "; ".join(run.broken))
-    if run.found["", "busy"]:
-        print("Other programs needed the processors: what is TOO BUSY may be their doing. Measure it again when they are done.")
+    if run.busy:
+        print("Not known, because other programs were in the way the whole time: " + "; ".join(run.busy) + ". Measure it when they are done.")
 
 
 def weight(path):
