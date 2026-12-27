@@ -158,7 +158,7 @@ between Blood and clang and takes three things out of what Blood wrote; it says 
 
 - Toolchain is pinned to 0.0.22. Every gate uses `BLOOD_QUERY_V2_COLD=1` (stale-object bug #2519) and
   `BLOOD_TOOLCHAIN_AUTO=0`: `blood check`, `blood lint`, `blood test`, `blood build`, all four. The tests of the
-  daemon and of `yobu.looks` start the real `build/yobu-plug` with the plugins in `build/plugins`: `scripts/build.sh` and
+  daemon and of `yobu.looks` start the real `build/yobu-plug` with the plugins in `build/test-plugins`: `scripts/build.sh` and
   `scripts/build-test-plugins.sh` come first.
 - `main` has no `fails`: handle every failure. An uncaught failure prints its contents to the journal.
   Never put clipboard text, search text, paths, titles or keys in a failure value or a log line.

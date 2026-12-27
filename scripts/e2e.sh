@@ -19,7 +19,7 @@ for program in yobu yobu-lens yobu-link yobu-plug; do
   [[ -x $bin/$program ]] || { echo "$bin/$program is missing: run scripts/build.sh" >&2; exit 1; }
 done
 
-[[ ${1:-} == measure || -f $root/build/plugins/first/x64.img ]] || { echo "build/plugins is missing: run scripts/build-test-plugins.sh" >&2; exit 1; }
+[[ ${1:-} == measure || -f $root/build/test-plugins/first/x64.img ]] || { echo "build/test-plugins is missing: run scripts/build-test-plugins.sh" >&2; exit 1; }
 
 mkdir -p "$work"
 if [[ ! $work/compositor -nt $here/e2e/compositor.c ]]; then
@@ -41,7 +41,7 @@ old=()
 network='ip link set lo up; ip address add 93.184.216.34/32 dev lo; echo 0 >/proc/sys/net/ipv4/ip_unprivileged_port_start; exec "$@"'
 exec timeout -k 2 180 unshare --map-root-user --net bash -euc "$network" - bwrap --die-with-parent --new-session \
   --unshare-user --unshare-pid --unshare-ipc --uid 1000 --gid 1000 --cap-add CAP_SYS_PTRACE --ro-bind / / --dev /dev --proc /proc --tmpfs /home --tmpfs /root --tmpfs /run --tmpfs /tmp --tmpfs /var/tmp \
-  --ro-bind "$bin" /tmp/bin --ro-bind "$work" /tmp/work --ro-bind "$here/e2e" /tmp/e2e --ro-bind-try "$root/build/plugins" /tmp/plugins \
+  --ro-bind "$bin" /tmp/bin --ro-bind "$work" /tmp/work --ro-bind "$here/e2e" /tmp/e2e --ro-bind-try "$root/build/test-plugins" /tmp/plugins \
   --ro-bind "$work/hosts" /etc/hosts --ro-bind "$work/nsswitch.conf" /etc/nsswitch.conf \
   --ro-bind "$work/cert.pem" "$(readlink -f /etc/ssl/certs/ca-certificates.crt)" \
   --dir /tmp/run --chmod 0700 /tmp/run --dir /tmp/home --clearenv --setenv PATH /usr/bin --setenv LANG C.UTF-8 \

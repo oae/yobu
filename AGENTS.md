@@ -67,7 +67,7 @@ rtk git diff --check
 
 Keep `BLOOD_QUERY_V2_COLD=1`: without it 0.0.22 can link stale objects. `blood`
 is in `~/.blood/bin`. The tests start the real `build/yobu-plug` with the plugins in
-`build/plugins`. `scripts/e2e.sh` runs the built programs together in a sandbox of
+`build/test-plugins`. `scripts/e2e.sh` runs the built programs together in a sandbox of
 their own; `scripts/e2e.sh measure` prints memory, wake-ups and times.
 Tests use made-up data, private sockets and their own runtime folder, never the
 live clipboard, database, keyring or session.
