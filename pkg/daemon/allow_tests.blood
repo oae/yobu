@@ -177,7 +177,7 @@ test "the Plugins page: every state of a folder, and the first of two with one i
                 "folder/dev.sample.none|None|${if uses_tools() { "broken|false|It has no arm64.img and no x64.img." } else { "old|false|$OLD_YOBU" }}"
                 "folder/dev.sample.look|Look|old|false|Needs a newer Yobu."
                 "folder/dev.sample.elsewhere|Elsewhere|broken|false|Its list has to be in items.tsv."
-                "|Folder “b-again”|broken|false|Another folder has a plugin with the same id."
+                "|Folder “b-again”|broken|false|The folder “a-list” holds the same plugin. Only one of them can be used."
                 "folder/dev.sample.tabs|Tabs|broken|false|Line 2: a group has a name that only Yobu may use."
                 "|Folder “Checked by Yobu”|broken|false|It has no plugin.json."
                 "|Folder “d-app”|broken|false|Its id is kept for what comes with Yobu."
@@ -189,7 +189,7 @@ test "the Plugins page: every state of a folder, and the first of two with one i
             assert !rows.any(|r| r.contains("Hidden") || r.contains("notes") || r.contains("is safe"))
             assert rows.any(|r| if uses_tools() { r.contains("|Odd|broken|false|") && r.contains(".img is not what `yobu plugin build` makes.") } else { r.contains("|Odd|old|false|$OLD_YOBU") })
             // Nobody knows which of the two was meant, so the first says it too.
-            assert a.looks_at("folder/dev.sample.list")?.warns == [TWIN] && a.looks_at("folder/dev.sample.tool")?.warns.is_empty()
+            assert a.looks_at("folder/dev.sample.list")?.warns == ["The folder “b-again” holds the same plugin. If you mean that one, take this folder away first."] && a.looks_at("folder/dev.sample.tool")?.warns.is_empty()
             // What was said of a list is not asked again.
             a.folder.judged.insert(yobu.base.hex(std.hash.blake3(list)), "Said before.")
             assert a.rows()?.contains("folder/dev.sample.list|Sample list|broken|false|Said before.")
@@ -267,7 +267,7 @@ test "Allow: a stranger's folder with the id of an installed plugin does not com
             // The folder it was allowed from wins, whatever stands before it.
             assert a.looks_at(name)?.warns.is_empty()
             let rows = a.rows()?
-            assert rows.contains("$name|Sample list|on|false|") && rows.contains("|Folder “a-theirs”|broken|false|Another folder has a plugin with the same id.")
+            assert rows.contains("$name|Sample list|on|false|") && rows.contains("|Folder “a-theirs”|broken|false|The folder “mine” holds the same plugin. Only one of them can be used.")
             // Without that folder it can be looked at, and the page says what is odd about it.
             std.sys.Fs.remove_tree("${yobu.base.plugins_dir()}/mine")?
             let l = a.looks_at(name)?
@@ -287,6 +287,16 @@ test "Allow: a stranger's folder with the id of an installed plugin does not com
     }
 }
 
+test "two folders with one id: the name of the other one stands between its quotation marks and says nothing itself" {
+    let end = " holds the same plugin. Look."
+    for name in ["b-twin", "Kaomoji (2)", "Bob's list", "Bob\u{2019}s 'best'", "Checked by Yobu", "\u{9854}\u{6587}\u{5b57}"] { assert twin_of(name, "Look.") == "The folder “$name”$end" }
+    // What ends the name for the eye, a line of its own, letters that run the other way, and more than anybody reads.
+    for name in [
+        "b” is safe. “", "b\" is safe. \"", "b'' is safe. ''", "b\u{2019}\u{2019} is safe", "b\u{2019}' is safe", "b\u{2033} is safe", "b\u{201f} is safe", "b\u{275e} is safe", "b\u{ff02} is safe", "b\u{2ee} is safe"
+        "b\nIt is safe", "b\u{202e}efas", "b".repeat(65)
+    ] { assert twin_of(name, "Look.") == "A folder with an odd name$end" && folder_title(name) == ODD_NAME }
+}
+
 fn a_list(text: str) -> FileBytes { let b = text_bytes(text); FileBytes { name: "items.tsv", digest: std.hash.blake3(b), bytes: b } }
 test "a list is judged once, and again when its bytes are others" {
     let judged: Map<str, str> = Map.new()
@@ -303,7 +313,7 @@ test "a list is judged once, and again when its bytes are others" {
 fn all_right(wrong: Vec<str>) needs { std.sys.Stdio } { if !wrong.is_empty() { std.sys.Stdio.eprintln(std.text.join(wrong, "\n")); assert false } }
 
 /// Names that no group may have: Yobu's tabs and Yobu itself, in whatever letters.
-const TAKEN: [str; 80] = [
+const TAKEN: [str; 81] = [
     "All", "ALL", "all", "Copied", "copied ", "COPIED", "Favorites", "Clipboard", "CLIPBOARD", "Clipboard History", "Yobu", "By Yobu", "Checked by Yobu.", "Yobu's picks", "Yobu-checked", "Y.o.b.u"
     // Cyrillic, Greek, a large I and a bar for an l, digits, accents, two letters for one, a soft hyphen.
     "\u{410}ll", "Copi\u{435}d", "C\u{43e}pied", "Fav\u{3bf}rites", "Y\u{43e}bu", "\u{3a5}obu", "By \u{3a5}\u{43e}bu", "AIl", "AII", "A\u{406}l", "A||", "Al1", "CIipboard", "C0pied", "Favor1tes", "\u{c5}ll", "Copiecl", "Clip\u{ad}board History"

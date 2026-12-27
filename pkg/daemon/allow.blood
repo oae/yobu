@@ -11,8 +11,9 @@ const FOLDERS: u64 = 64
 const BUILT_IN: [str; 6] = ["Clipboard", "Clips", "Image search", "Link previews", "Links plugins wrote", "Code and colours"]
 const NO_CARD: str = "This system cannot lock in the program that reads its plugin.json."
 const ODD_NAME: str = "A folder with an odd name"
-const SAME_ID: str = "Another folder has a plugin with the same id."
-const TWIN: str = "Another folder has a plugin with the same id. Look below whether this is the folder you mean."
+/// What could be taken for the end of a name that stands between “ and ”, and what could when there are two of it.
+const QUOTES: str = "\"“”„‟″‴‶‷⁗ʺ˝ˮ״〃〝〞〟＂❝❞❠🙶🙷🙸"
+const HALVES: str = "'`´‘’‚‛′‵ʹʻʼʽˈˊˋ׳＇❛❜❟"
 const OLD_IMAGE: str = "Yobu's copy of its files is gone. Look at it again."
 
 /// One folder of `plugins_dir()`.
@@ -26,8 +27,8 @@ struct Seen {
     /// Why it cannot be allowed, or "", and whether only another Yobu or computer is needed.
     why: str = ""
     old: bool = false
-    /// Another folder has a plugin with the same id.
-    twin: bool = false
+    /// Another folder that has a plugin with the same id, or "".
+    twin: str = ""
 }
 
 /// What the wall can do on this system.
@@ -152,11 +153,22 @@ fn folders() -> Option<Vec<(str, bool)>> needs { std.sys.Env, std.os.Libc, std.o
 /// A folder's name can hold anything but a slash.
 fn shown_name(name: str) -> str {
     let count: u64 = 0
+    let half = false
     for c in name.chars() {
         count += 1
-        if count > 64 || yobu.base.unseen(c) || yobu.base.turning(c) || c == '“' || c == '”' { return ODD_NAME }
+        let before = std.mem.replace(mut half, holds_sign(HALVES, c))
+        if count > 64 || yobu.base.unseen(c) || yobu.base.turning(c) || holds_sign(QUOTES, c) || before && half { return ODD_NAME }
     }
     name.clone()
+}
+fn holds_sign(all: str, c: u32) -> bool {
+    for x in all.chars() { let x: u32 = x; if x == c { return true } }
+    false
+}
+/// Two folders with one id. `todo` is what Yobu says behind the name of the other one.
+fn twin_of(folder: str, todo: str) -> str {
+    let shown = shown_name(folder)
+    "${if shown == ODD_NAME { shown } else { "The folder “$shown”" }} holds the same plugin. $todo"
 }
 /// What stands for a plugin that has no name yet. The one of its folder is no more than that: it could say anything.
 fn folder_title(name: str) -> str {
@@ -214,7 +226,8 @@ fn App.judge(mut a: App, reply: Reply) needs { Sys } {
     }
     let why = a.foreign(card)
     let name = "folder/${card.id}"
-    if why == "" { for f in mut a.folder.found { if f.name == name { f.twin = true; why = SAME_ID } } }
+    let folder = a.folder.found[at].folder.clone()
+    if why == "" { for f in mut a.folder.found { if f.name == name { f.twin = folder.clone(); why = twin_of(f.folder, "Only one of them can be used.") } } }
     if why != "" { a.folder.found[at].why = why; return }
     a.folder.found[at].name = name.clone()
     let (why, old, face) = fit(card, files, a.folder.wall, mut a.folder.judged)
@@ -412,7 +425,7 @@ fn App.look_for(mut a: App, number: u64, name: str) -> (yobu.base.PluginLook, Ve
     out.flaw = found.why.clone()
     if !done { out.warns = a.warnings(there, found.folder, name, face) }
     // One that was allowed says itself which of them is meant.
-    if found.twin && there is .None { out.warns.push(TWIN.clone()) }
+    if found.twin != "" && there is .None { out.warns.push(twin_of(found.twin, "If you mean that one, take this folder away first.")) }
     out.size = list.len()
     if look != 0 { a.looking = Looking { look, who: number, plugin, turn, id: name[7..].clone(), ability, face: .Some(face), says, folder: found.folder, digest: found.digest, files } }
     (out, list)

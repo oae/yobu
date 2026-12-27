@@ -209,6 +209,7 @@ def names(t, daemon):
     r = rows(shelf)
     t.ok("of two with one id the first counts", r["First"]["state"] == "new" and r["m2"]["state"] == "broken" and r["m2"]["name"] == "", r)
     page = look(shelf, LIST)
+    t.ok("and each names the other", r["m2"]["why"] == "The folder “m1” holds the same plugin. Only one of them can be used." and page[0]["warns"] == ["The folder “m2” holds the same plugin. If you mean that one, take this folder away first."], (r, page[0]))
     one = allow(shelf, page[0])
     os.rename(MINE + "/m2", MINE + "/m0")
     r = rows(shelf)
