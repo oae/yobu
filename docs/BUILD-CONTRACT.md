@@ -603,7 +603,8 @@ plugins shows. The switches of the clipboard, of image search and of link previe
 the clipboard is off, image search and link previews keep their setting and wait.
 
 **Allow** (`allow_page.blood`) is the page of a plugin with two buttons more. What the plugin says of itself stands in a
-box, in the typeface of code, with a sign for each character that cannot be seen; all other words are Yobu's. It has only
+box, in the typeface of code, sign by sign (`Type.exact`: no arrow for `->`), with a sign for each character that cannot be
+seen; all other words are Yobu's. It has only
 colours of `telling(.Allow)`. "Allow" counts for exactly what was on the screen:
 
 - every line stood in the window whole, in a frame that the compositor has shown. Of a long list the first and the last

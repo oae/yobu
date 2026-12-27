@@ -204,6 +204,8 @@ plugins are all plausible.
   the shelf that showed it. Another look, any change to a plugin, the end of the shelf or of the daemon make it void.
   What is allowed belongs to one install, which has a number that is never used again, and a turn that goes up with
   each change, so a late answer or click for something that was replaced or removed does nothing.
+  "Allow" can be pressed only after every line of the page stood on the screen whole, with the shelf closed, which could lie over
+  it. A held key, a key that comes too early and the second half of a double click do nothing.
 - What does not come with Yobu may not look as if it did: ids under `app.yobu`, names like those of Yobu's own plugins and pages,
   and authors, names and buttons that sound like "Yobu", "Checked", "Verified", "Trusted", "Secret" or "Password" are refused, with
   look-alike letters too. Who made a plugin is what its author wrote, and Yobu says "not checked" beside it. The files of what

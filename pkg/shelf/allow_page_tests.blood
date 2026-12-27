@@ -475,6 +475,36 @@ fn no_theme_hides_a_word(dir: str) needs { Sys, std.sys.Clock.TestControl } fail
     }
 }
 
+/// Every sign of `s` and nothing else, as a number: at once, or each for itself where the one before it ends.
+fn signs(look: Type, s: str, each: bool) -> u64 needs { Sys } {
+    let fonts = Fonts.open()
+    let p = Pen.plate(fonts, 300.0, 40.0, 1.0)
+    if each {
+        let one = lay(fonts, "m", look, []).w
+        let x: f64 = 0.0
+        for c in s.chars() { let one_of = ""; one_of.push_char(c); let l = lay(fonts, one_of, look, []); p.show(l, x, 8.0); l.drop(); x += one }
+    } else { let l = lay(fonts, s, look, []); p.show(l, 0.0, 8.0); l.drop() }
+    Cairo.surface_flush(p.s)
+    let sum: u64 = 7
+    for k in 0u64..12000 { sum = (sum ^ std.ffi.MutPtr.from_raw<u32>(Cairo.pixels(p.s) + k * 4).read().to_u64()).wrapping_mul(1099511628211) }
+    p.done()
+    sum
+}
+/// The letters of code turn `->` into one arrow and `!=` into another sign. What somebody allows stands there as the file has it.
+fn sign_by_sign() needs { Sys } {
+    let list = Rows.of(Fonts.open(), "a->b", OWN, 200.0)
+    // At a size at which every letter ends at a whole pixel, or the pictures would differ by that.
+    let px: f64 = 0.0
+    for n in 12u64..60 { let w = lay(Fonts.open(), "m", Type { px: n.to_f64(), mono: true }, []).w; if px == 0.0 && (w - w.round()).abs() < 0.01 { px = n.to_f64() } }
+    for look in [OWN, list.look] { for s in ["ok|->", "a != b", "<= >= ==", "===", "www ://", "|| ++ #{", "<!-- -->", "0xff"] {
+        let look = look
+        look.px = px
+        look.color = 0xffffffff
+        // A font without such a size cannot be asked.
+        assert px == 0.0 || signs(look, s, false) == signs(look, s, true)
+    } }
+}
+
 /// In the narrowest window, with the longest words of every script: each line is as tall as its words, and none is wider.
 fn all_of_it_has_room(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let o = Office.open(dir, 760.0, 608.0)?
@@ -583,4 +613,7 @@ test "only what was shown on the window counts" {
 }
 test "the button waits again after a question" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_the_door(.Question)? }
+}
+test "what a plugin says stands sign by sign, without the arrows a font makes of it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { sign_by_sign() }
 }
