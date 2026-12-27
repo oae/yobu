@@ -194,8 +194,12 @@ fn App.answer(mut a: App, i: u64, line: str) -> Answer needs { Sys } fails { yob
     let r = std.json.decode<yobu.base.Request>(line) catch { _ => fail yobu.base.Fault { why: "invalid request" } }
     let p = r.params ?? yobu.base.Params {}
     let got = try a.dispatch(i, r.method, p, line)
-    // A history in memory does not have the clip that was meant.
-    if got is .Err(f) && a.mend(f.why) && (p.id is .None || !a.store.memory_only()) { got = try a.dispatch(i, r.method, p, line) }
+    for _ in 0..TRIES {
+        // A question for the person is no fault, and a history in memory does not have the clip that was meant.
+        let again = got is .Err(f) && f.why != yobu.store.ASKS && a.mend(f.why) && (p.id is .None || !a.store.memory_only())
+        if !again { break }
+        got = try a.dispatch(i, r.method, p, line)
+    }
     got?
 }
 
@@ -255,7 +259,9 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
             let n = a.store.counts()?
             let memory_only = a.store.memory_only()
             let vision = a.store.vision_status()?
-            std.json.encode(yobu.base.Status { items: n.items, bytes: n.bytes, memory_only, warning: a.warning(), vision })
+            let warning = a.warning()
+            if warning is .None && a.store.aside() is .Some(_) { warning = .Some("A damaged history file is kept, because something was lost with it") }
+            std.json.encode(yobu.base.Status { items: n.items, bytes: n.bytes, memory_only, warning, vision })
         }
         "attach" => {
             if p.role != "shelf" { fail yobu.base.Fault { why: "unknown role" } }
@@ -275,8 +281,8 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
     .Data(data)
 }
 
-fn App.warning(a: App) -> Option<str> {
-    if !a.store.memory_only() { return .None }
+fn App.warning(a: App) -> Option<str> needs { std.sys.Clock } {
+    if !a.store.memory_only() { return if std.sys.Clock.now() < a.lost_until { .Some(a.lost.clone()) } else { .None } }
     .Some(if a.why == "" { "Secret Service unavailable; clipboard history is memory-only (waiting for the keyring)" } else { a.why.clone() })
 }
 
@@ -338,17 +344,23 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
             drop_previews(id, url)
             a.changed = true
             if a.out_of_reach() { fail yobu.base.Fault { why: "the clip is deleted from memory only: the history file, which cannot be used now, may have it too" } }
+            a.store.drop_aside()?
         }
         "clear" => {
             // Even if it fails half way, some are gone.
             a.changed = true
-            let done = try a.store.clear()
+            let done = try a.store.clear(std.sys.Clock.now() < a.sure_until)
+            let asks = if done is .Err(f) { f.why == yobu.store.ASKS } else { false }
+            a.sure_until = if asks { std.sys.Clock.now() + 60 * SECOND } else { 0 }
+            if asks { fail yobu.base.Fault { why: yobu.store.ASKS.clone() } }
             a.store.gone = []
             drop_files("previews", "")
             drop_files("url-previews", "")
             // A file that was too damaged is written anew by this.
             if a.out_of_reach() && (a.keyless() || done is .Err(_)) { fail yobu.base.Fault { why: "only the history in memory is cleared: the history file cannot be used now" } }
             done?
+            // A favorite picture may have lost its text with a damaged file.
+            a.vision_due = true
             if std.mem.take(mut a.broken) { let key = a.store.key.clone(); a.unlock(key.view_of()) }
         }
         _ => fail yobu.base.Fault { why: "unsupported clipboard action" }

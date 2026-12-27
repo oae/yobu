@@ -24,6 +24,7 @@ const AT_SHELF: u64 = 3
 const AT_REST: u64 = 4
 const AT_SCAN: u64 = 5
 const AT_SAVE: u64 = 6
+const AT_BACK: u64 = 7
 const FD_SLOTS: u64 = 16
 
 const MS: u64 = 1000000
@@ -31,6 +32,8 @@ const SECOND: u64 = 1000000000
 /// A clipboard pipe may stay silent for this long, and an incoming one may take this long in all.
 const IDLE: u64 = 10000000000
 const WHOLE: u64 = 60000000000
+/// A request is tried again after the file was opened anew, and once more after it was written anew.
+const TRIES: u64 = 2
 /// After this long without an event the store hands its memory back.
 const LULL: u64 = 10000000000
 
@@ -45,8 +48,17 @@ pub linear struct App {
     bus: Bus = Bus {}
     key: Keyring = Keyring {}
     key_tries: u32 = 0
-    /// The history file is damaged and history had to leave it. It is not opened again before the next start.
+    /// The history file is damaged and history had to leave it. It is tried again later and later: how often, and when last.
     broken: bool = false
+    back_tries: u32 = 0
+    back_at: u64 = 0
+    /// Reading it went wrong a moment ago. Most such faults pass, so only the next one until then counts as damage.
+    doubt_until: u64 = 0
+    /// What was lost with a damaged file, and until when the shelf says so.
+    lost: str = ""
+    lost_until: u64 = 0
+    /// Until then `clear` also goes on without favorites that cannot be read.
+    sure_until: u64 = 0
     /// Why the damaged file cannot be written anew, and when that is tried again.
     stuck: str = ""
     stuck_until: u64 = 0
@@ -214,11 +226,13 @@ fn App.deadline(mut a: App, slot: u64) needs { Sys } {
     // What went wrong is tried again when the daemon starts the next time.
     else if slot == AT_SCAN { a.rescan() catch { yobu.base.Fault { why } => say(why) } }
     else if slot == AT_SAVE { a.save_again() }
+    else if slot == AT_BACK { a.go_back() }
     else if slot == AT_REST {
         a.rested = true
         // A picture that was still being made when the shelf closed.
         if std.sys.Clock.now() >= a.quiet_until { a.cover() }
         a.store.rest()
+        a.store.age(wall_seconds())
         let _ = yobu.base.Posix.malloc_trim(0)
     }
     else if slot >= FD_SLOTS {
@@ -538,10 +552,14 @@ fn App.begin(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>) needs {
     a.unsure()?
 }
 
-/// Does `work`, and once more if it failed because of a damaged file and something could be done about that.
+/// Does `work`, and again if it failed because of a damaged file and something could be done about that.
 fn App.tried<T>(mut a: App, work: (mut App) -> Result<T, yobu.base.Fault>) -> T needs { Sys } fails { yobu.base.Fault } {
     let got = work(mut a)
-    if got is .Err(f) && a.mend(f.why) { got = work(mut a) }
+    for _ in 0..TRIES {
+        let again = got is .Err(f) && a.mend(f.why)
+        if !again { break }
+        got = work(mut a)
+    }
     got?
 }
 
@@ -552,18 +570,34 @@ fn App.surely<T>(mut a: App, work: (mut App) -> Result<T, yobu.base.Fault>) -> T
     got?
 }
 
-/// Does something about a damaged history file, and answers whether it is worth another try. What can be read of it gets a
-/// new file. If that does not work, because too much is damaged or the disk is full, the old one stays in use as long as it
-/// can be listed. `cause` is what went wrong: a full disk or a lock alone is no damage.
+/// Does something about a damaged history file, and answers whether it is worth another try. The file is only opened again
+/// at first. If that does not help, what can be read of it gets a new file. If that does not work, because too much is
+/// damaged or the disk is full, the old one stays in use as long as it can be listed. `cause` is what went wrong: a full disk
+/// or a lock alone is no damage.
 fn App.mend(mut a: App, cause: str) -> bool needs { Sys } {
     if a.store.memory_only() || (a.store.sound() && !yobu.store.damaged(cause)) { return false }
     let now = std.sys.Clock.now()
+    if now >= a.doubt_until {
+        a.doubt_until = now + 10 * SECOND
+        if (try a.store.afresh()) is .Ok(_) {
+            // A file that cannot be replaced stays damaged: that was said.
+            if a.stuck == "" { say("warning: clipboard history could not be read and is tried again") }
+            return true
+        }
+    }
     if now < a.stuck_until { a.store.again() ?? () } else {
-        match try a.store.mend() {
-            .Ok(torn) => {
-                say("warning: clipboard history was damaged and has a new file; clips that could not be read: $torn")
+        // What the disk has failed to read since the last time will not come back.
+        match try a.store.mend(a.stuck == yobu.store.DISK) {
+            .Ok(loss) => {
+                say("warning: clipboard history was damaged and has a new file${if loss.any() { ": ${loss.told()}; the damaged file is kept for 14 days as yobu.db-damaged" } else { "" }}")
+                if loss.any() {
+                    a.lost = "Clipboard history was damaged: ${loss.told()}"
+                    a.lost_until = now + 86400 * SECOND
+                }
+                if loss.unread > 0 { a.vision_due = true }
                 a.stuck = ""
                 a.stuck_until = 0
+                a.doubt_until = 0
                 a.changed = true
                 a.unsure() catch { yobu.base.Fault { why } => say(why) }
                 return true
@@ -585,6 +619,9 @@ fn App.mend(mut a: App, cause: str) -> bool needs { Sys } {
 fn App.leave(mut a: App) -> bool needs { Sys } {
     a.store.leave() catch { yobu.base.Fault { why } => { say(why); a.out = .Some(1); return false } }
     a.broken = true
+    // It was in use for a while, so this is another fault than the last one.
+    if std.sys.Clock.now() - a.back_at > 600 * SECOND { a.back_tries = 0 }
+    a.back_later()
     a.code.clear()
     a.fresh.clear()
     a.unjudged.clear()
@@ -593,6 +630,29 @@ fn App.leave(mut a: App) -> bool needs { Sys } {
     a.vision_due = false
     a.in_memory("History is memory-only: clipboard history is damaged${if a.stuck == "" || yobu.store.damaged(a.stuck) { "" } else { ", and ${a.stuck}" }}")
     true
+}
+
+fn App.back_later(mut a: App) needs { std.sys.Clock } {
+    a.timers.set(AT_BACK, .Some(std.sys.Clock.now() + std.num.min(5 * SECOND << std.num.min(a.back_tries, 10).to_u64(), 3600 * SECOND)))
+    a.back_tries += 1
+}
+
+/// Goes back to the file that history had to leave, with what was copied since, if it can be used again.
+fn App.go_back(mut a: App) needs { Sys } {
+    if !a.broken { return }
+    let now = std.sys.Clock.now()
+    let key = a.store.key.clone()
+    // As long as it cannot get a new file, at least it has to be listed.
+    if now < a.stuck_until && !usable(key) { a.back_later(); return }
+    a.back_at = now
+    a.broken = false
+    a.unlock(key.view_of())
+}
+
+fn usable(key: [u8]) -> bool needs { Sys } {
+    let s = saved(key) catch { yobu.base.Fault { .. } => return false }
+    defer yobu.store.Store.close(move s)
+    (try s.trial(wall_seconds())) is .Ok(_)
 }
 
 fn saved(key: [u8]) -> yobu.store.Store needs { Sys } fails { yobu.base.Fault } {
