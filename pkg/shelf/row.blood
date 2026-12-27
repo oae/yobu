@@ -462,19 +462,35 @@ pub fn App.let_roll(mut a: App) needs { std.sys.Clock } {
 }
 /// Steps that follow each other, from a wheel or a held key, take a little longer than they are apart: the next one
 /// comes before the row slows down, and it glides.
-pub fn App.roll_to(mut a: App, to: f64) needs { std.sys.Clock } {
+pub fn App.roll_to(mut a: App, to: f64) needs { Cairo, std.sys.Clock } {
     let now = std.sys.Clock.now()
+    let goal = std.num.clamp(to, 0.0, a.most())
+    if (goal - a.scroll.at).abs() > LONG_WAY * a.spot.pitch() { a.leap(goal); return }
     let gap = (now - a.pulled_at).to_f64() / SECOND.to_f64()
     let far = (to - a.scroll.to).abs() > 1.5 * a.spot.pitch()
     a.pulled_at = now
     a.run_on(now)
     a.scroll.pull = if far { WAY } else { STEP }
-    a.scroll.glide(std.num.clamp(to, 0.0, a.most()), if far { 0.0 } else if gap < 0.2 { std.num.max(gap * 1.2, 0.04) } else { 0.06 })
+    a.scroll.glide(goal, if far { 0.0 } else if gap < 0.2 { std.num.max(gap * 1.2, 0.04) } else { 0.06 })
+    a.dirty = true
+}
+
+/// So many cards the row runs past, and there is always one to see. Past more than that it would run faster than they are drawn.
+const LONG_WAY: f64 = 90.0
+/// The row is at `to` with the next frame, and its cards take the places of the ones before, as those of another tab do.
+fn App.leap(mut a: App, to: f64) needs { Cairo } {
+    a.end_veil()
+    for x in mut a.slots { x.free() }
+    a.scroll.jump(to)
+    a.scouted = a.near().0
+    a.swap = .Some(a.shown.len())
+    a.ring.settle()
+    a.ring_was.settle()
     a.dirty = true
 }
 
 /// Chooses a card; `follow` scrolls just far enough to show all of it, and some of the next where there is room for that.
-pub fn App.pick(mut a: App, index: u64, follow: bool) needs { std.sys.Clock } {
+pub fn App.pick(mut a: App, index: u64, follow: bool) needs { Cairo, std.sys.Clock } {
     let n = a.shown.len()
     a.sel = if n == 0 { 0 } else { std.num.min(index, n - 1) }
     let id = a.id_at(a.sel)
