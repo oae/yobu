@@ -10,6 +10,9 @@ fn card(id: str, name: str) -> Card { Card { id: id.clone(), name: name.clone(),
 fn list_card(id: str, name: str) -> Card { let c = card(id, name); c.list = "items.tsv"; c }
 fn tool_card(id: str, name: str) -> Card { let c = card(id, name); c.actions = [CardAction { id: "sort", label: "Sort it", kinds: ["text"] }]; c }
 
+/// Whether this build uses plugins with code. One that does not says so of them, and has nothing else to do with them.
+fn uses_tools() -> bool { usable_ability("actions") is .Some(_) }
+
 /// Puts a folder where the person would, with these files beside a plugin.json that stands for `c`.
 fn App.put(mut a: App, folder: str, c: Card, files: Vec<(str, Vec<u8>)>) needs { Sys } fails { std.sys.IoError } {
     let dir = "${yobu.base.plugins_dir()}/$folder"
@@ -148,7 +151,7 @@ test "the Plugins page: every state of a folder, and the first of two with one i
                 "folder/dev.sample.list|Sample list|new|false|"
                 "folder/dev.sample.unseen|Unseen|broken|false|Line 2: a character that cannot be seen."
                 "folder/dev.sample.both|Both|broken|false|x64.img is not a file of such a plugin."
-                "folder/dev.sample.none|None|broken|false|It has no arm64.img and no x64.img."
+                "folder/dev.sample.none|None|${if uses_tools() { "broken|false|It has no arm64.img and no x64.img." } else { "old|false|$OLD_YOBU" }}"
                 "folder/dev.sample.look|Look|old|false|Needs a newer Yobu."
                 "folder/dev.sample.elsewhere|Elsewhere|broken|false|Its list has to be in items.tsv."
                 "|b-again|broken|false|Another folder has a plugin with the same id: a-list"
@@ -158,7 +161,8 @@ test "the Plugins page: every state of a folder, and the first of two with one i
                 "|A folder with an odd name|broken|false|It has no plugin.json."
             ]
             for w in want { if !yobu.base.one_of(rows, w) { std.sys.Stdio.eprintln("missing: $w\n${std.text.join(rows, "\n")}"); assert false } }
-            assert !rows.any(|r| r.contains("Hidden") || r.contains("notes")) && rows.any(|r| r.contains("|Odd|broken|false|") && r.contains(".img is not what `yobu plugin build` makes."))
+            assert !rows.any(|r| r.contains("Hidden") || r.contains("notes"))
+            assert rows.any(|r| if uses_tools() { r.contains("|Odd|broken|false|") && r.contains(".img is not what `yobu plugin build` makes.") } else { r.contains("|Odd|old|false|$OLD_YOBU") })
             // None of these can be allowed, and a broken list is not even shown.
             for w in want {
                 let name = w.split("|")[0].clone()
@@ -170,7 +174,7 @@ test "the Plugins page: every state of a folder, and the first of two with one i
             let tool = tool_card("dev.sample.tool", "Sample tool")
             let image: Vec<FileBytes> = [FileBytes { name: own_image(), bytes: an_image(1), digest: std.hash.blake3(an_image(1)) }]
             let (why, old, _) = fit(tool, image, .Weak)
-            assert why == OLD_CPU && old && fit(tool, image, .Holds).0 == ""
+            assert why == (if uses_tools() { OLD_CPU } else { OLD_YOBU }) && old && fit(tool, image, .Holds).0 == (if uses_tools() { "" } else { OLD_YOBU })
             assert a.asks(1, "plugin_look", "\"name\":\"folder/app.yobu.emoji\"").contains("This plugin is not there any more.")
             assert a.asks(1, "plugin_look", "\"name\":\"\"") == "null"
         }
@@ -206,6 +210,10 @@ test "Allow: only what was looked at, once, by the one who looked" {
             a.put("tool", c, [(own_image(), an_image(1))])?
             let folder = "${yobu.base.plugins_dir()}/tool"
             let l = a.looks_at(name)?
+            if !uses_tools() {
+                assert l.look == 0 && l.flaw == OLD_YOBU && a.says_yes(1, 0, l.digest) == CHANGED_PLUGIN && a.nothing()
+                return
+            }
             assert l.look != 0 && l.flaw == "" && l.plugin == 0 && l.from.ends_with("/plugins/tool") && l.buttons == ["Sort it"] && l.says.len() == 2 && l.size == 0 && l.digest.len() == 64
             // Guessed, for another digest, by somebody else, and for a page that was closed: each try ends the look.
             assert a.says_yes(1, l.look + 1, l.digest) == CHANGED_PLUGIN && a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.nothing()
@@ -332,12 +340,13 @@ test "sources by name, and none of the tools while the clipboard is off" {
             a.put("tool", tool_card("dev.sample.tool", "Sample tool"), [(own_image(), an_image(1))])?
             for n in ["list", "tool"] {
                 let l = a.looks_at(if n == "list" { "folder/dev.sample.emoji" } else { "folder/dev.sample.tool" })?
-                assert a.says_yes(1, l.look, l.digest).starts_with("{\"plugin\":")
+                assert a.says_yes(1, l.look, l.digest).starts_with("{\"plugin\":") == (n == "list" || uses_tools())
             }
             // Only what comes with Yobu has a short name.
-            assert a.called("emoji") == "yobu/app.yobu.emoji" && a.called("dev.sample.emoji") == "folder/dev.sample.emoji" && a.called("dev.sample.tool") == "Sample tool cannot be opened: it is no source."
+            assert a.called("emoji") == "yobu/app.yobu.emoji" && a.called("dev.sample.emoji") == "folder/dev.sample.emoji"
+            assert a.called("dev.sample.tool") == if uses_tools() { "Sample tool cannot be opened: it is no source." } else { "There is no source with this name." }
             let s = a.shows()?
-            assert s.sources.map(|x| x.number) == [1, 2, 3] && s.tools.len() == 1
+            assert s.sources.map(|x| x.number) == [1, 2, 3] && s.tools.len() == (if uses_tools() { 1 } else { 0 })
             // Nothing can be done with a tool yet, so nobody is told that it can be used now.
             assert s.news.map(|x| x.title.clone()) == ["Sample list"]
             std.sys.Fs.make_dir_all(yobu.base.config_dir())?
