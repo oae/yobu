@@ -1,0 +1,169 @@
+/// The page Plugins when there are many of them: the words in the search field and a row of buttons leave only some of its
+/// rows. What warns stays, whatever was typed or chosen.
+namespace yobu.shelf
+
+/// From so many rows on the buttons are there.
+const MANY_ROWS: u64 = 9
+
+/// Which rows were chosen with the buttons. `New` is each one that asks for something.
+@derive(Copy, Eq)
+enum Pick { All, On, Off, New }
+const PICKS: [(Pick, str); 4] = [(.All, "All"), (.On, "On"), (.Off, "Off"), (.New, "New")]
+
+/// One button in a row of them: how many rows there are for it, and how many of those the words leave. `asks`: its number
+/// stands in the colour of a row that asks for something.
+struct Count { name: str, of: u64 = 0, left: u64 = 0, asks: bool = false }
+
+/// Whether its button is there: with a row for it, when it is the chosen one, and always the first of all.
+fn Count.is_there(c: Count, chosen: str) -> bool { c.of > 0 || c.name == chosen || c.name == PICKS[0].1 }
+
+const NONE_LEFT: str = "None of them. “All” shows the others."
+
+/// Whether the words stand in a row: in what can be read on it, or in the name of its plugin. The part of the name that says
+/// whose it is counts only when it is typed as one, with its dots: a word like "com" would find every second plugin.
+fn Line.is_found(l: Line, s: Sought, typed: str) -> bool {
+    let name = if l.has_plugin() { l.key.clone() } else { "" }
+    if !typed.contains(".") && !typed.contains("/") { name = name[(name.rfind(".") ?? 0)..].clone() }
+    s.is_in([l.label.clone(), l.about.clone(), name])
+}
+/// Whether the search has words, and a row has them.
+fn App.has_row(a: App, plugin: bool) -> bool {
+    if a.prefs.plugins.sought.is_empty() { return false }
+    a.prefs.plugins.rows.any { x => x.kind == .Entry && (x.has_plugin() || !plugin) && x.is_found(a.prefs.plugins.sought, a.prefs.query) }
+}
+/// Whether a row has a switch, and how it stands.
+fn App.turned(mut a: App, l: Line) -> Option<bool> {
+    if !a.has_switch(l) { return .None }
+    .Some(if l.has_plugin() { a.plugin_on(l) } else { flag(mut a.prefs.conf, l.key, .None) })
+}
+fn App.fits(mut a: App, l: Line, pick: Pick) -> bool { match pick { .All => true, .On => a.turned(l) == .Some(true), .Off => a.turned(l) == .Some(false), .New => l.asks } }
+
+/// The rows that the words and the choice leave, each group only with a row of its own, and the numbers for the buttons.
+fn App.narrowed(mut a: App) -> Vec<Line> {
+    let all = a.prefs.plugins.rows.clone()
+    let typed = a.prefs.query.trim()
+    let hit = [x.kind == .Entry && x.is_found(a.prefs.plugins.sought, typed) for x in all]
+    // The page itself was meant, or only itself has the words.
+    let own = std.text.ascii_lower_str(typed)
+    if own == "plugin" || own == "plugins" || !hit.contains(true) && page_has(PLUGINS_PAGE, typed) { hit = [x.kind == .Entry for x in all] }
+    let counts = [Count { name: name.clone(), asks: pick == .New } for (pick, name) in PICKS]
+    for i in 0..all.len() {
+        if all[i].kind != .Entry { continue }
+        for n in 0..PICKS.len() {
+            if !a.fits(all[i], PICKS[n].0) { continue }
+            counts[n].of += 1
+            if hit[i] { counts[n].left += 1 }
+        }
+    }
+    let many = counts[0].of >= MANY_ROWS
+    // Without the buttons nobody could take the choice back.
+    if !many { a.prefs.plugins.pick = .All }
+    let pick = a.prefs.plugins.pick
+    let whole = pick == .All && counts[0].left == counts[0].of
+    a.prefs.plugins.counts = counts
+
+    let out: Vec<Line> = []
+    let group: Option<Line> = .None
+    let rows: u64 = 0
+    let code = false
+    for i in 0..all.len() {
+        let x = all[i].clone()
+        let stays = match x.kind {
+            .Group => { group = .Some(x.clone()); false }
+            .Picks => many
+            .Entry => hit[i] && (a.fits(x, pick) || a.prefs.plugins.kept.contains(x.key))
+            .Words => match x.key { "none" => whole, "code" => code, _ => true }
+            _ => true
+        }
+        if !stays { continue }
+        if x.kind == .Entry {
+            rows += 1
+            if a.row_named(x.key) is .Some(w) { code = code || is_code_of_others(w) }
+            // What belongs to the clipboard stands further right only below its row.
+            x.below = x.below && (out.any { y => y.key == "clipboard" })
+        }
+        if group is .Some(g) { out.push(g.clone()); group = .None }
+        out.push(x)
+    }
+    if rows == 0 && hit.contains(true) { out.push(words("", NONE_LEFT)) }
+    out
+}
+
+/// Another choice.
+fn App.pick_rows(mut a: App, pick: Pick) needs { Sys } {
+    a.prefs.plugins.pick = pick
+    a.narrow_anew()
+}
+/// The words or the choice are others now: from the first row on, and one that was switched goes where it belongs.
+fn App.narrow_anew(mut a: App) needs { Sys } {
+    a.prefs.plugins.kept = []
+    if a.prefs.page != PLUGINS_PAGE { return }
+    a.prefs.roll = Roll {}
+    a.words_changed()
+}
+
+/// What a row is known by, also one of a folder that has no usable `plugin.json`.
+fn row_key(x: yobu.base.PluginRow) -> str { if x.name == "" { "/${x.title}" } else { x.name.clone() } }
+/// Puts the plugins that somebody added in their order: first what asks for something, then by title. Which that is gets
+/// decided when the page opens (`anew`) and when one is added. A switch moves nothing.
+fn App.put_in_order(mut a: App, anew: bool) {
+    let .Some(there) = a.prefs.plugins.there.clone() else { return }
+    let ours = there.plugins.filter { x => x.name.starts_with("yobu/") }
+    let theirs = there.plugins.filter { x => !x.name.starts_with("yobu/") }
+    let known = a.prefs.plugins.order.clone()
+    if anew || (theirs.any { x => !known.contains(row_key(x)) }) {
+        theirs.sort_by_key(|x| "${if note_of(x).1 { 0u64 } else { 1 }}${compared(x.title)}\n${x.name}")
+    } else {
+        theirs.sort_by_key(|x| known.index_of(row_key(x)) ?? 0)
+    }
+    a.prefs.plugins.order = [row_key(x) for x in theirs]
+    for x in theirs { ours.push(x.clone()) }
+    there.plugins = ours
+    a.prefs.plugins.there = .Some(there)
+    a.rows_anew()
+}
+/// A text as it is compared, for sorting.
+fn compared(text: str) -> str {
+    let out = ""
+    let (letters, _) = letters_of(text)
+    for c in letters { out.push_char(std.text.Char(c)) }
+    out
+}
+/// Makes the rows again from what is there. Their words are fitted to the page when it shows them.
+fn App.rows_anew(mut a: App) {
+    a.prefs.plugins.rows = plugin_rows(a.prefs.plugins.there, a.prefs.plugins.why)
+    a.prefs.plugins.wide = 0.0
+}
+
+/// A row of buttons with numbers, of which one is chosen. Each is as wide as with all of its rows, so that none moves while
+/// somebody types.
+fn App.draw_counts(a: App, p: Pen, i: u64, counts: Vec<Count>, t: yobu.base.Colors) -> Vec<Rect> needs { Cairo, std.Unsafe } {
+    let cells: Vec<Rect> = []
+    let x = IN
+    for n in 0..counts.len() {
+        let c = counts[n].clone()
+        let on = a.chosen(i, c.name)
+        if !c.is_there(a.prefs.pieces[i].says) { cells.push(NO_CELL); continue }
+        let name = p.lay(c.name, Type { px: 14.0, weight: 500, color: mix(t.soft, t.on_accent, on) }, [])
+        let most = p.lay("${c.of}", Type { px: 14.0, weight: 500 }, [])
+        let left = p.lay("${c.left}", Type { px: 14.0, weight: 500, color: mix(if c.asks && c.left > 0 { t.accent_text } else { t.muted }, t.on_accent, on) }, [])
+        let cell = rect(x, 0.0, (name.w + 7.0 + most.w + 30.0).ceil(), 36.0)
+        p.fill(cell, round(18.0), mix(mix(t.card, t.raised, 0.6 * a.prefs.lit(i, n)), t.accent, on))
+        p.outline(cell, 18.0, alpha(t.line, 1.0 - on), 1.0)
+        let from = cell.x + (cell.w - name.w - 7.0 - left.w) / 2.0
+        p.show(name, from, (cell.h - name.h) / 2.0)
+        p.show(left, from + name.w + 7.0, (cell.h - left.h) / 2.0)
+        name.drop()
+        most.drop()
+        left.drop()
+        x += cell.w + 8.0
+        cells.push(cell)
+    }
+    cells
+}
+/// The colours of a mark on words in `ink`, as the search of the shelf has them. A sentence that warns keeps its colour, and
+/// where a theme could not be read on the ground of a mark there is none.
+fn mark_colors(t: yobu.base.Colors, ink: u32) -> (u32, u32) {
+    let color = if ink == t.danger { ink } else { t.accent_text }
+    (color, if yobu.base.contrast(color, t.changed()) >= 4.5 { t.changed() } else { 0 })
+}

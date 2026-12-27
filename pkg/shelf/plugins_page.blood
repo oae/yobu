@@ -20,12 +20,21 @@ pub struct Installed {
     priv wishes: Vec<(i64, bool)> = []
     /// What the person used most was just forgotten.
     priv forgot: bool = false
+    /// All rows there are, fitted to a page as wide as `wide`, 0 for none; and the plugins that were added, in their order.
+    priv rows: Vec<Line> = []
+    priv wide: f64 = 0.0
+    priv order: Vec<str> = []
+    /// What leaves only some of them: the words, the button, and the rows that were switched since then, which stay.
+    priv sought: Sought = Sought {}
+    priv pick: Pick = .All
+    priv kept: Vec<str> = []
+    priv counts: Vec<Count> = []
 }
 
 /// Opens the settings at the Plugins page.
 pub fn App.open_plugins(mut a: App) needs { Sys } fails { std.os.Errno } {
-    if a.prefs.root == 0 { a.open_prefs()? } else { a.find("") }
-    a.turn_to(PLUGINS_PAGE)?
+    if a.prefs.root == 0 { a.open_prefs()? } else { a.empty_words() }
+    a.turn_by_list(PLUGINS_PAGE)?
 }
 
 /// Asks what is there. One question at a time: what changes until its answer comes is asked for after it.
@@ -57,13 +66,19 @@ fn App.look_into_folder(mut a: App, now: u64) needs { Sys } {
 }
 /// Watches the folder and those in it. Without one the folder that it would lie in.
 fn App.watch_folder(mut a: App) needs { Sys } {
-    let dir = yobu.base.plugins_dir()
-    let dirs: Vec<str> = [dir.clone()]
-    if (try std.sys.Fs.list(dir)) is .Ok(list) {
-        for x in list { if dirs.len() < 65 { dirs.push("$dir/${x.name}") } }
-    } else { dirs = [yobu.base.config_dir()] }
     a.prefs.plugins.folder.close(false)
-    a.prefs.plugins.folder = Pipe.watch(dirs)
+    a.prefs.plugins.folder = Pipe.watch(watched())
+}
+/// The folder of the plugins and those in it that the daemon reads: the first 64 by name.
+fn watched() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let dir = yobu.base.plugins_dir()
+    let .Ok(list) = (try std.sys.Fs.list(dir)) else { return [yobu.base.config_dir()] }
+    let names = [x.name.clone() for x in list if !x.name.starts_with(".") && !(x.kind is .File)]
+    names.sort()
+    names.truncate(64)
+    let dirs = [dir.clone()]
+    for x in names { dirs.push("$dir/$x") }
+    dirs
 }
 fn is_about_plugins(page: u64) -> bool { page == PLUGINS_PAGE || page == WROTE_PAGE || page == ONE_PAGE }
 
@@ -84,6 +99,7 @@ fn App.come_to_plugins(mut a: App, page: u64) needs { Sys } {
 fn App.leave_plugins(mut a: App, was: u64) needs { Sys } {
     a.prefs.plugins.folder.close(false)
     a.prefs.plugins.look_at = .None
+    a.prefs.plugins.kept = []
     if was == ONE_PAGE { a.close_one() }
 }
 
@@ -93,8 +109,9 @@ pub fn App.plugins_came(mut a: App, r: yobu.base.Reply) needs { Sys } fails { st
     if a.prefs.plugins.stale { a.ask_plugins(); return }
     let got = (try std.json.decode<yobu.base.Plugins>(r.data)).ok()
     a.prefs.plugins.why = if got is .Some(_) { "" } else { yobu.base.capital(r.error ?? "Invalid response from the Yobu daemon") }
-    if got is .None { a.words_changed(); return }
+    if got is .None { a.rows_anew(); a.words_changed(); return }
     a.prefs.plugins.there = got
+    a.put_in_order(false)
     a.fulfil()
     if a.prefs.query != "" { a.find(a.prefs.query.clone()) }
     // The page may be about something that is gone.
@@ -116,18 +133,13 @@ pub fn App.plugin_done(mut a: App, r: yobu.base.Reply) needs { Sys } fails { std
 
 fn App.rows(a: App) -> Vec<yobu.base.PluginRow> { if a.prefs.plugins.there is .Some(x) { x.plugins.clone() } else { [] } }
 fn App.row_named(a: App, name: str) -> Option<yobu.base.PluginRow> {
-    for x in a.rows() { if x.name == name && name != "" { return .Some(x.clone()) } }
+    if name == "" { return .None }
+    if a.prefs.plugins.there is .Some(all) { for x in all.plugins { if x.name == name { return .Some(x.clone()) } } }
     .None
 }
 fn App.hosts(a: App) -> Vec<yobu.base.Host> { if a.prefs.plugins.there is .Some(x) { x.hosts.clone() } else { [] } }
 /// Whether there is anything to show on a page now.
 fn App.has_page(a: App, page: u64) -> bool { match page { EMOJI_PAGE => a.row_named(EMOJI) is .Some(_), WROTE_PAGE => a.hosts().len() > 0, _ => true } }
-/// Whether a plugin that is there is called so.
-fn App.has_plugin(a: App, words: str) -> bool {
-    let look = std.text.ascii_lower_str(words.trim())
-    for x in a.rows() { if std.text.ascii_lower_str("${x.title} ${x.by}").contains(look) { return true } }
-    false
-}
 /// Whether the search finds something that stands below "More".
 fn more_has(words: str) -> bool {
     let look = std.text.ascii_lower_str(words.trim())
@@ -161,6 +173,7 @@ fn App.switch_plugin(mut a: App, l: Line) needs { Sys } {
     a.prefs.plugins.wishes.push((x.plugin, on))
     a.prefs.dirty = true
     a.fulfil()
+    a.words_changed()
 }
 /// Has the daemon turn a switch that stands here otherwise than there. One after the other, and each with the turn that the
 /// plugin has by then: every one of them gives it another.
@@ -221,14 +234,19 @@ fn App.leads(a: App, piece: u64, cell: u64) -> bool {
     let line = a.prefs.lines[piece - LINES].clone()
     if cell == 0 { a.has_switch(line) && !is_idle(a.prefs.conf, line.key) } else { line.kind == .Gate || a.opens(line) }
 }
-/// The keyboard goes to the row before or after the one that `on` belongs to.
-fn App.next_row(mut a: App, on: Place, step: i64) needs { Sys } fails { std.os.Errno } {
+/// The keyboard goes to the row before or after the one that `on` belongs to, if there is one.
+fn App.next_row(mut a: App, on: Place, step: i64) -> bool needs { Sys } fails { std.os.Errno } {
     let i = on.piece.to_i64() + step
     while i >= LINES.to_i64() && i < (LINES + a.prefs.lines.len()).to_i64() {
         let piece = i.to_u64()
-        if a.prefs.kind(piece) == .Entry && a.leads(piece, 1) { a.focus_on(Place { piece, cell: if a.leads(piece, on.cell) { on.cell } else { 1 } })?; return }
+        if a.prefs.kind(piece) == .Entry && a.leads(piece, 1) { a.focus_on(Place { piece, cell: if a.leads(piece, on.cell) { on.cell } else { 1 } })?; return true }
         i += step
     }
+    false
+}
+/// The keyboard goes to the first row of the page Plugins, if that shows and has one.
+fn App.first_row(mut a: App) -> bool needs { Sys } fails { std.os.Errno } {
+    a.prefs.page == PLUGINS_PAGE && a.prefs.built == .Some(PLUGINS_PAGE) && a.next_row(Place { piece: LINES - 1, cell: 1 }, 1)?
 }
 
 /// Where a plugin comes from, by the part of its name before the "/".
@@ -262,11 +280,18 @@ fn entry(key: str, label: str, about: str) -> Line { Line { kind: .Entry, key: k
 /// How many of something there are, in words.
 fn count_of(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { "$n $more" } }
 
-/// What the page Plugins shows of all that is there.
+/// What the page Plugins shows of all that is there, in this order. What warns comes first, above all rows.
 fn plugin_rows(there: Option<yobu.base.Plugins>, why: str) -> Vec<Line> {
-    let out: Vec<Line> = [Line { kind: .Heading, h: 76.0 }, group("Comes with Yobu", "")]
-    for (key, page) in [("clipboard", CLIPS_PAGE), ("vision", IMAGES_PAGE), ("network", LINKS_PAGE)] { out.push(entry(key, PAGES[page].label, PAGES[page].about)) }
     let all = there ?? yobu.base.Plugins { plugins: [], sealed: true, hosts: [] }
+    let out: Vec<Line> = [Line { kind: .Heading, h: 76.0 }, Line { kind: .Picks, key: "picks", h: 40.0 }]
+    if why != "" { out.push(words("bad", why)) }
+    if !all.sealed { out.push(words("bad", NO_WALL)) }
+    out.push(group("Comes with Yobu", ""))
+    for (key, page) in [("clipboard", CLIPS_PAGE), ("vision", IMAGES_PAGE), ("network", LINKS_PAGE)] {
+        let line = entry(key, PAGES[page].label, PAGES[page].about)
+        line.below = key != "clipboard"
+        out.push(line)
+    }
     for own in [true, false] {
         if !own { out.push(group("Added by you", "")) }
         let some = false
@@ -274,14 +299,14 @@ fn plugin_rows(there: Option<yobu.base.Plugins>, why: str) -> Vec<Line> {
             if x.name.starts_with("yobu/") != own { continue }
             some = true
             let line = entry(x.name, x.title, note_of(x).0)
+            line.asks = note_of(x).1
             line.first = out.len()
             out.push(line)
         }
-        if !own && why != "" { out.push(words("bad", why)) } else if !own && !some && there is .Some(_) { out.push(words("", NONE_YET)) }
+        if !own && !some && why == "" && there is .Some(_) { out.push(words("none", NONE_YET)) }
     }
-    if !all.sealed { out.push(words("bad", NO_WALL)) }
     if all.hosts.len() > 0 { out.push(entry("wrote", "Links plugins wrote: ${count_of(all.hosts.len(), "site", "sites")}", "Yobu looks none of them up.")) }
-    if (all.plugins.any { x => is_code_of_others(x) }) { out.push(group("What cannot be made secure", "")); out.push(words("", NOT_SAFE)) }
+    if (all.plugins.any { x => is_code_of_others(x) }) { out.push(group("What cannot be made secure", "")); out.push(words("code", NOT_SAFE)) }
     out
 }
 /// How long ago something was, for a person.
@@ -300,11 +325,27 @@ fn App.site_lines(a: App) -> Vec<Line> needs { std.sys.Clock } {
 }
 
 /// The lines of `page` as things are now, each as tall as its words need on a page of this width.
-fn App.lines_now(a: App, page: u64) -> Vec<Line> needs { Sys } {
+fn App.lines_now(mut a: App, page: u64) -> Vec<Line> needs { Sys } {
     if page == THEMES { return a.theme_lines() }
     let wide = a.prefs.view().w
+    if page != PLUGINS_PAGE {
+        let out = a.fitted(page, match page { WROTE_PAGE => a.site_lines(), ONE_PAGE => a.one_lines(wide), _ => lines_of(page) }, wide)
+        stack(mut out)
+        return out
+    }
+    // Measured once: what is typed only takes rows away, and all of them keep their height.
+    if a.prefs.plugins.wide != wide {
+        a.rows_anew()
+        a.prefs.plugins.rows = a.fitted(page, a.prefs.plugins.rows, wide)
+        a.prefs.plugins.wide = wide
+    }
+    let out = a.narrowed()
+    stack(mut out)
+    out
+}
+/// These lines with their words as they fit, and each as tall as they need it.
+fn App.fitted(a: App, page: u64, there: Vec<Line>, wide: f64) -> Vec<Line> needs { Sys } {
     let out: Vec<Line> = []
-    let there = match page { PLUGINS_PAGE => plugin_rows(a.prefs.plugins.there, a.prefs.plugins.why), WROTE_PAGE => a.site_lines(), ONE_PAGE => a.one_lines(wide), _ => lines_of(page) }
     let row: f64 = 0.0
     for x in there {
         let line = x.clone()
@@ -313,7 +354,7 @@ fn App.lines_now(a: App, page: u64) -> Vec<Line> needs { Sys } {
             .Gate => line.h = std.num.max(line.h, 64.0 + a.tall(a.gate_words(page).1, ABOUT, wide - IN * 2.0))
             .Words => line.h = 16.0 + a.tall(line.about, words_type(line.key), wide - IN * 2.0 - if line.key == "bad" { BAD_X } else { 0.0 })
             .Entry => {
-                let room = wide - ENTRY_X - SWITCH_W - if is_below(line.key) { UNDER_ROW } else { 0.0 }
+                let room = wide - ENTRY_X - SWITCH_W - if line.below { UNDER_ROW } else { 0.0 }
                 if a.row_named(line.key) is .Some(w) { line.about = a.short_note(w, line.about, room) }
                 row = std.num.max(row, 54.0 + a.tall(line.about, NOTE, room))
             }
@@ -329,7 +370,6 @@ fn App.lines_now(a: App, page: u64) -> Vec<Line> needs { Sys } {
     }
     // Every row of the page is as tall as the tallest.
     for x in mut out { if x.kind == .Entry { x.h = std.num.max(row, 74.0) } }
-    stack(mut out)
     out
 }
 /// The words below a name, without the version when all of it does not fit into one line. It stands on the page of the plugin.
@@ -374,30 +414,48 @@ fn App.words_changed(mut a: App) needs { Sys } {
     let kept: Vec<Piece> = []
     for i in end..a.prefs.pieces.len() { kept.push(Piece { node: a.prefs.pieces[i].node, says: a.prefs.pieces[i].says.clone() }) }
     let was: Vec<Piece> = []
-    for i in LINES..end { was.push(Piece { node: a.prefs.pieces[i].node, says: a.prefs.pieces[i].says.clone(), on: a.prefs.pieces[i].on }) }
+    for i in LINES..end { was.push(Piece { node: a.prefs.pieces[i].node, says: a.prefs.pieces[i].says.clone(), was: a.prefs.pieces[i].was.clone(), on: a.prefs.pieces[i].on }) }
     a.prefs.pieces.truncate(LINES)
-    let on: Option<Line> = if a.prefs.focus.piece >= LINES && a.prefs.focus.piece < end { .Some(old[a.prefs.focus.piece - LINES].clone()) } else { .None }
-    let focus = if on is .Some(_) { NOWHERE } else { a.prefs.focus }
-    let used: Vec<bool> = [false for _ in 0..old.len()]
+    let focus = a.prefs.focus
+    // Where each of the old lines is now, 0 when it is gone.
+    let now: Vec<u64> = [0 for _ in 0..old.len()]
     for i in 0..lines.len() {
         let piece = Piece { node: Node {} }
         for n in 0..old.len() {
-            if used[n] || !old[n].is(lines[i]) { continue }
-            used[n] = true
-            piece = Piece { node: was[n].node, says: was[n].says.clone(), on: was[n].on }
-            if on is .Some(l) && l.is(lines[i]) { focus = Place { piece: LINES + i, cell: a.prefs.focus.cell } }
+            if now[n] != 0 || !old[n].is(lines[i]) { continue }
+            now[n] = LINES + i
+            piece = Piece { node: was[n].node, says: was[n].says.clone(), was: was[n].was.clone(), on: was[n].on }
             break
         }
         a.prefs.pieces.push(piece)
     }
-    for n in 0..old.len() { if !used[n] { a.s.drop_node(was[n].node) } }
+    for n in 0..old.len() { if now[n] == 0 { a.s.drop_node(was[n].node) } }
     for x in kept { a.prefs.pieces.push(Piece { node: x.node, says: x.says.clone() }) }
     if a.prefs.typing.piece != SEARCH { a.drop_field() }
-    a.prefs.focus = focus
-    a.prefs.lights = []
-    a.under_nothing()
+    a.prefs.focus = moved(focus, now, lines.len())
+    // The keyboard was on a row that is gone: the one below it has its place, or else the one above.
+    if a.prefs.focus == NOWHERE && focus.piece >= LINES && focus.piece < end && old[focus.piece - LINES].kind == .Entry {
+        let from = focus.piece - LINES
+        for k in 0..old.len() {
+            let n = if from + k < old.len() { from + k } else { old.len() - 1 - k }
+            if now[n] != 0 && old[n].kind == .Entry && a.leads(now[n], 1) { a.prefs.focus = Place { piece: now[n], cell: 1 }; break }
+        }
+    }
+    // A row that stays keeps its light.
+    let lights: Vec<Light> = []
+    for x in a.prefs.lights { let at = moved(x.at, now, lines.len()); if at != NOWHERE { lights.push(Light { at, show: x.show }) } }
+    a.prefs.lights = lights
+    a.prefs.at = moved(a.prefs.at, now, lines.len())
+    if a.prefs.at == NOWHERE { a.s.point_with(1) }
     a.prefs.down = NOWHERE
     a.prefs.hold_at = .None
+}
+/// Where a place is when the old lines are at `now`, and there are `many` in all. A question stands behind them.
+fn moved(at: Place, now: Vec<u64>, many: u64) -> Place {
+    if at.piece < LINES || at == NOWHERE { return at }
+    let i = at.piece - LINES
+    if i >= now.len() { return Place { piece: LINES + many + i - now.len(), cell: at.cell } }
+    if now[i] != 0 { Place { piece: now[i], cell: at.cell } } else { NOWHERE }
 }
 /// Whether two lines are the same one, whatever it says now.
 fn Line.is(a: Line, b: Line) -> bool { a.kind == b.kind && a.key == b.key && a.label == b.label && (a.first == b.first || a.kind == .Entry) }
