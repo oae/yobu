@@ -1,6 +1,6 @@
 """Whether other programs leave the machine to scripts/figures.sh. Beside whatever is measured the same small pieces of work are
 done again and again. When others need the processors, the memory or the GPU, those take longer than they can."""
-import itertools, mmap, os, statistics, subprocess, sys, time
+import bisect, itertools, mmap, os, statistics, subprocess, sys, time
 
 FILE, GPU_FILE, EVERY = "/tmp/calm", "/tmp/calm-gpu", 0.02
 PIECE = bytes(4 << 20)
@@ -8,7 +8,8 @@ PIECE = bytes(4 << 20)
 # And how many milliseconds the first two may wait for a processor. With the GPU above its limit openings took up to 40 ms longer, below it they did not.
 MOST, WAIT = [1.3, 1.15, 1.25], 0.05
 patience = 0.0  # seconds left for doing again what was disturbed
-at_work = []
+at_work, lists = [], {}
+least, known = [], 0
 
 
 def waited():
@@ -36,43 +37,59 @@ def start(seconds, gpu_env=None):
         at_work.append(subprocess.Popen(["/tmp/host"], env=gpu_env, stdout=open(GPU_FILE, "w")))
 
 
-def pieces(file, began=0, ended=float("inf")):
-    """What was found out from `began` to `ended`, one list for each kind of piece."""
-    rows = [[float(x) for x in l.split()] for l in open(file).read().split("\n")[:-1]] if os.path.exists(file) else []
-    return list(zip(*(r[1:] for r in rows if began - 0.1 <= r[0] <= ended + 0.1)))
+def pieces(file):
+    """All that was found out so far: when, and how long each kind of piece took."""
+    if file not in lists and os.path.exists(file):
+        lists[file] = [open(file), [], ""]
+    if file not in lists:
+        return []
+    source, rows, rest = lists[file]
+    *lines, lists[file][2] = (rest + source.read()).split("\n")
+    rows += [[float(x) for x in line.split()] for line in lines]
+    return rows
 
 
 def quickest():
     """The least each piece takes on this machine: now, or in an earlier run, whose values come in CALM."""
-    now = [sorted(k)[len(k) // 50] for k in pieces(FILE)[:2] + pieces(GPU_FILE)]
-    before = [float(x) for x in os.environ.get("CALM", "").split()]
-    return [min(x for x in both if x) for both in itertools.zip_longest(now, before)]
+    global least, known
+    if time.monotonic() - known > 5:
+        now = [sorted(k)[len(k) // 50] for k in list(zip(*pieces(FILE)))[1:3] + list(zip(*pieces(GPU_FILE)))[1:]]
+        before = [float(x) for x in os.environ.get("CALM", "").split()]
+        least, known = [min(x for x in both if x) for both in itertools.zip_longest(now, before)], time.monotonic()
+    return least
 
 
 def hindrance(began, ended, gpu):
     """How much others were in the way: 1 is the most that is let pass."""
     if any(p.poll() is not None for p in at_work):
         sys.exit("what tells whether the machine is calm has ended")
-    then = pieces(FILE, began, ended) + (pieces(GPU_FILE, began, ended) if gpu else [])
-    if len(then) < 3 + gpu or min(map(len, then)) < 4:
-        return 9
+    then = []
+    for file in [FILE, GPU_FILE][:1 + gpu]:
+        rows = pieces(file)
+        rows = rows[bisect.bisect_left(rows, [began - 0.1]):bisect.bisect_right(rows, [ended + 0.1])]
+        if len(rows) < 4:
+            return 9
+        then += list(zip(*rows))[1:]
     waits = then.pop(2)
-    return max(statistics.fmean(waits) / WAIT, *(statistics.median(k) / least / most for k, least, most in zip(then, quickest(), MOST)))
+    return max(statistics.fmean(waits) / WAIT, *(statistics.median(k) / short / most for k, short, most in zip(then, quickest(), MOST)))
 
 
 def calmly(act, gpu=False):
-    """What `act` found, and how much others were in its way: it is done again as long as that is too much and there is patience left."""
+    """What `act` found, and how much others were in its way. It begins when it is calm, and is done again when it did not stay so. That may take a
+    twentieth of the patience that is left, so that the first ones leave some for the others."""
     global patience
+    began, most = time.monotonic(), patience / 20
     while True:
-        began = time.monotonic()
+        while hindrance(time.monotonic() - 0.2, time.monotonic(), gpu) >= 1 and time.monotonic() - began < most:
+            time.sleep(0.05)
+        start = time.monotonic()
         found = act()
         ended = time.monotonic()
         time.sleep(0.15)
-        hindered = hindrance(began, ended, gpu)
-        if hindered < 1 or patience <= 0:
+        hindered = hindrance(start, ended, gpu)
+        if hindered < 1 or time.monotonic() - began >= most:
+            patience -= start - began
             return found, round(hindered, 2)
-        time.sleep(0.2)
-        patience -= time.monotonic() - began
 
 
 if __name__ == "__main__":

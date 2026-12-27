@@ -21,7 +21,7 @@ class Figure:
 
 
 # Seconds it may wait for a machine that is too busy, rounds with each program in turn, openings and starts of the shelf in a round, and what is done in it.
-QUICK = ["120", "1", "6", "4", "look", "big", "paste", "hundred"]
+QUICK = ["300", "1", "6", "4", "look", "big", "paste", "hundred"]
 FULL = ["900", "3", "8", "8", "look", "big", "paste", "paste-unit", "hundred"]
 STAGES = {"newest": "big", "letter": "big", "copy": "big", "paste": "paste", "paste unit": "paste-unit", "processor": "hundred"}  # the others are found in "look"
 LOOSE = 2  # times as much noise in the one round of --quick
@@ -34,7 +34,7 @@ wrong = lambda v: 100 * sum(x[0] for x in v) / sum(x[1] for x in v)
 # Memory is the same to 0.1 MB from run to run, but as in the README's runs the kernel may or may not give the daemon a page of 2 MB; as installed it never does.
 # There PSS still moves by up to 0.6 MB with what else on this machine has the same libraries in memory. What is private does not.
 # The first number leaves room for the README's rounding and for another day: its programs gave 5.7 to 5.9, 139.1 to 139.6, 21 to 29, 102.4 to 102.8, 79 to 81,
-# 0.85 to 0.92, 7.6 to 8.0, 2.9 to 3.3, 15.6 to 18.5 ms and 3.4 to 3.8 s.
+# 0.85 to 0.92, 7.6 to 8.0, 2.9 to 3.3, 15.6 to 18.5 ms, 3.4 to 3.8 s and 14.1 to 16.4 s.
 FIGURES = [
     Figure("Opening, first movement", "opening first", "ms", (2, 1), "Opening, first movement"),
     Figure("Opening, finished", "opening last", "ms", (3, 2), "Opening, finished"),
@@ -48,10 +48,11 @@ FIGURES = [
     Figure("One letter searched in them", "letter", "ms", (.8, .4), "One letter searched in them"),
     Figure("A new copy added to them and listed", "copy", "ms", (.6, .4), "A new copy added to them and listed"),
     Figure("Reading the text in a 4K screenshot", "reading", "s", (.3, .2), "Reading the text in a 4K screenshot, 3,200 characters", pick=PSS, slow=True),
+    Figure("Reading a 4K screen full of small letters", "reading full", "s", (2, 1.5), r"about\s+([\d.,]+) (s)\s+for\s+a\s+4K\s+screen\s+full", pick=PSS, slow=True),
     Figure("Wrong characters in 36 pictures", "wrong", "%", (.05, .02), "Wrong characters in that text (36 pictures)", slow=True, take=wrong),
     Figure("5 MB picture back to the clipboard", "paste", "ms", (2.5, 2.5), "5 MB picture back to the clipboard"),
     # Not in the README: only compared with the old programs.
-    Figure("Wrong characters in the 4K screenshots", "wrong in 4K", "%", (0, .1), slow=True, take=wrong, most=2),
+    Figure("Wrong characters in the 4K pictures", "wrong in 4K", "%", (0, .1), slow=True, take=wrong, most=2),
     Figure("Frames late in an opening", "opening late", "", (0, 1), take=statistics.fmean),
     Figure("Frames late in a closing", "closing late", "", (0, 1), take=statistics.fmean),
     Figure("Frames late in a search", "search late", "", (0, 1.5), take=statistics.fmean),
@@ -83,7 +84,17 @@ def readme():
         found = re.search(r"([\d.,]+) (\S+)$", rows[f.readme]) if f.readme in rows else re.search(f.readme, text)
         if not found or found[2] != f.unit:
             sys.exit(f"README.md has no value in {f.unit} for: {f.name}")
-        f.said, f.words = float(found[1].replace(",", "")), (rows[f.readme] if f.readme in rows else found[0].split("takes")[1].strip())
+        f.said, f.words = float(found[1].replace(",", "")), (rows[f.readme] if f.readme in rows else f"about {found[1]} {found[2]}")
+
+
+UNITS = {"yobu.service": ["Environment=MALLOC_TRIM_THRESHOLD_=131072 BLOOD_THREADS=2", "MemoryTHP=disable"], "yobu-ui.service": []}
+
+
+def units():
+    """What world.py does as Yobu's systemd units do it. When they change, "as installed" would no longer be true."""
+    for unit, known in UNITS.items():
+        if re.findall(r"^(?:Environment|MemoryTHP)=.*", open(os.path.join(root, "systemd", unit)).read(), re.M) != known:
+            sys.exit(f"systemd/{unit} starts Yobu in another way now: change UNITS in figures.py and the class Yobu in world.py")
 
 
 # The sandboxes.
@@ -253,7 +264,7 @@ def measure(names, quick, say):
                 how = ["1", "no"] if quick else ["4", "minute"]
                 jobs = [pool.submit(run.box, f"rest-{n}-{unit}", ["/tmp/figures/world.py", "rest", n, unit, *how], fast, [n]) for n in names for unit in ["readme", "unit"]]
             if "pictures" in kept:
-                say("reading ten 4K screenshots, one at a time")
+                say("reading eleven 4K pictures, one at a time")
                 run.box("slow", ["/tmp/figures/pictures.py", "slow", "2"], other, seconds=1800)
             for j in jobs:
                 j.result()
@@ -269,35 +280,39 @@ def calm_values(f, run, name):
 
 
 def judge(f, run, names, quick):
-    """What was found for a figure, its value for each of the programs, the limit, and a verdict. Nothing when it was not measured. Others can only make things
-    slower: what holds although they did holds. But when the old programs were slowed down, nobody knows whether the new ones are as quick as those."""
+    """What was found for a figure, its value for each of the programs, the limit, a verdict and a remark. Nothing when it was not measured. Others can only
+    make things slower: what holds although they did holds. But when the old programs were slowed down, nobody knows whether the new ones are as quick as those."""
     values = {n: calm_values(f, run, n) for n in names}
     got = {n: v for n, (v, _) in values.items()}
     if not all(got.values()):
         return None
-    now, loose = {n: f.take(v) for n, v in got.items()}, LOOSE if quick else 1
+    now, loose, remark = {n: f.take(v) for n, v in got.items()}, LOOSE if quick else 1, ", disturbed" if values["new"][1] else ""
     own = ([f.said + f.noise[0] * loose] if f.said is not None else []) + ([f.most] if f.most is not None else [])
     limit = min(own + ([now["old"] + f.noise[1] * loose] if "old" in now else []), default=None)
     if limit is None:
-        return got, now, limit, NOT_COMPARED
-    if now["new"] <= limit:
-        return got, now, limit, HOLDS if own or not values["old"][1] else TOO_BUSY
-    return got, now, limit, TOO_BUSY if values["new"][1] else BROKEN + ", the old too" * ("old" in now and bool(own) and now["old"] > min(own))
+        verdict = NOT_COMPARED
+    elif now["new"] <= limit:
+        # Without old ones that others left alone, only the README tells, or that the old ones cannot have been that much better.
+        verdict = HOLDS if own or not values["old"][1] or now["new"] <= f.noise[1] * loose else TOO_BUSY
+    else:
+        verdict = TOO_BUSY if values["new"][1] else BROKEN
+        remark = ", the old too" if "old" in now and own and now["old"] > min(own) else ""
+    return got, now, limit, verdict, remark
 
 
 def times(run, names, quick, on, say):
     """What is about time. What does not hold is measured once more and counts as broken only when it does not hold again."""
     patience, rounds, openings, colds, *stages = QUICK if quick else FULL
     how = ["/tmp/figures/world.py", "times", patience, rounds, openings, colds]
-    if not run.box("times", how + stages, on, seconds=3600):
+    if not run.box("times", how + ["all"] + stages, on, seconds=3600):
         return
-    bad = {f.found: STAGES.get(f.found, "look") for f in FIGURES if (j := judge(f, run, names, quick)) and j[3] not in (HOLDS, NOT_COMPARED)}
+    bad = {f.found: STAGES.get(f.found, "look") for f in FIGURES if (j := judge(f, run, names, quick)) and j[3] in (BROKEN, TOO_BUSY)}
     if not bad:
         return
     say("measuring again what does not hold: " + ", ".join(f.name for f in FIGURES if f.found in bad))
     again = Run(run.names, run.kept, run.gpu, run.out + "/again")
     run.twice = sorted(f.name for f in FIGURES if f.found in bad)
-    good = again.box("times", how + [s for s in stages if s in bad.values()], on, seconds=3600)
+    good = again.box("times", how + [",".join(bad)] + [s for s in stages if s in bad.values()], on, seconds=3600)
     run.failed += again.failed
     if good:
         for n in names:
@@ -314,11 +329,12 @@ def main():
     parser = argparse.ArgumentParser(prog="scripts/figures.sh", description="Measures Yobu against README.md, and new programs against old ones.")
     parser.add_argument("new", help="folder with built programs, such as build")
     parser.add_argument("old", nargs="?", help="folder with older ones to compare with")
-    parser.add_argument("--quick", action="store_true", help="about a minute; leaves the slow figures out")
+    parser.add_argument("--quick", action="store_true", help="two to five minutes; leaves the slow figures out")
     args = parser.parse_args()
     for stop in signal.SIGINT, signal.SIGTERM:
         signal.signal(stop, lambda *_: os._exit(130))  # the sandboxes end with this program
     readme()
+    units()
     os.makedirs(work + "/kept", exist_ok=True)
     mine = open(work + "/lock", "w")
     try:
@@ -346,13 +362,13 @@ def table(run, names, quick):
             rows.append([f.name, f.words, "", "", "", "", "NOT MEASURED"])
             run.broken.append(f.name)
         else:
-            got, now, limit, verdict = result
+            got, now, limit, verdict, remark = result
             spread = "" if f.take is wrong else " to ".join(amount(f, x).removesuffix(" " + f.unit) for x in quarters(got["new"]))
-            rows.append([f.name, f.words, amount(f, now["old"]) if "old" in now else "", amount(f, now["new"]), spread, "" if limit is None else amount(f, limit), verdict])
-            values[f.name] = {"now": now, "all": got, "readme": f.said, "limit": limit, "verdict": verdict}
+            rows.append([f.name, f.words, amount(f, now["old"]) if "old" in now else "", amount(f, now["new"]), spread, "" if limit is None else amount(f, limit), verdict + remark])
+            values[f.name] = {"now": now, "all": got, "readme": f.said, "limit": limit, "verdict": verdict + remark}
             if verdict == TOO_BUSY:
                 run.busy.append(f.name)
-            elif verdict not in (HOLDS, NOT_COMPARED):
+            elif verdict == BROKEN:
                 run.broken.append(f.name)
     size = {n: {x: weight(f"{work}/programs/{n}/{x}") for x in os.listdir(f"{work}/programs/{n}")} for n in names}
     for x in sorted(set().union(*size.values())):
@@ -375,9 +391,11 @@ def table(run, names, quick):
             if run.found.get((n, found)):
                 print(f"Memory {what}, {n}, as installed: " + ", ".join(f"{p} {mb:.1f} MB" for p, mb in run.found[n, found][-1][2].items()))
     if run.found.get(("new", "wrong in 4K")):
-        print(f"Characters in a 4K screenshot: {statistics.fmean(v[1] for v in run.found['new', 'wrong in 4K']):,.0f} on average.")
+        print(f"Characters in a 4K screenshot: {statistics.fmean(v[1] for v in run.found['new', 'wrong in 4K'] if v[2].startswith('4k')):,.0f} on average.")
     if run.twice:
         print("Did not hold at first and was measured again: " + "; ".join(run.twice) + ".")
+    if any("disturbed" in v["verdict"] for v in values.values()):
+        print("Disturbed: other programs were in the way for more than half of it. Without them it is no slower than this.")
     if "old" not in names:
         print("Not compared: README.md says nothing about it. Give a folder with older programs.")
     for f in dict.fromkeys(run.failed):

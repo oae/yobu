@@ -1,5 +1,5 @@
 """Pictures of known text for scripts/figures.sh: 36 in many layouts and ten 4K screenshots, the ones the README was written
-with. Inside the sandbox it gives them to the lens, one picture to each, in the place of the daemon."""
+with, and a 4K screen full of small letters. Inside the sandbox it gives them to the lens, one picture to each, in the place of the daemon."""
 import json, os, random, shutil, socket, subprocess, sys, time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -166,9 +166,28 @@ def screenshot(i, w=3840, h=2160, k=2):
     return im, t, False
 
 
+def full(i, w=3840, h=2160, n=16):
+    """A 4K screen full of small letters: three windows of prose or code, five times as much as in the screenshots."""
+    r = random.Random(900 + i)
+    im, d = canvas(w, h, (24, 25, 38))
+    t, cw = [], (w - 40) // 3
+    for c in range(3):
+        x, code = 10 + c * (cw + 10), c != 1
+        bg, fg = ((36, 39, 58), (202, 211, 245)) if (c + i) % 2 else ((252, 252, 253), (28, 30, 36))
+        d.rounded_rectangle((x, 10, x + cw, h - 10), 10, fill=bg)
+        g = font("code" if code else "sans", n)
+        for y in range(10 + n, h - 10 - 2 * n, n * 4 // 3):
+            l, most = r.choice(CODE).strip() if code and r.random() < .5 else r.choice(V), r.randint(cw // 8, cw * 5 // 8)
+            while d.textlength(more := l + " " + r.choice(V), font=g) < most:
+                l = more
+            d.text((x + n, y), l, fill=fg, font=g)
+            t.append(l)
+    return im, t, False
+
+
 def one(job):
     folder, kind, i = job
-    im, t, lossy = {"dense": dense, "table": table, "slide": slide, "term": term, "4k": screenshot}[kind](i)
+    im, t, lossy = {"dense": dense, "table": table, "slide": slide, "term": term, "4k": screenshot, "full": full}[kind](i)
     name = f"{kind}_{i}." + ("jpg" if lossy else "png")
     im.save(f"{folder}/{name}", **({"quality": 82} if lossy else {}))
     return name, t
@@ -177,7 +196,7 @@ def one(job):
 def make(folder):
     """The pictures, and what is written in them as truth.json."""
     os.makedirs(folder)
-    jobs = [(folder, kind, i) for kind, n in [("4k", 10), ("dense", 10), ("table", 10), ("slide", 8), ("term", 8)] for i in range(n)]
+    jobs = [(folder, kind, i) for kind, n in [("4k", 10), ("full", 1), ("dense", 10), ("table", 10), ("slide", 8), ("term", 8)] for i in range(n)]
     with ProcessPoolExecutor(8) as pool:
         truth = dict(pool.map(one, jobs))
     json.dump(truth, open(folder + "/truth.json", "w"), ensure_ascii=False)
@@ -195,10 +214,14 @@ def distance(a, b):
 
 def errors(truth, text):
     """Wrong characters: each line against the one read that is most like it. A line that was not read counts in full."""
-    read = text.split("\n") if text else []
-    pairs = sorted(((distance(t, l), i, j) for i, t in enumerate(truth) for j, l in enumerate(read)
-                    if abs(len(t) - len(l)) < max(len(t), len(l)) * .6 or min(len(t), len(l)) < 4), key=lambda x: (x[0] / max(len(truth[x[1]]), 1), x[0]))
-    got, taken = {}, set()
+    read, got, taken = text.split("\n") if text else [], {}, set()
+    for i, t in enumerate(truth):
+        j = next((j for j, l in enumerate(read) if l == t and j not in taken), None)
+        if j is not None:
+            got[i] = 0
+            taken.add(j)
+    pairs = sorted(((distance(t, l), i, j) for i, t in enumerate(truth) for j, l in enumerate(read) if i not in got and j not in taken
+                    and (abs(len(t) - len(l)) < max(len(t), len(l)) * .6 or min(len(t), len(l)) < 4)), key=lambda x: (x[0] / max(len(truth[x[1]]), 1), x[0]))
     for d, i, j in pairs:
         if i not in got and j not in taken and d < len(truth[i]):
             got[i] = d
@@ -238,7 +261,7 @@ def read(program, picture, tag):
 def right(names, jobs):
     """How many characters of the 36 pictures are read wrongly."""
     truth = json.load(open("/tmp/kept/pictures/truth.json"))
-    work = [(name, p) for p in truth if not p.startswith("4k") for name in names]
+    work = [(name, p) for p in truth if not p.startswith(("4k", "full")) for name in names]
     with ThreadPoolExecutor(jobs) as pool:
         texts = list(pool.map(lambda w: read(f"/tmp/programs/{w[0]}", "/tmp/kept/pictures/" + w[1], "-".join(w))[1], work))
     with ProcessPoolExecutor(jobs) as pool:
@@ -247,15 +270,16 @@ def right(names, jobs):
 
 
 def slow(names, rounds):
-    """The ten 4K screenshots, one at a time."""
-    calm.start(300)
+    """The 4K pictures, one at a time."""
+    calm.start(600)
     truth, texts = json.load(open("/tmp/kept/pictures/truth.json")), {}
     for i in range(rounds):
-        for k, p in enumerate(sorted(p for p in truth if p.startswith("4k"))):
+        for k, p in enumerate(sorted(p for p in truth if p.startswith(("4k", "full")))):
             for name in names if (i + k) % 2 == 0 else names[::-1]:
                 (took, texts[name, p]), hindered = calm.calmly(lambda: read(f"/tmp/programs/{name}", "/tmp/kept/pictures/" + p, "one"))
-                yield name, "reading", [took, p]
-                yield name, "hindered", ["reading", hindered]
+                what = "reading full" if p.startswith("full") else "reading"
+                yield name, what, [took, p]
+                yield name, "hindered", [what, hindered]
     # Quick because it did not read them would not be quick.
     with ProcessPoolExecutor() as pool:
         for (name, p), (bad, all_) in zip(texts, pool.map(errors, [truth[p] for _, p in texts], texts.values())):

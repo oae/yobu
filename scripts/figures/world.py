@@ -273,15 +273,15 @@ class Yobu:
             until("the shelf ends", lambda: not self.shelf())
 
     def quiet(self):
-        """Nothing waits for the lens and none is there, for half a second: it is started a moment after a copy."""
+        """Nothing waits for the lens and none is there, for longer than the daemon may wait until it starts one: two seconds after the one before."""
         since, end = time.monotonic(), time.monotonic() + 600
-        while time.monotonic() - since < 0.5:
+        while time.monotonic() - since < 2.3:
             read = self.line.ask("status")["vision"]
             if read["queued"] + read["running"] or any(name_of(p) == "yobu-lens" for p in alive()):
                 since = time.monotonic()
             if since > end:
                 sys.exit("the lens is never done")
-            time.sleep(0.02)
+            time.sleep(0.05)
 
     def stop(self, how=signal.SIGTERM):
         """Ends it. What it leaves running would count as part of the next one."""
@@ -419,23 +419,25 @@ def fill(name, history):
 
 
 # The figures about time.
-def late(changes):
-    """Pictures missed between the first change and 70 % of the way to the last, where a movement may slow down until it rests."""
-    end = changes[0] + (changes[-1] - changes[0]) * 0.7
-    going = [t for t in changes if t <= end]
-    return sum(max(round((b - a) * HZ / 1000) - 1, 0) for a, b in zip(going, going[1:]))
+def late(changes, end):
+    """Pictures missed until `end`, which is a gap too when nothing changes any more before it."""
+    return sum(max(round((min(b, end) - a) * HZ / 1000) - 1, 0) for a, b in zip(changes, changes[1:] + [end]) if a < end)
 
 
-def look(y, screen, times, colds):
-    """Opening, closing, searching and scrolling, as the pictures of the compositor show them."""
-    fingers = scroller()
+def look(y, screen, times, colds, only):
+    """Opening, closing, searching and scrolling, as the pictures of the compositor show them. `only`: the figures that are needed, or "all"."""
+    needed = lambda *names: only == "all" or any(x.startswith(names) for x in only.split(","))
+    fingers, way = scroller(), -1
 
-    def see(what, x, y_, w, h, ms, act, before=float("inf")):
-        """When something changed there: the first and the last time, and how many pictures were late. The end of the time it had when nothing did."""
-        changes = [t for t in screen.watch(SCREEN, x, y_, w, h, ms, act) if t < before] or [ms]
-        for name, value in ("first", changes[0]), ("last", changes[-1]), ("late", late(changes)):
+    def see(what, x, y_, w, h, ms, act, moves=None):
+        """When something changed there: the first and the last time, and how many pictures were late. When nothing did, the time it had and all of them.
+        `moves`: so long it has to move all the time. Without that a movement may slow down in its last third, until it rests."""
+        changes = screen.watch(SCREEN, x, y_, w, h, ms, act)
+        first, last = (changes[0], changes[-1]) if changes else (ms, ms)
+        missed = late([0] + changes, moves or ms) if moves or not changes else late(changes, first + (last - first) * 0.7)
+        for name, value in ("first", first), ("last", last), ("late", missed):
             tell(y.name, f"{what} {name}", value)
-        return changes[-1]
+        return last
 
     def open_and_close():
         see("opening", 600, 1500, 4, 660, 480, y.toggle)
@@ -463,9 +465,10 @@ def look(y, screen, times, colds):
         time.sleep(0.3)
 
     def scroll():
-        for way in [1, -1]:
-            see("scrolling", 600, 1900, 1300, 2, 1150, lambda: fingers(way), before=1000)
-            time.sleep(0.3)
+        nonlocal way
+        way = -way  # there and back, so that there is always something left to scroll
+        see("scrolling", 600, 1900, 1300, 2, 1150, lambda: fingers(way), moves=970)
+        time.sleep(0.3)
 
     def cold():
         y.end_shelf()
@@ -480,19 +483,20 @@ def look(y, screen, times, colds):
     time.sleep(1.2)
     y.toggle()
     time.sleep(0.6)
-    for _ in range(times):
+    for _ in range(times if needed("opening", "closing") else 0):
         calmly(open_and_close, gpu=True)
     y.toggle()
     time.sleep(0.8)
-    for key in KEYS:
+    for key in KEYS if needed("search") else PICTURES if needed("pictures") else []:
         calmly(search, key, gpu=True)
     point(screen, 3000 + 2500, 1900)
     time.sleep(0.4)
-    calmly(scroll, gpu=True)
+    for _ in range(4 if needed("scrolling") else 0):
+        calmly(scroll, gpu=True)
     point(screen, 5000, 300)
     y.toggle()
     time.sleep(0.6)
-    for _ in range(colds):
+    for _ in range(colds if needed("cold") else 0):
         calmly(cold, gpu=True)
 
 
@@ -598,13 +602,13 @@ def hundred(y, screen):
     line.close()
 
 
-def times(patience, rounds, openings, colds, *stages):
+def times(patience, rounds, openings, colds, only, *stages):
     """Every stage so many times with each program in turn, the short ones twice as often when there is more than one round."""
     screen, names = world(), os.environ["PROGRAMS"].split()
     pictures = [clips.noise(i, 2560, 700) for i in (5, 6)]
     calm.start(patience, GPU_ENV)
     time.sleep(1)
-    do = {"look": lambda y, n: look(y, screen, int(openings), int(colds)), "big": big, "paste": lambda y, _: paste(y, screen, "paste", pictures),
+    do = {"look": lambda y, n: look(y, screen, int(openings), int(colds), only), "big": big, "paste": lambda y, _: paste(y, screen, "paste", pictures),
           "paste-unit": lambda y, _: paste(y, screen, "paste unit", pictures), "hundred": lambda y, _: hundred(y, screen)}
     for n in range(int(rounds) * 2 if int(rounds) > 1 else 1):
         for stage in stages if n < int(rounds) else [s for s in stages if s != "look"]:
