@@ -176,6 +176,37 @@ scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caele
 - Tests use made-up data, `std.r#test.TempDir` and private sockets. Never the live clipboard, database, keyring,
   `$XDG_RUNTIME_DIR/yobu`, or the live Wayland session.
 
+## `yobu.base`: what a plugin changed
+
+All of it is pure, needs no service and runs on any thread.
+
+```
+unseen(c: u32) -> bool, turning(c: u32) -> bool     // the one list of characters without a look; those that turn the writing
+next_unseen(t: str, at: u64) -> Option<(u32, u64)>  // the next one and where it stands; not tab, LF, or CR before LF
+let_in(original: str, answer: [u8]) -> (str, Vec<str>) fails { Fault }   // the door: the text and the hosts that are new
+url_host(text: str) -> Option<str>                  // what a link is, for capture, previews and the door alike
+next_address(t: str, at: u64) -> Option<Address { from: u64, to: u64 }>, new_hosts(original: str, answer: str) -> Vec<str>
+changes(original: str, result: str) -> Changes { places: Vec<Place>, line: Vec<Bit>, large: bool, unseen: u64 }
+Changes.full_view(c) -> bool, line_text(line: Vec<Bit>) -> str
+Place { a, a_to, b, b_to: u32 }, Place.is(p, original, result) -> Change { Blank, Case, Other }
+Bit { voice: Voice { Yobu, Text, Sign }, text: str }
+```
+
+Outside of the places both texts are the same byte for byte: they are all that has to be marked. A `Bit` that is `Text`
+or `Sign` comes from a text and never looks like a sentence of Yobu. The search has a fixed number of steps (`STEPS`);
+when they run out, what nobody compared is one place and `large` is set. After a change in these files run
+`scripts/changes/check.py`: it works out places, hosts, sentences and refusals of random texts once more, in Python.
+
+`new_hosts` reads a link as a browser does: the host stands behind the last `@`, `%2e` in it is a dot, and a tab or line
+break in it is left out when a sign and a name with a dot follow (`https://a.test⏎.evil.test`; a word that follows is the
+next word). Parts in front of an `@` are in the list, too: somebody may copy only those. The line names every new host and
+every part that a link lost, 16 at most, so it can be long: whoever draws it cuts nothing off without a sign that there
+is more. Of several changes it shows one or two and counts the others, and all are in `places`.
+
+At worst `changes` takes 2 ms for 1 KB, 3 ms for 4 KB, 8 ms for 64 KB, 40 ms for 1 MB and 0.2 s for an answer of 4 MB, so
+from 4 KB on it belongs on a second thread. `let_in` takes up to 0.15 s for a hostile answer of 4 MB and `new_hosts` the
+same: never on the thread that serves clips.
+
 ## `yobu.store`: what the daemon calls
 
 One owner, one thread. Every failure is a `yobu.base.Fault` with a fixed sentence. Times are epoch seconds, passed in.

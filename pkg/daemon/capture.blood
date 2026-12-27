@@ -69,7 +69,7 @@ fn human_size(n: u64) -> str {
 fn classify(text: str, mime: str) -> (str, str) {
     if mime == "text/uri-list" { return ("file", "File reference") }
     if text.starts_with("data:") { return ("data-url", "Data URL (not decoded)") }
-    if url_host(text) is .Some(host) { return ("url", clip(host, 200)) }
+    if yobu.base.url_host(text) is .Some(host) { return ("url", clip(host, 200)) }
     if is_emoji(text) { return ("emoji", "Emoji") }
     if is_email(text) { return ("email", "Email address") }
     if is_color(text) { return ("color", text.clone()) }
@@ -77,40 +77,6 @@ fn classify(text: str, mime: str) -> (str, str) {
     if is_code(text) { return ("code", "Code snippet") }
     let end = std.text.find_byte_in(text, 0, text.len(), '\n')
     ("text", clip(text[0..end].trim(), 80))
-}
-
-/// The host of an http or https address that is the whole text. Never fetched.
-pub fn url_host(text: str) -> Option<str> {
-    let head = text[0..std.text.floor_char_boundary(text, std.num.min(text.len(), 8))].lower()
-    let from: u64 = if head.starts_with("https://") { 8 } else if head.starts_with("http://") { 7 } else { return .None }
-    for i in from..text.len() { if text.byte(i) <= 32 || text.byte(i) == 127 { return .None } }
-    let end = text.len()
-    for i in from..text.len() {
-        let b = text.byte(i)
-        if b == '/' || b == '?' || b == '#' || b == '\\' { end = i; break }
-    }
-    let host: str = text[from..end].lower()
-    if std.bytes.rfind_byte(host, '@') is .Some(at) { host = host[at + 1..].clone() }
-    if host.starts_with("[") {
-        let close = host.find("]") ?? 0
-        if close < 3 || !(host.len() == close + 1 || is_port(host[close + 1..])) { return .None }
-        return .Some(host[0..close + 1].clone())
-    }
-    if std.bytes.rfind_byte(host, ':') is .Some(at) {
-        if !is_port(host[at..]) { return .None }
-        host = host[0..at].clone()
-    }
-    if host == "" { return .None }
-    for b in std.bytes.of_str(host) {
-        for bad in std.bytes.of_str("%<>[]^|:\"`{}") { if b == bad { return .None } }
-    }
-    .Some(host)
-}
-
-fn is_port(s: str) -> bool {
-    if !s.starts_with(":") || s.len() > 6 { return false }
-    for b in std.bytes.of_str(s[1..]) { if !std.text.is_ascii_digit(b) { return false } }
-    true
 }
 
 fn is_emoji(text: str) -> bool {

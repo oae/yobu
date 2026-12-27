@@ -1,0 +1,427 @@
+/// What a plugin changed: every place where its result is not the original, found in a bounded number of steps.
+/// Nothing here says that a change does no harm. Pure, so it can run on any thread.
+namespace yobu.base
+
+/// The bytes `a..a_to` of the original gave way to the bytes `b..b_to` of the result, on whole characters. When nothing
+/// new stands there `b` is where it was.
+@derive(Copy, Eq)
+pub struct Place { pub a: u32, pub a_to: u32, pub b: u32, pub b_to: u32 }
+
+/// What a place is: other spaces, tabs and line breaks, letters that went from small to capital or back, or anything else.
+@derive(Copy, Eq)
+pub enum Change { Blank, Case, Other }
+
+@derive(Copy, Eq)
+pub struct Blanks { pub spaces: u64 = 0, pub breaks: u64 = 0, pub tabs: u64 = 0, pub returns: u64 = 0 }
+
+pub struct Found {
+    /// In the order of the texts. Outside of them both texts are the same, byte for byte.
+    pub places: Vec<Place> = []
+    /// The steps ran out: one of the places holds much that nobody compared.
+    pub large: bool = false
+    pub added: Blanks = Blanks {}
+    pub removed: Blanks = Blanks {}
+    /// The last place holds more than blanks.
+    priv solid: bool = false
+}
+
+/// The most steps of the search, about 4 ns each. Small texts get fewer: they are compared between two frames.
+const STEPS: u64 = 3_000_000
+/// So many characters ahead it looks, and so many may differ there. Most changes are found at the first look.
+const LOOKS: [(u64, u64); 3] = [(24, 4), (192, 96), (2048, 1024)]
+/// So many equal ones in a row end a look.
+const SURE: u64 = 48
+/// More places than this are drawn together, two at a time.
+const MOST_PLACES: u64 = 262_144
+/// Where a long part is new or gone, a run of so many characters says where both go on.
+const BLOCK: u64 = 32
+
+@inline
+fn is_blank(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+@inline
+fn inside(b: u8) -> bool { b & 0xc0 == 0x80 }
+fn past(t: [u8], from: u64, to: u64) -> u64 {
+    let i = from
+    while i < to && is_blank(t[i]) { i += 1 }
+    i
+}
+/// The character at `i` and how many bytes it has.
+@inline
+fn char_at(t: [u8], i: u64) -> (u32, u64) {
+    let b = t[i]
+    if b < 128 { return (b.to_u32(), 1) }
+    let n = std.text.scalar_len(b)
+    if n < 2 || i + n > t.len() { return (b.to_u32(), 1) }
+    let c = b.to_u32() & (0xff >> (n + 1).to_u32())
+    for k in 1..n { c = c << 6 | (t[i + k] & 63).to_u32() }
+    (c, n)
+}
+fn low(c: u32) -> u32 { if c >= 0xd800 && c < 0xe000 || c >= 0x110000 { c } else { std.text.lower_char(std.text.Char(c)) } }
+/// The same for a letter in small and capital, and for both kinds of i: only to see what belongs together.
+@inline
+fn alike(c: u32) -> u32 {
+    if c < 128 { return if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+    if c == 0x131 { return 'i' }
+    if c < 0x530 { low(c) } else { c }
+}
+/// Whether one of two different characters is the capital letter of the other, in the same script.
+fn cased(c: u32, d: u32) -> bool {
+    let small = std.num.min(c, d)
+    let large = std.num.max(c, d)
+    if large >= 0x530 || large == 0x17f || (small < 0x250) != (large < 0x250) || (small < 0x400) != (large < 0x400) { return false }
+    low(c) == d || low(d) == c || small == 'I' && large == 0x131 || low(small) == low(large)
+}
+
+/// Letters and digits of any script: what makes a word.
+fn wordy(c: u32) -> bool {
+    if c < 128 { let b = c.to_u8(); return std.text.is_ascii_alnum(b) }
+    !(unseen(c) || c < 0xc0 || c == 0xd7 || c == 0xf7 || c >= 0x2010 && c < 0x2c00 || c >= 0x3001 && c < 0x3040 || c >= 0xff00 && c < 0xff10 || c == 0xfffd || c >= 0x1f000 && c < 0x20000)
+}
+
+pub fn Place.is(p: Place, a: [u8], b: [u8]) -> Change {
+    let i = p.a.to_u64()
+    let j = p.b.to_u64()
+    let blank = past(a, i, p.a_to.to_u64()) == p.a_to.to_u64() && past(b, j, p.b_to.to_u64()) == p.b_to.to_u64()
+    if blank { return .Blank }
+    while i < p.a_to.to_u64() && j < p.b_to.to_u64() {
+        let (c, n) = char_at(a, i)
+        let (d, m) = char_at(b, j)
+        if c != d && !cased(c, d) { return .Other }
+        i += n
+        j += m
+    }
+    if i == p.a_to.to_u64() && j == p.b_to.to_u64() { .Case } else { .Other }
+}
+
+fn Blanks.count(mut n: Blanks, t: [u8]) {
+    for c in t { match c { ' ' => n.spaces += 1, '\n' => n.breaks += 1, '\t' => n.tabs += 1, _ => n.returns += 1 } }
+}
+fn Blanks.none(n: Blanks) -> bool { n.spaces + n.breaks + n.tabs + n.returns == 0 }
+
+fn has_blank(t: [u8], from: u64, to: u64) -> bool {
+    // Farther than this is too far anyway.
+    if to - from > 96 { return true }
+    for i in from..to { if is_blank(t[i]) { return true } }
+    false
+}
+/// How well a part of a text can begin or end at `i`: at a line, a word, a sign that parts things, or anywhere.
+fn seam(t: [u8], i: u64) -> u64 {
+    if i == 0 || i == t.len() || t[i - 1] == '\n' { return 3 }
+    if is_blank(t[i - 1]) || is_blank(t[i]) { return 2 }
+    for c in [t[i - 1], t[i]] { for sign in b",;{}[]()" { if c == sign { return 1 } } }
+    0
+}
+/// How many bytes `t[i..i2]`, which `other` does not have at `at`, stands better further ahead. Never inside of a
+/// character: there is no seam.
+fn Found.shift(f: Found, t: [u8], other: [u8], i: u64, i2: u64, at: u64, new: bool) -> u64 {
+    let n = f.places.len()
+    let first: u64 = if n == 0 { 0 } else if new { f.places[n - 1].b_to.to_u64() } else { f.places[n - 1].a_to.to_u64() }
+    let first_other: u64 = if n == 0 { 0 } else if new { f.places[n - 1].a_to.to_u64() } else { f.places[n - 1].b_to.to_u64() }
+    let best = seam(t, i) + seam(t, i2)
+    let out: u64 = 0
+    for k in 1u64..65 {
+        if i < first + k || at < first_other + k || t[i - k] != t[i2 - k] || t[i - k] != other[at - k] { break }
+        let good = seam(t, i - k) + seam(t, i2 - k)
+        if good > best { best = good; out = k }
+    }
+    out
+}
+
+/// Adds `a[i..i2]` against `b[j..j2]` without what is equal at both ends of it. `near`: it is one with the last place.
+priv fn Found.add(mut f: Found, a: [u8], b: [u8], from: (u64, u64), to: (u64, u64), solid: bool, near: bool) {
+    let (i, j) = from
+    let (i2, j2) = to
+    while i < i2 && j < j2 && a[i] == b[j] { i += 1; j += 1 }
+    while i > from.0 && j > from.1 && (i < a.len() && inside(a[i]) || j < b.len() && inside(b[j])) { i -= 1; j -= 1 }
+    while i2 > i && j2 > j && a[i2 - 1] == b[j2 - 1] { i2 -= 1; j2 -= 1 }
+    while i2 < to.0 && j2 < to.1 && (inside(a[i2]) || inside(b[j2])) { i2 += 1; j2 += 1 }
+    if i == i2 && j == j2 { return }
+    if !solid { f.removed.count(a[i..i2]); f.added.count(b[j..j2]) }
+    let n = f.places.len()
+    if near && solid && f.solid && n > 0 && !has_blank(a, f.places[n - 1].a_to.to_u64(), i) {
+        f.places[n - 1].a_to = i2.to_u32()
+        f.places[n - 1].b_to = j2.to_u32()
+        return
+    }
+    // What is only gone or only new can often stand a little earlier just as well: `[bar ]baz` says more than `ba[r ba]z`.
+    if solid && (i == i2 || j == j2) {
+        let back = if i == i2 { f.shift(b, a, j, j2, i, true) } else { f.shift(a, b, i, i2, j, false) }
+        i -= back
+        i2 -= back
+        j -= back
+        j2 -= back
+    }
+    if n == MOST_PLACES {
+        for k in 0..n / 2 {
+            let p = f.places[2 * k]
+            p.a_to = f.places[2 * k + 1].a_to
+            p.b_to = f.places[2 * k + 1].b_to
+            f.places[k] = p
+        }
+        f.places.truncate(n / 2)
+        f.large = true
+    }
+    f.places.push(Place { a: i.to_u32(), a_to: i2.to_u32(), b: j.to_u32(), b_to: j2.to_u32() })
+    f.solid = solid
+}
+
+/// Adds what stands between two characters that both texts have. Where one part took the place of another, the blanks
+/// beside them are places of their own; beside something that is only gone or only new they go with it.
+priv fn Found.gap(mut f: Found, a: [u8], b: [u8], from: (u64, u64), to: (u64, u64), solid: bool, near: bool) {
+    if solid {
+        let x = past(a, from.0, to.0)
+        let y = past(b, from.1, to.1)
+        if x < to.0 && y < to.1 {
+            let x2 = to.0
+            let y2 = to.1
+            while is_blank(a[x2 - 1]) { x2 -= 1 }
+            while is_blank(b[y2 - 1]) { y2 -= 1 }
+            f.add(a, b, from, (x, y), false, false)
+            f.add(a, b, (x, y), (x2, y2), true, near)
+            f.add(a, b, (x2, y2), to, false, false)
+            return
+        }
+    }
+    f.add(a, b, from, to, solid, near)
+}
+
+/// The next characters of `t` that are not blank, `far` at most: where each stands << 21 | its small letter.
+fn coming(mut out: Vec<u64>, t: [u8], from: u64, to: u64, far: u64) {
+    out.clear()
+    let i = from
+    while i < to && out.len() < far {
+        if is_blank(t[i]) { i += 1; continue }
+        let (c, n) = char_at(t, i)
+        out.push(i << 21 | alike(c).to_u64())
+        i += n
+    }
+}
+
+struct Search {
+    wa: Vec<u64> = []
+    wb: Vec<u64> = []
+    reach: Vec<u32> = []
+    /// What has to be done to get to where both agree again, the next last: where the character stands << 1 | 1 when it
+    /// goes from the original, 0 when it is new in the result.
+    todo: Vec<u64> = []
+    left: u64
+}
+/// The shortest way to where both windows agree again, after Myers. False: it needs more than `deep`, or the steps ran out.
+priv fn Search.go(mut s: Search, a_ends: bool, b_ends: bool, deep: u64) -> bool {
+    let n = s.wa.len()
+    let m = s.wb.len()
+    let left = s.left
+    s.reach.clear()
+    s.todo.clear()
+    let d: u64 = 0
+    let at: u64 = 0
+    let found = false
+    while !found {
+        // With `d` different characters one gets this far on the diagonals x - y = 2 * i - d: x, one number each. The
+        // d numbers for one less stand right ahead of them. One more is new: x stays. One more is gone: x + 1.
+        let row = s.reach.len()
+        for i in 0..d + 1 {
+            let x: u64 = 0
+            if i < d { x = s.reach[row - d + i].to_u64() }
+            if i > 0 { x = std.num.max(x, s.reach[row - d + i - 1].to_u64() + 1) }
+            let y = x + d - 2 * i
+            let from = x
+            while x < n && y < m && (s.wa[x] ^ s.wb[y]) & 0x1fffff == 0 { x += 1; y += 1 }
+            s.reach.push(x.to_u32())
+            if left <= x - from { s.left = 0; return false }
+            left -= x - from + 1
+            if x - from >= SURE || x == n && (y == m || y < m && !a_ends) || y == m && x < n && !b_ends { found = true; at = i; break }
+        }
+        if found { break }
+        if d == deep { s.left = left; return false }
+        d += 1
+    }
+    s.left = left
+    // Back along the way that got there.
+    let row = s.reach.len() - 1 - at
+    while d > 0 {
+        let down: u64 = if at < d { s.reach[row - d + at].to_u64() + 1 } else { 0 }
+        let right: u64 = if at > 0 { s.reach[row - d + at - 1].to_u64() + 1 } else { 0 }
+        // The character of the result, at y - 1, is new, or the one of the original, at x - 1, is gone.
+        if down > right { s.todo.push(s.wb[down - 1 + d - 2 * at - 1] >> 21 << 1) }
+        else { s.todo.push(s.wa[right - 1] >> 21 << 1 | 1); at -= 1 }
+        row -= d
+        d -= 1
+    }
+    true
+}
+
+/// Every stretch of BLOCK characters of the original, one behind the other, by a hash of its small letters.
+struct Blocks {
+    hash: Vec<u64> = []
+    /// Where it stands + 1; 0 for none, all ones when it is there twice.
+    at: Vec<u64> = []
+}
+const TIMES: u64 = 0x9e3779b97f4a7c15
+const TWICE: u64 = 0xffffffffffffffff
+/// Tries for a free place: a text made to fill the same places is not searched through.
+const TRIES: u64 = 8
+
+/// The place of `hash` or a free one.
+fn Blocks.slot(s: Blocks, hash: u64) -> Option<u64> {
+    let mask = s.hash.len() - 1
+    let i = (hash ^ hash >> 32) & mask
+    for _ in 0..TRIES {
+        if s.at[i] == 0 || s.hash[i] == hash { return .Some(i) }
+        i = (i + 1) & mask
+    }
+    .None
+}
+fn Blocks.of(a: [u8], from: u64, to: u64) -> Blocks {
+    let size: u64 = 64
+    while size * BLOCK < (to - from) * 2 { size *= 2 }
+    let s = Blocks { hash: std.Vec.filled(size, 0u64), at: std.Vec.filled(size, 0u64) }
+    let i = from
+    let start = from
+    let h: u64 = 0
+    let n: u64 = 0
+    while i < to {
+        if is_blank(a[i]) { i += 1; continue }
+        if n == 0 { start = i }
+        let (c, w) = char_at(a, i)
+        h = h.wrapping_mul(TIMES).wrapping_add(alike(c).to_u64() + 1)
+        i += w
+        n += 1
+        if n < BLOCK { continue }
+        if s.slot(h) is .Some(k) { s.at[k] = if s.at[k] == 0 { start + 1 } else { TWICE }; s.hash[k] = h }
+        n = 0
+        h = 0
+    }
+    s
+}
+/// Where both go on after a long part that differs: the first block of the result that stands once in the original,
+/// not before `i`. Then back to the first character that is still the same. A wrong answer does no harm: whatever is not
+/// the same from there on is found like any other change.
+fn Blocks.meet(s: Blocks, a: [u8], b: [u8], i: u64, j: u64, ea: u64, eb: u64) -> Option<(u64, u64)> {
+    let first: u64 = 1
+    for _ in 1..BLOCK { first = first.wrapping_mul(TIMES) }
+    // The last BLOCK characters: where each stands << 21 | its small letter.
+    let ring = std.Vec.filled(BLOCK, 0u64)
+    let h: u64 = 0
+    let n: u64 = 0
+    let y = j
+    while y < eb {
+        if is_blank(b[y]) { y += 1; continue }
+        let (d, w) = char_at(b, y)
+        let r = n % BLOCK
+        if n >= BLOCK { h = h.wrapping_sub(((ring[r] & 0x1fffff) + 1).wrapping_mul(first)) }
+        h = h.wrapping_mul(TIMES).wrapping_add(alike(d).to_u64() + 1)
+        ring[r] = y << 21 | alike(d).to_u64()
+        n += 1
+        y += w
+        if n < BLOCK { continue }
+        let .Some(k) = s.slot(h) else { continue }
+        if s.at[k] == 0 || s.at[k] == TWICE || s.at[k] <= i { continue }
+        let ia = s.at[k] - 1
+        let jb = ring[n % BLOCK] >> 21
+        loop {
+            let (c, x) = before(a, ia, i)
+            let (e, z) = before(b, jb, j)
+            if x == ia || z == jb || alike(c) != alike(e) { return .Some((ia, jb)) }
+            ia = x
+            jb = z
+        }
+    }
+    .None
+}
+/// The last character before `i` that is not blank, not before `from`, and where it stands: `i` for none.
+fn before(t: [u8], i: u64, from: u64) -> (u32, u64) {
+    let x = i
+    while x > from && is_blank(t[x - 1]) { x -= 1 }
+    if x == from { return (0, i) }
+    x -= 1
+    while x > from && inside(t[x]) { x -= 1 }
+    (char_at(t, x).0, x)
+}
+
+/// Every place where `b` is not `a`.
+pub fn compare(a: str, b: str) -> Found { compared(a, b) }
+fn compared(a: [u8], b: [u8]) -> Found {
+    let f = Found {}
+    if a.len() > 0xffffffff || b.len() > 0xffffffff { f.large = true; return f }
+    // What is equal at both ends is left out.
+    let i = std.bytes.common_prefix_len(a, b)
+    while i > 0 && (i < a.len() && inside(a[i]) || i < b.len() && inside(b[i])) { i -= 1 }
+    let j = i
+    let ea = a.len()
+    let eb = b.len()
+    while ea >= i + 8 && eb >= j + 8 && std.bytes.load_u64_le(a, ea - 8) == std.bytes.load_u64_le(b, eb - 8) { ea -= 8; eb -= 8 }
+    while ea > i && eb > j && a[ea - 1] == b[eb - 1] { ea -= 1; eb -= 1 }
+    while ea < a.len() && eb < b.len() && (inside(a[ea]) || inside(b[eb])) { ea += 1; eb += 1 }
+
+    let s = Search { left: std.num.min(STEPS, 600_000 + 4 * (a.len() + b.len())) }
+    let blocks: Option<Blocks> = .None
+    // How many characters are equal since the last place, and whether all of them are of one word.
+    let same: u64 = 0
+    let word = false
+    loop {
+        // From here on nothing can belong to the last place any more: what is equal goes by eight at a time.
+        if same > SURE && s.todo.len() == 0 {
+            let was = i
+            while i + 8 <= ea && j + 8 <= eb && std.bytes.load_u64_le(a, i) == std.bytes.load_u64_le(b, j) { i += 8; j += 8 }
+            while i > was && (i < a.len() && inside(a[i]) || j < b.len() && inside(b[j])) { i -= 1; j -= 1 }
+        }
+        // The next character that both have, at x and y; what is before it and differs is a place.
+        let x = past(a, i, ea)
+        let y = past(b, j, eb)
+        let solid = false
+        while x < ea || y < eb {
+            if s.todo.len() > 0 {
+                let next = s.todo[s.todo.len() - 1]
+                let at = next >> 1
+                if next & 1 == 1 && at == x { x = past(a, x + char_at(a, x).1, ea) }
+                else if next & 1 == 0 && at == y { y = past(b, y + char_at(b, y).1, eb) }
+                else { break }
+                s.todo.truncate(s.todo.len() - 1)
+                solid = true
+                continue
+            }
+            if x < ea && y < eb && alike(char_at(a, x).0) == alike(char_at(b, y).0) { break }
+            solid = true
+            if x == ea || y == eb { x = ea; y = eb; break }
+            let found = false
+            let other = false
+            for (far, deep) in LOOKS {
+                if s.left < far * 2 { break }
+                s.left -= far * 2
+                coming(mut s.wa, a, x, ea, far)
+                coming(mut s.wb, b, y, eb, far)
+                found = s.go(s.wa.len() < far, s.wb.len() < far, deep)
+                if found { break }
+                // It saw the rest of both, and more than half of it is new or gone: that is an answer too.
+                other = s.wa.len() < far && s.wb.len() < far && s.wa.len() + s.wb.len() <= deep * 2 && s.left > 0
+            }
+            if found { continue }
+            if other { x = ea; y = eb; break }
+            if blocks is .None { blocks = .Some(Blocks.of(a, x, ea)) }
+            let to: Option<(u64, u64)> = if blocks is .Some(t) { t.meet(a, b, x, y, ea, eb) } else { .None }
+            if to is .Some((ia, jb)) { x = ia; y = jb; break }
+            f.large = true
+            x = ea
+            y = eb
+        }
+        if x == ea && y == eb {
+            f.gap(a, b, (i, j), (x, y), solid, same < 3 || word && same < 24)
+            return f
+        }
+        if x > i || y > j { f.gap(a, b, (i, j), (x, y), solid, same < 3 || word && same < 24) }
+        if solid { same = 0; word = true }
+        let (c, n) = char_at(a, x)
+        let (d, m) = char_at(b, y)
+        if c != d {
+            f.add(a, b, (x, y), (x + n, y + m), true, same < 3 || word && same < 24)
+            same = 0
+            word = true
+        } else {
+            same += 1
+            if !wordy(c) { word = false }
+        }
+        i = x + n
+        j = y + m
+    }
+}

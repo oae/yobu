@@ -1,0 +1,57 @@
+namespace yobu.base
+
+test "links: the host of a link" {
+    for (text, host) in [
+        ("https://Example.com/a?b#c", "example.com"), ("HTTP://example.com:8080", "example.com"), ("https://example.com:/", "example.com"), ("https://a:b@evil.test/", "evil.test"), ("https://example.com/@evil.test", "example.com")
+        ("https://example.com\\@evil.test", "example.com"), ("https://example.com?@evil.test", "example.com"), ("https://a@b@evil.test", "evil.test"), ("https://[::1]:80/x", "[::1]"), ("https://\u{430}.test/", "\u{430}.test")
+    ] { assert (url_host(text) ?? "none") == host }
+    for text in [
+        "", "https://", "https:///evil.test", "https:/evil.test", "ftp://a.test", "xhttps://a.test", " https://a.test", "https://a.test b", "https://a.test\n", "https://a.te\tst", "https://a.test:x/", "https://a.test:123456/", "https://a%2etest/"
+        "https://a|b.test", "https://[::1/", "https://[]/", "https://[::1]x/", "https://user@/"
+    ] { assert url_host(text) is .None }
+}
+
+test "links: the addresses inside of a text, each to its next blank" {
+    let t = "ş (https://a.test/x), http://b.test/?u=https://c.test\nxhttp://d.test:// :// http:// https:/e.test HTTPS://"
+    let found: Vec<str> = []
+    let at: u64 = 0
+    while next_address(t, at) is .Some(p) { found.push(t[p.from..p.to].clone()); at = p.to }
+    assert found == ["https://a.test/x),", "http://b.test/?u=https://c.test", "http://d.test://", "http://", "HTTPS://"]
+}
+
+test "links: hosts that the original did not have" {
+    let was = "https://old.test/a and https://user@known.test, see"
+    assert new_hosts(was, "https://OLD.test/b https://known.test./ http://user/") == []
+    assert new_hosts(was, "https://new.test/b https://old.test@evil.test/ https://a.test/?u=https://b.test/c") == ["new.test", "evil.test", "a.test", "b.test"]
+    // A part that somebody copies out of a longer one leads somewhere too.
+    assert new_hosts("", "https://a.test@b.test/") == ["b.test", "a.test"] && new_hosts("", "(https://a.test)") == ["a.test"] && new_hosts("", "https://a.test,https://b.test") == ["a.test", "b.test"]
+    assert new_hosts("", "https://a.test:80/ https://[::1]/ a.test ://x.test") == ["a.test", "[::1]"]
+    // What a preview would look up stands in the list, or no name service has it.
+    assert new_hosts("", "https://a!b.test/ https://a.b!/ https://${"a".repeat(254)}/ https://./") == ["a!b.test", "a", "a.b"]
+    let many = ""
+    for i in 0..40 { many.push(" https://h$i.test") }
+    assert new_hosts("", many).len() == NEW_HOSTS + 1 && new_hosts(many, many) == []
+}
+
+test "links: a host is read as a browser reads it" {
+    let cases: Vec<(str, Vec<str>)> = [
+        ("https://github.com%2eevil.test/a", ["github.com.evil.test"]), ("https://github.com%2Eevil%2Etest", ["github.com.evil.test"]), ("https://ev%69l.test/a", ["evil.test"]), ("https://EV%49L.test/a", ["evil.test"])
+        ("https://caf%C3%A9.test/", ["caf\u{e9}.test"]), ("https://a%ff.test/", ["a\u{fffd}.test"]), ("https://a%2etest%3a80/", ["a.test"])
+        // Written so twice nobody reads it. It is shown as it is.
+        ("https://a.test%252eevil.test/", ["a.test%2eevil.test"]), ("https://a.test%252e/", ["a.test%2e"]), ("https://a.test%2fevil.test/", ["a.test"]), ("https://a.test%40evil.test/", ["evil.test", "a.test"])
+        // A sign by itself, as in a pattern of a program, is none of the host.
+        ("https://a.test%s/ https://a.test%", ["a.test"]), ("https://[2001:db8::1])", ["[2001:db8::1]"]), ("https://[2001:DB8::1], ok", ["[2001:db8::1]"]), ("https://[::1]:80> https://[::1", ["[::1]"])
+        // A browser leaves tabs and line breaks out of an address.
+        ("https://github.com\t.evil.test/a", ["github.com.evil.test", "github.com"]), ("https://git\n.hub\r\n\t.evil.test:80/", ["git.hub.evil.test", "git"]), ("https://a.test\n@evil.test/", ["evil.test", "a.test"])
+        ("https://a.test\n%2eb.test/", ["a.test.b.test", "a.test"]), ("https://pay\n-login.evil.test", ["pay-login.evil.test", "pay"])
+        // What begins a new word or line does not go on with the host.
+        ("https://a.test\tb.test\nhttps://c.test\n---\nhttps://d.test\n- e.test\nhttps://f.test\n@anna, https://g.test\n...and https://h.test/\n.i.test", ["a.test", "c.test", "d.test", "f.test", "g.test", "h.test"])
+    ]
+    for (text, hosts) in cases { assert new_hosts("", text) == hosts }
+    let wide = "${"ａ".repeat(60)}.${"ｂ".repeat(30)}.evil.test"
+    assert new_hosts("", "https://$wide/a") == [wide]
+    // Small, this letter is an i with a dot more: no i, and another host.
+    assert url_host("https://g\u{130}thub.com/a") == .Some("gi\u{307}thub.com") && new_hosts("https://github.com/a", "https://G\u{130}THUB.com/a") == ["gi\u{307}thub.com"]
+    // The same host, however it is written.
+    assert new_hosts("https://github.com/a", "https://git%68ub.com/b") == []
+}
