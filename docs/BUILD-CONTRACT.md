@@ -163,7 +163,8 @@ Theme.side(t, dark) -> Option<Side>, Side.colors(s) -> Colors       // all 23 co
 Side.weak(s) -> Vec<Weak { name, on, has, needs }>    // pairs that are hard to read
 Colors.telling(c, what: Telling) -> Colors            // what to draw a warning, a question, a covered clip, a note or a button
                                                       // that deletes in: the theme's colours, or Yobu's where those could not
-                                                      // be read. The wallpaper's colours stay as they are
+                                                      // be read. The wallpaper's colours stay as they are, but for
+                                                      // .Allow and .Change, which are about plugins
 Colors.small(c) -> SmallShelf, SmallShelf.colors(s) -> Colors       // a tile or a card, and back for drawing
 themes_dir() -> str, Themes.load(dir) -> Themes { all: Vec<Listed { id, own, theme }>, broken: Vec<Broken { file, why }> }
 Themes.called(t, name) -> Option<u64>, theme_called(dir, name) -> Option<Listed>   // by id, else by name; without the list

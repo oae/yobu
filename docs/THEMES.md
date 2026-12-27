@@ -301,8 +301,10 @@ read: where yours have less than 4.5, Yobu's own colours take their place, for t
 The command says where:
 
 ```text
-On the light side Yobu uses its own colors for: what could not be kept, questions, why something is off
+On the light side Yobu uses its own colors for: what could not be kept, questions, why something is off, allowing a plugin, what a plugin changed
 ```
+
+The two about plugins are for a page and a card that are still to come. They hold for the wallpaper's colours, too.
 
 Buttons that delete can always be seen. The way to another theme cannot be hidden either: the button for the settings,
 **Themes** in it and the names of the themes can be seen even if everything has the same colour. `yobu theme use yobu` in
@@ -515,7 +517,7 @@ You want brown ink on old paper, and the same by candlelight for the evening.
    Hard to read on the light side: star on card with accent, contrast 2.3 instead of 4.5
    Hard to read on the light side: number on card, contrast 2.9 instead of 4.5
    Hard to read on the light side: comment on card, contrast 2.5 instead of 4.5
-   On the light side Yobu uses its own colors for: what could not be kept, questions, why something is off
+   On the light side Yobu uses its own colors for: what could not be kept, questions, why something is off, allowing a plugin, what a plugin changed
    ```
 
    Nine lines, but only two mistakes: `muted` and `star`. `comment` and `number` follow them. The last line names what is

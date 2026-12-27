@@ -24,11 +24,15 @@ pub enum Telling {
     /// The way to the page Themes, and the names there: so any theme can be left again.
     Way
     Names
+    /// The page where a plugin is allowed: its words, buttons, names with their marks, and the lines of a list.
+    Allow
+    /// What a plugin changed: the card with its result, the line that says it, and the full view with its marks.
+    Change
 }
-const TELLINGS: [(Telling, str); 10] = [
+const TELLINGS: [(Telling, str); 12] = [
     (.Warning, "warnings"), (.Refused, "what could not be kept"), (.Question, "questions"), (.CardQuestion, "questions on cards")
     (.Covered, "covered clips"), (.Note, "notes"), (.Reason, "why something is off"), (.Deleting, "buttons that delete")
-    (.Way, "the way to the themes"), (.Names, "the names of the themes")
+    (.Way, "the way to the themes"), (.Names, "the names of the themes"), (.Allow, "allowing a plugin"), (.Change, "what a plugin changed")
 ]
 
 fn Telling.needs(t: Telling) -> f64 { if t == .Deleting || t == .Way || t == .Names { 3.0 } else { 4.5 } }
@@ -46,16 +50,31 @@ fn Colors.pairs(c: Colors, what: Telling) -> Vec<(u32, u32)> {
         // As they stand there, under the pointer, and chosen.
         .Way => [(c.soft, c.canvas), (c.soft, c.card), (c.soft, c.raised), (c.text, c.raised), (c.accent_text, c.hover)]
         .Names => [(c.text, c.card)]
+        .Allow => c.page()
+        .Change => {
+            let all = c.page()
+            for words in [c.text, c.accent_text] { all.push((words, c.changed())) }
+            all
+        }
     }
 }
+/// The words of a whole page on `card`: with fields, chips, buttons, marks and an error.
+fn Colors.page(c: Colors) -> Vec<(u32, u32)> {
+    [
+        (c.text, c.card), (c.soft, c.card), (c.muted, c.card), (c.accent_text, c.card), (c.danger, c.card), (c.danger, c.alarm()), (c.text, c.well), (c.muted, c.well)
+        (c.text, c.raised), (c.soft, c.raised), (c.muted, c.raised), (c.text, c.hover), (c.on_accent, c.accent), (c.on_accent, c.accent_lit())
+    ]
+}
+/// What is behind a changed place, on `card`. It may be hard to tell from that: a line in `accent_text` belongs below it.
+pub fn Colors.changed(c: Colors) -> u32 { mix(c.card, c.accent, 0.16) }
 /// What is behind the words of an error.
 pub fn Colors.alarm(c: Colors) -> u32 { mix(c.card, c.danger, 0.14) }
 
 /// The colours to tell something in: the theme's own, unless its words could not be read then. Then they are those of
 /// Yobu's theme, for the words and for what is behind them. Whoever draws has to use both from here. The wallpaper's
-/// colours are no theme that somebody wrote.
+/// colours are no theme that somebody wrote; but what a plugin may do and what it did has to be read over any wallpaper.
 pub fn Colors.telling(c: Colors, what: Telling) -> Colors {
-    if c.wallpaper || (c.pairs(what).all { x => contrast(x.0, x.1) >= what.needs() }) { return c }
+    if c.wallpaper && what != .Allow && what != .Change || (c.pairs(what).all { x => contrast(x.0, x.1) >= what.needs() }) { return c }
     if luminance(c.canvas) < MIDDLE { return Colors {} }
     let own = built_in("yobu").and_then { move t => t.light }
     if own is .Some(s) { s.colors() } else { Colors {} }

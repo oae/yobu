@@ -255,7 +255,8 @@ or black. A program that checks themes should name every pair that has less than
 program that shows them shows them all the same: a theme is never refused for its colours.
 
 This section is about themes. Colours that a program has from somewhere else, as Yobu has those that Caelestia makes
-from the wallpaper, are drawn just as they are: 78 % of the canvas on both sides, and nothing of 4.1.
+from the wallpaper, are drawn just as they are: 78 % of the canvas on both sides, and of 4.1 only the two lines about
+plugins.
 
 ### 4.1 Themes can't hide warnings
 
@@ -275,11 +276,14 @@ its dark side if the canvas of the worn side is dark (3.3), else those of its li
 | buttons that delete | `danger` on `card`, `mix(card, danger, 0.16)`, `raised` and `hover` | 3 |
 | the way to the themes | `soft` on `canvas`, `card` and `raised`, `text` on `raised`, `accentText` on `hover` | 3 |
 | the names of the themes | `text` on `card` | 3 |
+| allowing a plugin | `text`, `soft`, `muted`, `accentText` and `danger` on `card`, `danger` on `mix(card, danger, 0.14)`, `text` and `muted` on `well`, `text`, `soft` and `muted` on `raised`, `text` on `hover`, `onAccent` on `accent` and on the lit accent | 4.5 |
+| what a plugin changed | the same, and `text` and `accentText` on `mix(card, accent, 0.16)` | 4.5 |
 
 The buttons that delete are the bin on a card and on a theme, and those for what was read in pictures. Most do it at
 once, so nobody may click one without seeing it; `Undo` on a deleted theme counts as a question on a card. The way to the
 themes is the button for the settings and the name of the page Themes in them, under the pointer too. With the names on
-that page it has to be seen, so that a theme whose words have the colour of their ground can be left again. A program that
+that page it has to be seen, so that a theme whose words have the colour of their ground can be left again. The last two
+lines are for a page and a card that do not exist yet; they hold for the wallpaper's colours, too. A program that
 checks themes should name the lines that are not shown in the theme's own colours.
 
 ## 5. Errors

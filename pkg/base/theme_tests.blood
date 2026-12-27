@@ -116,10 +116,10 @@ test "themes: none can hide a warning, a question or the way to another theme" {
     // And only for what could not be read. The rest is exactly what the theme says.
     let s = some(some(built_in("ocean"))?.dark)?
     s.own[DANGER] = 0x3a2024ff
-    assert unsaid(s) == "warnings, what could not be kept, questions, buttons that delete"
+    assert unsaid(s) == "warnings, what could not be kept, questions, buttons that delete, allowing a plugin, what a plugin changed"
     s.own[DANGER] = 0
     s.own[TEXT] = s.colors().raised
-    assert unsaid(s) == "what could not be kept, questions, questions on cards, covered clips, notes, why something is off, the way to the themes, the names of the themes"
+    assert unsaid(s) == "what could not be kept, questions, questions on cards, covered clips, notes, why something is off, the way to the themes, the names of the themes, allowing a plugin, what a plugin changed"
     assert s.colors().telling(.Warning) == s.colors()
     // A little under the line is under it; the way to another theme only has to be seen.
     let edge = Colors { canvas: 0x000000ff, card: 0x000000ff, text: 0x747474ff, soft: 0x747474ff, ..Colors {} }
@@ -146,10 +146,47 @@ test "themes: none can hide a warning, a question or the way to another theme" {
 test "themes: the wallpaper's colours are drawn as they are, however weak" {
     for canvas in ["1e2030", "eff1f5"] {
         let c = some(scheme_colors("{ \"colours\": { \"background\": \"$canvas\", \"onSurface\": \"808080\", \"surfaceContainer\": \"808080\", \"error\": \"808080\", \"onPrimary\": \"808080\", \"primary\": \"808080\" } }"))?
-        for (what, _) in TELLINGS { assert c.telling(what) == c }
+        for (what, _) in TELLINGS { if what != .Allow && what != .Change { assert c.telling(what) == c } }
+        // But for these two the wallpaper has no say.
+        for what in [Telling.Allow, .Change] { assert c.telling(what) != c && !c.telling(what).wallpaper && luminance(c.telling(what).card) < MIDDLE == luminance(c.canvas) < MIDDLE }
         assert c.panel() == some(parse_color("#${canvas}c7"))? && c.accent_lit() == c.accent
         assert Colors { wallpaper: false, ..c }.telling(.Warning) != c
     }
+}
+
+test "themes: no theme and no wallpaper can hide what a plugin may do or what it changed" {
+    let seed: u64 = 23
+    let (kept, left) = (0u64, 0u64)
+    for n in 0u64..10000 {
+        let s = Side { canvas: 0, accent: 0 }
+        seed = random(seed)
+        s.canvas = (seed >> 20 & 0xffffffff).to_u32() | 255
+        s.accent = (seed >> 32).to_u32() | 255
+        // From themes that set nothing else to themes that set everything.
+        for i in 0..COLOR_NAMES.len() {
+            seed = random(seed)
+            if seed >> 60 < n % 17 { s.own[i] = (seed >> 24 & 0xffffffff).to_u32() | 255 }
+        }
+        let c = Colors { wallpaper: n % 3 == 0, ..s.colors() }
+        for what in [Telling.Allow, .Change] {
+            let t = c.telling(what)
+            for (words, ground) in t.pairs(what) { assert contrast(words, ground) >= 4.5 }
+            if t == c { kept += 1 } else { left += 1; assert t == Colors {} || luminance(c.canvas) >= MIDDLE }
+        }
+    }
+    // Both happen, so both were looked at.
+    assert kept > 1000 && left > 1000
+    for color in [BLACK, WHITE, 0x2050c0ff, 0x808080ff] { for wallpaper in [true, false] {
+        let c = Colors { wallpaper, ..Side { canvas: color, accent: color, own: [color; 17] }.colors() }
+        for what in [Telling.Allow, .Change] {
+            let t = c.telling(what)
+            assert t != c && t.pairs(what).all { x => contrast(x.0, x.1) >= 4.5 }
+        }
+    } }
+    // Every pair counts: one that is too weak is enough, and the ones of a changed place only for that.
+    let mark = Colors { accent: 0xe0ff60ff, accent_text: 0x7a8a90ff, on_accent: 0x000000ff, ..Colors {} }
+    assert contrast(mark.accent_text, mark.card) >= 4.5 && contrast(mark.accent_text, mark.changed()) < 4.5
+    assert mark.telling(.Allow) == mark && mark.telling(.Change) == Colors {}
 }
 
 test "themes: what a side sets itself stays, and the rest goes around it" {

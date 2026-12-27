@@ -211,7 +211,9 @@ plugins are all plausible.
   question, that a clip is covered, or why something is off: where its own
   colours have a contrast below 4.5 to 1, Yobu's own are used. The same goes for
   buttons that delete, below 3 to 1. The colours that Caelestia makes from the
-  wallpaper are not a theme and are drawn as they are.
+  wallpaper are not a theme and are drawn as they are, but for two places that
+  are still to come: where a plugin is allowed, and where Yobu says what one
+  changed.
 - No program leaves a core dump or lets another process of the user attach to
   it, except `yobu ask-portal`: the settings portal does not answer a program
   that it may not look at. It runs for a moment, opens neither the history nor
