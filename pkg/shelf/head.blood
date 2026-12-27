@@ -154,6 +154,12 @@ fn App.tab_words(a: App, tab: u64, color: u32, weight: i32) -> (Text, f64) needs
     if side { look = look.within(a.tab_at[tab].w - mark - TAB_AIR, 1) }
     (lay(a.s.fonts, a.tab_name(tab), look, []), mark)
 }
+/// How wide a tab with a name is.
+fn App.tab_wide(a: App, tab: u64) -> f64 needs { Cairo, std.Unsafe } {
+    let (l, mark) = a.tab_words(tab, 0, 600)
+    l.drop()
+    l.w.ceil() + mark + if a.pack == 2 { 14.0 } else { 28.0 }
+}
 const TAB_AIR: f64 = 12.0
 /// Where the tabs are, each from the first one's left end, and how wide the search field is. It keeps its width (`keep`) while
 /// the shelf is open. The words about a deletion have their place beside them from the start: nothing moves for them.
@@ -169,16 +175,16 @@ fn App.measure_tabs(mut a: App, keep: bool) needs { Sys } {
     // Below some 900 px there is no such place: the words lie on the last marks then.
     let room = all - a.undo_w - APART * 2.0
     if room < MARKS_CLOSE + LEAST { room = all }
-    for pack in 0u64..4 {
+    // What is shown already keeps its names.
+    for pack in (if keep { a.pack } else { 0 })..4 {
         a.pack = pack
         a.tab_at.clear()
         let x: f64 = 0.0
-        // On a narrow screen the marks stand closer together, so that the last one is not under those words.
-        let each = std.num.min((room + 4.0 - if keep { a.field_w } else { LEAST }) / std.num.max(a.tabs.len(), 1).to_f64() - 4.0, 46.0).floor()
+        // On a narrow screen the marks stand closer together, so that the last one is not under those words. There is room for all that the
+        // clipboard can have: another one moves none of them.
+        let each = std.num.min((room + 4.0 - if keep { a.field_w } else { LEAST }) / std.num.max(a.tabs.len(), CLIPS.len()).to_f64() - 4.0, 46.0).floor()
         for tab in 0..a.tabs.len() {
-            let (l, mark) = a.tab_words(tab, 0, 600)
-            let w = if pack == 3 { std.num.max(each, 18.0) } else { l.w.ceil() + mark + if pack == 2 { 14.0 } else { 28.0 } }
-            l.drop()
+            let w = if pack == 3 { std.num.max(each, 18.0) } else { a.tab_wide(tab) }
             a.tab_at.push(rect(x, 0.0, w, BAR))
             x += w + 4.0
         }

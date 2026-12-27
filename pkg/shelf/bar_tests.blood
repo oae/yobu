@@ -32,6 +32,45 @@ fn Desk.dot(d: Desk, n: Node, x: f64, y: f64) -> u32 needs { std.Unsafe } {
 }
 
 
+/// Tabs come in while the shelf is open: none of the others moves, and one without room comes with the next opening.
+fn tabs_come_in(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    let waited: u64 = 0
+    for (wide, first) in [(900.0f64, 3u64), (1024.0, 3), (1152.0, 3), (1152.0, 5), (1366.0, 3), (1366.0, 5), (1536.0, 2), (1600.0, 5), (1920.0, 3), (1920.0, 5), (3200.0, 3)] { for n in [1u64, 2, 9] {
+        d.offer(titled(n), [])?
+        d.has_kinds(first)
+        d.opened(wide)?
+        assert d.a.tabs.len() == first + 1
+        for more in first + 1..8 {
+            let (was, pack, bar) = (d.a.tab_at.clone(), d.a.pack, d.in_bar())
+            d.has_kinds(more)
+            d.say(dozen())?
+            let now = d.in_bar()
+            assert d.a.pack == pack && same_box(now[0], bar[0]) && d.a.tab_at.len() == d.a.tabs.len()
+            for i in 0..d.a.icon_at.len() { assert same_box(now[1 + i], bar[1 + i]) }
+            for i in 0..was.len() { assert same_box(d.a.tab_at[i], was[i]) }
+            if wide >= 960.0 { assert d.has_words_place() }
+            if pack == 3 { assert d.a.tabs.len() == more + 1 } else if d.a.tabs.len() <= more { waited += 1 }
+        }
+        d.opened(wide)?
+        assert d.a.tabs.len() == 8
+    } }
+    assert waited > 0
+    // The tabs of another source have their names again, where there is room for those.
+    d.opened(1152.0)?
+    assert d.a.pack == 3
+    d.alt_digit(2)?
+    d.hand_over(LIST)?
+    let _ = d.rest()?
+    assert d.a.pack == 0 && d.a.tabs.len() == 4
+    // On a side edge there is a line for each four of them.
+    d.has_kinds(2)
+    d.on_screen("left", 1920.0, 1080.0, 1.0)?
+    d.say(dozen())?
+    d.has_kinds(7)
+    d.say(dozen())?
+    assert d.a.tabs.len() == 8
+}
 /// What stands in the bar for a moment, and a warning there, are fitted again to what comes in before them.
 fn words_give_way(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.with_titled(dir, 9)?
@@ -56,7 +95,7 @@ fn words_give_way(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std
     } }
 }
 
-enum Row { Words }
+enum Row { In, Words }
 fn bar_alone(which: Row) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -64,9 +103,13 @@ fn bar_alone(which: Row) needs { Sys } fails { std.sys.IoError, std.os.Errno, st
     let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
     provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
         match which {
+            .In => tabs_come_in(dir)?
             .Words => words_give_way(dir)?
         }
     }
+}
+test "nothing in the bar moves when a tab comes in" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { bar_alone(.In)? }
 }
 test "a message and a warning in the bar give way to what comes in before them" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { bar_alone(.Words)? }

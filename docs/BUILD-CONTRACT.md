@@ -548,7 +548,8 @@ As a systemd unit (`SYSTEMD_EXEC_PID` is its own id) the shelf puts `systemd-run
 What fills the row is a source: the clipboard, or a list of a plugin (`sources.blood`). `App.sources` has them as the daemon
 gives them, `App.src` is the chosen one, and `App.tabs` are the tabs of that one alone. A tab of the clipboard is there when
 the history has clips of its kind (`has` of the answer to `query`), and All and the chosen one always are; while the shelf is
-open a new one comes in at the end and none goes. `sources` is asked before `query`, so the bar is right in the first frame.
+open a new one comes in at the end where there is room for it, else with the next opening; none goes, and none moves.
+`sources` is asked before `query`, so the bar is right in the first frame.
 
 - With one source the mark of Yobu stands before the field, with two to six their icons do. When there are more, the first five
   have one and "…" has the place of the sixth; on a narrow screen it comes sooner. On a side edge the icons, or that mark, have a line of their own above the field,
