@@ -68,7 +68,7 @@ times as much.
 Arch Linux packages, for building and for running:
 
 ```text
-base-devel git clang cmake ninja curl python openssl cairo pango libxkbcommon bubblewrap xdg-utils
+base-devel git clang cmake ninja curl python openssl cairo pango libxkbcommon xdg-utils
 ```
 
 and a Secret Service such as `gnome-keyring`. Then:

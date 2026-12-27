@@ -18,7 +18,7 @@ TRACKED_VARS="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/h
 
 # A release archive has no sources.
 [ -d "$PROJECT_ROOT/pkg" ] && tools="git clang cmake ninja g++" || tools=
-for command in $tools curl systemctl hyprctl bwrap python3; do
+for command in $tools curl systemctl hyprctl python3; do
     command -v "$command" >/dev/null 2>&1 || {
         printf 'Missing required command: %s\n' "$command" >&2
         exit 1

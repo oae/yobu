@@ -4,10 +4,10 @@
 set -euo pipefail
 
 archive="yobu-linux-$(uname -m)"
-libraries=(python3 curl bubblewrap)
+libraries=(python3 curl)
 case $(. /etc/os-release; echo "$ID") in
-  arch) pacman -Syu --noconfirm --needed "${libraries[@]/python3/python}" pango cairo libxkbcommon gcc pkgconf openssl dbus gnome-keyring \
-    libsecret wl-clipboard iproute2 ttf-dejavu && pacman -S --noconfirm --needed "$(pacman -Ssq '^wlroots' | sort -V | tail -1)" ;;
+  arch) pacman -Syu --noconfirm --needed "${libraries[@]/python3/python}" pango cairo libxkbcommon bubblewrap gcc pkgconf openssl dbus \
+    gnome-keyring libsecret wl-clipboard iproute2 ttf-dejavu && pacman -S --noconfirm --needed "$(pacman -Ssq '^wlroots' | sort -V | tail -1)" ;;
   debian) apt-get update -qq && apt-get install -y -qq --no-install-recommends "${libraries[@]}" libpangocairo-1.0-0 libxkbcommon0 ;;
   fedora) dnf install -y -q "${libraries[@]}" pango cairo libxkbcommon ;;
 esac >/tmp/packages.log 2>&1 || { tail -20 /tmp/packages.log; exit 1; }
@@ -35,7 +35,7 @@ left=$(find /tmp/home -type f ! -name config.toml ! -name hypr-user.lua)
 [[ -z $left ]] || { echo "left behind: $left"; exit 1; }
 
 [[ $archive == *x86_64 && -e /etc/arch-release ]] || exit 0
-# Not as root: what root may write in /proc the test's sandbox covers, and then the kernel lets no plugin have a /proc.
+# Not as root: nobody uses Yobu as root.
 useradd --uid 1000 --create-home made-up
 chown -R made-up: /tmp/src
 cd /tmp/src

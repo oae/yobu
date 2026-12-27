@@ -1,0 +1,42 @@
+/// Whether the code of a plugin can run on this computer. Many things decide that, so it is not guessed from any of them:
+/// the least plugin there can be is run like every other one.
+namespace yobu.daemon
+
+/// Machine code that says the text it is given: `begin->say(begin, 'T', in + name, n)`, see pkg/plug/native/last.h.
+const ECHO_X64: [u8; 11] = [0x48, 0x01, 0xf2, 0xbe, 0x54, 0, 0, 0, 0xff, 0x67, 0x10]
+const ECHO_ARM64: [u8; 16] = [0x22, 0, 0x02, 0x8b, 0x81, 0x0a, 0x80, 0x52, 0x04, 0x08, 0x40, 0xf9, 0x80, 0, 0x1f, 0xd6]
+
+/// An image as `pack` makes them, with one page of code and nothing else.
+fn least_image() -> Vec<u8> {
+    let arm = std.os.host_arch_raw() is .Some(.Aarch64)
+    let out = std.bytes.Bytes.with_capacity(2 * PAGE)
+    out.push_str("YPI2")
+    // The processor, where it begins, where code and data begin, what travels, all of it, and how many places have addresses.
+    for n in [(if arm { CPUS[1].elf } else { CPUS[0].elf }).to_u64(), 0, 0, PAGE, PAGE, PAGE, 0] { out.push_u32_le(n.to_u32()) }
+    out.resize(PAGE, 0)
+    if arm { out.push_bytes(ECHO_ARM64) } else { out.push_bytes(ECHO_X64) }
+    out.resize(2 * PAGE, 0)
+    out.into_vec()
+}
+
+/// Runs it once.
+fn echoed() -> Reply needs { Sys } fails { yobu.base.Fault } {
+    let path = "${std.sys.temp_dir()}/yobu-sealed-${yobu.base.hex(yobu.base.random_bytes(8)?)}"
+    let image = least_image()
+    yobu.base.write_private(path, image)?
+    defer std.sys.Fs.remove(path) ?? ()
+    answer_of(Ask.run(path, yobu.base.hex(std.hash.blake3(image)), "echo", "made up")?)?
+}
+
+/// "yes", or "no" and why. Lists have no code and need none of this.
+fn sealed() -> str needs { Sys } {
+    let reply = echoed() catch { yobu.base.Fault { why } => Reply.Failed(why) }
+    sealed_by(reply, std.sys.Fs.read_text("/proc/sys/vm/memfd_noexec") ?? "")
+}
+/// `setting` is `vm.memfd_noexec`. What is run is a sealed copy in memory, and with 2 nobody may run any.
+fn sealed_by(reply: Reply, setting: str) -> str {
+    if reply is .Text("made up", _) { "yes" }
+    else if reply == .Failed(OLD_CPU.clone()) { "no: this processor lacks what plugins are built for" }
+    else if setting.trim() == "2" { "no: this system forbids code in memory files" }
+    else { "no: this system cannot seal them" }
+}

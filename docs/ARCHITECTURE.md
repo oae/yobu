@@ -17,9 +17,6 @@ interface and code rules.
    each time, for the looks of cards one that stays while the shelf is open. Nothing starts it yet but the tests and
    `yobu plugin build`.
 
-The plugins of today run outside all of them, through Bubblewrap, and speak newline-delimited JSON-RPC 2.0 over stdio. Their UI
-contribution is data, never executable code.
-
 ## Provider contract
 
 Items are one common envelope: identity, provider, kind, title, subtitle, icon, preview, metadata and declared

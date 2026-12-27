@@ -7,7 +7,7 @@ plugins are all plausible.
 ## Guarantees
 
 - The long-running daemon and clipboard provider never perform network
-  requests: their systemd unit allows Unix sockets and netlink only. The
+  requests: their systemd unit allows Unix sockets only. The
   optional URL-preview helper, `yobu-link`, is disabled from
   network access by default and requires its own explicit config permission,
   which it checks itself.
@@ -175,11 +175,7 @@ plugins are all plausible.
   of the same user: the text is in the shelf's memory.
 - A sensitive item goes back to the clipboard with the `x-kde-passwordManagerHint` type, so that other clipboard
   managers can leave it out. Yobu's own `application/x-yobu-clip` beside it tells Yobu that this is its own clip.
-- Plugins start with no network, no home directory, a private `/tmp`, and hard
-  CPU/address-space/file/process limits. The v1 runtime rejects all requested
-  filesystem grants until a user-approved grant store exists. Item content
-  remains behind opaque handles by default.
-- The coming kind of plugin is machine code, which `yobu-plug` runs behind a wall of its own: it can read what it is
+- A plugin with code is machine code, which `yobu-plug` runs behind a wall of its own: it can read what it is
   asked, write its answer and end. No file, no network, no other program, no clock (on ARM from Linux 6.12 on). The wall
   is up before its first instruction, and what runs is the copy whose digest was looked at, whatever happens to the file
   meanwhile. Nothing else of Yobu, its environment or the login name is in its memory or its registers. It cannot be

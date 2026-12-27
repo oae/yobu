@@ -30,9 +30,6 @@ Use only what Yobu needs: Blood's own `std` and `pkg/*`, no community packages.
 - What runs before the first instruction of a plugin's image, and in which order,
   is part of its wall: `docs/BUILD-CONTRACT.md`, "Plugins". Each rule of it has a
   test in `scripts/e2e/plug.py` that fails without it.
-- The plugins of today are out-of-process JSON-RPC programs started through Bubblewrap.
-  They receive opaque item handles unless a granted capability requires more.
-  Do not allow plugins to load QML or inject code into the shell.
 - The core data model is provider-neutral. Do not add provider-specific fields
   to the shared item schema; use typed metadata and declared actions.
 - Favorites, colored collections, and tags are many-to-many and must survive

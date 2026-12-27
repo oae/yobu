@@ -3,7 +3,7 @@ import base64, ctypes, http.server, json, os, signal, socket, ssl, statistics, s
 
 BIN, HOME, RUN = "/tmp/bin", "/tmp/home", "/tmp/run"
 YOBU, DB = BIN + "/yobu", HOME + "/.local/share/yobu/yobu.db"
-CONFIG, PLUGINS = HOME + "/.config/yobu/config.toml", HOME + "/.local/share/yobu/plugins"
+CONFIG = HOME + "/.config/yobu/config.toml"
 THEMES, SCHEME = HOME + "/.config/yobu/themes", HOME + "/.local/state/caelestia/scheme.json"
 TEXT = "text/plain;charset=utf-8"
 OURS, KEEP_OUT = "application/x-yobu-clip", "x-kde-passwordManagerHint"
@@ -197,14 +197,6 @@ def page():
     server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return told
-
-
-def plugin(name, body):
-    folder = f"{PLUGINS}/{name}"
-    os.makedirs(folder)
-    open(folder + "/run", "w").write(body)
-    os.chmod(folder + "/run", 0o755)
-    json.dump({"schema": 1, "id": "dev.test." + name, "name": "T", "version": "1", "executable": "run", "capabilities": ["query"]}, open(folder + "/manifest.json", "w"))
 
 
 def settle(shelf, change):
@@ -777,22 +769,10 @@ def test():
     shelf.act(link["id"], "delete")
     ok("a deleted link takes its page along", os.listdir(pages) == [])
 
-    # Plugins see no network and no home, and do not run for ever.
-    open(HOME + "/private.txt", "w").write("made up")
-    plugin("look", """#!/usr/bin/python3 -I
-import json, os, socket, sys
-def tried(f):
-    try: f(); return True
-    except OSError: return False
-ask = json.loads(sys.stdin.readline())
-print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["params"], "home": os.path.exists("/tmp/home/private.txt"),
-    "net": tried(lambda: socket.create_connection(("93.184.216.34", 443), 1)), "write": tried(lambda: open("/usr/x", "w"))}}))
-""")
-    plugin("sleep", "#!/usr/bin/bash\nexec sleep 30\n")
-    code_, out, err = cli("plugin-call", "dev.test.look", "provider.search", '{"query":"a"}')
-    ok("a plugin answers from its sandbox", code_ == 0 and json.loads(out) == {"got": {"query": "a"}, "home": False, "net": False, "write": False}, out + err)
-    from_ = time.monotonic()
-    ok("one that never answers is stopped", cli("plugin-call", "dev.test.sleep", "provider.search")[0] == 1 and time.monotonic() - from_ < 4)
+    # Plugins. The doctor runs one to find out whether this system lets them; what they can and cannot do is in plug.py.
+    left = os.listdir("/tmp")
+    ok("the doctor has tried a plugin", "sealed plugins   yes" in cli("doctor")[1].split("\n"), cli("doctor"))
+    ok("and leaves nothing of it", os.listdir("/tmp") == left, os.listdir("/tmp"))
 
     # Pausing.
     cli("pause", "--minutes", "1")
