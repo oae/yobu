@@ -1,0 +1,325 @@
+/// The panel that "…" in the bar opens: all sources, and a field to find one of them. More of them can be switched on than have
+/// an icon.
+///
+/// It lies over the row and moves as the sheet about a picture does. While it is open the keys, the pointer and what an input
+/// method writes are for it alone. Its surface is made when it opens and is gone when it has closed.
+namespace yobu.shelf
+
+pub struct Chooser {
+    pub open: bool = false
+    pub show: Spring = Spring { pull: 44.0, near: 0.004 }
+    /// What is typed there.
+    pub field: Field = Field {}
+    /// The sources that have those words, by their place in `App.sources`.
+    priv rows: Vec<u64> = []
+    /// The number of the plugin whose row is the chosen one; `NOBODY` when it has gone.
+    priv on: i64 = NOBODY
+    /// The bright ground goes to the chosen row; `roll` is how far the rows have been rolled.
+    priv glow: Spring = Spring { pull: 59.0 }
+    priv roll: Spring = Spring { pull: 40.0, near: 0.4 }
+    pub node: Node = Node {}
+    /// To be drawn again.
+    pub stale: bool = false
+    /// The search had the keyboard before, and gets it back.
+    priv back: bool = false
+    /// Counts its openings (`App.here`), and when a click was the last one.
+    pub turn: u64 = 0
+    priv clicked_at: u64 = 0
+}
+pub fn Chooser.still(c: Chooser) -> bool { c.show.still() && c.glow.still() && c.roll.still() }
+
+const NOBODY: i64 = -1
+/// What can be pressed on it besides the rows, which are `Spotted.Choice`. `OUTSIDE` is that of the sheet about a picture.
+const SEEK: u64 = 1
+/// How wide it is where there is room, the air at its ends, and where the rows begin.
+const CHOOSER: f64 = 420.0
+const CHOOSER_IN: f64 = 12.0
+const ROWS_AT: f64 = CHOOSER_IN + BAR + 8.0
+const ROW: f64 = 48.0
+/// So much of the next row shows where not all of them have room.
+const PEEK: f64 = 22.0
+
+/// Another field gets the text from now on, or none: a paste on its way into this one and a character that is half written end.
+fn App.leave_text(mut a: App) needs { Sys } {
+    if a.fetched_for.into != .Settings { a.s.fetch_no_more() }
+    a.fetched_for = Where {}
+    a.query.half = ""
+    a.chooser.field.half = ""
+    if a.chooser.open { a.chooser.stale = true; a.dirty = true }
+    // The settings have the keyboard while they are open.
+    if a.prefs.root == 0 { a.s.type_anew(); a.deaf = true }
+}
+
+pub fn App.open_chooser(mut a: App) needs { Sys } {
+    if a.chooser.open || a.report.open || a.full.open || a.sources.len() < 2 { return }
+    a.chooser = Chooser { open: true, show: a.chooser.show, node: a.chooser.node, back: a.typing, turn: a.chooser.turn + 1 }
+    a.chooser.show.to = 1.0
+    // A sheet that is still asked for would come over it.
+    a.sheet_for = Where {}
+    a.type_on(false)
+    a.leave_text()
+    // Nothing goes on that the mouse began below it.
+    a.hand.down = .Nothing
+    a.hand.dragging = false
+    a.held = Held {}
+    for s in mut a.slots { s.press.to = 1.0 }
+    a.seek()
+}
+/// Closes it, and nothing else.
+pub fn App.close_chooser(mut a: App) needs { Sys } {
+    if !a.chooser.open { return }
+    a.leave_text()
+    a.chooser.open = false
+    a.chooser.field = Field {}
+    a.chooser.show.to = 0.0
+    // The key that closed it is not for what it lay on.
+    a.s.repeat_at = .None
+    a.stale.icons = true
+    a.type_on(a.chooser.back)
+}
+
+/// Something else is typed: the first of the sources that have it is the chosen one, and the one that the shelf shows when
+/// nothing is typed.
+fn App.seek(mut a: App) needs { Sys } {
+    a.chooser.rows = a.found()
+    let first = if a.chooser.rows.is_empty() { AWAY } else { a.chooser.rows[0] }
+    if a.chooser.field.text.trim() == "" { first = a.src }
+    a.chooser.on = if first < a.sources.len() { a.sources[first].card.plugin } else { NOBODY }
+    a.show_choice(true)
+    a.chooser_blink()
+    a.stale.icons = true
+}
+fn App.found(a: App) -> Vec<u64> {
+    let words = Sought.of(a.chooser.field.text)
+    let out: Vec<u64> = []
+    for i in 0..a.sources.len() { if words.is_in([a.sources[i].card.title.clone()]) { out.push(i) } }
+    out
+}
+/// Other sources are switched on. What is typed stays, and so does the chosen one if it is still there.
+fn App.renew_chooser(mut a: App) needs { Sys } {
+    if !a.chooser.open { return }
+    if a.sources.len() < 2 { a.close_chooser(); return }
+    a.chooser.rows = a.found()
+    if a.chosen_row() is .None { a.chooser.on = NOBODY }
+    a.show_choice(true)
+}
+/// Which of the rows is the chosen one.
+fn App.chosen_row(a: App) -> Option<u64> {
+    for n in 0..a.chooser.rows.len() { if a.sources[a.chooser.rows[n]].card.plugin == a.chooser.on { return .Some(n) } }
+    .None
+}
+/// The bright ground goes to the chosen row, and the rows roll as far as it takes to have it there as a whole. With `now` both are
+/// there at once.
+fn App.show_choice(mut a: App, now: bool) {
+    let top = a.chooser.roll.to
+    if a.chosen_row() is .Some(n) {
+        let y = n.to_f64() * ROW
+        a.chooser.glow.to = y
+        let high = a.chooser_box().h - ROWS_AT
+        top = std.num.min(std.num.max(top, y + ROW + PEEK - high), y - CHOOSER_IN)
+    }
+    a.roll_chooser_to(top)
+    if now { a.chooser.glow.jump(a.chooser.glow.to); a.chooser.roll.jump(a.chooser.roll.to) }
+    a.chooser.stale = true
+    a.dirty = true
+}
+fn App.roll_chooser_to(mut a: App, to: f64) {
+    a.chooser.roll.to = std.num.clamp(to, 0.0, std.num.max(a.chooser.rows.len().to_f64() * ROW + CHOOSER_IN - (a.chooser_box().h - ROWS_AT), 0.0))
+    a.dirty = true
+}
+/// The caret is there again, and begins to blink anew.
+fn App.chooser_blink(mut a: App) needs { std.sys.Clock } {
+    a.caret_on = true
+    a.blink_at = .Some(std.sys.Clock.now() + 530000000)
+    a.chooser.stale = true
+    a.dirty = true
+}
+
+/// It stands below the icons, over the cards, and ends where they do: as high as its rows, or as there is room.
+fn App.chooser_box(a: App) -> Rect {
+    let s = a.spot
+    let y = s.head.y + BAR + 8.0
+    let room = s.body.y + s.body.h - 20.0 - y - ROWS_AT
+    let all = std.num.max(a.chooser.rows.len(), 1).to_f64() * ROW + CHOOSER_IN
+    let part = std.num.max(((room - PEEK) / ROW).floor() * ROW + PEEK, ROW + CHOOSER_IN)
+    rect(s.head.x, y, std.num.min(CHOOSER, s.head.w), ROWS_AT + if all <= room { all } else { std.num.min(all, part) })
+}
+fn App.chooser_field(a: App) -> Rect { rect(CHOOSER_IN, CHOOSER_IN, a.chooser_box().w - CHOOSER_IN * 2.0, BAR) }
+/// What is under the pointer while it is open.
+fn App.chooser_at(a: App, x: f64, y: f64) -> Spotted {
+    let b = a.chooser_box()
+    if !b.has(x, y) { return .Choose(OUTSIDE) }
+    if a.chooser_field().has(x - b.x, y - b.y) { return .Choose(SEEK) }
+    let down = y - b.y - ROWS_AT
+    if down < 0.0 || x < b.x + CHOOSER_IN || x >= b.x + b.w - CHOOSER_IN { return .Choose(0) }
+    let n = ((down + a.chooser.roll.at) / ROW).floor().to_u64()
+    if n < a.chooser.rows.len() { .Choice(a.sources[a.chooser.rows[n]].card.plugin) } else { .Choose(0) }
+}
+/// The pointer has come to another row: that is the chosen one now.
+fn App.point_at(mut a: App, plugin: i64) {
+    if a.chooser.on == plugin { return }
+    a.chooser.on = plugin
+    if a.chosen_row() is .Some(n) { a.chooser.glow.to = n.to_f64() * ROW }
+    a.chooser.stale = true
+    a.dirty = true
+}
+
+/// A key while it is open. All of them are for it.
+fn App.press_chooser(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
+    let bare = !k.ctrl && !k.logo
+    if k.alt && bare && k.sym >= 0x30 && k.sym <= 0x39 {
+        if k.again { return }
+        if k.sym == 0x30 { a.close_chooser(); return }
+        let number = (k.sym - 0x30).to_i64()
+        // What was typed into the search goes along, as ever; what was typed here does not.
+        if a.sources.any(|s| s.card.number == number) { a.close_chooser(); a.go_number(number)? }
+        return
+    }
+    let screen = std.num.max(((a.chooser_box().h - ROWS_AT) / ROW).to_u64(), 2) - 1
+    match k.sym {
+        ESCAPE => a.close_chooser()
+        RETURN | ENTER => if !k.again { a.choose(a.chooser.on)? }
+        UP | BACK_TAB => a.move_choice(1, true)
+        DOWN => a.move_choice(1, false)
+        TAB => a.move_choice(1, k.shift)
+        PAGE_UP => a.move_choice(screen, true)
+        PAGE_DOWN => a.move_choice(screen, false)
+        _ => match a.chooser.field.press(k) {
+            .Changed => a.seek()
+            .Moved => a.chooser_blink()
+            .Copy => a.s.give(a.chooser.field.picked())
+            .Cut => { a.s.give(a.chooser.field.picked()); a.chooser.field.insert(""); a.seek() }
+            .Paste => a.fetch_for(.Chooser)?
+            .No => {}
+        }
+    }
+}
+fn App.move_choice(mut a: App, by: u64, up: bool) {
+    let n = a.chooser.rows.len()
+    if n == 0 { return }
+    let to: u64 = match a.chosen_row() {
+        .Some(at) => if up { at - std.num.min(at, by) } else { std.num.min(at + by, n - 1) }
+        .None => if up { n - 1 } else { 0 }
+    }
+    a.chooser.on = a.sources[a.chooser.rows[to]].card.plugin
+    a.show_choice(false)
+}
+/// Goes to the source of `plugin`, unless that has gone.
+fn App.choose(mut a: App, plugin: i64) needs { Sys } fails { std.os.Errno } {
+    for i in 0..a.sources.len() {
+        if a.sources[i].card.plugin != plugin { continue }
+        a.close_chooser()
+        a.go_source(i)?
+        return
+    }
+}
+/// The button of the mouse went down on part `n` of it, or was let go there.
+fn App.down_chooser(mut a: App, n: u64) needs { Sys } {
+    if n != SEEK || a.prefs.root != 0 { return }
+    let at = a.place_in(a.chooser.field, a.hand.x - a.chooser_box().x - CHOOSER_IN)
+    a.chooser.field.go(at, false)
+    a.chooser_blink()
+}
+fn App.click_chooser(mut a: App, n: u64) needs { Sys } {
+    // The second click of the two that opened it is no click beside it.
+    if n == OUTSIDE && std.sys.Clock.now() >= a.chooser.clicked_at + TWICE { a.close_chooser() }
+}
+
+/// Moves it by one frame, and puts it in its place.
+fn App.step_chooser(mut a: App, dt: f64) {
+    // It comes when its fonts are there.
+    if a.chooser.node.w > 0.0 || !a.chooser.open { a.chooser.show.step(dt) }
+    if a.chooser.glow.still() && a.chooser.roll.still() { return }
+    a.chooser.glow.step(dt)
+    a.chooser.roll.step(dt)
+    a.chooser.stale = true
+}
+/// Other parts were made above it: it is made again, above them.
+fn App.lift_chooser(mut a: App) needs { Cairo } {
+    if a.chooser.node.surface == 0 { return }
+    a.s.drop_node(a.chooser.node)
+    a.chooser.node = Node {}
+    a.chooser.stale = true
+}
+fn App.lay_chooser(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno } {
+    let shown = a.chooser.show.at
+    if !a.chooser.open && shown <= 0.0 { a.lift_chooser(); return }
+    if a.chooser.node.surface == 0 { a.chooser.node = a.s.node(a.root); a.chooser.stale = true }
+    // On its way out it needs no new drawing.
+    let lives = a.open && a.chooser.open
+    if lives && a.chooser.stale { a.draw_chooser()? }
+    let b = a.chooser_box()
+    let (ix, iy) = a.spot.away(shown * 0.03 + 0.97)
+    let n = a.chooser.node
+    if !a.put(mut n, b.x + dx + ix, b.y + dy + iy, shown) {
+        if lives { a.draw_chooser()?; n = a.chooser.node } else { shown = 0.0 }
+        let _ = a.put(mut n, b.x + dx + ix, b.y + dy + iy, shown)
+    }
+    a.chooser.node = n
+}
+
+/// The name of a source as it stands in its row. Signs that keep it in its place are only there for scripts that may run the other
+/// way: the fonts that are always loaded do not have them.
+fn row_name(title: str) -> str {
+    for c in title.chars() { let n: u32 = c; if n >= 0x590 { return theirs(title) } }
+    shown(title)
+}
+fn App.draw_chooser(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let letters = std.text.join([row_name(s.card.title) for s in a.sources], "")
+    // Drawn when the fonts have come, which makes a frame of its own.
+    a.chooser.stale = a.s.fonts.await("$letters${a.chooser.field.text}${a.chooser.field.half}", WORDS)
+    if a.chooser.stale { return }
+    let t = a.look.theme
+    let b = a.chooser_box()
+    let k = a.sketch_part(b.w, b.h)?
+    let p = k.pen
+    let all = rect(0.0, 0.0, a.whole(b.w), a.whole(b.h))
+    p.fill(all, round(20.0), t.raised)
+    p.save()
+    p.clip(all, round(20.0))
+    p.clip(rect(0.0, a.whole(ROWS_AT), b.w, b.h), round(0.0))
+    a.draw_choices(p, b)
+    let more = a.chooser.rows.len().to_f64() * ROW + CHOOSER_IN - a.chooser.roll.at - (b.h - ROWS_AT)
+    if a.chooser.roll.at > 0.5 { p.fade_down(rect(0.0, ROWS_AT, b.w, CHOOSER_IN), [(0.0, t.raised), (1.0, t.raised & 0xffffff00)]) }
+    let part = std.num.min(b.h - ROWS_AT - CHOOSER_IN - ROW, PEEK)
+    if more > 0.5 { p.fade_down(rect(0.0, b.h - part, b.w, part), [(0.0, t.raised & 0xffffff00), (0.4, t.raised & 0xffffff00), (1.0, alpha(t.raised, 0.8))]) }
+    p.restore()
+    p.outline(all, 20.0, t.line, 1.0)
+    let typing = a.prefs.root == 0
+    let field = a.chooser_field()
+    let caret = p.search_field(mut a.look.icons, t, mut a.chooser.field, field, "Search plugins", typing, 15.0)
+    if typing {
+        if a.caret_on { p.fill(rect(caret.x, caret.y + (caret.h - 20.0) / 2.0, 2.0, 20.0), round(1.0), t.accent) }
+        a.s.typing(true, rect(b.x + caret.x, b.y + caret.y, 2.0, caret.h))
+    }
+    let n = a.chooser.node
+    a.finish_part(k, mut n, b.w, b.h)
+    a.chooser.node = n
+}
+/// The rows that show, on the panel at `b`.
+fn App.draw_choices(mut a: App, p: Pen, b: Rect) needs { Sys } {
+    let t = a.look.theme
+    let (high, base) = p.usual(WORDS)
+    let text = CHOOSER_IN + FIELD_IN
+    if a.chooser.rows.is_empty() { let _ = p.text("Nothing found", text, ROWS_AT + (ROW - high) / 2.0, WORDS.in_color(t.muted)); return }
+    let chosen = a.chosen_row()
+    let from = ROWS_AT - a.chooser.roll.at
+    if chosen is .Some(_) { p.fill(rect(a.whole(CHOOSER_IN), a.whole(from + a.chooser.glow.at), a.whole(b.w - CHOOSER_IN * 2.0), a.whole(ROW)), round(12.0), t.hover) }
+    let words = Sought.of(a.chooser.field.text)
+    for n in 0..a.chooser.rows.len() {
+        let y = from + n.to_f64() * ROW
+        if y + ROW < ROWS_AT || y > b.h { continue }
+        let i = a.chooser.rows[n]
+        let card = a.sources[i].card.clone()
+        let on = chosen == .Some(n)
+        a.draw_icon(p, i, rect(CHOOSER_IN + 15.0, y + (ROW - 20.0) / 2.0, 20.0, 20.0), if i == a.src { t.accent_text } else { t.soft })
+        let key = p.lay(if on { "Enter" } else if card.number <= 9 { "Alt+${card.number}" } else { "" }, Type { px: 13.0, color: if on { t.soft } else { t.muted } }, [])
+        p.show(key, b.w - CHOOSER_IN - 15.0 - key.w, y + (ROW - key.h) / 2.0)
+        let name = row_name(card.title)
+        let l = p.lay(name, WORDS.in_color(t.text).within(b.w - CHOOSER_IN - 15.0 - text - if key.w > 0.0 { key.w + 12.0 } else { 0.0 }, 1), words.marks(name, t.accent_text, mix(t.raised, t.accent, 0.17)).view_of())
+        // Letters of other scripts are higher. The line stays where it is in the other rows.
+        p.show(l, text, y + (ROW - high) / 2.0 + base - l.base())
+        l.drop()
+        key.drop()
+    }
+}

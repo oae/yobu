@@ -183,7 +183,7 @@ fn App.measure_tabs(mut a: App, keep: bool) needs { Sys } {
 fn App.tabs_wide(a: App) -> f64 { let n = a.tab_at.len(); if n == 0 { 0.0 } else { a.tab_at[n - 1].x + a.tab_at[n - 1].w } }
 
 /// What stands before the search field, with its gap: the mark of Yobu, or an icon for each source there is to choose from.
-fn App.lead(a: App) -> f64 { if a.icons.is_empty() { LEAD_IN } else if a.spot.side { 0.0 } else { a.icons.len().to_f64() * TAB_LINE + 4.0 } }
+fn App.lead(a: App) -> f64 { if a.icons.is_empty() { LEAD_IN } else if a.spot.side { 0.0 } else { a.places().to_f64() * TAB_LINE + 4.0 } }
 /// The search field. It never moves and never changes its size.
 fn App.field_at(a: App) -> Rect {
     let h = a.spot.head
@@ -225,27 +225,15 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
         p.fill(rect(0.0, 0.0, high, high), round(15.0), t.accent)
         p.mark(mut a.look.icons, "yo", rect(10.0, 10.0, 24.0, 24.0), t.on_accent)
     }
-    let box = rect(a.whole(lead), 0.0, a.whole(w) - a.whole(lead), high)
-    p.fill(box, round(16.0), t.card)
-    if a.typing { p.outline(box, 16.0, t.accent, 2.0) } else { p.outline(box, 16.0, t.line, 1.0) }
-    p.mark(mut a.look.icons, "do-search", rect(lead + 15.0, 12.0, 20.0, 20.0), if a.typing { t.accent_text } else { t.muted })
     let end: f64 = 15.0
+    let count: Option<Text> = .None
     if a.query.text != "" && a.shown.len() > 0 {
         let l = p.lay("${if a.asks_history() { a.shown.len() } else { a.hits.len() }}${if a.talk.more { "+" } else { "" }}", Type { px: 13.0, weight: 500, color: t.muted }, [])
-        p.show(l, w - 16.0 - l.w, 22.0 - l.h / 2.0)
         end += l.w + 12.0
-        l.drop()
+        count = .Some(l)
     }
-    let r = rect(lead + FIELD_IN, 3.0, wide - FIELD_IN - end, 38.0)
-    p.save()
-    p.clip(r, round(0.0))
-    if a.query.text == "" && a.query.half == "" {
-        let l = p.lay(a.field_says(), Type { px: 16.0, color: t.muted }, [])
-        p.show(l, r.x, 22.0 - l.h / 2.0)
-        l.drop()
-    }
-    a.caret_at = p.field(t, mut a.query, r, Type { px: 16.0, color: t.text }, a.typing)
-    p.restore()
+    a.caret_at = p.search_field(mut a.look.icons, t, mut a.query, rect(lead, 0.0, wide, BAR), a.field_says(), a.typing, end)
+    if count is .Some(l) { p.show(l, w - 16.0 - l.w, 22.0 - l.h / 2.0); l.drop() }
     let n = a.parts.search
     a.finish_part(k, mut n, w, BAR)
     a.parts.search = n
@@ -254,13 +242,34 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
         a.s.typing(true, rect(x + a.caret_at.x, y + a.caret_at.y, 2.0, a.caret_at.h))
     }
 }
+/// A field to search with in `r`: its mark, and what is typed there or `says`. `end`: the room that is taken at its end. Answers where
+/// the caret is.
+fn Pen.search_field(p: Pen, mut icons: Icons, t: yobu.base.Colors, mut f: Field, r: Rect, says: str, typing: bool, end: f64) -> Rect needs { Cairo, std.Unsafe } {
+    let x = p.whole(r.x)
+    let y = p.whole(r.y)
+    let box = rect(x, y, p.whole(r.x + r.w) - x, p.whole(r.y + r.h) - y)
+    p.fill(box, round(16.0), t.card)
+    if typing { p.outline(box, 16.0, t.accent, 2.0) } else { p.outline(box, 16.0, t.line, 1.0) }
+    p.mark(mut icons, "do-search", rect(r.x + 15.0, r.y + 12.0, 20.0, 20.0), if typing { t.accent_text } else { t.muted })
+    let inner = rect(r.x + FIELD_IN, r.y + 3.0, r.w - FIELD_IN - end, 38.0)
+    p.save()
+    p.clip(inner, round(0.0))
+    if f.text == "" && f.half == "" {
+        let l = p.lay(says, WORDS.in_color(t.muted), [])
+        p.show(l, inner.x, r.y + 22.0 - l.h / 2.0)
+        l.drop()
+    }
+    let caret = p.field(t, mut f, inner, WORDS.in_color(t.text), typing)
+    p.restore()
+    caret
+}
 /// Where that drawing stands.
 fn App.search_at(a: App) -> (f64, f64) { let f = a.field_at(); (f.x - if a.icons.is_empty() { LEAD_IN } else { 0.0 }, f.y) }
 
-/// The place in the search text under `x`.
-fn App.query_hit(a: App, x: f64) -> u64 needs { Cairo, std.Unsafe } {
-    let l = lay(a.s.fonts, a.query.text, WORDS, [])
-    let at = l.hit(a.query.text, x - a.field_at().x - FIELD_IN + a.query.push, 4.0)
+/// The place in the text of such a field under `x`, from its left end.
+fn App.place_in(a: App, f: Field, x: f64) -> u64 needs { Cairo, std.Unsafe } {
+    let l = lay(a.s.fonts, f.text, WORDS, [])
+    let at = l.hit(f.text, x - FIELD_IN + f.push, 4.0)
     l.drop()
     at
 }
@@ -354,23 +363,31 @@ fn App.draw_glow(mut a: App) needs { Sys } fails { std.os.Errno } {
 /// The pill goes to the chosen tab.
 pub fn App.glow_to(mut a: App, now: bool) { a.glow.go(a.tab_at, a.tab, now); a.dirty = true }
 
-/// The mark of source `i` in the middle of a square at `x`, or the first letter of its name.
-fn App.draw_icon(mut a: App, p: Pen, i: u64, x: f64, color: u32) needs { Sys } {
+/// The mark of source `i` in `r`, or the first letter of its name.
+fn App.draw_icon(mut a: App, p: Pen, i: u64, r: Rect, color: u32) needs { Sys } {
     let mark = source_mark(a.sources[i].card)
-    if mark != "" { p.mark(mut a.look.icons, mark, rect(x + 11.0, 11.0, 22.0, 22.0), color); return }
-    p.label(std.text.upper(first_of(a.sources[i].card.title)), rect(x, 0.0, BAR, BAR), Type { px: 19.0, weight: 600, color })
+    if mark != "" { p.mark(mut a.look.icons, mark, r, color); return }
+    p.label(std.text.upper(first_of(a.sources[i].card.title)), r, Type { px: r.w * 19.0 / MARK, weight: 600, color })
 }
+/// Where the mark is on the ground at `x`.
+fn mark_at(x: f64) -> Rect { rect(x + (BAR - MARK) / 2.0, (BAR - MARK) / 2.0, MARK, MARK) }
+const MARK: f64 = 22.0
 fn App.draw_icons(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale.icons = false
     if a.icons.is_empty() { return }
     let t = a.look.theme
-    let w = a.icons.len().to_f64() * TAB_LINE - 4.0
+    let w = a.places().to_f64() * TAB_LINE - 4.0
     let k = a.sketch_part(w, BAR)?
     for n in 0..a.icons.len() {
         let i = a.icons[n]
         let near = a.hand.at == .Source(i) && i != a.src
         if near { k.pen.fill(rect(a.whole(a.icon_at[n].x), 0.0, a.whole(BAR), a.whole(BAR)), round(15.0), t.raised) }
-        a.draw_icon(k.pen, i, a.icon_at[n].x, if near { t.text } else { t.soft })
+        a.draw_icon(k.pen, i, mark_at(a.icon_at[n].x), if near { t.text } else { t.soft })
+    }
+    if a.more_at() is .Some(r) {
+        let near = a.hand.at == .More || a.chooser.open
+        if near { k.pen.fill(rect(a.whole(r.x), 0.0, a.whole(BAR), a.whole(BAR)), round(15.0), t.raised) }
+        k.pen.mark(mut a.look.icons, "more", mark_at(r.x), if near { t.text } else { t.soft })
     }
     let n = a.parts.icons
     a.finish_part(k, mut n, w, BAR)
@@ -385,7 +402,7 @@ fn App.draw_light(mut a: App) needs { Sys } fails { std.os.Errno } {
     k.pen.fill(all, round(0.0), a.look.theme.accent)
     for n in 0..a.icons.len() {
         let x = a.icon_at[n].x - from
-        if x < BAR && x > -BAR { a.draw_icon(k.pen, a.icons[n], x, a.look.theme.on_accent) }
+        if x < BAR && x > -BAR { a.draw_icon(k.pen, a.icons[n], mark_at(x), a.look.theme.on_accent) }
     }
     let n = a.parts.light
     a.finish_part(k, mut n, BAR, BAR)
@@ -418,7 +435,9 @@ fn App.lay_head(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
     if a.src_glow.new && a.src_glow.on < a.icon_at.len() { a.src_glow.new = false; a.draw_light()? }
     let search = a.parts.search
     let (sx, sy) = a.search_at()
-    let _ = a.put(mut search, sx + dx, sy + dy, fade)
+    // On a side edge the panel with all sources covers the field and the tabs, and their ends would look out from below it.
+    let under = if a.spot.side { fade * (1.0 - a.chooser.show.at) } else { fade }
+    let _ = a.put(mut search, sx + dx, sy + dy, under)
     a.parts.search = search
     let some = if a.icons.is_empty() { 0.0 } else { fade }
     let icons = a.parts.icons
@@ -429,7 +448,7 @@ fn App.lay_head(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
     a.parts.light = light
     let (tx, ty) = a.tabs_at()
     // Those of another source come in with its cards.
-    let lit = if a.tabs.is_empty() { 0.0 } else { fade * ease(a.tabs_in.at) }
+    let lit = if a.tabs.is_empty() { 0.0 } else { under * ease(a.tabs_in.at) }
     let glow = a.parts.glow
     let high = if a.glow.on < a.tab_at.len() { a.tab_at[a.glow.on].y } else { 0.0 }
     let _ = a.put(mut glow, tx + a.glow.x.at + dx, ty + high + dy, lit * ease(a.glow.show.at))
@@ -456,7 +475,7 @@ fn App.lay_head(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
 
 /// The name of a source and its key, below the icon that the pointer rests on.
 pub struct Tip {
-    /// When it comes, and the source it is for.
+    /// When it comes, and the source it is for; `AWAY` for "…".
     pub at: Option<u64> = .None
     pub of: u64 = 0
     pub show: Spring = Spring { pull: QUICK, near: 0.004 }
@@ -466,16 +485,22 @@ const RESTS: u64 = 350000000
 fn App.tip_over(mut a: App, at: Spotted) needs { std.sys.Clock } {
     a.tip.show.to = 0.0
     a.tip.at = .None
-    if at is .Source(i) { a.tip.of = i; a.tip.at = .Some(std.sys.Clock.now() + RESTS) }
+    let of: Option<u64> = match at { .Source(i) => .Some(i), .More => .Some(AWAY), _ => .None }
+    if of is .Some(i) { a.tip.of = i; a.tip.at = .Some(std.sys.Clock.now() + RESTS) }
 }
 /// It has rested there. The list of that source is asked for already.
 fn App.tip_comes(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.tip.at = .None
-    if a.tip.of >= a.sources.len() || !a.open { return }
-    a.want_list(a.tip.of)
-    let card = a.sources[a.tip.of].card.clone()
+    if !a.open || a.tip.of >= a.sources.len() && a.tip.of != AWAY { return }
+    let words = "All plugins"
+    let key = "Alt+0"
+    if a.tip.of != AWAY {
+        a.want_list(a.tip.of)
+        words = a.sources[a.tip.of].card.title.clone()
+        key = if a.sources[a.tip.of].card.number <= 9 { "Alt+${a.sources[a.tip.of].card.number}" } else { "" }
+    }
     let n = a.parts.tip
-    a.pill(mut n, card.title, if card.number <= 9 { "Alt+${card.number}" } else { "" }, 420.0, false, true)?
+    a.pill(mut n, words, key, 420.0, false, true)?
     a.parts.tip = n
     a.tip.show.to = 1.0
     a.dirty = true
@@ -483,6 +508,7 @@ fn App.tip_comes(mut a: App) needs { Sys } fails { std.os.Errno } {
 fn App.lay_tip(mut a: App, dx: f64, dy: f64) {
     let x = a.spot.head.x
     for n in 0..a.icons.len() { if a.icons[n] == a.tip.of { x += a.icon_at[n].x } }
+    if a.tip.of == AWAY && a.more_at() is .Some(r) { x += r.x }
     let n = a.parts.tip
     let _ = a.put(mut n, x + dx, a.spot.head.y + BAR + 6.0 + dy, a.tip.show.at)
     a.parts.tip = n
@@ -564,7 +590,7 @@ fn App.lay_rest(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno
     }
     a.parts.banner = banner
 
-    a.lay_empty(dx, dy, 1.0 - std.num.max(a.report.show.at, a.full.show.at))?
+    a.lay_empty(dx, dy, (1.0 - std.num.max(a.report.show.at, a.full.show.at)) * (1.0 - 0.6 * a.chooser.show.at))?
 
     let note = a.parts.note
     let (free, room) = a.beside()

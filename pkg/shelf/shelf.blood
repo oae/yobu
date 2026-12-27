@@ -176,6 +176,8 @@ pub struct App {
     pub icons: Vec<u64> = []
     pub icon_at: Vec<Rect> = []
     pub src_glow: Glow = Glow {}
+    /// The plugin that was given the last place beside "…" because it has none of its own; 0 for none.
+    pub guest: i64 = 0
     pub tip: Tip = Tip {}
 
     pub report: Report = Report {}
@@ -210,6 +212,7 @@ pub struct App {
     pub telling: bool = false
     pub full: Full = Full {}
     pub made: Made = Made {}
+    pub chooser: Chooser = Chooser {}
 }
 
 /// The settings that count now: the ones being tried out, or the saved ones.
@@ -254,12 +257,15 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     if a.root != 0 && !same { a.tear_down() }
     if a.open && a.root != 0 { a.attend(); return }
     a.unasked = false
+    a.close_chooser()
     a.leave_here()
     a.opening += 1
     a.open = true
     a.typing = false
     a.query.set("")
     a.src = 0
+    a.guest = 0
+    a.icons = a.icons_now()
     a.tab = 0
     a.settling = true
     a.set_tabs()
@@ -411,6 +417,7 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.draw_banner()?
     a.stale = Stale {}
     a.empty.stale = true
+    a.chooser.stale = true
     if a.note != "" { a.draw_note()? }
     a.scroll.to = std.num.clamp(a.scroll.to, 0.0, a.most())
     a.dirty = true
@@ -423,6 +430,7 @@ pub fn App.hide(mut a: App) needs { Sys } {
     // It is not drawn again on its way out.
     a.query.set("")
     a.wanted = ""
+    a.chooser.back = false
     a.drop_made()
     a.open = false
     a.peek_at("")
@@ -456,6 +464,7 @@ fn App.drop_parts(mut a: App) needs { Cairo } {
     for n in [p.lip, p.made, p.flash, p.bar, p.icons, p.light, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.menu, p.note, p.report, p.full, p.tip] { a.s.drop_node(n) }
     a.slots = []
     a.tab_at.clear()
+    a.lift_chooser()
     a.icon_at.clear()
     a.field_w = 0.0
     for n in [a.ring.node, a.ring.key, a.ring_was.node, a.ring_was.key, a.pin.node, a.veil.node, a.edge] { a.s.drop_node(n) }
@@ -497,6 +506,7 @@ fn App.forget(mut a: App) needs { Sys } {
     a.report = Report {}
     a.full = Full {}
     a.made = Made {}
+    a.chooser = Chooser { turn: a.chooser.turn }
     a.look.icons = Icons.open(a.look.icons.scale)
     a.look.uncover()
     a.look.words = ""
@@ -513,7 +523,7 @@ fn App.still(a: App) -> bool {
     for s in [a.reveal, a.scroll, a.hot_show, a.note_show, a.report.show, a.tip.show] { if !s.still() { return false } }
     if !a.lip.still() || !a.glow.still() || !a.src_glow.still() || !a.tabs_in.still() || !a.ring.still() || !a.ring_was.still() || a.veil.id != "" || a.pin.id != "" { return false }
     for s in a.slots { if !s.still() { return false } }
-    a.empty.still() && a.full.still() && a.made.still()
+    a.empty.still() && a.full.still() && a.made.still() && a.chooser.still()
 }
 
 /// So much of a frame may go to the cards of another source or list, about half of one at 165 Hz: the light and the tabs are on
@@ -571,6 +581,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.tip.show.step(dt)
     a.step_full(dt)
     a.step_made(dt)
+    a.step_chooser(dt)
     let going = false
     for x in a.slots { if x.leaving { going = true } }
     if !going { a.empty.step(dt) }
@@ -609,8 +620,10 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.lay_lip(dx, dy)?
     // Cards run on to the panel's own end.
     let row = if p.side { rect(EVERYWHERE.x, p.list.y + dy, EVERYWHERE.w, p.body.y + p.body.h - p.list.y - 2.0) } else { rect(p.body.x + dx, EVERYWHERE.y, p.body.w, EVERYWHERE.h) }
-    // The row steps back while a sheet lies over it.
+    // The row steps back while a sheet lies over it, and the bar with it. Below the panel of all sources the bar stays as it is.
     let sheet = std.num.max(a.report.show.at, a.full.show.at)
+    let steady = 1.0 - 0.6 * sheet
+    sheet = std.num.max(sheet, a.chooser.show.at)
     let fade = 1.0 - 0.6 * sheet
     // No key goes to a shelf that only says something: none of its cards is the chosen one.
     let marked = if a.unasked { 0.0 } else { 1.0 - sheet }
@@ -636,9 +649,10 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.parts.bar = bar
 
     a.lay_made(dx, dy, fade, row)?
-    a.lay_head(dx, dy, fade)?
+    a.lay_head(dx, dy, steady)?
     a.lay_rest(dx, dy)?
     a.lay_tip(dx, dy)
+    a.lay_chooser(dx, dy)?
     a.lay_full(dx, dy)?
 }
 /// Places a part that stands still on the panel. False: draw it again first, see `Stage.place`.

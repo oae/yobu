@@ -27,7 +27,7 @@ const GROUPS_MOST: u64 = 6
 /// Letters of the name of a group, and of its short name.
 const GROUP_NAME: u64 = 24
 const GROUP_SHORT: u64 = 12
-/// As many sources have an icon; the others have only their number.
+/// So many places for icons there are. When there are more sources the last one is for "…", which shows all of them.
 const ICONS_MOST: u64 = 6
 /// Seconds in which the tabs of another source come in.
 const TABS_COME: f64 = 0.09
@@ -84,38 +84,37 @@ fn source_mark(card: yobu.base.SourceCard) -> str {
     if card.name == EMOJI { return "emoji" }
     if !yobu.base.one_of(yobu.base.ICONS, card.icon) { "" } else if card.icon == "text" { "text" } else { "lang-${card.icon}" }
 }
-/// Which of `n` sources have an icon. The chosen one always has.
-fn with_icon(n: u64, chosen: u64) -> Vec<u64> {
+/// Which of `n` sources have an icon. Beside "…" the last one is for a `guest`, if that has no place of its own.
+fn with_icon(n: u64, guest: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     if n < 2 { return out }
-    for i in 0..std.num.min(n, ICONS_MOST) { out.push(i) }
-    if chosen >= ICONS_MOST { out[ICONS_MOST - 1] = chosen }
+    let own = if n > ICONS_MOST { ICONS_MOST - 1 } else { n }
+    for i in 0..own { out.push(i) }
+    if guest >= own && guest < n { out[own - 1] = guest }
     out
 }
 
-/// The field that a text is for.
+/// The field that a text is for: the search, one of the settings, or that of the panel with all sources.
 @derive(Copy, Eq)
-pub enum Into { Search, Settings }
+pub enum Into { Search, Settings, Chooser }
 
-/// Where something was asked for: at which opening of the shelf, at which source (0 for the clipboard), for which field.
+/// Where something was asked for: at which opening of the shelf, at which source (0 for the clipboard), for which field. The panel
+/// with all sources has openings of its own, and lies over every one of them.
 @derive(Copy, Eq)
 pub struct Where { pub opening: u64 = 0, pub plugin: i64 = 0, pub into: Into = .Search }
 
 /// The settings are a window of their own: for them only that one counts, and not what the shelf shows.
 pub fn App.here(a: App, into: Into) -> Where {
     if into == .Settings { return Where { opening: a.prefs.root.to_u64(), into } }
+    if into == .Chooser { return Where { opening: a.chooser.turn, into } }
     Where { opening: a.opening, plugin: if a.src < a.sources.len() { a.sources[a.src].card.plugin } else { -1 }, into }
 }
 
 /// The source or the opening is about to change, or the shelf closes. What was asked for here is of no use after this: a text
 /// on its way into the field, a character that is half written, a question that waits, an answer.
 pub fn App.leave_here(mut a: App) needs { Sys } {
-    if a.fetched_for.into == .Search { a.s.fetch_no_more() }
-    a.fetched_for = Where {}
+    a.leave_text()
     a.sheet_for = Where {}
-    a.query.half = ""
-    // The settings have the keyboard while they are open.
-    if a.prefs.root == 0 { a.s.type_anew(); a.deaf = true }
     a.talk.ask_at = .None
     if a.talk.asking { a.talk.stale = true }
 }
@@ -185,6 +184,7 @@ pub fn App.sources_came(mut a: App, r: yobu.base.Reply) needs { Sys } fails { st
         a.set_tabs()
         a.arrange()
     } else { a.enter_source(a.src, "")? }
+    a.renew_chooser()
     if a.wanted != "" { let name = std.mem.take(mut a.wanted); a.go_named(name)? }
 }
 
@@ -302,8 +302,10 @@ pub fn App.choose_kind(mut a: App, kind: str) needs { Sys } {
 
 /// The icons or the tabs are others: everything in the bar gets its place again. On a side edge that can move the cards.
 fn App.arrange(mut a: App) needs { Sys } {
-    let icons = with_icon(a.sources.len(), a.src)
-    let same = icons == a.icons
+    let icons = a.icons_now()
+    let same = icons.len() == a.icons.len()
+    // The last one may be another one now, and a plugin may have another icon.
+    a.src_glow.new = true
     a.icons = icons
     if !a.ready { return }
     let light = a.src_glow
@@ -325,7 +327,7 @@ fn App.spot_for(a: App, w: f64, h: f64) -> Spot {
 /// `keep`: the search field stays as wide as it is.
 fn App.lay_bar(mut a: App, keep: bool) needs { Sys } {
     a.icon_at.clear()
-    for n in 0..a.icons.len() { a.icon_at.push(rect(n.to_f64() * TAB_LINE, 0.0, BAR, BAR)) }
+    for n in 0..a.places() { a.icon_at.push(rect(n.to_f64() * TAB_LINE, 0.0, BAR, BAR)) }
     a.measure_tabs(keep)
     a.glow_to(true)
     a.light_to(true)
@@ -338,6 +340,19 @@ fn App.light_to(mut a: App, now: bool) {
     a.src_glow.go(a.icon_at, a.lit_icon(), now)
     a.dirty = true
 }
+/// The sources with an icon now. The chosen one always has one: it stays there after another one was chosen, until a third needs
+/// the place or the shelf opens anew.
+fn App.icons_now(mut a: App) -> Vec<u64> {
+    let guest = AWAY
+    for i in 0..a.sources.len() { if a.sources[i].card.plugin == a.guest { guest = i } }
+    let icons = with_icon(a.sources.len(), guest)
+    if a.src >= a.sources.len() || icons.is_empty() || icons.contains(a.src) { return icons }
+    a.guest = a.sources[a.src].card.plugin
+    with_icon(a.sources.len(), a.src)
+}
+/// How many places the icons take, with that of "…", and where this one is.
+fn App.places(a: App) -> u64 { a.icons.len() + if a.sources.len() > ICONS_MOST { 1 } else { 0 } }
+fn App.more_at(a: App) -> Option<Rect> { if a.icon_at.len() > a.icons.len() { .Some(a.icon_at[a.icons.len()]) } else { .None } }
 /// Which of the icons is that of the chosen source.
 fn App.lit_icon(a: App) -> u64 {
     for n in 0..a.icons.len() { if a.icons[n] == a.src { return n } }
@@ -355,6 +370,7 @@ fn App.go_number(mut a: App, number: i64) needs { Sys } fails { std.os.Errno } {
 /// The shelf was opened with a source by name, as `yobu show emoji` does; "" is the first.
 pub fn App.go_named(mut a: App, name: str) needs { Sys } fails { std.os.Errno } {
     if name == "" { return }
+    a.close_chooser()
     if a.source_named(name) is .Some(i) { a.go_source(i)? } else if a.talk.wants.contains(.Sources) { a.wanted = name.clone() }
 }
 /// `:` as the first letter at the clipboard goes to the emoji, and is not typed there.
@@ -379,11 +395,16 @@ fn App.enter_source(mut a: App, src: u64, words: str) needs { Sys } fails { std.
     a.settling = true
     a.await_row()
     a.tabs_fade_in()
-    // The one that is chosen now may have no icon yet.
-    let icons = with_icon(a.sources.len(), src)
-    let glow = a.src_glow
-    let same = icons == a.icons
-    if same && a.ready { a.lay_bar(true); a.src_glow = glow; a.light_to(false) } else { a.arrange() }
+    // The one that is chosen now may have no icon yet, and takes the last place then: they all stand where they did.
+    let icons = a.icons_now()
+    if a.ready && icons.len() == a.icons.len() {
+        let glow = a.src_glow
+        glow.new = true
+        a.icons = icons
+        a.lay_bar(true)
+        a.src_glow = glow
+        a.light_to(false)
+    } else { a.arrange() }
     a.type_on(a.typing)
     a.ask()
     a.ask_kinds()
@@ -431,7 +452,7 @@ fn App.clear_row(mut a: App) needs { Sys } {
 
 /// Says of a plugin that was allowed that it can be used now: once the shelf is there, and no other words are.
 fn App.say_news(mut a: App) needs { Sys } fails { std.os.Errno } {
-    if a.news.is_empty() || !a.open || a.unasked || !a.filled || !a.reveal.still() || a.note_until is .Some(_) || a.note_show.at > 0.0 { return }
+    if a.news.is_empty() || !a.open || a.unasked || !a.filled || a.chooser.open || !a.reveal.still() || a.note_until is .Some(_) || a.note_show.at > 0.0 { return }
     let title = a.news[0].title.clone()
     a.tell("$title can be used now")?
     a.telling = true
