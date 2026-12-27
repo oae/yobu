@@ -4,7 +4,7 @@
 #include <linux/filter.h>
 
 #define ANSWER_MOST 4000000u         // what a click may answer
-#define QUESTION_ROOM (128u << 10)   // the two shared pieces of an awake plugin; whoever starts one has them, too
+#define QUESTION_ROOM (128u << 10)   // the two shared pieces of an awake plugin; pkg/looks/awake.blood has them, too
 #define ANSWER_ROOM (64u << 10)
 
 // The exit codes that are not the image's own.

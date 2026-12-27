@@ -14,9 +14,9 @@ cairo/pango/fontconfig/xkbcommon (`shelf`). Nothing else.
 | `yobu-link` | `yobu.link` | one URL | anything but HTTPS metadata |
 | `yobu-plug` | `yobu.plug` | one action of a plugin, or while the shelf is open | anything but read 0, write 1, end |
 
-Libraries: `yobu.base` (types, config, protocol, safe files), `yobu.wire` (Wayland wire client),
-`yobu.store` (SQLCipher). Installed to `~/.local/bin/yobu` and `~/.local/lib/yobu/yobu-*`; a program
-finds its siblings next to its own `/proc/self/exe` first, then in `../lib/yobu`.
+Libraries: `yobu.base` (types, config, protocol, safe files), `yobu.wire` (Wayland wire client), `yobu.store`
+(SQLCipher), `yobu.looks` (a plugin for cards that stays awake; nothing uses it yet). Installed to `~/.local/bin/yobu` and
+`~/.local/lib/yobu/yobu-*`; a program finds its siblings next to its own `/proc/self/exe` first, then in `../lib/yobu`.
 
 ## Control socket: `$XDG_RUNTIME_DIR/yobu/control.sock` (0600, directory 0700, peer uid checked)
 
@@ -128,9 +128,9 @@ is `Done`. A turn never waits and does two milliseconds of work at the most: an 
 - More than one answer, a byte too many, another exit code or two seconds: nothing of it counts.
 - Limits: text 1 MB, answer 4 MB, image 4 MB, 128 MB of memory, 4 MB of stack, one second of work, two seconds in all.
 
-**Awake** (nobody starts one yet): each piece of shared memory begins with the number
-of the question and a length, and a byte in the pipe says that something is there. The shelf writes the question and
-reads the answer once, into memory of its own; it never maps that memory.
+**Awake** (`Awake` in `pkg/looks/awake.blood`, called by nobody yet): each piece of shared memory begins with the
+number of the question and a length, and a byte in the pipe says that something is there. The shelf writes the question
+and reads the answer once, into memory of its own; it never maps that memory.
 
 - Question: how many cards, and of each its kind, language and text, each with its length in front.
 - **An answer holds numbers only**, all of them u32 LE: how many cards, and of each which of the names in `plugin.json` it
@@ -139,7 +139,7 @@ reads the answer once, into memory of its own; it never maps that memory.
 - One question at a time, each with its own number. A bell that nobody asked for, a second one, another number, a part
   out of order or through the middle of a letter, or a second without an answer end the process.
 - Limits: 24 cards of 1,200 letters, 300 parts each, 32 MB of memory, two seconds of work for its whole life.
-- It may remember what it saw, until it ends.
+- It may remember what it saw, until it ends. `Awake.end` comes back when it is gone.
 
 **The image**: a first page of 16,384 bytes with `YPI2` and seven u32 LE (the processor as ELF counts them, where it
 begins, where its code and its data begin, how many bytes follow, how much memory it takes, how many places) and the
@@ -158,7 +158,7 @@ between Blood and clang and takes three things out of what Blood wrote; it says 
 
 - Toolchain is pinned to 0.0.22. Every gate uses `BLOOD_QUERY_V2_COLD=1` (stale-object bug #2519) and
   `BLOOD_TOOLCHAIN_AUTO=0`: `blood check`, `blood lint`, `blood test`, `blood build`, all four. The tests of the
-  daemon start the real `build/yobu-plug` with the plugins in `build/plugins`: `scripts/build.sh` and
+  daemon and of `yobu.looks` start the real `build/yobu-plug` with the plugins in `build/plugins`: `scripts/build.sh` and
   `scripts/build-test-plugins.sh` come first.
 - `main` has no `fails`: handle every failure. An uncaught failure prints its contents to the journal.
   Never put clipboard text, search text, paths, titles or keys in a failure value or a log line.

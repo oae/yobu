@@ -103,14 +103,21 @@ pub fn pipe() -> (i32, i32) needs { Sock } fails { std.os.Errno } {
     (ends[0], ends[1])
 }
 
+/// `len` bytes of memory as a file without a name, to be shared with one other process.
+pub fn memory(len: u64) -> i32 needs { Sock, std.os.Libc } fails { std.os.Errno } {
+    let fd = Sock.memfd(c"yobu", 1)?
+    errdefer shut(fd)
+    let _ = Sock.ftruncate(fd, len.to_i64())?
+    fd
+}
+
 /// Memory shared with the compositor: `fd` to hand over, `at` to draw into. Only what was written to takes room.
 @derive(Copy)
 pub struct Shared { pub fd: i32 = -1, pub at: u64 = 0, pub len: u64 = 0 }
 
 pub fn Shared.open(len: u64) -> Shared needs { Sock, std.os.Libc } fails { std.os.Errno } {
-    let fd = Sock.memfd(c"yobu", 1)?
+    let fd = memory(len)?
     errdefer shut(fd)
-    let _ = Sock.ftruncate(fd, len.to_i64())?
     let at = Sock.mmap(0, len, 3, 1, fd, 0)
     if at == -1 { fail std.os.Errno { code: std.os.ENOMEM } }
     // Large pages where the system has them: most of the time a large drawing takes goes to getting its memory.

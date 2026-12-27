@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds what the tests of the daemon and scripts/e2e.sh run into build/plugins: the plugins of kit/ and
+# Builds what the tests of the daemon, of pkg/looks and scripts/e2e.sh run into build/plugins: the plugins of kit/ and
 # scripts/e2e/odd with `yobu plugin build`, as their authors do, and hostile ones that Yobu's kit would refuse.
 # Needs build/yobu and build/yobu-plug, blood, clang and lld.
 set -euo pipefail

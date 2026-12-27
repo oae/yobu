@@ -1,0 +1,87 @@
+/// What goes to a plugin for cards and what may come back. The answer holds numbers only: which of the names of its
+/// plugin.json a card gets, one colour or the parts that get one. So a plugin cannot change a letter or a space of what
+/// a card shows. All numbers are 32 bits, the lowest byte first.
+namespace yobu.looks
+
+/// So many cards one question has at most, and so many letters each of them.
+pub const CARDS: u64 = 24
+pub const LETTERS: u64 = 1200
+/// So many coloured parts a card has at most.
+pub const PARTS: u64 = 300
+/// What a part can be. kit/look/door.blood has their names.
+pub const ROLES: u32 = 8
+
+/// Cards to ask about: of each its kind, its language and its text, each with its length before it.
+pub struct Question {
+    priv bytes: std.bytes.Bytes
+    /// Where each text begins and ends in `bytes`.
+    priv texts: Vec<(u64, u64)> = []
+}
+
+pub fn Question.new() -> Question { Question { bytes: std.bytes.Bytes.new() } }
+
+/// Adds a card with the text that it shows. The answer is about exactly this text. `false`: there is no room for it.
+/// Whether a clip looks like a secret is to be asked before: this hands on whatever it gets.
+pub fn Question.add(mut q: Question, kind: str, language: str, text: str) -> bool {
+    if q.texts.len() == CARDS || text.len() > 4 * LETTERS || kind.len() + language.len() > 64 { return false }
+    if text.len() > LETTERS {
+        let letters: u64 = 0
+        for i in 0..text.len() { if text.byte(i) & 0xc0 != 0x80 { letters += 1 } }
+        if letters > LETTERS { return false }
+    }
+    push(mut q.bytes, kind)
+    push(mut q.bytes, language)
+    push(mut q.bytes, text)
+    q.texts.push((q.bytes.len() - text.len(), q.bytes.len()))
+    true
+}
+
+fn push(mut b: std.bytes.Bytes, s: str) { b.push_u32_le(s.len().to_u32()); b.push_str(s) }
+
+pub fn Question.is_empty(q: Question) -> bool { q.texts.is_empty() }
+
+/// What a plugin says about one card.
+@derive(Eq, Show)
+pub struct Look {
+    /// 0, or which of the names in plugin.json, the first one being 1.
+    pub name: u32
+    /// 0, or 0x1RRGGBB: one colour for the whole card.
+    pub color: u32
+    /// Where it begins, where it ends and what it is, see `part`. They are in the order of the text, none in another one.
+    pub parts: Vec<u32>
+}
+
+/// From which byte of the text until before which one a part goes, and its role.
+pub fn part(p: u32) -> (u64, u64, u32) { ((p & 8191).to_u64(), (p >> 13 & 8191).to_u64(), p >> 26) }
+
+/// One look for each card of `q`, in the same order, or nothing when anything at all is wrong with the answer. `names`:
+/// how many names the plugin has. `b` has to be a copy that nobody else can write.
+fn looks_of(q: Question, b: [u8], names: u64) -> Option<Vec<Look>> {
+    let n = b.len() / 4
+    if b.len() % 4 != 0 || n < 1 || std.bytes.load_u32_le(b, 0).to_u64() != q.texts.len() { return .None }
+    let asked = q.bytes.view_of()
+    let out: Vec<Look> = Vec.with_capacity(q.texts.len())
+    let at: u64 = 1
+    for (from, to) in q.texts {
+        if n - at < 3 { return .None }
+        let look = Look { name: std.bytes.load_u32_le(b, at * 4), color: std.bytes.load_u32_le(b, at * 4 + 4), parts: [] }
+        let count = std.bytes.load_u32_le(b, at * 4 + 8).to_u64()
+        at += 3
+        if look.name.to_u64() > names || look.color != 0 && (look.color >> 24 != 1 || count != 0) || count > PARTS || count > n - at { return .None }
+        let text = asked[from..to]
+        let end: u64 = 0
+        look.parts = Vec.with_capacity(count)
+        for _ in 0..count {
+            let p = std.bytes.load_u32_le(b, at * 4)
+            let (first, behind, role) = part(p)
+            // In order, inside of the text, and never through the middle of a letter.
+            if first < end || behind <= first || behind > text.len() || role >= ROLES { return .None }
+            if text[first] & 0xc0 == 0x80 || behind < text.len() && text[behind] & 0xc0 == 0x80 { return .None }
+            look.parts.push(p)
+            end = behind
+            at += 1
+        }
+        out.append_move([look])
+    }
+    if at == n { .Some(out) } else { .None }
+}

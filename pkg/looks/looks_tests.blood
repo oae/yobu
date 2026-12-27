@@ -1,0 +1,185 @@
+/// What a plugin may say about cards, and one that is awake: the sample of the kit and hostile machine code, both from
+/// scripts/build-test-plugins.sh, behind the real program.
+namespace yobu.looks
+
+bundle Machine = { Awakes, Bell, std.sys.Fs }
+const SECOND: u64 = 1_000_000_000
+
+fn cards(texts: [str]) -> Question {
+    let q = Question.new()
+    for t in texts { assert q.add("text", "", t) }
+    q
+}
+/// The bytes of an answer.
+fn said(numbers: [u32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for n in numbers { b.push_u32_le(n) }
+    b.into_vec()
+}
+fn span(from: u32, to: u32, role: u32) -> u32 { from | to << 13 | role << 26 }
+
+test "looks: a question has at most 24 cards of 1,200 letters" {
+    let q = Question.new()
+    assert q.is_empty() && !q.add("text", "", "a".repeat(LETTERS + 1)) && !q.add("text", "", "ü".repeat(LETTERS + 1)) && !q.add("a".repeat(65), "", "")
+    assert q.is_empty()
+    for _ in 0..CARDS { assert q.add("code", "json", "\u{1f600}".repeat(LETTERS)) }
+    assert !q.add("text", "", "a") && q.bytes.len() + 12 <= QUESTION_ROOM
+}
+
+test "looks: an answer counts whole or not at all" {
+    // Of the second one the bytes 1 and 2 are one letter.
+    let q = cards(["abcdef", "aüb"])
+    let none = Look { name: 0, color: 0, parts: [] }
+    assert looks_of(q, said([2, 0, 0, 0, 0, 0, 0]), 0) == .Some([none.clone(), none.clone()])
+    assert looks_of(q, said([2, 2, 0x1ff8800, 0, 1, 0, 2, span(0, 1, 7), span(1, 4, 0)]), 2)
+        == .Some([Look { name: 2, color: 0x1ff8800, parts: [] }, Look { name: 1, color: 0, parts: [span(0, 1, 7), span(1, 4, 0)] }])
+    assert part(span(5, 8191, 7)) == (5, 8191, 7)
+    let taken: Vec<str> = []
+    let none_at_all: Vec<u32> = []
+    for (why, numbers) in [
+        ("nothing", none_at_all), ("another number of cards", [1, 0, 0, 0]), ("too short", [2, 0, 0, 0, 0, 0]), ("too long", [2, 0, 0, 0, 0, 0, 0, 0])
+        ("no such name", [2, 3, 0, 0, 0, 0, 0]), ("a colour that is none", [2, 0, 5, 0, 0, 0, 0]), ("one with more bits", [2, 0, 0x3000000, 0, 0, 0, 0])
+        ("a colour and parts", [2, 0, 0x1000000, 1, span(0, 1, 1), 0, 0, 0]), ("more parts than there are", [2, 0, 0, 0, 0, 0, 1])
+        ("a count that is too large", [2, 0, 0, 0xffffffff, 0, 0, 0]), ("an empty part", [2, 0, 0, 1, span(2, 2, 1), 0, 0, 0])
+        ("one that ends before it begins", [2, 0, 0, 1, span(3, 2, 1), 0, 0, 0]), ("one behind the text", [2, 0, 0, 1, span(0, 7, 1), 0, 0, 0])
+        ("two in one another", [2, 0, 0, 2, span(0, 3, 1), span(2, 4, 1), 0, 0, 0]), ("not in order", [2, 0, 0, 2, span(3, 4, 1), span(0, 1, 1), 0, 0, 0])
+        ("no such role", [2, 0, 0, 1, span(0, 1, 8), 0, 0, 0]), ("half a letter at its end", [2, 0, 0, 0, 0, 0, 1, span(0, 2, 1)])
+        ("half a letter at its start", [2, 0, 0, 0, 0, 0, 1, span(2, 4, 1)])
+    ] { let numbers: Vec<u32> = numbers; if looks_of(q, said(numbers), 2) is .Some(_) { taken.push(why.clone()) } }
+    assert taken == []
+    for cut in 1..4 { assert looks_of(q, said([2, 0, 0, 0, 0, 0, 0])[0..28 - cut], 0) is .None }
+    // Exactly as many parts as there may be, and one more.
+    let long = cards(["a".repeat(LETTERS)])
+    for n in [PARTS, PARTS + 1] {
+        let numbers: Vec<u32> = [1, 0, 0, n.to_u32()]
+        for i in 0..n { numbers.push(span(i.to_u32(), i.to_u32() + 1, 1)) }
+        assert (looks_of(long, said(numbers), 0) is .Some(_)) == (n == PARTS)
+    }
+}
+
+const REAL: str = "build/yobu-plug"
+
+fn started(plugin: str, names: u64) -> Awake needs { Machine } fails { yobu.base.Fault, std.sys.IoError } {
+    let image = "build/plugins/$plugin/${if std.os.host_arch_raw() is .Some(.Aarch64) { "arm64" } else { "x64" }}.img"
+    Awake.start(REAL, image, yobu.base.hex(std.hash.blake3(std.sys.Fs.read(image)?)), names)?
+}
+fn hostile(does: str) -> Awake needs { Machine } fails { yobu.base.Fault, std.sys.IoError } {
+    let a = started("hostile", 0)?
+    assert a.ask(cards(["do:$does"]))
+    a
+}
+/// It is gone, and nothing is left of it: not even a zombie, and no open file.
+fn over(a: Awake) -> bool { a.pid == 0 && a.is_gone() && a.bell() == -1 && a.rings == -1 && a.hears == -1 && a.question == -1 && a.answer == -1 && a.until() is .None }
+
+test "awake: the sample answers, as often as it is asked" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock, Bell } {
+        std.sys.Process.ignore_sigpipe()
+        let a = started("look", 1)?
+        let pid = a.pid
+        assert a.until() is .None && !a.ask(Question.new())
+        for i in 0..50 {
+            let q = Question.new()
+            for k in 0..CARDS { assert q.add("text", "", if k % 2 == 0 { "- [ ] milk\n- [x] brëad" } else { "nothing $i" }) }
+            assert a.ask(q) && a.until() is .Some(_)
+            // One question at a time.
+            assert !a.ask(cards(["b"]))
+            let .Looks(looks) = a.wait(5 * SECOND) else { return assert false }
+            assert looks.len() == CARDS && a.until() is .None
+            for k in 0..CARDS {
+                assert looks[k] == if k % 2 == 0 { Look { name: 1, color: 0, parts: [span(0, 5, 2), span(11, 23, 1)] } } else { Look { name: 0, color: 0, parts: [] } }
+            }
+        }
+        // Nothing asked, nothing said.
+        assert a.hear() is .Nothing && a.pid == pid && std.sys.Fs.exists("/proc/$pid")?
+        a.end()
+        assert over(a) && !std.sys.Fs.exists("/proc/$pid")? && a.hear() is .Gone && !a.ask(cards(["a"]))
+        a.end()
+    }
+}
+
+test "awake: everything that is not as agreed ends it" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock, Bell } {
+        std.sys.Process.ignore_sigpipe()
+        let other: Vec<str> = []
+        for (does, looks) in [
+            ("nothing", true), ("numbers 1 0 0 0", true), ("numbers 1 0 16777216 0", true), ("room", false), ("numbers", false), ("numbers 1 1 0 0", false), ("numbers 1 0 0 1 8193", false)
+            ("silent", false), ("empty", false), ("ring", false), ("late", false), ("bells", false), ("long", false), ("kind", false)
+            ("trap", false), ("null", false), ("deep", false), ("much", false), ("patch", false), ("data", false), ("stack", false), ("write", false)
+            ("call 64 39 0", false), ("call 64 0 4", false), ("call 64 1 5", false), ("call 64 1 0", false)
+        ] {
+            let a = hostile(does)?
+            let pid = a.pid
+            let heard = a.wait(5 * SECOND)
+            if !(if looks { heard is .Looks(_) } else { heard is .Gone }) { other.push(does.clone()) }
+            a.end()
+            assert over(a) && !std.sys.Fs.exists("/proc/$pid")?
+        }
+        assert other == []
+    }
+}
+
+test "awake: one that rings again when nobody has asked" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock, Bell } {
+        std.sys.Process.ignore_sigpipe()
+        let a = hostile("later")?
+        assert a.wait(5 * SECOND) is .Looks(_)
+        let until = std.sys.Clock.now() + 5 * SECOND
+        while a.hear() is .Nothing { assert std.sys.Clock.now() < until }
+        assert over(a)
+    }
+}
+
+test "awake: an answer that changes while it is read is never half of one" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock, Bell } {
+        std.sys.Process.ignore_sigpipe()
+        for _ in 0..20 {
+            let a = hostile("change")?
+            match a.wait(5 * SECOND) {
+                .Looks(got) => { assert got == [Look { name: 0, color: 0, parts: [] }]; a.end() }
+                .Gone => {}
+                .Nothing => assert false
+            }
+            assert over(a)
+        }
+    }
+}
+
+test "awake: one that hangs keeps nobody waiting" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock, Bell } {
+        std.sys.Process.ignore_sigpipe()
+        let a = hostile("hang")?
+        let from = std.sys.Clock.now()
+        assert a.wait(SECOND / 100) is .Nothing && std.sys.Clock.now() - from < SECOND / 2
+        // Whoever only listens sees its end after a second at the latest.
+        let .Some(until) = a.until() else { return assert false }
+        while a.hear() is .Nothing { assert std.sys.Clock.now() < until + SECOND }
+        assert over(a) && std.sys.Clock.now() > until
+        // Nor does somebody who would wait longer.
+        let a = hostile("hang")?
+        let from = std.sys.Clock.now()
+        assert a.wait(10 * SECOND) is .Gone && over(a) && std.sys.Clock.now() - from < 3 * SECOND
+        // And closing the shelf in the middle of it takes no time.
+        let b = hostile("hang")?
+        let _ = b.wait(SECOND / 50)
+        let from = std.sys.Clock.now()
+        b.end()
+        assert over(b) && std.sys.Clock.now() - from < SECOND / 5
+    }
+}
+
+test "awake: only the file that was allowed" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock, Bell } {
+        std.sys.Process.ignore_sigpipe()
+        let digest = "0".repeat(64)
+        for image in ["build/plugins/look/x64.img", "/dev/null", "/proc/self/mem"] {
+            let a = Awake.start(REAL, image, digest, 1)?
+            // It may be gone before it is asked, or after.
+            let _ = a.ask(cards(["a"]))
+            while a.hear() is .Nothing {}
+            assert over(a)
+        }
+        for (program, image) in [("build/no-such-program", "/dev/null"), (REAL, "build/no-such-image")] {
+            assert (try Awake.start(program, image, digest, 1)) is .Err(yobu.base.Fault { why: "The plugin could not be started." })
+        }
+    }
+}
