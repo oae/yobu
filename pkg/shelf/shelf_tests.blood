@@ -8,6 +8,8 @@ struct Desk {
     ends: Vec<i32> = []
     /// The surfaces whose drawing has words where a covered card has none.
     worded: Map<u32, bool> = Map.new()
+    /// Those whose drawing has a star.
+    starred: Map<u32, bool> = Map.new()
     /// The clips whose words stood on the screen with the last frame, if only faintly.
     read: Vec<str> = []
     /// The compositor asks for the next frame before the shelf gets to draw a card.
@@ -80,7 +82,8 @@ fn Desk.frame(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.
     let _ = d.a.due(mut none, std.sys.Clock.now())?
     // A frame that brings all cards at once lets go of their drawings before anybody can look at them.
     if d.a.recolor { d.a.redraw()? }
-    if d.a.swap || d.a.recolor { d.a.recall(); while d.a.lacks() is .Some(i) && d.a.is_due(i) { d.a.paint(i)?; d.look() } }
+    if d.a.swap is .Some(_) || d.a.recolor { d.a.recall(); while d.a.lacks() is .Some(i) && d.a.is_due(i) { d.a.paint(i)?; d.look() } }
+    for i in 0..d.a.slots.len() { if d.a.slots[i].turns && d.a.slots[i].drawn && !d.a.slots[i].leaving { d.a.paint(i)?; d.look() } }
     d.a.s.c.flush()?
     d.heed()
     d.step(false)?
@@ -119,15 +122,27 @@ fn Desk.pass(mut d: Desk, seconds: f64) needs { Sys, std.sys.Clock.TestControl }
 
 /// Looks at the drawings made since the last time. The compositor has its copies: their memory is free.
 fn Desk.look(mut d: Desk) needs { std.Unsafe } {
-    for x in d.a.slots { for n in [x.card, x.over] { if d.a.s.slab_of(n.buffer) is .Some(i) && n.buffer != 0 { d.worded.insert(n.surface, worded(d.a.s.mem.at + d.a.s.slabs[i].at, n.pixels_w.to_u64(), n.pixels_h.to_u64())) } } }
+    for x in d.a.slots { for n in [x.card, x.over] { if d.a.s.slab_of(n.buffer) is .Some(i) && n.buffer != 0 {
+        let at = d.a.s.mem.at + d.a.s.slabs[i].at
+        d.worded.insert(n.surface, worded(at, n.pixels_w.to_u64(), n.pixels_h.to_u64(), d.ink()))
+        let star = std.ffi.MutPtr.from_raw<u32>(at + (23 * n.pixels_w.to_u64() + x.star.to_u64() + 9) * 4).read()
+        d.starred.insert(n.surface, star == 0xff000000 | d.a.look.theme.star >> 8)
+    } } }
     for i in 0..d.a.s.slabs.len() { d.a.s.slabs[i].lent = false }
 }
-/// Whether something stands at the left side of a card, between its head and its foot.
-fn worded(at: u64, wide: u64, high: u64) -> bool needs { std.Unsafe } {
+/// The colour of words as it is in memory, where the ground of a secret has more than one colour.
+fn Desk.ink(d: Desk) -> Option<u32> { if d.a.look.motion == .Yobu { .None } else { .Some(0xff000000 | d.a.look.theme.text >> 8) } }
+/// Whether something stands at the left side of a card, between its head and its foot; with `ink`, something of that colour.
+fn worded(at: u64, wide: u64, high: u64, ink: Option<u32>) -> bool needs { std.Unsafe } {
     let ground = std.ffi.MutPtr.from_raw<u32>(at + (110 * wide + 14) * 4).read()
-    for y in 110..high - 80 { for x in 14u64..70 { if std.ffi.MutPtr.from_raw<u32>(at + (y * wide + x) * 4).read() != ground { return true } } }
+    for y in 110..high - 80 { for x in 14u64..70 {
+        let c = std.ffi.MutPtr.from_raw<u32>(at + (y * wide + x) * 4).read()
+        if (if ink is .Some(i) { c == i } else { c != ground }) { return true }
+    } }
     false
 }
+/// Whether the card of slot `i` is drawn with a star.
+fn Desk.has_star(d: Desk, i: u64) -> bool { let s = d.a.slots[i]; d.starred.lookup(if s.covered { s.over.surface } else { s.card.surface }) ?? false }
 fn Desk.words_on(d: Desk, n: Node) -> bool { n.strength() > 0 && (d.worded.lookup(n.surface) ?? false) }
 const OPAQUE: u32 = 0xffffffff
 /// How much of it is to see. A narrow strip has none of its words.
@@ -225,12 +240,14 @@ fn marked_late(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os
     items[1].sensitive = true
     items[3].sensitive = true
     d.say(items)?
+    // Its words are gone at once, and the cover comes over the bare card.
     let half = false
     for _ in 0..30 {
         d.frame()?
-        for x in d.a.slots { if x.id == PLAIN_ONE && x.over.strength() > 0 && x.over.strength() != OPAQUE { half = true } }
+        assert !d.reads(PLAIN_ONE)
+        if d.a.veil.id == PLAIN_ONE && d.a.veil.cover && d.a.veil.node.strength() == OPAQUE { half = true }
     }
-    assert half && !d.reads(PLAIN_ONE) && !d.reads(NOTES)
+    assert half && !d.reads(NOTES)
 }
 
 fn deleted_in_a_search(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
@@ -256,15 +273,258 @@ fn Desk.holds(d: Desk, id: str) -> bool { for at in d.a.shown { if d.a.items[at]
 
 fn gone_as_it_was(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.open(dir)?
-    // Its place in the row already belongs to the next one, which has words to read.
-    d.press(Key { sym: DELETE })?
+    // Another program deletes two. Their places in the row already belong to the next ones, which have words to read.
+    let less = dozen()
+    less.retain(|x| x.id != SECRET && x.id != "10")
+    d.say(less)?
     let faint = false
     for _ in 0..30 {
         d.frame()?
-        assert !d.reads(SECRET)
+        assert !d.reads(SECRET) && d.a.veil.id == ""
         for x in d.a.slots { if x.id == SECRET && x.leaving && x.card.strength() > 0 && x.card.strength() < OPAQUE / 2 { faint = true } }
     }
     assert faint && d.reads(PLAIN_ONE)
+}
+
+/// How far the card of `id` is from its place, along the row.
+fn Desk.aside(d: Desk, id: str) -> f64 { if d.a.slot_of(id) is .Some(i) { d.a.slots[i].off.at.abs() } else { 0.0 } }
+/// Frames until nothing moves any more.
+fn Desk.rest(mut d: Desk) -> u64 needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let n: u64 = 0
+    while (n == 0 || !d.a.still()) && n < 200 { d.frame()?; n += 1 }
+    n
+}
+/// The words of a secret are there only when its cover has gone, and go before it comes: with every motion, on every edge.
+fn nothing_behind_a_cover(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for name in yobu.base.MOTIONS {
+        d.a.look.motion = yobu.base.Motion.of(name)
+        d.a.look.pace = pace_of(d.a.look.motion)
+        d.a.redraw()?
+        d.pass(0.1)?
+        // Shown and covered, and turned around on the way.
+        for wait in [40u64, 3, 9, 40] {
+            d.press(Key { sym: 0x68, ctrl: true })?
+            // Turned around, it is not off the screen for a moment: what is under it would flash.
+            if d.a.veil.id == SECRET { d.a.paint(d.a.slot_of(SECRET) ?? 99)?; d.look(); assert d.a.veil.node.pixels_w > 0 }
+            for _ in 0..wait {
+                d.frame()?
+                let v = d.a.veil.id == SECRET
+                if v { assert d.a.veil.cover && (d.a.veil.node.strength() == OPAQUE || d.a.veil.go.to == 1.0 && d.a.veil.go.at >= d.a.bare()) }
+                if d.a.look.peek == "" { assert !d.reads(SECRET) } else { assert d.reads(SECRET) == (!v || d.a.veil.go.at >= d.a.bare()) }
+            }
+        }
+        assert d.a.veil.id == "" && d.a.veil.node.strength() == 0 && !d.reads(SECRET) && d.a.still()
+        // One that is to read when it is deleted goes under its cover, and comes back under it.
+        d.show_or_hide()?
+        assert d.reads(SECRET)
+        d.press(Key { sym: DELETE })?
+        assert d.a.veil.id == SECRET
+        d.a.picture_card()
+        let .Some(p) = d.a.veil.picture else { return assert false }
+        Cairo.surface_flush(p.s)
+        assert !worded(Cairo.pixels(p.s), Cairo.width(p.s).to_u64(), Cairo.height(p.s).to_u64(), d.ink())
+        for _ in 0..30 { d.frame()?; assert !d.reads(SECRET) }
+        d.press(Key { sym: 0x7a, ctrl: true })?
+        assert !d.glimpse(SECRET)? && d.a.shown.len() == 12
+    }
+}
+
+/// A card goes along its path, then the others move up. Undo goes the same way back, also from the middle of it.
+fn there_and_back(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.press(Key { sym: RIGHT })?
+    d.pass(0.3)?
+    d.press(Key { sym: DELETE })?
+    assert d.a.shown.len() == 11 && d.a.veil.id == PLAIN_ONE
+    let going: u64 = 0
+    while d.a.veil.id != "" { d.frame()?; going += 1; if d.a.veil.id != "" { assert d.aside("10") == 354.0 && !d.reads(PLAIN_ONE) && d.a.veil.node.strength() > 0 } }
+    assert going >= 12 && going <= 15 && d.a.slot_of(PLAIN_ONE) is .None
+    // The mark comes when the next one is nearly there.
+    while d.aside("10") > 0.72 * d.a.spot.pitch() { assert d.a.ring.line == 0.0 && d.a.ring.id == "10"; d.frame()? }
+    let _ = d.rest()?
+    assert d.aside("10") == 0.0 && d.a.ring.line == 1.0 && d.a.ring_was.node.strength() == 0
+    d.press(Key { sym: 0x7a, ctrl: true })?
+    assert d.a.shown.len() == 12 && d.a.sel == 1 && d.a.veil.id == PLAIN_ONE
+    while d.a.veil.go.at == 1.0 { d.frame()?; assert !d.reads(PLAIN_ONE) }
+    assert d.aside("10") < 10.0
+    let _ = d.rest()?
+    assert d.reads(PLAIN_ONE) && d.a.veil.id == "" && d.a.ring.node.strength() == OPAQUE
+    // Turned around on its way: the others have not moved at all.
+    d.press(Key { sym: DELETE })?
+    d.pass(0.06)?
+    let at = d.a.veil.go.at
+    d.press(Key { sym: 0x7a, ctrl: true })?
+    assert at > 0.3 && at < 0.7 && d.a.veil.go.at == at && d.aside("10") == 0.0
+    while d.a.veil.id != "" { d.frame()?; assert d.aside("10") == 0.0 }
+    let _ = d.rest()?
+    assert d.reads(PLAIN_ONE)
+    // One after the other, faster than they can go: each command counts, and the last one is to see.
+    for _ in 0..4 { d.press(Key { sym: DELETE })?; d.frame()?; d.frame()? }
+    assert d.a.shown.len() == 8 && d.a.veil.id == "8" && d.aside("7") > 354.0
+    let _ = d.rest()?
+    for _ in 0..4 { d.press(Key { sym: 0x7a, ctrl: true })?; d.frame()? }
+    let _ = d.rest()?
+    assert d.a.shown.len() == 12 && d.a.sel == 1 && d.reads(PLAIN_ONE) && d.reads("8")
+    // The row is changed by the daemon while a card goes.
+    d.press(Key { sym: DELETE })?
+    d.pass(0.05)?
+    d.say(d.a.items.clone())?
+    assert d.a.veil.id == PLAIN_ONE && d.a.veil.go.at > 0.3
+    d.say(d.without("10"))?
+    let _ = d.rest()?
+    assert d.a.shown.len() == 10 && d.a.id_at(1) == "9" && d.a.slot_of("10") is .None
+}
+
+/// Where the cards are that can be seen, by their clips.
+fn Desk.seen(d: Desk) -> Vec<(str, f64)> {
+    let out: Vec<(str, f64)> = []
+    for i in 0..d.a.slots.len() { let s = d.a.slots[i]; if s.id != "" && (s.card.strength() > 0 || s.over.strength() > 0 || d.a.is_veiled(i) && d.a.veil.node.strength() > 0) { out.push((s.id.clone(), d.a.along(i))) } }
+    out
+}
+/// Goes on for `n` frames in which no card jumps and none lies over another.
+fn Desk.evenly(mut d: Desk, n: u64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    for _ in 0..n {
+        let was = d.seen()
+        d.frame()?
+        let now = d.seen()
+        for (id, x) in now {
+            for (old, y) in was { assert old != id || (x - y).abs() < 130.0 }
+            for (other, y) in now { assert other == id || (x - y).abs() > 340.0 }
+        }
+    }
+}
+/// Several commands in the time that one of them takes: the row never jumps, and each card comes or goes in its place.
+fn quick_hand(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for name in ["yobu", "blood"] {
+        d.a.look.motion = yobu.base.Motion.of(name)
+        d.a.look.pace = pace_of(d.a.look.motion)
+        for gap in [9u64, 3, 14] {
+            for _ in 0..5 { d.press(Key { sym: DELETE })?; assert d.a.veil.id != ""; d.evenly(gap)? }
+            d.evenly(60)?
+            assert d.a.still() && d.a.shown.len() == 7 && d.seen().len() >= 6
+            for _ in 0..5 { d.press(Key { sym: 0x7a, ctrl: true })?; d.evenly(gap)? }
+            d.evenly(60)?
+            assert d.a.still() && d.a.shown.len() == 12 && d.a.veil.id == "" && d.reads(PLAIN_ONE)
+        }
+        // A new clip comes while one goes, and one goes while a new one comes.
+        d.press(Key { sym: DELETE })?
+        d.evenly(5)?
+        d.arrive("13")?
+        d.evenly(6)?
+        d.press(Key { sym: DELETE })?
+        d.evenly(5)?
+        d.press(Key { sym: 0x7a, ctrl: true })?
+        d.evenly(60)?
+        assert d.a.still() && d.reads("13")
+        d.a.talk.undo = []
+        d.say(dozen())?
+        d.evenly(60)?
+        assert d.a.shown.len() == 12
+    }
+}
+
+/// A card that goes to the front goes out and comes in there. It passes over none, and the others over none.
+fn no_card_over_another(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for _ in 0..3 { d.press(Key { sym: RIGHT })?; d.pass(0.2)? }
+    d.press(Key { sym: 0x73, ctrl: true })?
+    assert d.a.pin.id == NOTES
+    d.pass(0.02)?
+    assert d.a.pin.node.shade == OPAQUE && d.a.pin.go.at > 0.0
+    // The daemon puts it first. It goes from its place, and the others move over once it is gone.
+    let items = d.a.items.clone()
+    items.insert(0, items.remove(3) ?? items[3].clone()) ?? ()
+    items[0].size += 1
+    d.say(items)?
+    let out = false
+    for _ in 0..60 {
+        d.frame()?
+        let i = d.a.slot_of(NOTES) ?? 99
+        // First its star grows, on a card that has none yet. What Enter does goes and comes with the card.
+        if d.a.grows(NOTES) { assert !d.has_star(i) }
+        if d.a.grows(NOTES) && d.a.pin.go.at < LIFT { assert d.a.slots[i].part() == 1.0 }
+        if d.a.slots[i].part() < 0.9 { assert d.a.slots[i].marked && d.a.ring.key.strength() == 0 }
+        if d.a.slots[i].hop { assert d.aside(SECRET) == 354.0 && d.aside(NOTES) == 354.0 * 3.0 }
+        if d.a.slots[i].part() == 0.0 { out = true }
+        if d.a.slots[i].part() > 0.0 && !d.a.slots[i].hop { assert out && d.aside(SECRET) < 10.0 && d.aside(NOTES) == 0.0 }
+    }
+    let i = d.a.slot_of(NOTES) ?? 99
+    assert !d.a.slots[i].marked && d.a.ring.key.strength() == OPAQUE && d.has_star(i)
+    assert out && d.a.still() && d.a.pin.id == "" && d.a.pin.node.pixels_w == 0 && d.a.sel == 0 && d.a.ring.id == NOTES && d.a.ring.node.strength() == OPAQUE
+    // A new clip comes when the others have made room.
+    d.arrive("13")?
+    while d.aside(NOTES) > 10.0 || d.a.slot_of("13") is .None { d.frame()?; if d.a.slot_of("13") is .Some(i) && d.aside(NOTES) > 40.0 { assert d.a.slots[i].card.strength() == 0 } }
+    let _ = d.rest()?
+    assert d.reads("13") && d.a.sel == 1
+}
+
+/// The shelf goes and comes as a whole: nothing shines through it, and what Enter does flashes on it.
+fn as_a_whole(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.press(Key { sym: ENTER })?
+    assert !d.a.open
+    let flash: u32 = 0
+    for _ in 0..8 {
+        d.frame()?
+        assert d.a.panel.shade == OPAQUE && d.a.ring.node.shade == OPAQUE && d.a.parts.search.shade == OPAQUE && d.reads(PLAIN_ONE)
+        if d.a.reveal.at > 0.6 { flash = std.num.max(flash, d.a.parts.flash.shade) }
+    }
+    assert flash > OPAQUE / 5 && flash < OPAQUE / 3
+    // Called back on its way it turns around.
+    let at = d.a.reveal.at
+    d.a.show("made-up", std.sys.Clock.now())?
+    d.say(dozen())?
+    d.frame()?
+    assert at > 0.0 && d.a.reveal.at > 0.0 && d.a.panel.shade == OPAQUE
+    d.pass(0.3)?
+    assert d.a.open && d.a.reveal.at == 1.0 && d.a.still()
+    // The full view over the row goes along, and when it is called back that is not there any more.
+    d.a.full.open = true
+    d.a.full.show.jump(1.0)
+    d.a.hide()
+    for _ in 0..5 { d.frame()?; assert d.a.root != 0 && d.a.full.show.at == 1.0 }
+    d.a.show("made-up", std.sys.Clock.now())?
+    d.say(dozen())?
+    d.pass(0.3)?
+    assert d.a.still() && !d.a.full.open && d.a.full.show.at == 0.0
+    // What is made later lies above: a result over the lines around the cards and under what Enter does on the chosen one.
+    let p = d.a.parts
+    let up = [d.a.panel.surface, p.lip.surface, d.a.slots[0].card.surface, d.a.veil.node.surface, d.a.ring.node.surface, p.made.surface, d.a.ring_was.key.surface, d.a.pin.node.surface, p.bar.surface, p.banner.surface, p.menu.surface, p.note.surface, p.report.surface, p.full.surface]
+    for i in 1..up.len() { assert up[i - 1] < up[i] }
+    // It brings the cards that are drawn in its first frames.
+    d.a.hide()
+    d.pass(0.3)?
+    d.a.show("made-up", std.sys.Clock.now())?
+    d.size()?
+    d.say(dozen())?
+    for _ in 0..2 { d.frame()? }
+    assert d.a.reveal.at > 0.3 && d.a.reveal.at < 0.6
+    let there: u64 = 0
+    for x in d.a.slots { if x.drawn { there += 1; assert x.part() == 1.0 } }
+    assert there >= 2
+}
+
+/// The pill of the chosen tab glides to the next one, and goes out and comes in on one further away.
+fn from_tab_to_tab(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.choose_tab(1)
+    d.frame()?
+    let (one, two) = (d.a.tab_at[0], d.a.tab_at[1])
+    assert d.a.glow_x.at > one.x && d.a.glow_x.at < two.x && d.a.parts.glow.strength() == OPAQUE
+    let _ = d.rest()?
+    assert d.a.glow_x.at == two.x && d.a.glow_w.at == two.w && d.a.parts.glow.w == two.w
+    // What the tab leaves out goes down out of the way.
+    d.a.choose_tab(0)
+    let _ = d.rest()?
+    d.a.choose_tab(5)
+    d.pass(0.05)?
+    assert d.a.glow_of == 1 || d.a.glow_of == 0
+    let low = false
+    for x in d.a.slots { if x.leaving && x.rise > 0.0 && x.card.strength() > 0 && x.card.strength() < OPAQUE { low = true } }
+    let _ = d.rest()?
+    assert low && d.a.glow_of == 5 && d.a.glow_x.at == d.a.tab_at[5].x && d.a.parts.glow.strength() == OPAQUE
 }
 
 fn on_another_edge(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
@@ -275,7 +535,7 @@ fn on_another_edge(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { st
     d.a.dress()?
     d.size()?
     d.pass(0.3)?
-    assert d.a.sel == 8 && d.a.slot_at(8) is .Some(_) && d.a.ring.index == 8 && d.a.ring.node.strength() == OPAQUE
+    assert d.a.sel == 8 && d.a.slot_at(8) is .Some(_) && d.a.ring.id == d.a.id_at(8) && d.a.ring.node.strength() == OPAQUE
 }
 
 /// Where the pointer is over the left end of button `i` of the empty shelf.
@@ -406,16 +666,16 @@ fn a_question_on_a_card(dir: str) needs { Sys, std.sys.Clock.TestControl } fails
     d.say(all)?
     d.pass(0.3)?
     assert d.a.sel == 0
-    let paste = d.a.parts.key.w
+    let paste = d.a.ring.key.w
     d.a.ask_on_card("13")
     d.pass(0.1)?
-    let both = d.a.parts.key.w
+    let both = d.a.ring.key.w
     d.press(Key { sym: LEFT })?
     d.pass(0.1)?
-    assert both > paste && paste < d.a.parts.key.w && d.a.parts.key.w < both
+    assert both > paste && paste < d.a.ring.key.w && d.a.ring.key.w < both
     d.press(Key { sym: ESCAPE })?
     d.pass(0.1)?
-    assert d.a.parts.key.w == paste
+    assert d.a.ring.key.w == paste
 
     // The button means the theme it was drawn for, also when a new clip has just moved the row.
     let r = d.a.offers(0)[0]
@@ -473,12 +733,17 @@ fn keys_mean_what_was_drawn(dir: str) needs { Sys, std.sys.Clock.TestControl } f
     // frame of that, and shows before the others are out of the way.
     d.step(true)?
     let came = false
+    let over = false
     for _ in 0..30 {
         d.frame()?
         let first = d.digit(1)?
         assert first == "paste 13" || first == "paste 12" && !came
         came = first == "paste 13"
-        assert d.digit(2)? == (if came { "paste 12" } else { "paste 11" }) && d.enter()? == "paste 12"
+        // The others have moved over before it comes.
+        let second = d.digit(2)?
+        assert second == "paste 12" || second == "paste 11" && !over && !came
+        over = second == "paste 12"
+        assert d.enter()? == "paste 12"
     }
     assert came
     // Three at once: nothing is pasted before it is to see.
@@ -487,7 +752,7 @@ fn keys_mean_what_was_drawn(dir: str) needs { Sys, std.sys.Clock.TestControl } f
     d.say(items)?
     for _ in 0..30 {
         let clear: Vec<str> = []
-        for s in d.a.slots { if s.show.at > 0.5 { clear.push("paste ${s.id}") } }
+        for s in d.a.slots { if s.part() > 0.5 { clear.push("paste ${s.id}") } }
         d.frame()?
         for n in 1u32..4 { let what = d.digit(n)?; assert yobu.base.one_of(clear, what) }
     }
@@ -816,7 +1081,7 @@ fn bytes_come_behind(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { 
     assert !d.a.hear()? && !d.a.talk.daemon.open() && d.a.talk.wants.is_empty()
 }
 
-enum Trial { Bytes, Anew, Again, Marked, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked }
+enum Trial { Bytes, Anew, Again, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
@@ -831,6 +1096,12 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Marked => marked_late(dir)?
             .Deleted => deleted_in_a_search(dir)?
             .Gone => gone_as_it_was(dir)?
+            .Behind => nothing_behind_a_cover(dir)?
+            .Back => there_and_back(dir)?
+            .Quick => quick_hand(dir)?
+            .Over => no_card_over_another(dir)?
+            .Whole => as_a_whole(dir)?
+            .Tabs => from_tab_to_tab(dir)?
             .Edge => on_another_edge(dir)?
             .Bare => on_the_empty_shelf(dir)?
             .Theme => a_deleted_theme(dir)?
@@ -858,8 +1129,26 @@ test "a mark that comes late covers a clip softly, and what was found out about 
 test "Delete in a search deletes the chosen card, until it is copied again" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Deleted)? }
 }
-test "a deleted card fades out as it was" {
+test "deleted cards fade out as they were" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Gone)? }
+}
+test "the words of a secret are never behind a cover that comes or goes" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Behind)? }
+}
+test "a deleted card goes before the others move up, and Undo goes the same way back" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Back)? }
+}
+test "a quick hand moves the row evenly, and no card over another" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Quick)? }
+}
+test "no card passes over another" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Over)? }
+}
+test "the shelf comes and goes as a whole" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Whole)? }
+}
+test "the mark of the chosen tab glides to the next one and never over others" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Tabs)? }
 }
 test "the chosen card stays chosen and in sight on another edge" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Edge)? }

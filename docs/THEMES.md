@@ -12,6 +12,7 @@ You do not have to know anything about programming. A theme is a small text file
 - [Change single colours](#change-single-colours)
 - [Light and dark](#light-and-dark)
 - [The colours of code](#the-colours-of-code)
+- [Motion](#motion)
 - [Can everything be read?](#can-everything-be-read)
 - [Give a theme to somebody else](#give-a-theme-to-somebody-else)
 - [Bring one over from T3 Code or VS Code](#bring-one-over-from-t3-code-or-vs-code)
@@ -86,7 +87,7 @@ What the lines mean:
 | `"canvas"` | The ground: the colour of the shelf behind the cards. |
 | `"accent"` | The colour of what is chosen: the tab, the ring around a card, switches, buttons. |
 
-You may also say who made it, with `"by": "Your name"`.
+You may also say who made it, with `"by": "Your name"`, and how it [moves](#motion).
 
 ### Change it and watch
 
@@ -268,6 +269,40 @@ Copied code has four colours of its own. They go into `"code"`:
 
 Everything else in the code has the colour `text`. The [picture above](#change-single-colours) is this theme.
 
+## Motion
+
+A theme can also say how the shelf moves. The light is always on the edge that changes: the lip of the shelf when it
+comes, the line around the card that you choose, the cover of a secret, a card that you delete. One line beside the name
+chooses the kind of light, the path and the pace:
+
+```json
+{
+  "yobu": 1,
+  "name": "Rust and Rain",
+  "motion": "ocean",
+  "dark": {
+    "canvas": "#1a1614",
+    "accent": "#e07a4f"
+  }
+}
+```
+
+| Motion | What you see | Our theme with it |
+|---|---|---|
+| `yobu` | a straight fold, quiet and quick; a secret lies under a plain card | Yobu |
+| `blood` | heavy: it pulls down in two drops and lets go late | Blood |
+| `ocean` | a tide that runs out sideways, with light on its crest | Ocean |
+| `ember` | a glow that gathers below and then rises | Ember |
+| `grove` | a leaf that unfurls from a corner | Grove |
+| `iris` | a round opening that widens from the middle | Iris |
+| `t3-chat` | a card that closes like a short answer | T3 Chat |
+
+- Without the line a theme moves like `yobu`. So do the colours of the wallpaper.
+- The light has the colours of the theme: mostly the accent, and white. There is nothing to set for it.
+- Every motion goes with every theme, dark and light.
+- What the shelf does, and what a key does, is the same with all of them. A key counts at once, whatever still moves.
+- If you want less of it, choose **Motion** and **Quiet** on the page Themes. Then every theme moves like `yobu`.
+
 ## Can everything be read?
 
 What Yobu works out can be read. What you set yourself is up to you. This finds what is hard to read:
@@ -311,6 +346,7 @@ Buttons that delete can always be seen. The way to another theme cannot be hidde
 a terminal works too.
 
 `Yobu does not know, and ignores: note` is only a hint. You wrote a name at the top of the file that Yobu does not use.
+With `the motion lava` the file names a [motion](#motion) that your Yobu does not have: the theme moves like `yobu`.
 
 ## Give a theme to somebody else
 
@@ -449,6 +485,7 @@ theme_source = "theme"
 light = "ocean"      # the first word of a line in the list, or the name of the theme
 dark = "night-harbor"
 mode = "desktop"     # or "light", "dark"
+motion = "theme"     # or "yobu", the quiet one, for every theme
 ```
 
 A shelf that is open changes when you save this file, so a script can change the theme too.
@@ -663,6 +700,8 @@ rainy forest at dawn".
 Answer with one JSON object in a code block and nothing else. The rules:
 
 - "yobu": 1 and "name" (1 to 48 characters) are needed. "by" is optional.
+- "motion" is optional: how the shelf moves. One of: yobu (quiet), blood (heavy), ocean (a
+  tide), ember (a rising glow), grove (a leaf), iris (a round opening), t3-chat (short).
 - There is a "dark" side, a "light" side, or both. Make both unless I say otherwise.
 - Every side needs "canvas", the ground, and "accent", the colour of what is chosen. All
   other colours are worked out from these two, so leave out what does not need to be
@@ -685,6 +724,7 @@ An example:
 {
   "yobu": 1,
   "name": "Rainy Forest",
+  "motion": "grove",
   "dark": {
     "canvas": "#111a17",
     "accent": "#6fc3a0",
@@ -727,7 +767,7 @@ After you mend it there may be another one.
 | `This theme needs a newer Yobu.` | The theme uses something that your Yobu does not know. Update Yobu. |
 | `The theme has no "name".` | Add `"name": "My Theme",`. |
 | `"name" is empty.` | Write a name with at least one letter, digit or sign. |
-| `"name" has to be text in quotes.` | Write `"name": "My Theme"`, with the quotes. The same goes for `"by"`. |
+| `"name" has to be text in quotes.` | Write `"name": "My Theme"`, with the quotes. The same goes for `"by"` and `"motion"`. |
 | `"name" is longer than 48 characters.` | Make it shorter. |
 | `"name" has a character that cannot be seen.` | Such characters sneak in when you copy from web pages. Delete the name and type it. |
 | `"name" is there twice.` | Delete one of the two lines. Any name can be there only once. |
