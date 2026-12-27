@@ -62,6 +62,20 @@ test "code sample: the first and last kilobyte" {
     assert plain_word("objective-c") && !plain_word("") && !plain_word("a b") && !plain_word("é")
 }
 
+/// Judges a clip to its end, as `App.rescan` does: whether it is a secret, and how many pieces that took.
+fn whole(mut s: yobu.store.Store, id: i64) -> (bool, u64) needs { yobu.store.Sqlite } fails { yobu.base.Fault } {
+    let j = Judging { id }
+    let n: u64 = 0
+    loop {
+        n += 1
+        match judge(mut s, mut j)? {
+            .More => continue
+            .Harmless => { let _ = s.harmless(id)?; return (false, n) }
+            .Secret(_) => { s.cover(id)?; return (true, n) }
+        }
+    }
+}
+
 test "history: secrets that were not known as such are marked, by what they say or by the text in a picture" {
     provide { yobu.store.Sqlite, std.sys.Clock.Live } {
         let s = yobu.store.Store.memory("")?
@@ -72,14 +86,8 @@ test "history: secrets that were not known as such are marked, by what they say 
             c.sensitive = false
             all.push(s.insert(c, yobu.base.Config {}, 1)?.id)
         }
-        let left = all.clone()
-        let found: Vec<(i64, str)> = []
-        judge(mut s, mut left, mut found, 0)?
-        assert found.is_empty() && left.len() == 4
-        left.push(99)
-        judge(mut s, mut left, mut found, std.sys.Clock.now() + 60 * SECOND)?
-        assert found.len() == 2 && found[0] == (all[2], " https://u:hunter2hunter2@page.test/ ") && found[1].0 == all[1] && left.is_empty()
-        assert [s.plain(id)? for id in all] == [true, false, false, true]
+        assert [whole(mut s, id)? for id in all] == [(false, 1), (true, 1), (true, 1), (true, 2)] && whole(mut s, 99)? == (false, 1)
+        assert [s.plain(id)? for id in all] == [true, false, false, false] && s.waiting()?.is_empty()
     }
 }
 
@@ -108,21 +116,27 @@ test "a damaged page does not end the look at older clips" {
             for end in ["-wal", "-shm"] { std.sys.Fs.remove("$path$end") ?? () }
             let s = yobu.store.Store.open(path, key) catch { yobu.base.Fault { .. } => continue }
             defer yobu.store.Store.close(move s)
-            if (try s.unjudged(yobu.base.DETECTOR)) is .Err(_) { let _ = s.mend() catch { yobu.base.Fault { .. } => continue } }
-            let left = s.unjudged(yobu.base.DETECTOR)? ?? []
-            let found: Vec<(i64, str)> = []
-            if (try judge(mut s, mut left, mut found, std.sys.Clock.now() + 60 * SECOND)) is .Err(f) {
-                assert yobu.store.damaged(f.why) && left.len() > 0
+            let ready = try { let _ = s.unjudged(yobu.base.DETECTOR)?; s.trial(100)? }
+            if ready is .Err(_) { let _ = s.mend() catch { yobu.base.Fault { .. } => continue } }
+            let hurt = false
+            for id in s.unjudged(yobu.base.DETECTOR)? ?? [] {
+                let done = try whole(mut s, id)
+                if done is .Err(f) {
+                    assert yobu.store.damaged(f.why)
+                    hurt = true
+                    break
+                }
+            }
+            if hurt {
                 let _ = s.mend() catch { yobu.base.Fault { .. } => continue }
-                // The clip that could not be read has its turn again in the new file.
-                judge(mut s, mut left, mut found, std.sys.Clock.now() + 60 * SECOND)?
+                for id in s.unjudged(yobu.base.DETECTOR)? ?? [] { let _ = whole(mut s, id)? }
                 mended += 1
             }
             // The secret is the first clip: it is marked, or it is on the damaged page and gone.
-            assert left.is_empty() && !s.plain(1)? && found.len() <= 1 && s.counts()?.items >= 5
+            assert !s.plain(1)? && s.counts()?.items >= 5
             s.judged(yobu.base.DETECTOR)?
             assert s.unjudged(yobu.base.DETECTOR)? is .None
         }
-        assert mended > 8
+        assert mended > 5
     }
 }

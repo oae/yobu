@@ -88,11 +88,16 @@ plugins are all plausible.
   the copy. What is on the clipboard when the daemon starts is never captured,
   because nobody can tell where it came from. Secret-looking entries are marked sensitive and never
   exposed to plugins without an explicit capability. An update that recognises
-  more of them goes once through the first 16 KiB of every text in the history,
-  and the text found in pictures. If a damaged file cannot be replaced, a text
-  that cannot be read stays as it was marked, and all are looked at again at the
-  next start.
-- What looks like a secret is a guess from the first 16 KiB of the text: private keys and the keys of well-known
+  more of them goes once through every text in the history, and the text found
+  in pictures, in the background: a history of 230 MB took half a minute. If a
+  damaged file cannot be replaced, a text that cannot be read stays as it was
+  marked, and all are looked at again at the next start.
+- All of a copied text is judged, up to the largest one that is kept. The first 16 KiB are judged before the clip is in
+  the history. The rest follows in steps of about half a millisecond, so that the shelf never waits for it, and until its
+  end the clip is covered: about 25 ms for 2 MB, or half a second if they are made up to take long. It can be pasted,
+  starred and deleted meanwhile. That it waits is in the database, so a daemon that ends in between leaves it covered and
+  goes on with it at the next start. Of a list of copied files only the first 16 KiB are judged.
+- What looks like a secret is a guess from the text. In its first 16 KiB: private keys and the keys of well-known
   services, passwords, PINs and one-time codes that a label gives away, addresses with a password, a token or a key in
   them, card numbers, IBANs, the words that restore a wallet, and a password alone in the clip that looks generated.
   Behind a label, what looks like code stays visible: a variable, a call, a path, a placeholder like `your-password`,
@@ -111,6 +116,14 @@ plugins are all plausible.
   Not recognised without a label: a few words in a row, a code of digits, a list of recovery codes, and most passwords
   that a person can remember. `Lighthouse42!` and `Winter@2026` are covered, `Winter-2026`, `Winter.2026` and what looks
   like a tag, `Bug#12345`, are not. Rather covered than shown: random IDs, like that of a video, and short random names.
+- Behind the first 16 KiB a wrong guess would cover a whole log or book because of one line, so there only this counts:
+  private keys with some of the key itself, the keys of well-known services, addresses with a password, webhooks, what
+  stands behind `password =`, `password:` and the like on the same line, and behind the name of a token, an access key or
+  a login what is random and has 16 characters or more. Of 4232 harmless texts from 20 KB to 4 MB (programs, manuals,
+  licences, logs, tables, pictures as base64) 60 were covered by their first 16 KiB, and 16 more by the rest; on web pages
+  about passwords and the source of pages it is one in twelve. Not recognised there: card numbers, IBANs, PINs, one-time
+  codes, a password on the line below its label or made of several words, `password: harbour` without a digit or a mark
+  (it is how translations say it), and tokens in JSON, `"access_token": "..."`, that have no known form.
 - The shelf covers a sensitive card, pictures included: a lock and always eight dots, so not even the length is told.
   Only file cards keep their name. No preview is requested for a covered card, and the address of a sensitive link is
   never sent to `yobu-link`. The user can show one card at a time (eye button or Ctrl+H); choosing another card, tab or

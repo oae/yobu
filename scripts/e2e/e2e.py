@@ -557,6 +557,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     ok("clearing leaves the favourites", [i["id"] for i in shelf.items()] == [note["id"]])
     stop(daemon)
 
+    long_texts(code)
     unreadable_history()
     damaged_history()
     if "OLD_KEY" in os.environ:
@@ -574,6 +575,51 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault"]))
     ok("and nothing else went wrong", log == "", log)
     print(f"{checks} checks passed in {time.monotonic() - began:.1f} s")
+
+
+def long_texts(code):
+    """Behind its first 16 KiB a text is judged in steps, and covered meanwhile. `slow` is made to take long: a third of a second."""
+    daemon = start_daemon()
+    shelf = Shelf()
+    line, slow = "olive window 4711 along the quiet harbour\n", "pwd:papwd:" * 150000
+    def covered():
+        return {i["id"] for i in shelf.items() if i["sensitive"]}
+    # A favourite would be the first of them all.
+    note = shelf.items()[0]["id"]
+    shelf.act(note, "unfavorite")
+    copy(line * 20000 + "password = Tr0ub4dor-made-up-9\n")
+    secret = shelf.newest(lambda i: i["size"] > 800000, "a long text is in the history")["id"]
+    copy(line * 20000)
+    shelf.newest(lambda i: i["size"] == 840000 and not i["sensitive"], "one without a secret is readable")
+    ok("one with a password at its end is covered", covered() == {secret})
+    copy(code * 300)
+    until("the model names the language of a long one too", lambda: shelf.items(limit=1)[0]["metadata"].get("language") == "c")
+
+    copy(slow + " 1")
+    busy = shelf.newest(lambda i: i["size"] > 1000000, "a text that takes long is there at once")["id"]
+    ok("and covered until it is judged", busy in covered())
+    shelf.act(busy, "favorite")
+    shelf.act(busy, "copy")
+    ok("it can be pasted meanwhile", pasted() == (slow + " 1").encode())
+    until("and is readable in the end", lambda: covered() == {secret})
+    shelf.act(busy, "unfavorite")
+    many = []
+    for n in "2345":
+        copy(slow + " " + n)
+        many.append(shelf.newest(lambda i: i["size"] > 1000000, "the next ones wait for each other")["id"])
+    shelf.act(many.pop(), "delete")
+    ok("most of them are covered", len(covered() & set(many)) > 1)
+    daemon.kill()
+    daemon.wait()
+    daemon = start_daemon()
+    shelf = Shelf()
+    ok("still when the daemon was killed over it", covered() & set(many) and secret in covered())
+    until("the next one goes on with them", lambda: covered() == {secret})
+    ok("none is lost", set(many) < {i["id"] for i in shelf.items()})
+    shelf.act(busy, "delete")
+    shelf.act(note, "favorite")
+    shelf.act(0, "clear")
+    stop(daemon)
 
 
 def unreadable_history():
@@ -609,7 +655,7 @@ def damaged_history():
     until("which is looked at", lambda: vision_idle(shelf), 15)
     text = "large " * 70000
     copy(text)
-    large = shelf.newest(lambda i: i["size"] == 420000, "a text of a hundred pages")
+    large = shelf.newest(lambda i: i["size"] == 420000 and not i["sensitive"], "a text of a hundred pages")
     shelf.act(large["id"], "favorite")
     stop(daemon)
 

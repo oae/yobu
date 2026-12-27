@@ -41,7 +41,12 @@ pub shareable extern service Sqlite {
     priv fn fchmod(fd: i32, mode: u32) -> i32 = "fchmod"
 }
 
-linear struct Db { priv h: std.ffi.MutPtr<u8> }
+linear struct Db {
+    priv h: std.ffi.MutPtr<u8>
+    /// The text that `piece` reads, and the clip that it belongs to.
+    priv text: Option<std.ffi.MutPtr<u8>> = .None
+    priv text_of: i64 = 0
+}
 linear struct Stmt { priv h: std.ffi.MutPtr<u8> }
 
 const DAMAGED: str = "clipboard history is damaged"
@@ -98,7 +103,8 @@ fn Db.open(path: str) -> Db needs { Sqlite } fails { yobu.base.Fault } {
 }
 
 fn Db.close(move d: Db) needs { Sqlite } {
-    let Db { h } = d
+    d.put_down()
+    let Db { h, .. } = d
     let _ = Sqlite.close(h)
 }
 
@@ -192,17 +198,52 @@ fn Db.hand_over(d: Db, sql: str, ids: [i64], into: Stmt, to: Db) -> u64 needs { 
     ids.len()
 }
 
-/// Reads a payload, or the first `most` bytes of it, straight into its final buffer, without a second copy inside SQLite.
-fn Db.payload(d: Db, id: i64, most: i32) -> Vec<u8> needs { Sqlite } fails { yobu.base.Fault } {
+/// Reads a payload straight into its final buffer, without a second copy inside SQLite.
+fn Db.payload(d: Db, id: i64) -> Vec<u8> needs { Sqlite } fails { yobu.base.Fault } {
     let h: Option<std.ffi.MutPtr<u8>> = .None
     let code = Sqlite.blob_open(d.h, c"main", c"clips", c"payload", id, 0, mut h)
     let .Some(blob) = h else { fail blame(d.h, code) }
-    let n = std.num.min(Sqlite.blob_len(blob), most)
+    let n = Sqlite.blob_len(blob)
     let out: Vec<u8> = Vec.filled(n.to_u64(), 0)
     let read = Sqlite.blob_read(blob, mut out.view_of_mut(), n, 0)
     let _ = Sqlite.blob_close(blob)
     if read != 0 { fail blame(d.h, read) }
     out
+}
+
+/// `most` bytes from `at` on of the text found in the picture `id`, or of the clip's own content. None behind its end, or if
+/// there is no text. SQLite finds a place in a long one only by going through all pages before it, so the text stays open for
+/// the next piece.
+fn Db.piece(mut d: Db, id: i64, at: u64, most: u64) -> Vec<u8> needs { Sqlite } fails { yobu.base.Fault } {
+    for again in [false, true] {
+        if d.text_of != id { d.take_up(id)? }
+        let .Some(text) = d.text else { return [] }
+        let from = at.to_i32()
+        let n = std.num.clamp(Sqlite.blob_len(text) - from, 0, most.to_i32())
+        if n == 0 { return [] }
+        let out: Vec<u8> = Vec.filled(n.to_u64(), 0)
+        let read = Sqlite.blob_read(text, mut out.view_of_mut(), n, from)
+        if read == 0 { return out }
+        d.put_down()
+        // 4: its row was changed since the last piece.
+        if again || read & 255 != 4 { fail blame(d.h, read) }
+    }
+    []
+}
+fn Db.take_up(mut d: Db, id: i64) needs { Sqlite } fails { yobu.base.Fault } {
+    d.put_down()
+    let st = d.with("SELECT typeof(c.payload)='null',EXISTS(SELECT 1 FROM clip_vision WHERE clip_id=c.id) FROM clips c WHERE c.id=?1", [id])?
+    defer Stmt.close(move st)
+    if !st.step()? || st.int_at(0) != 0 { return }
+    let h: Option<std.ffi.MutPtr<u8>> = .None
+    let code = if st.int_at(1) != 0 { Sqlite.blob_open(d.h, c"main", c"clip_vision", c"ocr_text", id, 0, mut h) } else { Sqlite.blob_open(d.h, c"main", c"clips", c"payload", id, 0, mut h) }
+    if h is .None { fail blame(d.h, code) }
+    d.text = h
+    d.text_of = id
+}
+fn Db.put_down(mut d: Db) needs { Sqlite } {
+    if std.mem.take(mut d.text) is .Some(h) { let _ = Sqlite.blob_close(h) }
+    d.text_of = 0
 }
 
 fn Stmt.close(move s: Stmt) needs { Sqlite } {

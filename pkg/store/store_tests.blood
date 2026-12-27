@@ -93,7 +93,7 @@ test "the same bytes keep one row with its title, mark and kind; a deleted id is
         s.set_favorite(a, true, 11)?
         assert s.classify(a, 10, "d", "rust", 0.9, "Rust snippet")?
         let r = s.insert(yobu.base.Capture { sensitive: true, ..text("fn main") }, yobu.base.Config {}, 20)?
-        assert r == Inserted { id: a, fresh: false }
+        assert r == Inserted { id: a, fresh: false, rest: 0 }
         let _ = add(mut s, text("fn main"), 30)?
         let all = s.query("", "", 9, 30)?
         assert all.len() == 1 && all[0].title == "mine" && all[0].favorite && all[0].created_at == 30
@@ -300,7 +300,7 @@ test "vision queue: order, results that came too late, cancelling and secrets" {
         assert !s.vision_finish(yobu.base.JobResult { id: "x", ..result(1, 1, "", []) }, 23)?
         assert s.vision_finish(yobu.base.JobResult { error: .Some("e".repeat(99)), ..result(2, 2, "", []) }, 23)?
         assert s.vision_details(2)?.state == "failed" && s.vision_details(2)?.error_code == .Some("e".repeat(48))
-        s.vision_drop_sensitive(5)?
+        s.cover(5)?
         assert try { s.vision_details(5)? } is .Err(_)
         assert s.vision_status()? == yobu.base.VisionStatus { eligible: 5, queued: 0, running: 3, complete: 1, failed: 1 }
         s.vision_reset()?
@@ -344,7 +344,9 @@ fn history(path: str, key: [u8]) -> Vec<u8> needs { Sqlite, std.sys.Fs } fails {
         for i in 10..34i64 { let _ = add(mut s, sample(i), i)? }
         s.set_favorite(7, true, 16)?
         s.rename(7, "mine", 16)?
-        s.db.exec("INSERT INTO collections(id,name,color) VALUES(1,'work','red'); INSERT INTO clip_collections VALUES(11,1,0); INSERT INTO tags VALUES(1,'t'); INSERT INTO clip_tags VALUES(11,1); UPDATE clips SET sensitive=1 WHERE id=11")?
+        s.db.exec("INSERT INTO collections(id,name,color) VALUES(1,'work','red'); INSERT INTO clip_collections VALUES(11,1,0); INSERT INTO tags VALUES(1,'t'); INSERT INTO clip_tags VALUES(11,1)")?
+        s.cover(11)?
+        s.judged(5)?
         assert s.vision_enqueue(4, "capture", 20)? && s.vision_next(0)? is .Some(_) && s.vision_finish(result(4, 13, "lantern", []), 20)?
     }
     std.sys.Fs.read(path)?
@@ -377,12 +379,11 @@ test "a new file has every table of the old one" {
         let _ = history(path, key)?
         let s = Store.open(path, key)?
         defer Store.close(move s)
-        s.judged(4)?
         assert s.classify(2, 11, "magika", "rust", 0.5, "Rust snippet")?
         s.db.exec("INSERT INTO clip_vision_labels VALUES(4,'cat',0.5,1)")?
         let was = tables(s)?
-        assert was.len() == 8 && was.all(|t| t.1 > 0) && s.mend()? == 0
-        assert tables(s)? == was && s.unjudged(4)? is .None && s.unjudged(5)? is .Some(_)
+        assert was.len() == 9 && was.all(|t| t.1 > 0) && s.mend()? == 0
+        assert tables(s)? == was && s.unjudged(5)? is .None && s.unjudged(6)? is .Some(_)
     }
 }
 
@@ -394,7 +395,7 @@ test "a damaged page costs the clips on it, and nothing more once the history ha
         let key: Vec<u8> = Vec.filled(32, 7)
         let good = history(path, key)?
         let pages = good.len() / 4096
-        let (lost, bare, gone) = (0u64, 0u64, 0u64)
+        let (lost, bare, gone, unsure) = (0u64, 0u64, 0u64, 0u64)
         for page in 1..pages {
             let bad = hurt(path, good, [page])?
             {
@@ -409,9 +410,12 @@ test "a damaged page costs the clips on it, and nothing more once the history ha
                 assert s.sound() && s.counts()?.items == cards.len() && torn == s.gone.len() && torn <= 4 && cards.len() >= 24 - torn
                 gone += 24 - cards.len()
                 bare += torn + cards.len() - 24
+                // Only then a secret may be readable: it is about to be judged again.
+                let again = s.unjudged(5)? is .Some(_)
+                if again { unsure += 1 }
                 for it in cards {
                     let i = it.created_at
-                    assert it.kind == sample(i).kind && it.favorite == (i == 16) && it.sensitive == (i == 20) && it.size == body(i).len().to_i64()
+                    assert it.kind == sample(i).kind && it.favorite == (i == 16) && (it.sensitive == (i == 20) || i == 20 && again) && it.size == body(i).len().to_i64()
                     assert it.title == (if i == 16 { "mine" } else { "clip$i" })
                     let id = std.num.parse_i64(it.id)?
                     match try s.payload(id) {
@@ -441,7 +445,7 @@ test "a damaged page costs the clips on it, and nothing more once the history ha
             assert s.db.numbers("PRAGMA cipher_integrity_check")?.is_empty() && s.unjudged(0)? is .None
         }
         // Without the first pages nothing can be read, and without the one that leads to all clips there is nothing to keep.
-        assert pages > 90 && lost < 5 && bare > 15 && gone > 5
+        assert pages > 90 && lost < 5 && bare > 15 && gone > 5 && unsure == 1
     }
 }
 
@@ -502,9 +506,49 @@ test "a new detector goes through the clips with text once" {
         let link = add(mut s, yobu.base.Capture { kind: "url", ..text("https://page.test/") }, 1)?
         assert s.vision_enqueue(shot, "capture", 1)? && s.vision_next(0)? is .Some(_) && s.vision_finish(result(shot, 1, "the text in it", []), 1)?
         assert s.unjudged(2)? == .Some([note, shot, link])
-        assert std.bytes.eq(s.words(note, 6)?, "a note") && std.bytes.eq(s.words(shot, 6)?, "the text in it") && (try s.words(99, 6)) is .Err(_)
+        assert std.bytes.eq(s.words(note, 0, 6)?, "a note") && std.bytes.eq(s.words(note, 7, 99)?, "of some length") && std.bytes.eq(s.words(shot, 4, 99)?, "text in it")
+        assert s.words(note, 21, 9)?.is_empty() && s.words(note, 99, 9)?.is_empty() && s.words(99, 0, 6)?.is_empty()
+        s.cover(note)?
+        s.cover(99)?
         s.judged(2)?
-        assert s.unjudged(2)? is .None && s.unjudged(3)? is .Some(_)
+        s.judged(1)?
+        assert s.unjudged(2)? is .None && s.unjudged(3)? == .Some([shot, link])
+    }
+}
+
+fn covered(s: Store, id: i64) -> bool needs { Sqlite } { (s.query("", "", 9, 9) ?? []).any(|i| i.id == "$id" && i.sensitive) }
+
+test "a long text is covered until it is judged to its end, and stays so if there is a secret in it" {
+    provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("h.db")?
+        let key: Vec<u8> = Vec.filled(32, 7)
+        {
+            let s = Store.open(path, key)?
+            defer Store.close(move s)
+            for i in 1..=3i64 {
+                let r = s.insert(text("$i ".repeat(9000)), yobu.base.Config {}, i)?
+                assert r == Inserted { id: i, fresh: true, rest: 15360 } && covered(s, i) && !s.plain(i)? && s.payload(i)? is .Some(st) && st.sensitive
+            }
+            assert s.insert(text("4".repeat(16384)), yobu.base.Config {}, 4)?.rest == 0 && !covered(s, 4) && s.insert(image("5".repeat(17000)), yobu.base.Config {}, 5)?.rest == 0
+            assert s.insert(yobu.base.Capture { sensitive: true, ..text("6".repeat(17000)) }, yobu.base.Config {}, 6)?.rest == 0 && covered(s, 6)
+            // Copied again meanwhile: it still waits.
+            assert s.insert(text("1 ".repeat(9000)), yobu.base.Config {}, 7)? == Inserted { id: 1, fresh: false, rest: 0 } && covered(s, 1)
+            assert s.waiting()? == [1, 2, 3] && !s.classify(1, 7, "d", "rust", 0.5, "Rust snippet")?
+            // What becomes of its row in the middle of it makes no difference.
+            assert std.bytes.eq(s.words(1, 0, 4)?, "1 1 ")
+            s.set_favorite(1, true, 8)?
+            assert std.bytes.eq(s.words(1, 17998, 9)?, "1 ") && s.harmless(1)? == 7 && s.harmless(1)? == 0 && !covered(s, 1) && s.plain(1)?
+            assert std.bytes.eq(s.words(2, 0, 4)?, "2 2 ")
+            s.delete(2)?
+            assert s.words(2, 4, 4)?.is_empty() && s.harmless(2)? == 0
+            s.cover(1)?
+            assert covered(s, 1) && s.waiting()? == [3] && s.classify(1, 7, "d", "rust", 0.5, "Rust snippet")? == false
+        }
+        let s = Store.open(path, key)?
+        defer Store.close(move s)
+        assert s.waiting()? == [3] && !s.plain(1)? && s.mend()? == 0 && s.waiting()? == [3] && !s.plain(1)? && s.unjudged(1)? == .Some([4])
     }
 }
 
