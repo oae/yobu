@@ -80,6 +80,8 @@ pub struct App {
     /// The first answer has come, so the cards come in with the panel.
     pub filled: bool = false
     pub hold_until: u64 = 0
+    /// Frames were shown without any card because the cards take longer than that. No frame waits for all of them now.
+    pub bare: bool = false
     pub leave_at: Option<u64> = .None
     pub dirty: bool = false
     /// The next frame has other colours, everywhere at once.
@@ -369,7 +371,7 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
     if !a.ready { return }
     let .Some(w) = a.s.sheet(a.root) else { return }
     let now = a.spot_for(w.w, w.h)
-    let keep = a.field_w > 0.0 && !a.settling && now.w == a.spot.w && now.icons == a.spot.icons && w.scale == a.scale
+    let keep = a.field_w > 0.0 && a.settled() && now.w == a.spot.w && now.icons == a.spot.icons && w.scale == a.scale
     a.scale = w.scale
     if a.look.icons.scale != w.scale { a.look.icons = Icons.open(w.scale) }
     a.spot = now
@@ -514,16 +516,18 @@ fn App.still(a: App) -> bool {
     a.empty.still() && a.full.still() && a.made.still()
 }
 
+/// So much of a frame may go to cards that come later than the light and the tabs, which are on their way: about half of one at 165 Hz.
+const SHARE: u64 = 2500000
 /// Prepares one frame, when the compositor is ready for one and something moves.
 pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     if a.root == 0 || !a.ready { return }
     let .Some(w) = a.s.sheet(a.root) else { return }
     if w.waiting && !a.recolor {
         // The time until the next frame goes to cards that are not drawn yet, one by one.
-        if a.swap is .None { a.recall(); if a.lacks() is .Some(i) { a.paint(i)? } }
+        if a.swap is .None || a.bare { a.recall(); if a.lacks() is .Some(i) { a.paint(i)? } }
         return
     }
-    if !a.filled && now < a.hold_until { return }
+    if !a.filled { if now < a.hold_until { return }; a.bare = true }
     // Asked for before the last card was drawn: nothing else would draw it.
     if !a.dirty && a.still() && a.lacks() is .Some(i) { a.paint(i)? }
     if !a.dirty && a.still() { a.beat.rest(); a.s.trim(); return }
@@ -534,11 +538,17 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     if first && !a.quick { a.recall(); while a.lacks() is .Some(i) { a.paint(i)? } }
     a.quick = true
     if a.recolor { a.redraw()? }
-    if a.swap is .Some(_) || a.recolor { a.recall(); while a.lacks() is .Some(i) && a.is_due(i) { a.paint(i)? } }
+    let later = false
+    if a.swap is .Some(_) || a.recolor {
+        a.recall()
+        while a.lacks() is .Some(i) && a.is_due(i) {
+            if a.bare && !a.recolor && std.sys.Clock.now() > now + SHARE { later = true; break }
+            a.paint(i)?
+        }
+    }
     // What a card may not show any more is gone with this frame.
     for i in 0..a.slots.len() { if a.slots[i].turns && a.slots[i].drawn && !a.slots[i].leaving { a.paint(i)? } }
-    a.swap = .None
-    a.before = 0
+    if !later { a.swap = .None; a.before = 0; if a.filled { a.bare = false } }
     a.recolor = false
     // Hyprland asks for the second one at once, before it has shown the first: that says nothing about the time yet.
     if a.frames < 3 { a.beat.rest() }
