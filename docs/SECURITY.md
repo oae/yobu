@@ -80,6 +80,12 @@ plugins are all plausible.
   CPU/address-space/file/process limits. The v1 runtime rejects all requested
   filesystem grants until a user-approved grant store exists. Item content
   remains behind opaque handles by default.
+- The coming kind of plugin is machine code, which `yobu-plug` runs behind a wall of its own: it can read what it is
+  asked, write its answer and end. No file, no network, no other program, no clock (on ARM from Linux 6.12 on). The wall
+  is up before its first instruction, and what runs is the copy whose digest was looked at, whatever happens to the file
+  meanwhile. Nothing else of Yobu, its environment or the login name is in its memory. What it can still do: draw random
+  numbers and see the model of the processor. A plugin for cards answers with numbers only, so it cannot change what a
+  card says; it may remember the cards it saw until the shelf closes, and has nobody to tell.
 - Logs include operational IDs and sizes only. Payloads, queries, URIs, titles,
   clipboard hashes, and keys are not logged.
 - Image cards request thumbnails lazily. Image dimensions are validated before

@@ -1,0 +1,72 @@
+/// The kit: what it takes, what it says to the rest, and what it makes of the file of a linker.
+namespace yobu.daemon
+
+fn card_in(json: str) -> Card needs { Machine } fails { yobu.base.Fault, std.sys.IoError } {
+    let .Card(card) = read(json)? else { fail fault("no card") }
+    card
+}
+
+test "the kit: door.blood says what plugin.json says, and nothing in a name becomes code" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock, Kit, std.Unsafe } {
+        for (sample, files) in [("tool", TOOL_FILES), ("look", LOOK_FILES)] {
+            let json = std.text.from_utf8_lossy(std.sys.Fs.read("kit/$sample/plugin.json")?)
+            assert door_of(card_in(json)?) == std.text.from_utf8_lossy(std.sys.Fs.read("kit/$sample/door.blood")?)
+            for i in 0..SAMPLE_FILES.len() { assert kit_text(files + i.to_i32()) == std.text.from_utf8_lossy(std.sys.Fs.read("kit/$sample/${SAMPLE_FILES[i]}")?) }
+        }
+        assert quoted("Check list 2") == "\"Check list 2\"" && quoted("\"\\$${x}\n") == "\"\\u{22}\\u{5c}\\u{24}\\u{7b}x\\u{7d}\\u{a}\"" && quoted("ü") == "\"\\u{fc}\""
+        assert kit_text(CLANG_FILE).starts_with("#!/bin/sh\n") && kit_text(IMAGE_FILE).contains("yobu_image")
+    }
+}
+
+/// Why a folder with a sample and this one more file is not built, "" when it is.
+fn why_not(dir: str, name: str, text: [u8]) -> str needs { std.sys.Fs, Kit, std.Unsafe } fails { std.sys.IoError } {
+    let package = kit_text(TOOL_FILES + 4)
+    std.sys.Fs.write("$dir/main.blood", b"namespace tool\n".to_vec())?
+    std.sys.Fs.write("$dir/package.blood", std.bytes.of_str(package))?
+    std.sys.Fs.write("$dir/$name", text.to_vec())?
+    let got = try sources_of(dir, package)
+    std.sys.Fs.remove("$dir/$name")?
+    match got { .Ok(_) => "", .Err(e) => e.why }
+}
+
+test "the kit: only Blood that others can read is built" {
+    provide { std.sys.Host, Kit, std.Unsafe } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let at = dir.path()
+        for (name, text) in [
+            ("more.blood", "namespace tool\n// ü\n"), ("README.md", "a"), ("LICENSE", "a"), (".gitignore", "a"), ("plugin.json", "a"), ("door.blood", "it is written anew")
+        ] { assert why_not(at, name, std.bytes.of_str(text).view_of())? == "" }
+        for name in ["fast.c", "fast.h", "fast.S", "fast.o", "libfast.a", "libfast.so", "tables.bin", "blood-lint.json", "build.sh", "Makefile"] {
+            assert why_not(at, name, b"a")?.starts_with("$name is not Blood. A plugin has no C, no assembler, no libraries")
+        }
+        for (name, text, why) in [
+            ("package.blood", "Package { name: \"tool\", ffi: Ffi { symbols: [\"system\"], c_sources: [\"a.c\"] } }", "has no other packages and no options for the compiler")
+            ("workspace.blood", "Workspace {}", "has no other packages"), ("more.blood", "// \u{202e}", "has a character that cannot be seen. Write it as \\u{202e} instead.")
+            ("more.blood", "\u{200b}", "Write it as \\u{200b}"), ("more.blood", "a\0", "Write it as \\u{0}")
+        ] { let said = why_not(at, name, std.bytes.of_str(text).view_of())?; assert said.starts_with("$name ") && said.contains(why) }
+        assert why_not(at, "more.blood", b"\xff")? == "more.blood is not text."
+        let long: Vec<u8> = Vec.filled(SOURCE + 1, 32)
+        assert why_not(at, "more.blood", long)?.contains("longer than 1 MB")
+        std.sys.Fs.create_dir_mode("$at/more", 0o700)?
+        assert (try sources_of(at, "")) is .Err(yobu.base.Fault { why: "more is not a plain file. All code of a plugin is in one folder." })
+        assert (try sources_of("$at/more", "")) is .Err(yobu.base.Fault { why }) && why.ends_with("has no main.blood.")
+    }
+}
+
+test "the kit: an image is what a second packer makes of the same file, and nothing odd becomes one" {
+    provide { std.sys.Host } {
+        for cpu in CPUS { for name in ["hostile", "first"] {
+            assert pack(std.sys.Fs.read("build/plugins/$name/${cpu.name}.elf")?, cpu)? == std.sys.Fs.read("build/plugins/$name/${cpu.name}.img")?
+        } }
+        let elf = std.sys.Fs.read("build/plugins/hostile/x64.elf")?
+        assert (try pack(elf, CPUS[1])) is .Err(_) && (try pack([], CPUS[0])) is .Err(_) && (try pack(elf[0..100], CPUS[0])) is .Err(_)
+        // With other numbers in its first parts it is refused, or is still an image: nothing here reads behind an end.
+        let x: u64 = 9
+        for _ in 0..400 {
+            let b = elf.clone()
+            for _ in 0..3 { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); b[(x >> 33) % 600] = if x >> 60 < 8 { (x >> 20 & 255).to_u8() } else { 255 } }
+            if (try pack(b, CPUS[0])) is .Ok(made) { assert made.len() >= 2 * PAGE && made.len() <= IMAGE && made[0..4] == b"YPI2" }
+        }
+    }
+}

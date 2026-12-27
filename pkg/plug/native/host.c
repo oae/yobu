@@ -1,197 +1,128 @@
-// yobu-plug: one plugin file, one text, one answer. Here is what lies below Blood: the memory, the stack and the wall.
-// All the memory it will ever have is taken before the wall. Behind the wall it can do three things: read descriptor 0,
+// yobu-plug: one plugin, behind a wall. Here is what happens before the first instruction of it runs.
+//   yobu-plug                 reads a plugin.json; that is a part of this program, not of a plugin
+//   yobu-plug once DIGEST     one question on descriptor 0, one answer on 1, end; the image is descriptor 3
+//   yobu-plug awake DIGEST    a question in the memory 4 and an answer in the memory 5 for every byte on 0, until 0 ends
+// The order is part of the wall: a copy of the image that nobody can change, the digest of that copy, the copy in its
+// place, the list of everything that is given back. The rest is done by last.c, which is all that stays of this program.
+// All the memory a plugin will ever have is set aside here. Behind the wall it can do three things: read descriptor 0,
 // write descriptor 1, end. Every limit ends the process, so a plugin never sees one.
 #define _GNU_SOURCE
+#include "last.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
-#include <stddef.h>
-#include <stdint.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/rseq.h>
+#include <sys/sendfile.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <linux/audit.h>
-#include <linux/filter.h>
 #include <linux/seccomp.h>
 
 #define KB 1024ul
 #define MB (1024 * KB)
-#define HOLE (64 * MB)         // nothing below the stack: more than any single frame of the engine
+#define HOLE (64 * MB)               // nothing below the stack: more than any single frame of a plugin
 #define STACK (4 * MB)
-#define EDGE (64 * KB)         // the largest page of any system this runs on
-#define ARENA (140 * MB)       // 32 MB, 100 times the largest text, and room for the pieces in between
-#define REFUSED 9              // the exit code when there is no wall
+#define CLICK_ROOM (128 * MB)
+#define AWAKE_ROOM (32 * MB)
 
-int plug_work(void);           // work.blood: 1 when it is done
+// work.blood
+int plug_allowed(const uint8_t *image, size_t n, const uint8_t *digest, size_t digest_n);
+uint64_t plug_manifest(const uint8_t *json, size_t n, uint8_t *out, size_t room);
 
-static _Noreturn void end(int code) {
-    syscall(SYS_exit_group, code);
-    __builtin_trap();
+// Only the headers of a new system have these.
+#ifndef AT_RSEQ_FEATURE_SIZE
+#define AT_RSEQ_FEATURE_SIZE 27
+#define AT_RSEQ_ALIGN 28
+#endif
+
+static _Noreturn void refuse(void) { _exit(NO_WALL); }
+
+// Stands in the place of an image when there is none.
+static void manifest(const struct begin *d, const uint8_t *in, size_t name, size_t n) {
+    static uint8_t out[8 * KB];
+    size_t k = plug_manifest(in + name, n, out, sizeof out);
+    d->say(d, k ? 'T' : 'F', out, k);
 }
 
-// ---------------------------------------------------------------- the pipe
+// ---------------------------------------------------------------- the image
 
-// One frame: the length of what follows, its kind, its bytes. Nothing comes after it.
-_Noreturn void plug_answer(char kind, const char *b, size_t n) {
-    char head[5];
-    uint32_t len = (uint32_t)n + 1;
-    memcpy(head, &len, 4);
-    head[4] = kind;
-    if (write(1, head, 5) != 5) end(1);
-    while (n) {
-        ssize_t k = write(1, b, n);
-        if (k <= 0) end(1);
-        b += k; n -= (size_t)k;
+// As `yobu plugin build` writes it. The first page holds this and `places` numbers: where in the data an address
+// stands, as if the image began at 0. Behind it comes what is laid into the memory: `travels` bytes, zeros after them.
+struct image {
+    char magic[4];
+    uint32_t cpu, entry, code, data, travels, memory, places;
+    uint32_t place[];
+};
+#define PAGE 16384u                  // of an image; no processor's page may be larger here
+#define IMAGE_MOST (4 * MB)
+#if defined(__x86_64__)
+#define CPU 62
+#elif defined(__aarch64__)
+#define CPU 183
+#endif
+
+struct file { int fd; size_t n; const uint8_t *at; };
+
+// What is looked at from here on is a copy that nobody can change, whatever happens to the file.
+static struct file sealed(int from) {
+    struct stat s;
+    if (fstat(from, &s) || !S_ISREG(s.st_mode) || s.st_size < PAGE || s.st_size > (off_t)IMAGE_MOST) _exit(CHANGED);
+    int fd = memfd_create("plugin", MFD_CLOEXEC | MFD_ALLOW_SEALING | 0x10 /* MFD_EXEC */);
+    if (fd < 0 && errno == EINVAL) fd = memfd_create("plugin", MFD_CLOEXEC | MFD_ALLOW_SEALING);     // before Linux 6.3
+    if (fd < 0) refuse();
+    size_t n = (size_t)s.st_size;
+    for (size_t left = n; left;) {
+        ssize_t k = sendfile(fd, from, NULL, left);
+        if (k <= 0) _exit(CHANGED);
+        left -= (size_t)k;
     }
-    end(0);
+    if (fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) refuse();
+    void *at = mmap(NULL, n, PROT_READ, MAP_PRIVATE | MAP_POPULATE, fd, 0);
+    if (at == MAP_FAILED) refuse();
+    return (struct file){ fd, n, at };
 }
-static _Noreturn void fail(void) { plug_answer('F', NULL, 0); }
-static void fault(int s) { (void)s; fail(); }              // the stack is full, or something is broken
 
-void plug_hear(char *b, size_t n) {
-    while (n) {
-        ssize_t k = read(0, b, n);
-        if (k <= 0) end(1);
-        b += k; n -= (size_t)k;
+static const struct image *checked(struct file f) {
+    const struct image *h = (const void *)f.at;
+    if (memcmp(h->magic, "YPI2", 4) || h->cpu != CPU || h->memory > 4 * IMAGE_MOST || h->travels > h->memory || h->data > h->travels
+        || h->code > h->data || h->entry < h->code || h->entry >= h->data || (h->code | h->data | h->memory) % PAGE
+        || h->places > (PAGE - sizeof *h) / 4 || f.n != PAGE + (size_t)h->travels) refuse();
+    for (uint32_t i = 0; i < h->places; i++) if (h->place[i] < h->data || h->place[i] > h->memory - 8) refuse();
+    return h;
+}
+
+// Its code can never be written, its data never be run.
+static door *lay(struct file f, const struct image *h, uint8_t *to) {
+    if (mmap(to, h->data, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, f.fd, PAGE) != to) refuse();
+    memcpy(to + h->data, f.at + PAGE + h->data, h->travels - h->data);
+    for (uint32_t i = 0; i < h->places; i++) {
+        uint64_t v;
+        memcpy(&v, to + h->place[i], 8);
+        v += (uintptr_t)to;
+        memcpy(to + h->place[i], &v, 8);
     }
-}
-
-// ---------------------------------------------------------------- memory: one piece
-// Blocks lie side by side. A free one is joined with its free neighbours and kept in the list of its size class.
-
-typedef struct Blk { uint32_t size, prev, free, unused; struct Blk *next, *back; } Blk;   // the last two only in a free block
-#define HEAD 16u
-static char *arena;
-static Blk *bins[256];
-static uint32_t steps_of[32], sizes, used, most;
-
-static Blk *after(Blk *b) { return (Blk *)((char *)b + HEAD + b->size); }
-static int bin_of(uint32_t n, int *hi, int *lo) {
-    if (n < 128) { *hi = 6; *lo = (int)(n >> 4); }                               // 16 bytes apart
-    else { *hi = 31 - __builtin_clz(n); *lo = (int)((n >> (*hi - 3)) & 7); }     // 8 steps for every doubling
-    return *hi * 8 + *lo;
-}
-static void bin_put(Blk *b) {
-    int h, l, i = bin_of(b->size, &h, &l);
-    b->free = 1; b->back = NULL; b->next = bins[i];
-    if (b->next) b->next->back = b;
-    bins[i] = b; steps_of[h] |= 1u << l; sizes |= 1u << h;
-}
-static void bin_take(Blk *b) {
-    int h, l, i = bin_of(b->size, &h, &l);
-    if (b->next) b->next->back = b->back;
-    if (b->back) b->back->next = b->next;
-    else if (!(bins[i] = b->next) && !(steps_of[h] &= ~(1u << l))) sizes &= ~(1u << h);
-    b->free = 0;
-}
-static void swallow(Blk *b, Blk *next) {                    // the free block behind b becomes part of it
-    bin_take(next);
-    b->size += HEAD + next->size;
-    after(b)->prev = b->size;
-}
-static void cut(Blk *b, uint32_t n) {                       // keeps n bytes, gives the rest back
-    if (b->size < n + HEAD + 32) return;
-    Blk *r = (Blk *)((char *)b + HEAD + n);
-    r->size = b->size - n - HEAD; r->prev = n; r->free = 0; b->size = n;
-    after(r)->prev = r->size;
-    if (after(r)->free) swallow(r, after(r));
-    bin_put(r);
-}
-static void count(Blk *b) { used += b->size + HEAD; if (used > most) fail(); }
-static uint32_t fit(size_t n) { if (n > ARENA) fail(); return n < 32 ? 32 : ((uint32_t)n + 15) & ~15u; }
-
-// The system's own library asks for a little before `main`.
-static char early[16 * KB] __attribute__((aligned(16)));
-static size_t early_used;
-
-static void *take(size_t size) {
-    uint32_t n = fit(size), want = n < 128 ? n : n + (1u << (28 - __builtin_clz(n))) - 1;   // every block of this class is large enough
-    if (!arena) {
-        char *p = early + early_used;
-        if (n > sizeof early - early_used) end(REFUSED);
-        early_used += n;
-        return p;
-    }
-    int h, l;
-    bin_of(want, &h, &l);
-    uint32_t m = steps_of[h] >> l << l;
-    if (!m) {
-        uint32_t t = h < 31 ? sizes >> (h + 1) << (h + 1) : 0;
-        if (!t) fail();
-        h = __builtin_ctz(t); m = steps_of[h];
-    }
-    Blk *b = bins[h * 8 + __builtin_ctz(m)];
-    bin_take(b); cut(b, n); count(b);
-    return (char *)b + HEAD;
-}
-void *malloc(size_t size) { return take(size); }
-static int is_early(const char *p) { return p >= early && p < early + sizeof early; }
-void free(void *p) {
-    if (!p || is_early(p)) return;
-    Blk *b = (Blk *)((char *)p - HEAD);
-    if (b->free) fail();
-    used -= b->size + HEAD;
-    if (after(b)->free) swallow(b, after(b));
-    if (b->prev != UINT32_MAX) {
-        Blk *w = (Blk *)((char *)b - b->prev - HEAD);
-        if (w->free) { bin_take(w); w->size += HEAD + b->size; after(w)->prev = w->size; b = w; }
-    }
-    bin_put(b);
-}
-void *calloc(size_t c, size_t s) {
-    size_t n;
-    if (__builtin_mul_overflow(c, s, &n)) fail();
-    return memset(take(n), 0, n);
-}
-size_t malloc_usable_size(void *p) { return p ? ((Blk *)((char *)p - HEAD))->size : 0; }
-void *realloc(void *p, size_t size) {
-    if (!p) return take(size);
-    if (is_early(p)) end(REFUSED);
-    Blk *b = (Blk *)((char *)p - HEAD);
-    uint32_t n = fit(size), had = b->size;
-    if (n > had && after(b)->free && had + HEAD + after(b)->size >= n) swallow(b, after(b));   // grows in place
-    if (n <= b->size) { used -= had + HEAD; cut(b, n); count(b); return p; }
-    void *q = take(size);
-    memcpy(q, p, had);
-    free(p);
-    return q;
-}
-int posix_memalign(void **to, size_t edge, size_t n) { if (edge > 16) fail(); *to = take(n); return 0; }
-
-// From here on it may hold this much.
-void plug_room(size_t n) { most = n < ARENA ? (uint32_t)n : (uint32_t)ARENA; }
-
-static int take_memory(void) {
-    char *all = mmap(NULL, HOLE + STACK + EDGE + ARENA + EDGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (all == MAP_FAILED) return -1;
-    char *a = all + HOLE + STACK + EDGE;
-    if (mprotect(all + HOLE, STACK, PROT_READ | PROT_WRITE) || mprotect(a, ARENA, PROT_READ | PROT_WRITE)) return -1;
-    madvise(a, ARENA, MADV_NOHUGEPAGE);                     // or a small text costs 2 MB
-    Blk *b = (Blk *)a, *e = (Blk *)(a + ARENA - HEAD);
-    b->size = ARENA - 2 * HEAD; b->prev = UINT32_MAX;
-    e->size = 0; e->prev = b->size; e->free = 0;
-    bin_put(b);
-    arena = a; most = ARENA;
-    return 0;
+    return (door *)(void *)(to + h->entry);
 }
 
 // ---------------------------------------------------------------- the wall
 
 // A second wall where the kernel has it. The numbers are the kernel's own; the headers of an older system lack some.
-static int landlock(void) {
+static void landlock(void) {
     long abi = syscall(SYS_landlock_create_ruleset, NULL, 0, 1);
-    if (abi < 1) return 0;
+    if (abi < 1) return;
     const struct { uint64_t files, net, scoped; } all = {
         .files = abi >= 5 ? 0xffff : abi >= 3 ? 0x7fff : abi >= 2 ? 0x3fff : 0x1fff,
         .net = abi >= 4 ? 3 : 0, .scoped = abi >= 6 ? 3 : 0,
     };
     long fd = syscall(SYS_landlock_create_ruleset, &all, sizeof all, 0);
-    if (fd < 0) return -1;
-    long r = syscall(SYS_landlock_restrict_self, fd, 0);
+    if (fd < 0 || syscall(SYS_landlock_restrict_self, fd, 0)) refuse();
     close((int)fd);
-    return (int)r;
 }
 
 #if defined(__x86_64__)
@@ -204,21 +135,54 @@ static int landlock(void) {
 #define PASS BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
 #define KILL BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS)
 
-static int three_calls(void) {
-    static const struct sock_filter f[] = {
-        LOAD(arch), IF(MACHINE, 1, 0), KILL,      //  0.. 2  calls in the way of a 32-bit program have other numbers
-        LOAD(nr),                                 //  3      an x32 number is simply not one of the three
-        IF(SYS_exit_group, 9, 0),                 //  4      -> 14
-        IF(SYS_read, 1, 0),                       //  5      -> 7
-        IF(SYS_write, 2, 8),                      //  6      -> 9 or 15
-        LOAD(args[0]), IF(0, 2, 6),               //  7.. 8  read: only descriptor 0 -> 11
-        LOAD(args[0]), IF(1, 0, 4),               //  9..10  write: only descriptor 1 -> 11
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0]) + 4),    // 11  and its high half is 0
-        IF(0, 1, 2), KILL,                        // 12..13  -> 14
-        PASS, KILL,                               // 14..15
-    };
-    const struct sock_fprog p = { sizeof f / sizeof f[0], (struct sock_filter *)f };
-    return (int)syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &p);
+static const struct sock_filter three_calls[] = {
+    LOAD(arch), IF(MACHINE, 1, 0), KILL,      //  0.. 2  calls in the way of a 32-bit program have other numbers
+    LOAD(nr),                                 //  3      an x32 number is simply not one of the three
+    IF(SYS_exit_group, 9, 0),                 //  4      -> 14
+    IF(SYS_read, 1, 0),                       //  5      -> 7
+    IF(SYS_write, 2, 8),                      //  6      -> 9 or 15
+    LOAD(args[0]), IF(0, 2, 6),               //  7.. 8  read: only descriptor 0 -> 11
+    LOAD(args[0]), IF(1, 0, 4),               //  9..10  write: only descriptor 1 -> 11
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0]) + 4),    // 11  and its high half is 0
+    IF(0, 1, 2), KILL,                        // 12..13  -> 14
+    PASS, KILL,                               // 14..15
+};
+
+// ---------------------------------------------------------------- what is given back
+
+// The first stack holds the path of this program, its environment and the user's number. The path is the last thing on it.
+static uintptr_t first_stack(void) {
+    const char *path = (const char *)getauxval(AT_EXECFN);
+    const uintptr_t page = getauxval(AT_PAGESZ);
+    return ((uintptr_t)path + strlen(path) + 9 + page - 1) & ~(page - 1);
+}
+
+// From the first address to the last one, but for `keep`: this program, its library and data, that stack, and the pages
+// where the kernel shows the time. Whether something is there does not matter to the kernel.
+static void give_back(struct plan *p, struct piece *keep, int keeps) {
+#if defined(__x86_64__)
+    const uintptr_t end = (1ul << 47) - 4096;
+#else
+    const uintptr_t end = first_stack();
+#endif
+    uintptr_t at = 0;
+    for (int i = 0; i <= keeps; i++) {
+        for (int j = i + 1; j < keeps; j++) if (keep[j].at < keep[i].at) { struct piece k = keep[i]; keep[i] = keep[j]; keep[j] = k; }
+        const uintptr_t to = i < keeps ? keep[i].at : end;
+        if (to > at) p->gone[p->pieces++] = (struct piece){ at, to - at };
+        if (i < keeps) at = to + keep[i].n;
+    }
+}
+
+// The kernel notes for every thread on which core it runs, in memory that will be gone. It must stop that first, and
+// wants to hear the size again that the C library told it, which is not the size that this one shows.
+static void no_notes(void) {
+    if (!__rseq_size) return;
+    void *at = (char *)__builtin_thread_pointer() + __rseq_offset;
+    const unsigned long edge = getauxval(AT_RSEQ_ALIGN), all = getauxval(AT_RSEQ_FEATURE_SIZE);
+    const unsigned long sizes[] = { 32, __rseq_size, edge ? (all + edge - 1) / edge * edge : 32 };
+    for (int i = 0; i < 3; i++) if (!syscall(SYS_rseq, at, sizes[i], RSEQ_FLAG_UNREGISTER, RSEQ_SIG)) return;
+    refuse();
 }
 
 // ---------------------------------------------------------------- the way in
@@ -231,30 +195,64 @@ char *_dl_canonicalize(int fd) { (void)fd; return NULL; }
 // Blood looks for sanitizers with it. There are none in a static program.
 void *dlsym(void *in, const char *name) { (void)in; (void)name; return NULL; }
 
-static _Noreturn void on_own_stack(void) {
-    // The old stack holds the path of this program, its arguments and environment and the user's number. The path is
-    // the last thing on it.
-    const char *path = (const char *)getauxval(AT_EXECFN);
-    uintptr_t page = getauxval(AT_PAGESZ), top = ((uintptr_t)path + strlen(path) + 9 + page - 1) & ~(page - 1);
-    if (munmap((void *)(top - 8 * MB), 8 * MB) || landlock() || three_calls()) end(REFUSED);
-    if (write(1, "W", 1) != 1) end(1);
-    end(plug_work() == 1 ? 0 : 1);
+static void *shared(int fd, size_t n, int how) {
+    void *at = mmap(NULL, n, how, MAP_SHARED, fd, 0);
+    if (at == MAP_FAILED) refuse();
+    return at;
 }
 
-int main(void) {
-    if (prctl(PR_SET_DUMPABLE, 0) || syscall(SYS_close_range, 2u, ~0u, 0)) return REFUSED;
-    const struct rlimit none = { 0, 0 }, second = { 1, 1 };
-    if (setrlimit(RLIMIT_CORE, &none) || setrlimit(RLIMIT_CPU, &second) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || take_memory())
-        return REFUSED;
-    static char spare[64 * KB] __attribute__((aligned(16)));
-    const stack_t s = { .ss_sp = spare, .ss_size = sizeof spare };
-    const struct sigaction act = { .sa_handler = fault, .sa_flags = SA_ONSTACK };
-    if (sigaltstack(&s, NULL) || sigaction(SIGSEGV, &act, NULL) || sigaction(SIGBUS, &act, NULL)) return REFUSED;
-    char *stack = arena - EDGE;
+int main(int argc, char **argv) {
+    const int image = argc == 3, awake = image && !strcmp(argv[1], "awake");
+    if (!image && argc != 1) refuse();
+    const struct rlimit none = { 0, 0 }, seconds = { awake ? 2 : 1, awake ? 2 : 1 };
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || prctl(PR_SET_DUMPABLE, 0) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+        || setrlimit(RLIMIT_CORE, &none) || setrlimit(RLIMIT_CPU, &seconds)) refuse();
+
+    struct file f = { 0 };
+    const struct image *h = NULL;
+    if (image) {
+        f = sealed(3);
+        if (!plug_allowed(f.at, f.n, (const uint8_t *)argv[2], strlen(argv[2]))) _exit(CHANGED);
+        h = checked(f);
+    }
+
+    const size_t body = h ? h->memory : 0, room = awake ? AWAKE_ROOM : CLICK_ROOM, all = HOLE + STACK + body + room;
+    uint8_t *hole = mmap(NULL, all, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (hole == MAP_FAILED || mprotect(hole + HOLE, all - HOLE, PROT_READ | PROT_WRITE)) refuse();
+    // Memory comes in small pages, or a small text costs 2 MB. What only a large text gets to may come in large ones, also
+    // for a child of the daemon, whose unit says no to them: a small one costs a microsecond, and there are thousands.
+    prctl(PR_SET_THP_DISABLE, 0, 0, 0, 0);
+    madvise(hole + HOLE, awake ? all - HOLE : STACK + body + 4 * MB, MADV_NOHUGEPAGE);
+    uint8_t *top = hole + HOLE + STACK;
+
+    struct plan *p = (struct plan *)(top - ((sizeof *p + 63) & ~63ul));
+    p->door = h ? lay(f, h, top) : manifest;
+    p->begin.room = top + body;
+    p->begin.size = room;
+    if (awake) {
+        p->question = shared(4, QUESTION_ROOM, PROT_READ);
+        p->answer = shared(5, ANSWER_ROOM, PROT_READ | PROT_WRITE);
+    }
+    memcpy(p->rules, three_calls, sizeof three_calls);
+    p->wall = (struct sock_fprog){ sizeof three_calls / sizeof *three_calls, p->rules };
+    if (image) {
+        const uintptr_t page = getauxval(AT_PAGESZ), from = (uintptr_t)__start_lastpage & ~(page - 1);
+        struct piece keep[] = {
+            { (uintptr_t)hole, all }, { from, (((uintptr_t)__stop_lastpage + page - 1) & ~(page - 1)) - from },
+            { (uintptr_t)p->question, QUESTION_ROOM }, { (uintptr_t)p->answer, ANSWER_ROOM },
+        };
+        give_back(p, keep, awake ? 4 : 2);
+    } else p->gone[p->pieces++] = (struct piece){ first_stack() - 8 * MB, 8 * MB };
+    if (syscall(SYS_close_range, 2u, ~0u, 0)) refuse();
+    landlock();
+    no_notes();
 #if defined(__x86_64__)
-    __asm__ volatile("mov %0, %%rsp\n xor %%ebp, %%ebp\n call *%1" :: "r"(stack), "r"(on_own_stack) : "memory");
+    if (prctl(PR_SET_TSC, PR_TSC_SIGSEGV)) refuse();       // and with it goes the clock
+    __asm__ volatile("mov %0, %%rsp\n xor %%ebp, %%ebp\n call *%1" :: "r"(p), "r"(last), "D"(p) : "memory");
 #elif defined(__aarch64__)
-    __asm__ volatile("mov sp, %0\n mov x29, xzr\n blr %1" :: "r"(stack), "r"(on_own_stack) : "memory", "x30");
+    prctl(PR_SET_TSC, PR_TSC_SIGSEGV);                     // before Linux 6.12 nobody can take it away there
+    register struct plan *x0 __asm__("x0") = p;
+    __asm__ volatile("mov sp, %0\n mov x29, xzr\n blr %1" :: "r"(p), "r"(last), "r"(x0) : "memory", "x30");
 #endif
     __builtin_unreachable();
 }

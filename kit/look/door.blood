@@ -1,0 +1,68 @@
+/// From Yobu's kit. `yobu plugin build` writes this file anew from plugin.json each time: do not change it.
+namespace look
+
+/// A card that comes into view. One that looks like a secret never does.
+pub struct Card {
+    /// What sort of clip it is, one of those that plugin.json names.
+    pub kind: str
+    /// For code "json", "rust" and so on, "" when it is not known.
+    pub language: str
+    /// As the card shows it, at most 1,200 letters.
+    pub text: str
+}
+
+/// What is said about a card. `Look {}` leaves it as it is.
+pub struct Look {
+    /// One of the names in plugin.json, "" for none.
+    pub name: str = ""
+    /// One colour for all of the card, as 0xRRGGBB. Then the parts do not count.
+    pub color: Option<u32> = .None
+    /// In the order of the text, none in another one, at most 300.
+    pub parts: Vec<Part> = []
+}
+
+/// The bytes of the text from `from` until before `to`, and what they are.
+@derive(Eq, Show, Copy) pub struct Part { pub from: u64, pub to: u64, pub role: Role }
+
+/// Yobu gives each of them a colour of its theme that can be read well.
+@derive(Eq, Show, Copy) pub enum Role { Plain, Comment, Keyword, Name, Type, String, Number, Sign }
+
+fn Role.number(r: Role) -> u32 {
+    match r { .Plain => 0, .Comment => 1, .Keyword => 2, .Name => 3, .Type => 4, .String => 5, .Number => 6, .Sign => 7 }
+}
+
+extern service Door { fn say(kind: u8, bytes: [u8]) = "plug_say" }
+
+const NAMES: [str; 1] = ["Checklist"]
+
+fn number(b: [u8], mut at: u64) -> u64 { at += 4; std.bytes.load_u32_le(b, at - 4).to_u64() }
+fn words(b: [u8], mut at: u64) -> str {
+    let n = number(b, mut at)
+    at += n
+    std.text.from_utf8_lossy(b[at - n..at])
+}
+
+/// How many cards there are, and of each its kind, its language and its text come in. How many there were, and of each
+/// its name, its colour, how many parts it has and those go out: numbers only.
+@export("plug_door") pub fn plug_door(_name: [u8], cards: [u8]) {
+    let at: u64 = 0
+    let n = number(cards, mut at)
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(n.to_u32())
+    for _ in 0..n {
+        let seen = look(Card { kind: words(cards, mut at), language: words(cards, mut at), text: words(cards, mut at) })
+        let name: u32 = 0
+        for i in 0..NAMES.len() { if NAMES[i] == seen.name { name = i.to_u32() + 1 } }
+        // A name that plugin.json does not have ends the plugin.
+        assert name > 0 || seen.name == ""
+        out.push_u32_le(name)
+        out.push_u32_le(if seen.color is .Some(c) { c & 0xffffff | 1 << 24 } else { 0 })
+        let parts = if seen.color is .Some(_) { 0 } else { std.num.min(seen.parts.len(), 300) }
+        out.push_u32_le(parts.to_u32())
+        for i in 0..parts {
+            let p = seen.parts[i]
+            out.push_u32_le(p.from.to_u32() | p.to.to_u32() << 13 | p.role.number() << 26)
+        }
+    }
+    provide { Door } { Door.say('T', out.view_of()) }
+}

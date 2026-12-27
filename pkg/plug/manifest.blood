@@ -34,6 +34,12 @@ fn put_text(mut o: Out, mut out: [u8], raw: [u8]) fails { BadManifest, std.Malfo
     out[start + 1] = (n >> 8).to_u8()
 }
 
+fn same(s: str, b: [u8]) -> bool {
+    if s.len() != b.len() { return false }
+    for i in 0..b.len() { if s.byte(i) != b[i] { return false } }
+    true
+}
+
 /// Which of `keys` the object has, as bits. A name that is not among them, or that comes twice, is refused.
 fn keys_of(of: std.json.Cursor, keys: [str]) -> u32 fails { BadManifest, std.json.Bad } {
     let seen: u32 = 0
@@ -47,41 +53,72 @@ fn keys_of(of: std.json.Cursor, keys: [str]) -> u32 fails { BadManifest, std.jso
     seen
 }
 
-/// The answer has these texts first, `list` empty when there are actions. Then comes how many actions there are, and of
-/// each its id, its label, how many kinds of clips it is for, and those.
+/// A count, then so many texts.
+fn put_all(mut o: Out, mut out: [u8], of: std.json.Cursor) fails { BadManifest, std.json.Bad, std.Malformed } {
+    let count = o.at
+    put(mut o, mut out, 0)?
+    let list = of
+    while list.next_elem()? is .Some(t) {
+        put_text(mut o, mut out, t.as_str_raw()?)?
+        count_one(mut out, count)?
+    }
+}
+
+fn count_one(mut out: [u8], at: u64) fails { BadManifest } {
+    if out[at] == 255 { fail BadManifest {} }
+    out[at] += 1
+}
+
+/// The answer has these texts first, `list` empty when there is code. Then comes how many actions there are, and of each
+/// its id, its label and the kinds of clips it is for. Then the kinds of clips that the plugin has a look for, how many
+/// names it may give them, and of each the name and the mark.
 const TEXTS: [str; 6] = ["id", "name", "by", "version", "about", "list"]
+const ALWAYS: u32 = 0b1011111
+const HAS_LIST: u32 = 0b100000
+const HAS_DOOR: u32 = 0b10000000
+const HAS_ACTIONS: u32 = 0b100000000
+const HAS_LOOKS: u32 = 0b1000000000
 
 fn read_manifest(json: [u8], mut out: [u8]) -> u64 fails { BadManifest, std.json.Bad, std.Malformed } {
     let whole = std.json.Cursor.new(json)
     let end = std.json.Cursor.new(json)
     end.skip_value()?
     if !end.at_end() { fail BadManifest {} }
-    let seen = keys_of(whole, ["id", "name", "by", "version", "about", "list", "yobu", "actions"])?
-    // All of them, and one of `list` and `actions`.
-    if seen != 0b01111111 && seen != 0b11011111 { fail BadManifest {} }
-    if whole.field("yobu")?.as_u64()? != 1 { fail BadManifest {} }
+    let seen = keys_of(whole, ["id", "name", "by", "version", "about", "list", "yobu", "door", "actions", "looks"])?
+    // One plugin can do one thing. Code says which door it was made for.
+    if seen != ALWAYS | HAS_LIST && seen != ALWAYS | HAS_DOOR | HAS_ACTIONS && seen != ALWAYS | HAS_DOOR | HAS_LOOKS { fail BadManifest {} }
+    if whole.field("yobu")?.as_u64()? != 1 || seen & HAS_DOOR != 0 && whole.field("door")?.as_u64()? != 1 { fail BadManifest {} }
     let o = Out {}
     for t in TEXTS {
-        if t == "list" && seen & 0b100000 == 0 { put_text(mut o, mut out, [])? } else { put_text(mut o, mut out, whole.field(t)?.as_str_raw()?)? }
+        if t == "list" && seen & HAS_LIST == 0 { put_text(mut o, mut out, [])? } else { put_text(mut o, mut out, whole.field(t)?.as_str_raw()?)? }
     }
     let count = o.at
     put(mut o, mut out, 0)?
-    if seen & 0b10000000 == 0 { return o.at }
-    let all = whole.field("actions")?
-    while all.next_elem()? is .Some(a) {
-        if keys_of(a, ["id", "label", "for"])? != 0b111 { fail BadManifest {} }
-        put_text(mut o, mut out, a.field("id")?.as_str_raw()?)?
-        put_text(mut o, mut out, a.field("label")?.as_str_raw()?)?
-        let kinds = o.at
-        put(mut o, mut out, 0)?
-        let list = a.field("for")?
-        while list.next_elem()? is .Some(k) {
-            put_text(mut o, mut out, k.as_str_raw()?)?
-            if out[kinds] == 255 { fail BadManifest {} }
-            out[kinds] += 1
+    if seen & HAS_ACTIONS != 0 {
+        let all = whole.field("actions")?
+        while all.next_elem()? is .Some(a) {
+            if keys_of(a, ["id", "label", "for"])? != 0b111 { fail BadManifest {} }
+            put_text(mut o, mut out, a.field("id")?.as_str_raw()?)?
+            put_text(mut o, mut out, a.field("label")?.as_str_raw()?)?
+            put_all(mut o, mut out, a.field("for")?)?
+            count_one(mut out, count)?
         }
-        if out[count] == 255 { fail BadManifest {} }
-        out[count] += 1
+    }
+    if seen & HAS_LOOKS == 0 {
+        for _ in 0..2 { put(mut o, mut out, 0)? }
+        return o.at
+    }
+    let looks = whole.field("looks")?
+    if keys_of(looks, ["for", "names"])? != 0b11 { fail BadManifest {} }
+    put_all(mut o, mut out, looks.field("for")?)?
+    let count = o.at
+    put(mut o, mut out, 0)?
+    let all = looks.field("names")?
+    while all.next_elem()? is .Some(n) {
+        if keys_of(n, ["name", "mark"])? != 0b11 { fail BadManifest {} }
+        put_text(mut o, mut out, n.field("name")?.as_str_raw()?)?
+        put_text(mut o, mut out, n.field("mark")?.as_str_raw()?)?
+        count_one(mut out, count)?
     }
     o.at
 }

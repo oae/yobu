@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The five built programs together, cut off from this session: a private home, runtime folder, D-Bus, keyring,
 # network and compositor, made-up clips, wl-clipboard as the other application and a script as the shelf.
-#   scripts/build.sh && scripts/e2e.sh        what has to work, about twenty seconds
+#   scripts/build.sh && scripts/build-test-plugins.sh && scripts/e2e.sh        what has to work, about twenty seconds
 #   scripts/e2e.sh measure                    memory, wake-ups and times with 1000 clips, about a minute
 # YOBU_BIN: folder with the programs, build/ by default. YOBU_OLD_DB and YOBU_OLD_KEY (hex): also open a copy of
 # a history written by the older Rust program. Needs bubblewrap, dbus, gnome-keyring, libsecret, wl-clipboard,
@@ -19,6 +19,8 @@ for program in yobu yobu-lens yobu-link yobu-plug; do
   [[ -x $bin/$program ]] || { echo "$bin/$program is missing: run scripts/build.sh" >&2; exit 1; }
 done
 
+[[ ${1:-} == measure || -f $root/build/plugins/first/x64.img ]] || { echo "build/plugins is missing: run scripts/build-test-plugins.sh" >&2; exit 1; }
+
 mkdir -p "$work"
 if [[ ! $work/compositor -nt $here/e2e/compositor.c ]]; then
   wlroots=$(pkg-config --list-package-names | grep '^wlroots-' | sort -V | tail -1)
@@ -27,7 +29,6 @@ if [[ ! $work/compositor -nt $here/e2e/compositor.c ]]; then
   cc -DWLR_USE_UNSTABLE -o "$work/compositor" "$here/e2e/compositor.c" $(pkg-config --cflags --libs "$wlroots" wayland-server xkbcommon)
 fi
 [[ $work/wall -nt $here/e2e/wall.c ]] || cc -O2 -Wall -Wextra -o "$work/wall" "$here/e2e/wall.c"
-cc -O2 -Wall -Wextra -o "$work/memory" "$here/e2e/memory.c"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=made-up \
   -addext 'subjectAltName=DNS:page.test' -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
 printf '127.0.0.1 localhost\n93.184.216.34 page.test\n' >"$work/hosts"
@@ -40,7 +41,7 @@ old=()
 network='ip link set lo up; ip address add 93.184.216.34/32 dev lo; echo 0 >/proc/sys/net/ipv4/ip_unprivileged_port_start; exec "$@"'
 exec timeout -k 2 180 unshare --map-root-user --net bash -euc "$network" - bwrap --die-with-parent --new-session \
   --unshare-user --unshare-pid --unshare-ipc --uid 1000 --gid 1000 --cap-add CAP_SYS_PTRACE --ro-bind / / --dev /dev --proc /proc --tmpfs /home --tmpfs /root --tmpfs /run --tmpfs /tmp --tmpfs /var/tmp \
-  --ro-bind "$bin" /tmp/bin --ro-bind "$work" /tmp/work --ro-bind "$here/e2e" /tmp/e2e \
+  --ro-bind "$bin" /tmp/bin --ro-bind "$work" /tmp/work --ro-bind "$here/e2e" /tmp/e2e --ro-bind-try "$root/build/plugins" /tmp/plugins \
   --ro-bind "$work/hosts" /etc/hosts --ro-bind "$work/nsswitch.conf" /etc/nsswitch.conf \
   --ro-bind "$work/cert.pem" "$(readlink -f /etc/ssl/certs/ca-certificates.crt)" \
   --dir /tmp/run --chmod 0700 /tmp/run --dir /tmp/home --clearenv --setenv PATH /usr/bin --setenv LANG C.UTF-8 \

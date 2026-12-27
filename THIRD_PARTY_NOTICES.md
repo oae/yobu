@@ -12,10 +12,6 @@ Yobu's programs include the following components:
   3-Clause, with the third-party parts its licence file lists. See `pkg/lens/models/LICENSE-ncnn.txt` (or `NCNN.txt`
   in the installed copy). GCC's C++ runtime is linked with it under the GCC
   Runtime Library Exception.
-- **QuickJS-ng 0.19.0** (in `yobu-plug`) - Copyright (c) 2017-2026 Fabrice
-  Bellard, Charlie Gordon, Ben Noordhuis and Saúl Ibarra Corretgé, licensed
-  under MIT, with tables of Unicode, Inc. under the Unicode License V3. Its
-  source is not changed. See `docs/licenses/QUICKJS-MIT.txt`.
 - **The GNU C Library** (in `yobu-plug`, which is one static program; the others
   use the system's) - Copyright (C) Free Software Foundation, Inc.,
   LGPL-2.1-or-later, passed on here under Yobu's own GPL-3.0-or-later.

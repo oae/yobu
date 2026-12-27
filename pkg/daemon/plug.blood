@@ -4,9 +4,8 @@
 /// fields in a fixed order.
 namespace yobu.daemon
 
-/// The limits of plugin.json and main.js.
+/// The most bytes of a plugin.json.
 pub const PLUG_JSON: u64 = 4096
-pub const PLUG_CODE: u64 = 65536
 /// From the start to the last byte.
 const PLUG_TIME: u64 = 2 * SECOND
 /// What a pipe holds.
@@ -16,36 +15,43 @@ const PLUG_CARD: u64 = 8192
 
 /// What `yobu-plug` is to do.
 pub struct Ask {
-    /// The kind, three lengths, then the code, the name of the action and the text.
+    /// The file with the plugin's code for this processor, and the digest that was allowed. Both are "" for a plugin.json.
+    priv image: str = ""
+    priv digest: str = ""
+    /// Two lengths, then the name of the action and the text.
     priv bytes: Vec<u8>
     /// So many of them are the text.
     priv text: u64
 }
 
-fn asked(kind: u8, code: [u8], action: str, text: str) -> Ask {
-    let b = std.bytes.Bytes.with_capacity(13 + code.len() + action.len() + text.len())
-    b.push_byte(kind)
-    for n in [code.len(), action.len(), text.len()] { b.push_u32_le(n.to_u32()) }
-    b.push_bytes(code)
+/// The file of a plugin with the code for this processor.
+pub fn own_image() -> str { if std.os.host_arch_raw() is .Some(.Aarch64) { "arm64.img" } else { "x64.img" } }
+
+fn asked(action: str, text: [u8]) -> Ask {
+    let b = std.bytes.Bytes.with_capacity(8 + action.len() + text.len())
+    for n in [action.len(), text.len()] { b.push_u32_le(n.to_u32()) }
     b.push_str(action)
-    b.push_str(text)
+    b.push_bytes(text)
     Ask { bytes: b.into_vec(), text: text.len() }
 }
 
 /// Whether it is for a plugin.json.
-fn Ask.reads(a: Ask) -> bool { a.bytes[0] == 'M' }
+fn Ask.reads(a: Ask) -> bool { a.image == "" }
 
-/// Runs the action of this name in `code` on one text.
-pub fn Ask.run(code: [u8], action: str, text: str) -> Ask fails { yobu.base.Fault } {
-    if code.len() > PLUG_CODE || !is_action(action) { fail fault("This plugin cannot be run.") }
+/// Runs the action of this name on one text. `image` is only run when its BLAKE3 digest is `digest`, in 64 letters.
+pub fn Ask.run(image: str, digest: str, action: str, text: str) -> Ask fails { yobu.base.Fault } {
+    if image == "" || digest.len() != 64 || !is_action(action) { fail fault("This plugin cannot be run.") }
     if text.len() > PLUG_TEXT { fail fault("The text is too long for a plugin.") }
-    asked('R', code, action, text)
+    let a = asked(action, std.bytes.of_str(text).view_of())
+    a.image = image.clone()
+    a.digest = digest.clone()
+    a
 }
 
 /// Reads a plugin.json.
 pub fn Ask.card(json: [u8]) -> Ask fails { yobu.base.Fault } {
     if json.len() > PLUG_JSON { fail fault("plugin.json is too long.") }
-    asked('M', json, "", "")
+    asked("", json)
 }
 
 /// What a plugin says about itself. All of it can be seen and is short enough to be shown.
@@ -56,17 +62,27 @@ pub struct Card {
     pub by: str
     pub version: (u32, u32, u32)
     pub about: str
-    /// The file its entries are in, "" for a plugin with actions.
+    /// The file its entries are in, "" for a plugin with code.
     pub list: str
     pub actions: Vec<CardAction>
+    /// The kinds of clips whose cards it may give a look, and the names it may give them.
+    pub looks: Vec<str>
+    pub names: Vec<CardName>
 }
 @derive(Eq, Show)
 pub struct CardAction {
-    /// The function in main.js.
+    /// The function in main.blood.
     pub id: str
     pub label: str
     /// The kinds of clips it is offered for.
     pub kinds: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct CardName {
+    pub name: str
+    /// A kind of clip or a language whose mark goes with it, or "".
+    pub mark: str
 }
 
 @derive(Eq, Show)
@@ -99,6 +115,8 @@ pub struct Run {
     priv got: std.bytes.Bytes = std.bytes.Bytes.new()
     /// Its output has ended.
     priv ended: bool = false
+    /// How long the last pause was, after that and before it is gone.
+    priv nap: u64
     /// Its answer is whole and is being looked at.
     priv looking: bool = false
     priv door: Door = Door { original: "", answer: "" }
@@ -107,22 +125,22 @@ pub struct Run {
     priv until: u64
 }
 
-/// Starts `program` with nothing of the daemon's: no environment, no arguments, no other descriptor. `poll` answers with
+/// Starts `program` with nothing of the daemon's: no environment, no other descriptor. It opens the image itself. `poll` answers with
 /// `token` when `turn` is to be called.
 pub fn Run.start(program: str, move ask: Ask, mut poll: std.sys.Poller, token: std.sys.Token, now: u64) -> Run
     needs { std.sys.Poll, yobu.wire.Sock, std.os.Libc, std.sys.ProcSys } fails { yobu.base.Fault }
 {
-    let no = fault("The plugin could not be started.")
+    let no = fault(NO_START)
     let (its_in, to) = yobu.wire.pipe() catch { std.os.Errno { .. } => fail no }
     let (from, its_out) = yobu.wire.pipe() catch { std.os.Errno { .. } => { yobu.wire.shut(its_in); yobu.wire.shut(to); fail no } }
-    let r = Run { to, from, ask, until: now + PLUG_TIME }
+    let r = Run { to, from, ask, until: now + PLUG_TIME, nap: MS / 40 }
     let pid: Option<i32> = try {
         yobu.wire.nonblock(to)?
         yobu.wire.nonblock(from)?
         std.sys.Poll.register(mut poll, from, token, std.sys.Interest.of(.Readable))?
         // Only when there is room again: before the wall is up there is, and nothing may be sent.
         std.sys.Poll.register(mut poll, to, token, std.sys.Interest.of(.Writable).with(.Edge))?
-        spawn_plug(program, its_in, its_out)?
+        spawn_plug(program, r.ask, its_in, its_out)?
     }
     yobu.wire.shut(its_in)
     yobu.wire.shut(its_out)
@@ -142,15 +160,21 @@ fn Run.hang_up(mut r: Run, mut poll: std.sys.Poller) needs { std.sys.Poll, std.o
     r.from = -1
 }
 
-fn spawn_plug(program: str, input: i32, output: i32) -> i32 needs { std.sys.ProcSys } fails { std.os.Errno } {
+fn spawn_plug(program: str, ask: Ask, input: i32, output: i32) -> i32 needs { std.sys.ProcSys } fails { std.os.Errno } {
     let acts = std.sys.SpawnActions { words: [0; 12] }
     let _ = std.sys.ProcSys.actions_init(mut acts)
     let _ = std.sys.ProcSys.actions_dup(mut acts, input, 0)
     let _ = std.sys.ProcSys.actions_dup(mut acts, output, 1)
     let _ = std.sys.ProcSys.actions_open(mut acts, 2, "/dev/null", std.os.O_WRONLY, 0)
+    let argv: Vec<str> = ["yobu-plug"]
+    if !ask.reads() {
+        // Whatever lies there now, only what has the digest is run. A pipe does not make this wait.
+        let _ = std.sys.ProcSys.actions_open(mut acts, 3, ask.image, std.os.O_RDONLY | std.os.O_NONBLOCK, 0)
+        argv = ["yobu-plug", "once", ask.digest.clone()]
+    }
     let pid = std.sys.SpawnPid { value: 0 }
     // posix_spawn answers its failure, it does not leave it in errno.
-    let code = try std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(acts), .None, ["yobu-plug"], [])
+    let code = try std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(acts), .None, argv, [])
     let _ = std.sys.ProcSys.actions_destroy(mut acts)
     let code = code?
     if code != 0 || pid.value <= 0 { fail std.os.Errno { code } }
@@ -176,10 +200,11 @@ pub fn Run.turn(mut r: Run, mut poll: std.sys.Poller, now: u64) -> RunStep needs
         r.hang_up(mut poll)
         let status = std.sys.SpawnStatus { value: 0 }
         let gone = try std.sys.ProcSys.wait(r.pid, mut status, std.sys.WNOHANG)
-        // It closes its pipe a moment before it is gone.
-        if gone is .Ok(0) { return .Wait(now + MS) }
+        // Its pipe closes some microseconds before it is gone, and a person waits for this.
+        if gone is .Ok(0) { r.nap = std.num.min(2 * r.nap, MS); return .Wait(now + r.nap) }
         // One that somebody else has collected: how it ended is not known, and its number may be another's by now.
         r.pid = 0
+        if r.got.len() == 0 { r.stop(if status.value == CHANGED { OTHER } else { NO_START }) }
         if gone is .Err(_) || status.value != 0 { r.stop(ENDED) }
     }
     if r.bad != "" { return .Done(.Failed(r.bad.clone())) }
@@ -195,6 +220,10 @@ pub fn Run.turn(mut r: Run, mut poll: std.sys.Poller, now: u64) -> RunStep needs
 
 const BROKEN: str = "The plugin's answer is broken."
 const ENDED: str = "The plugin did not finish."
+const NO_START: str = "The plugin could not be started."
+const OTHER: str = "The plugin's file is not the one that was allowed."
+/// `yobu-plug` ends with 8 before the wall is up when the digest is another one.
+const CHANGED: i32 = 8 << 8
 
 /// The length of everything that will have come, as far as is known.
 fn Run.whole(r: Run) -> u64 fails { yobu.base.Fault } {
@@ -226,7 +255,8 @@ fn Run.talk(mut r: Run) needs { std.os.FdAtSys } fails { yobu.base.Fault } {
     let more = whole + 1 - r.got.len()
     if whole > 6 { r.got.reserve(more) }
     if r.ended {
-        if r.got.len() < whole { fail fault(ENDED) }
+        // Of one that never said that its wall is up the exit code says more.
+        if r.got.len() > 0 && r.got.len() < whole { fail fault(ENDED) }
         return
     }
     // Not a byte before the wall is up.
@@ -252,8 +282,7 @@ fn Run.reply(mut r: Run) -> Option<Reply> fails { yobu.base.Fault } {
         let read = r.ask.reads()
         match r.got.view_of()[5] {
             'T' if !read => {}
-            'M' if read => return .Some(.Card(card_of(body)?))
-            'N' if !read => fail fault("The plugin gave no text.")
+            'T' => return .Some(.Card(card_of(body)?))
             'F' => fail fault(if read { "plugin.json cannot be read." } else { "The plugin failed." })
             _ => fail fault(BROKEN)
         }
@@ -338,24 +367,88 @@ fn card_of(b: [u8]) -> Card fails { yobu.base.Fault } {
     let version = word(b, mut at, 20)?
     let about = word(b, mut at, 200)?
     let list = word(b, mut at, 64)?
-    let count = byte(b, mut at)?
+    let actions = actions_of(b, mut at)?
+    let (looks, names) = looks_of(b, mut at)?
+    if at != b.len() { fail fault(BROKEN) }
     if !is_id(id) { fail fault("plugin.json has an id that is not like dev.sample.json.") }
     if name == "" || by == "" || about == "" { fail fault("plugin.json has an empty text.") }
     let .Some(version) = version_of(version) else { fail fault("plugin.json has a version that is not like 1.0.0.") }
-    if list == "" && count == 0 || count > ACTIONS { fail fault("plugin.json has no actions, or too many.") }
-    if list != "" && (!is_file(list) || count > 0) { fail fault("plugin.json has a list that is not a file name.") }
+    if list != "" && !is_file(list) { fail fault("plugin.json has a list that is not a file name.") }
+    let does: u64 = 0
+    for one in [list != "", !actions.is_empty(), !looks.is_empty()] { if one { does += 1 } }
+    if does != 1 {
+        fail fault("plugin.json has nothing that the plugin does, or more than one thing.")
+    }
+    Card { id, name, by, version, about, list, actions, looks, names }
+}
+
+/// The kinds of clips that something is for.
+fn kinds_of(b: [u8], mut at: u64) -> Vec<str> fails { yobu.base.Fault } {
+    let kinds: Vec<str> = []
+    for _ in 0..byte(b, mut at)? {
+        let k = word(b, mut at, 20)?
+        if !yobu.base.one_of(KINDS, k) || yobu.base.one_of(kinds, k) { fail fault("plugin.json has a kind of clip that does not exist, or the same one twice.") }
+        kinds.push(k)
+    }
+    kinds
+}
+
+fn actions_of(b: [u8], mut at: u64) -> Vec<CardAction> fails { yobu.base.Fault } {
+    let count = byte(b, mut at)?
+    if count > ACTIONS { fail fault("plugin.json has too many actions.") }
     let actions: Vec<CardAction> = []
     for _ in 0..count {
-        let a = CardAction { id: word(b, mut at, 40)?, label: word(b, mut at, 24)?, kinds: [] }
-        for _ in 0..byte(b, mut at)? {
-            let k = word(b, mut at, 20)?
-            if !yobu.base.one_of(KINDS, k) || yobu.base.one_of(a.kinds, k) { fail fault("plugin.json has an action for a kind of clip that does not exist.") }
-            a.kinds.push(k)
-        }
+        let a = CardAction { id: word(b, mut at, 40)?, label: word(b, mut at, 24)?, kinds: kinds_of(b, mut at)? }
         if !is_action(a.id) || a.label == "" || a.kinds.is_empty() { fail fault("plugin.json has an action that cannot be used.") }
         for other in actions { if other.id == a.id || other.label == a.label { fail fault("plugin.json has the same action twice.") } }
         actions.push(a)
     }
-    if at != b.len() { fail fault(BROKEN) }
-    Card { id, name, by, version, about, list, actions }
+    actions
+}
+
+/// The marks that a look may put on a card: those that say of which kind or in which language a text is. The lock, the
+/// star, the warning and the link are Yobu's own.
+const MARKS: [str; 30] = [
+    "", "text", "code", "color", "emoji", "c", "cpp", "csharp", "css", "dart", "docker", "go", "html", "java", "javascript", "json", "kotlin", "lua"
+    "php", "powershell", "python", "ruby", "rust", "shell", "solidity", "sql", "swift", "typescript", "vue", "zig"
+]
+
+fn looks_of(b: [u8], mut at: u64) -> (Vec<str>, Vec<CardName>) fails { yobu.base.Fault } {
+    let kinds = kinds_of(b, mut at)?
+    let names: Vec<CardName> = []
+    for _ in 0..byte(b, mut at)? {
+        let n = CardName { name: word(b, mut at, 24)?, mark: word(b, mut at, 20)? }
+        if n.name == "" || sounds_like_yobu(n.name) { fail fault("plugin.json has a name for cards that only Yobu may use.") }
+        if !yobu.base.one_of(MARKS, n.mark) { fail fault("plugin.json has a mark that is not one of a kind or a language.") }
+        for other in names { if other.name == n.name { fail fault("plugin.json has the same name twice.") } }
+        names.push(n)
+    }
+    (kinds, names)
+}
+
+/// Letters that look like the ones behind them.
+const ALIKE: [(str, u8); 18] = [
+    ("аàáâãäåāăąɑα@4", 'a'), ("вḃḅƀß8", 'b'), ("сçćĉċčϲ¢", 'c'), ("ԁďđɗ", 'd'), ("еèéêëēĕėęěёєε3", 'e'), ("һĥħн", 'h'), ("іìíîïĩīĭįıїӏιl1|!", 'i')
+    ("кķĸκ", 'k'), ("ոñńņňп", 'n'), ("оòóôõöøōŏőοσ0", 'o'), ("рρ", 'p'), ("гŕŗřr", 'r'), ("ѕśŝşšș5$", 's'), ("тţťŧțτ", 't')
+    ("υùúûüũūŭůűųսv", 'u'), ("уýÿŷγү", 'y'), ("ԝŵω", 'w'), ("хχ×", 'x')
+]
+
+/// Only the letters of a text, each as the plain one that it looks like.
+fn folded(t: str) -> str {
+    let plain = std.bytes.Bytes.new()
+    for c in t.chars() {
+        let c: u32 = std.text.fold_char(c)
+        let c = if c >= 0xff01 && c <= 0xff5e { c - 0xfee0 } else { c }
+        let is: u8 = if c >= 'a' && c <= 'z' { c.to_u8() } else { 0 }
+        for (looks, like) in ALIKE { for l in looks.chars() { if l == c { is = like } } }
+        if is != 0 { plain.push_byte(is) }
+    }
+    std.text.from_utf8_lossy(plain.view_of())
+}
+
+/// Whether a name could be taken for one of the things that only Yobu says of a card.
+fn sounds_like_yobu(name: str) -> bool {
+    let plain = folded(name)
+    for word in ["yobu", "secret", "checked", "verified", "password", "trusted"] { if plain.contains(folded(word)) { return true } }
+    false
 }

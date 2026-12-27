@@ -1,0 +1,22 @@
+#!/bin/sh
+# Stands in for clang while Blood builds an image, and changes three things in what Blood wrote:
+# - nothing is kept below the stack, where Windows may write (`noredzone`);
+# - what every thread has for itself is an ordinary variable: an image has one thread and nothing that sets up more;
+# - on ARM the register x18 is left alone, which macOS and Windows keep for themselves: Android's form of the same
+#   processor does that.
+for last; do :; done
+case $last in
+    *.ll) sed -E -i \
+        -e '/^define /s/( personality | section | comdat| align [0-9]+ \{| \{$)/ noredzone\1/' \
+        -e 's/^(@[^=]+=.*) thread_local(\([a-z]+\))? /\1 /' \
+        -e 's/call ptr @llvm\.threadlocal\.address\.p0\(ptr (@[^)]+)\)/getelementptr i8, ptr \1, i64 0/' "$last" ;;
+esac
+n=$#
+while [ "$n" -gt 0 ]; do
+    x=$1
+    shift
+    [ "$x" = --target=aarch64-unknown-linux-gnu ] && x=--target=aarch64-linux-android30
+    set -- "$@" "$x"
+    n=$((n - 1))
+done
+exec "${YOBU_CLANG:-clang}" --no-default-config "$@"

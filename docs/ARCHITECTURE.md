@@ -11,9 +11,10 @@ interface and code rules.
 3. `yobu-lens` decodes images and runs the models. As a worker it takes jobs from the daemon until there are none; as
    a preview helper it answers the shelf. Its memory goes back to the system when it exits.
 4. `yobu-link` fetches the title and picture of one link, if the user allowed network access, and exits.
-5. `yobu-plug` runs one action of one JavaScript plugin on one text and exits. It takes its memory, then gives up
-   everything but reading its input, writing its answer and ending, and only then gets the code and the text. Nothing
-   starts it yet but the tests.
+5. `yobu-plug` runs one plugin: machine code made from Blood. It takes a copy of the file that nobody can change, looks
+   whether that is the one that was allowed, gives up everything but reading its input, writing its answer and ending,
+   and only then runs its first instruction. For an action it is a new process each time, for the looks of cards one that
+   stays while the shelf is open. Nothing starts it yet but the tests and `yobu plugin build`.
 
 The plugins of today run outside all of them, through Bubblewrap, and speak newline-delimited JSON-RPC 2.0 over stdio. Their UI
 contribution is data, never executable code.
