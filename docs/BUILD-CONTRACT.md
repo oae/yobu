@@ -40,12 +40,17 @@ Only `yobu query` changes it: without `--secrets` a sensitive clip has the title
 Same as today, same shapes: `query`, `action`, `url_source`, `settings_get`,
 `settings_update`, `vision_details`, `vision_command`, `vision_activity`, `status`.
 `query` also takes `kind`: one of the item kinds, or `favorite`; `limit` may be up to 1000. Of clips copied in the
-same second the newest comes first. `ingest`, `thumbnail`, `file_preview` and the hidden CLI commands for them are gone:
-capture is in the daemon, previews come from `yobu-lens`.
+same second the newest comes first. The shelf's own connection also gets `has`, the kinds there are clips of (`favorite`
+first), and nobody else does. An item has `metadata.made`, the name of the plugin that made it ("" when a damaged page took
+the name), and `metadata.quiet` when its link is a plugin's: `open` is not in its `actions` then, and it is not looked up.
+While there is a history file that cannot be opened nobody knows which links are, so all of them are quiet.
+`ingest`, `thumbnail`, `file_preview` and the hidden CLI commands for them are gone: capture is in the daemon, previews come
+from `yobu-lens`.
 
 New:
 
-- `vision_command {"action":"copy","id":"12"}`: puts the text read in a picture on the clipboard, as a new item.
+- `vision_command {"action":"copy","id":"12"}`: puts the text read in a picture on the clipboard, as a new item. Refused
+  while image search is off.
 - `attach {"role":"shelf"}`: this connection is the shelf's own (`Peer.own`), and is believed. It now also gets event lines,
   any time, between replies: `{"event":"show","monitor":"DP-1"}`, `{"event":"toggle","monitor":"DP-1"}`, `{"event":"hide"}`,
   `{"event":"settings","monitor":"DP-1"}`, `{"event":"changed"}` (history or image results changed: re-query).
@@ -104,8 +109,10 @@ another key: Hyprland looks it up in the layout in use and remembers the answer.
 The window has 35 ms to get its focus. Right before the keys the daemon looks once more whose the clipboard is: if another
 program took or emptied it, nothing is pressed and the request fails, which the shelf says. A program that only keeps the
 clipboard alive offers the same clip again, and that still counts as the chosen one (`held`): by its mark, or by its content
-where that has been read by then. It is not read while capture is paused, an excluded application is in front or it has only
-a password manager's mark, and a large picture may take longer than the 35 ms. Then it could be anything, and nothing is
+where that has been read by then. A text that is no clip, an entry of a list, is -1 there (`App.give`): the same text from
+another program within five seconds is that one, and no clip either. It is not read while capture is paused, the clipboard is
+switched off, an excluded application is in front or it has only a password manager's mark, and a large picture may take
+longer than the 35 ms. Then it could be anything, and nothing is
 pressed. What still comes in from an offer that another one has replaced (`Pull.late`) says nothing about the clipboard.
 A shelf that comes back to say that something failed (`unasked`) leaves the keys to the window they are in: the person types on
 there, and an Enter meant for it must not paste what is first in the row now. It goes with its words, unless it is clicked or
@@ -147,8 +154,18 @@ It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes
 - Keys of older versions still say what they said: `Config.parse` takes them over, so nothing that somebody switched off
   comes on by an update. The next save takes them out of the file (`LEGACY`). `plugins.enabled` is the exception: it stays
   until the row of Emoji in the history file has it (`had_plugins_off`, and `taken` of `Config.save`).
-- `[clipboard] enabled = false` holds back the clips that are kept (`App.withheld`). What is copied is kept all the same;
-  that ends with the sources.
+- **`[clipboard] enabled = false`**: not a byte of a copy is asked for (`App.copies`), and no clip is handed out
+  (`App.withheld`). `App.turned` ends what comes in and what waits for the lens or to be judged, deletes the previews and
+  tells the shelf `sources`; what waits stands in the history file, stays covered, and goes on when it is on again. What is on
+  the clipboard at that moment is not taken. The switch does not need the keyring: when the key comes while it is off, nothing
+  is taken over from memory and nothing is looked through. Both functions above say no then too, so a page of the settings
+  shows `providers.url_preview.network` and `vision` themselves.
+- **A config.toml that is there and cannot be read** may say that the clipboard is off. So nothing is copied until it can
+  (`App.unread`), at the start and after a broken edit alike; the clips that there are can be used, and the other settings stay
+  as they were. `status`, `query` and the tray say why.
+- The daemon looks whether the file has changed before every copy and every request that depends on it (`App.refresh`). It does
+  not watch it.
+- Clips whose time is over go when a new one comes, and when the shelf was opened, once a day (`App.shelf_opens`).
 - Image analysis always waits while the shelf is open.
 
 ## Themes

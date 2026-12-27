@@ -9,7 +9,7 @@ const PROPS: [str; 13] = [
 const XML: str = r#"<node><interface name="org.kde.StatusNotifierItem"><method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method><method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method><method name="ContextMenu"><arg type="i" direction="in"/><arg type="i" direction="in"/></method><property name="Id" type="s" access="read"/><property name="IconName" type="s" access="read"/><property name="ToolTip" type="(sa(iiay)ss)" access="read"/></interface><interface name="org.freedesktop.DBus.Properties"/></node>"#
 
 /// Appends property `p` as a variant. `false` for a name this item does not have.
-fn put_prop(mut b: std.bytes.Bytes, p: str, count: u64) -> bool {
+fn put_prop(mut b: std.bytes.Bytes, p: str, note: str) -> bool {
     let text: str = match p {
         "Category" => "ApplicationStatus"
         "Id" => "yobu"
@@ -32,7 +32,7 @@ fn put_prop(mut b: std.bytes.Bytes, p: str, count: u64) -> bool {
             let a = begin_array(mut b, 8)
             end_array(mut b, a)
             put_str(mut b, "Yobu")
-            put_str(mut b, "$count clipboard items · Click to open")
+            put_str(mut b, "$note · Click to open")
         }
         _ => return false
     }
@@ -57,8 +57,8 @@ pub fn tray_open(mut bus: Bus) needs { std.os.FdAtSys, std.sys.Process } fails {
     tray_register(mut bus)?
 }
 
-/// Answers a call to the item. `true` when it was a click.
-pub fn tray_call(mut bus: Bus, m: Msg, count: u64) -> bool needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+/// Answers a call to the item, whose tooltip begins with `note`. `true` when it was a click.
+pub fn tray_call(mut bus: Bus, m: Msg, note: str) -> bool needs { std.os.FdAtSys } fails { yobu.base.Fault } {
     let b = std.bytes.Bytes.new()
     let r = Rd {}
     let body = m.body.view_of()
@@ -67,11 +67,11 @@ pub fn tray_call(mut bus: Bus, m: Msg, count: u64) -> bool needs { std.os.FdAtSy
         "Get" => {
             let _ = get_str(mut r, body)?
             let p = get_str(mut r, body)?
-            if put_prop(mut b, p, count) { bus.reply(m, "v", b.view_of())? } else { bus.refuse(m)? }
+            if put_prop(mut b, p, note) { bus.reply(m, "v", b.view_of())? } else { bus.refuse(m)? }
         }
         "GetAll" => {
             let a = begin_array(mut b, 8)
-            for p in PROPS { pad(mut b, 8); put_str(mut b, p); let _ = put_prop(mut b, p, count) }
+            for p in PROPS { pad(mut b, 8); put_str(mut b, p); let _ = put_prop(mut b, p, note) }
             end_array(mut b, a)
             bus.reply(m, "a{sv}", b.view_of())?
         }

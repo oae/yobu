@@ -13,6 +13,185 @@ fn comes_in(mut a: App, text: str, late: bool) needs { Sys } fails { std.os.Errn
     assert a.clip.pulls.is_empty()
 }
 
+/// A compositor that takes everything and says nothing. It ends when the test closes it.
+fn a_screen(mut a: App, dir: str) -> std.os.Fd needs { Sys } fails { std.os.Errno } {
+    let door = std.os.unix_listen("$dir/screen", 4)?
+    errdefer std.os.close(move door) ?? ()
+    a.clip = Clip.open("$dir/screen")?
+    a.clip.device = 6
+    door
+}
+/// Another program offers a text and a picture beside it: how much of it Yobu asks for.
+fn offered(mut a: App) -> u64 needs { Sys } {
+    a.on_selection(Offer { id: 0xff000001, mimes: [TEXT.clone(), "image/png"] })
+    a.clip.pulls.len()
+}
+/// Keeps `text` as a clip from `seconds` ago. One that is longer than a piece waits to be judged.
+fn kept_before(mut s: yobu.store.Store, text: str, seconds: i64) -> i64 needs { Sys } fails { yobu.base.Fault } {
+    let .Some(c) = taken(TEXT, std.bytes.of_str(text), 99999) else { fail yobu.base.Fault { why: "no clip" } }
+    s.insert(c, yobu.base.Config {}, wall_seconds() - seconds)?.id
+}
+/// Somebody writes config.toml, and nothing tells the daemon.
+fn configured(text: str) needs { Sys } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(yobu.base.config_dir())?
+    std.sys.write_text(yobu.base.config_path(), text)?
+}
+const IS_OFF: str = "[clipboard]\nenabled = false\n"
+fn exists(path: str) -> bool needs { Sys } { std.sys.Fs.exists("${yobu.base.runtime_dir()}/$path") ?? true }
+
+test "the clipboard switched off: not a byte of a copy is asked for, and all that waits is let go" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            let screen = a_screen(mut a, dir.path())?
+            defer std.os.close(move screen) ?? ()
+            assert offered(mut a) == 2 && a.held == 0
+            for folder in ["previews", "url-previews"] { std.sys.Fs.make_dir_all("${yobu.base.runtime_dir()}/$folder")?; std.sys.write_text("${yobu.base.runtime_dir()}/$folder/1-a", "x")? }
+            a.code.push((1, 1))
+            a.fresh.push((1, 1))
+            a.unjudged.push(1)
+            a.judging = Judging { id: 1 }
+            a.vision_due = true
+            assert a.tray_note() == "2 clipboard items"
+
+            configured(IS_OFF)?
+            a.taken = 1
+            // A copy tells the daemon, and is the first that is not read. What was still coming in is dropped.
+            assert offered(mut a) == 0 && a.held == 0 && !a.copies() && a.tray_note() == "Clipboard is off"
+            assert a.code.is_empty() && a.fresh.is_empty() && a.unjudged.is_empty() && a.judging.id == 0 && !a.vision_due
+            assert !exists("previews/1-a") && !exists("url-previews/1-a")
+            let told = a.peers[1].out
+            assert told == [text_bytes("{\"event\":\"sources\"}\n")] && a.peers[0].out.is_empty()
+            // Of Yobu's own it still knows that it is there.
+            a.on_selection(Offer { id: 0xff000002, mimes: [MARK.clone()] })
+            assert a.held == 1
+
+            // On again: what waits in the history goes on, and the next copy is read.
+            let long = kept_before(mut a.store, "a lantern on the pier ".repeat(2000), 0)?
+            configured("[clipboard]\nenabled = true\n# on\n")?
+            a.refresh()
+            assert a.copies() && a.clip.pulls.is_empty() && a.fresh == [(long, 0)] && a.peers[1].out.len() == 2
+            assert offered(mut a) == 2
+            // It is off again before the bytes are there.
+            configured(IS_OFF)?
+            comes_in(mut a, "a lamp", false)?
+            assert a.store.counts()?.items == 3 && a.clip.pulls.is_empty()
+        }
+    }
+}
+
+test "config.toml cannot be read: nothing is copied until it can, and the other settings stay" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            let screen = a_screen(mut a, dir.path())?
+            defer std.os.close(move screen) ?? ()
+            configured("edge = \"left\"\n")?
+            assert offered(mut a) == 2 && a.config.edge == "left"
+            for (text, why) in [
+                ("edge = \"left", "config.toml is not valid TOML"), ("[clipboard]\nenabled = \"no\"\n", "config.toml has a value of the wrong type")
+                ("edge = \"middle\"\n", "edge must be left, right, top, or bottom")
+            ] {
+                configured(text)?
+                assert offered(mut a) == 0 && !a.copies() && a.config.edge == "left"
+                assert a.warning() == .Some(unreadable(why)) && a.tray_note() == unreadable(why)
+                // The clips that there are can be used.
+                assert hears(mut a, 0, "query", "").contains("\"warning\":\"config.toml cannot be read, so nothing is copied: ") && hears(mut a, 0, "status", "").contains("so nothing is copied")
+            }
+            // Mended by its rights alone it looks as before.
+            configured("edge = \"top\"\n")?
+            a.stamp = config_stamp()
+            assert offered(mut a) == 2 && a.config.edge == "top" && a.unread == ""
+            // No file at all is a new installation.
+            std.sys.Fs.remove(yobu.base.config_path())?
+            assert offered(mut a) == 4 && a.config.edge == "right"
+        }
+    }
+}
+
+test "the key comes while the clipboard is off: nothing goes into the history file, and nothing in it starts" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let key: Vec<u8> = Vec.filled(32, 7)
+            {
+                let kept = saved(key)?
+                defer yobu.store.Store.close(move kept)
+                let _ = kept_before(mut kept, "a lantern on the pier ".repeat(2000), 0)?
+            }
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            configured(IS_OFF)?
+            a.refresh()
+            a.unlock(key)
+            assert !a.store.memory_only() && a.store.counts()?.items == 1 && a.fresh.is_empty() && a.unjudged.is_empty() && !a.vision_due
+            configured("")?
+            a.refresh()
+            assert a.fresh == [(1, 0)] && a.store.counts()?.items == 1
+        }
+    }
+}
+
+test "the key comes late: what plugins made and wrote until then is known in the history file" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            let .Some(c) = taken(TEXT, std.bytes.of_str("https://made.test/a"), 99) else { return assert false }
+            let _ = a.take_in(c, wall_seconds(), .Some("Clean link"))?
+            a.store.remember([(yobu.base.link_key("https://page.test/"), "page.test")])?
+            a.store.remember_hosts(["other.test"], "Clean link", 5)?
+            // There is a history file, which nobody can ask yet: no link in here is opened or looked up.
+            yobu.base.secure_dir(yobu.base.data_dir())?
+            std.sys.write_text(database_path(), "")?
+            assert hears(mut a, 0, "query", "").contains("\"quiet\":true") && !hears(mut a, 0, "query", "").contains("\"open\"")
+            std.sys.Fs.remove(database_path())?
+
+            a.unlock(Vec.filled<u8>(32, 7))
+            let items = a.store.query("", "", 9, wall_seconds())?
+            assert !a.store.memory_only() && [(i.kind.clone(), i.metadata.made.clone(), i.metadata.quiet) for i in items] == [("url", .Some("Clean link"), .Some(true)), ("url", .None, .Some(true)), ("text", .None, .None)]
+            assert [h.host.clone() for h in a.store.hosts()?] == ["other.test"] && a.store.silent(2, "http://page.test#x")?
+        }
+    }
+}
+
+test "the shelf was asked to come: once a day clips go whose time is over" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            let now = wall_seconds()
+            a.pruned_at = now - 86000
+            a.shelf_opens()
+            assert !a.timers.take_fired(AT_OLD)
+            // A clock that was set back does not keep them for years.
+            for at in [now - 86400, now + 900] {
+                let _ = kept_before(mut a.store, "from last month", 31 * 86400)?
+                assert a.store.counts()?.items == 3
+                a.pruned_at = at
+                a.shelf_opens()
+                a.deadline(AT_OLD)
+                assert a.pruned_at >= now && a.changed && a.store.counts()?.items == 2
+            }
+            a.changed = false
+            a.store.gone = []
+            a.deadline(AT_OLD)
+            assert !a.changed && a.store.counts()?.items == 2
+        }
+    }
+}
+
 test "an entry: it is the clipboard and no clip, also when a program that keeps the clipboard alive takes it over" {
     provide { std.Unsafe, Real } {
         let dir = std.r#test.TempDir.new()?
@@ -22,10 +201,8 @@ test "an entry: it is the clipboard and no clip, also when a program that keeps 
             defer no_app(move a)
             // Nobody is told that it is on the clipboard when it is not.
             assert (try a.give("🏮", "")) is .Err(_) && a.taken == 0 && a.held == 0
-            let door = std.os.unix_listen("${dir.path()}/c", 4)?
-            defer std.os.close(move door) ?? ()
-            a.clip = Clip.open("${dir.path()}/c")?
-            a.clip.device = 6
+            let screen = a_screen(mut a, dir.path())?
+            defer std.os.close(move screen) ?? ()
             assert a.give("🏮", "kitty")? == "CTRL SHIFT" && a.give("🏮", "org.gnome.gedit")? == "CTRL"
             assert a.taken == -1 && a.held == -1 && std.text.from_utf8(a.clip.held())? == "🏮" && a.store.counts()?.items == 2
 

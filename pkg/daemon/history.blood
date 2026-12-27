@@ -21,18 +21,32 @@ fn App.withheld(mut a: App, method: str, p: yobu.base.Params) -> str needs { Sys
     if a.config.clipboard.enabled { "" } else { OFF }
 }
 
+/// `why` comes from `Config.load`, which names no value.
+fn unreadable(why: str) -> str { "config.toml cannot be read, so nothing is copied: $why" }
+
+/// What the tray says about it.
+fn App.tray_note(a: App) -> str needs { Sys } {
+    if a.unread != "" { return unreadable(a.unread) }
+    if !a.config.clipboard.enabled { return "Clipboard is off" }
+    "${(a.store.counts() ?? yobu.store.Counts { items: 0, bytes: 0 }).items} clipboard items"
+}
+
 fn App.warning(a: App) -> Option<str> needs { std.sys.Clock } {
+    if a.unread != "" { return .Some(unreadable(a.unread)) }
     if !a.store.memory_only() { return if std.sys.Clock.now() < a.lost_until { .Some(a.lost.clone()) } else { .None } }
     .Some(if a.why == "" { "Secret Service unavailable; clipboard history is memory-only (waiting for the keyring)" } else { a.why.clone() })
 }
 
 /// `own`: the shelf asks. Nobody else is told which kinds of clips there are.
-fn App.query(mut a: App, p: yobu.base.Params, _own: bool, now: i64) -> str needs { Sys } fails { yobu.base.Fault } {
+fn App.query(mut a: App, p: yobu.base.Params, own: bool, now: i64) -> str needs { Sys } fails { yobu.base.Fault } {
     let from = std.sys.Clock.now()
     let query = p.query.trim()
-    let items = a.store.query(query, p.kind, p.limit ?? 80, now)?
+    let items = a.store.look(query, p.kind, p.limit ?? 80, now, a.config.image_search())?
+    // Which links a plugin wrote stands in the file, and nobody can ask that now.
+    if a.out_of_reach() { for it in mut items { if it.kind == "url" { it.hush() } } }
+    let has = if own { a.store.kinds()? } else { [] }
     std.json.encode(yobu.base.QueryResponse {
-        items, query, memory_only: a.store.memory_only(), warning: a.warning(), elapsed_micros: (std.sys.Clock.now() - from) / 1000
+        has, items, query, memory_only: a.store.memory_only(), warning: a.warning(), elapsed_micros: (std.sys.Clock.now() - from) / 1000
     })
 }
 
