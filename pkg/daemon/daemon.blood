@@ -27,6 +27,7 @@ const AT_SAVE: u64 = 6
 const AT_BACK: u64 = 7
 const AT_PLUG: u64 = 8
 const AT_OLD: u64 = 10
+const AT_USED: u64 = 11
 const FD_SLOTS: u64 = 16
 
 const MS: u64 = 1000000
@@ -88,6 +89,8 @@ pub linear struct App {
     held: i64 = 0
     /// The text that `give` made the clipboard, by its digest, and until when the same text is taken for it.
     given: Option<([u8; 32], u64)> = .None
+    /// The large clip that was taken out and is not at the top yet, or 0.
+    rises: i64 = 0
     /// Each belongs to the file of the same name: the shelf's channel, plugins that are on, looks before Allow, runs.
     own: Own = Own {}
     shown: Shown = Shown {}
@@ -183,6 +186,7 @@ pub fn run() -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
     let store = yobu.store.Store.memory("starting")?
     let a = App { store, config, clip, poll, timers: std.sys.TimerHeap.new(), door, stamp, unread }
     let code = try a.serve()
+    a.rise()
     if a.lens_held { a.hold_lens(false) }
     if code is .Ok(_) { std.sys.Fs.remove(yobu.base.socket_path()) ?? () }
     let App { store, .. } = a
@@ -233,7 +237,7 @@ fn App.settle(mut a: App) needs { Sys } {
     a.run_lens()
     a.moved += std.mem.take(mut a.clip.dropped)
     // Large transfers leave large holes. Memory goes back once the last of them is over.
-    if a.moved < 1048576 || !a.clip.idle() { return }
+    if a.moved < 1048576 || !a.clip.idle() || a.rises != 0 { return }
     for p in a.peers { if p.out.len() > 0 { return } }
     a.moved = 0
     a.store.narrow()
@@ -250,6 +254,7 @@ fn App.deadline(mut a: App, slot: u64) needs { Sys } {
     else if slot == AT_SAVE { a.save_again() }
     else if slot == AT_BACK { a.go_back() }
     else if slot == AT_OLD { a.prune_old() }
+    else if slot == AT_USED { a.moved += a.clip.held().len(); a.rise() }
     else if slot == AT_REST {
         a.rested = true
         // A picture that was still being made when the shelf closed.
@@ -426,7 +431,11 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
     if a.clip.is_push(fd) {
         let step = a.clip.push(fd)
         a.moved += step.1
-        if step.0 { a.forget(fd); a.clip.end_push(fd) } else if step.1 > 0 { a.fd_deadline(fd, now + WHOLE) }
+        if step.0 {
+            a.forget(fd)
+            if a.clip.pushes.len() == 1 { a.rise() }
+            a.clip.end_push(fd)
+        } else if step.1 > 0 { a.fd_deadline(fd, now + WHOLE) }
         return
     }
     if a.clip.pull(fd) is .Some(p) {
@@ -438,6 +447,7 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
         // It may have been switched off since these bytes were asked for.
         a.refresh()
         if !a.copies() { return }
+        a.rise()
         if capture_of(mime, data.into_vec(), limit, false, from) is .Some(c) {
             if c.kind == "file" && names_local(c.preview) { c.title = "Local file" }
             if c.kind == "image" && shot { c.title = yobu.base.SCREENSHOT.clone() }
@@ -508,8 +518,18 @@ fn App.shelf_opens(mut a: App) needs { Sys } {
     if since < 0 || since >= 86400 { a.timers.set(AT_OLD, .Some(a.calm_until)) }
 }
 
-/// Moves the clip that was just taken out to the top. It is on the clipboard already, so a failure here takes nothing away.
+/// Moves the clip that was just taken out to the top. SQLite goes through the whole clip for that, so whoever reads a large one
+/// gets it first; but nothing else comes before it.
 fn App.used(mut a: App, id: i64) needs { Sys } {
+    a.rises = id
+    if a.clip.held().len() > 1048576 { a.timers.set(AT_USED, .Some(std.sys.Clock.now() + 100 * MS)) } else { a.rise() }
+}
+
+/// It is on the clipboard already, so a failure here takes nothing away.
+fn App.rise(mut a: App) needs { Sys } {
+    let id = std.mem.take(mut a.rises)
+    if id == 0 { return }
+    a.timers.set(AT_USED, .None)
     let done = try a.tried<()> { x => try x.store.touch(id, wall_seconds(), x.clip.held().view_of()) }
     if done is .Err(f) { say(f.why) }
     a.changed = true
@@ -643,6 +663,7 @@ fn App.open_door(mut a: App) needs { std.sys.Poll } {
 /// it is.
 fn App.unlock(mut a: App, key: [u8]) needs { Sys } {
     if !a.keyless() { return }
+    a.rise()
     let disk = saved(key) catch { yobu.base.Fault { why } => { a.in_memory("History is memory-only: $why"); return } }
     a.timers.set(AT_KEY, .None)
     let old = std.mem.replace(mut a.store, move disk)
@@ -745,6 +766,8 @@ fn App.mend(mut a: App, cause: str) -> bool needs { Sys } {
 fn App.leave(mut a: App) -> bool needs { Sys } {
     a.store.leave() catch { yobu.base.Fault { why } => { say(why); a.out = .Some(1); return false } }
     a.broken = true
+    // Its number is another clip's from here on.
+    a.rises = 0
     // It was in use for a while, so this is another fault than the last one.
     if std.sys.Clock.now() - a.back_at > 600 * SECOND { a.back_tries = 0 }
     a.back_later()
