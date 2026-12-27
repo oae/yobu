@@ -2,9 +2,9 @@
 /// recognises more secrets.
 namespace yobu.daemon
 
-/// The clip whose text is being judged, and where its next piece starts.
+/// The clip whose text is being judged, and where its next piece starts. `told`: it is said already why that does not work now.
 @derive(Copy)
-struct Judging { id: i64 = 0, at: u64 = 0, fresh: bool = false }
+struct Judging { id: i64 = 0, at: u64 = 0, fresh: bool = false, told: bool = false }
 
 /// With a secret comes the piece that has it.
 enum Verdict { More, Harmless, Secret(Vec<u8>) }
@@ -40,10 +40,15 @@ fn App.rescan(mut a: App) needs { Sys } fails { yobu.base.Fault } {
         }
         a.judge_on() catch { yobu.base.Fault { why } => {
             if a.mend(why) { continue }
-            a.changed = true
-            // With a full disk or the like this one goes on when the next long text comes. In a file that stays damaged the
-            // others have their turn, and at the next start all of them again.
-            if !yobu.store.damaged(why) { fail yobu.base.Fault { why } }
+            if !a.judging.told { a.changed = true }
+            // A full disk or the like passes, and this one waits for that.
+            if !yobu.store.damaged(why) {
+                if !a.judging.told { say(why) }
+                a.judging.told = true
+                a.timers.set(AT_SCAN, .Some(std.sys.Clock.now() + 5 * SECOND))
+                return
+            }
+            // In a file that stays damaged the others have their turn, and at the next start all of them again.
             a.judging = Judging {}
         } }
         now = std.sys.Clock.now()
