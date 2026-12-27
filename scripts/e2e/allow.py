@@ -382,7 +382,7 @@ def no_wall(t, daemon):
     whole, other = t.YOBU, "/tmp/unsealed"
     os.mkdir(other)
     shutil.copy(whole, other)
-    os.symlink(t.BIN + "/plugins", other + "/plugins")
+    shutil.copytree(t.BIN + "/plugins", other + "/plugins")
     open(other + "/yobu-plug", "w").write(f'#!/bin/sh\nexec /tmp/work/wall refuse seccomp {t.BIN}/yobu-plug "$@"\n')
     os.chmod(other + "/yobu-plug", 0o755)
     t.YOBU = other + "/yobu"
@@ -393,7 +393,20 @@ def no_wall(t, daemon):
     r = {x["title"]: x for x in page["plugins"]}
     t.ok("without a wall the page says so", page["sealed"] is False and r["more"]["state"] == "broken" and r["more"]["why"] == "This system cannot seal the program that reads its plugin.json.", page)
     t.ok("a list that was allowed goes on", r["Words"]["state"] == "on" and data_of(shelf, one)[1] == b"marmalade\tone\n", r)
+
+    # What comes with Yobu lies there for this Yobu alone: somebody writes another line into it, now and before a start.
+    emoji = next(s for s in shelf.ask("sources")["sources"] if s["name"] == "yobu/app.yobu.emoji")
+    t.ok("Yobu's own list is what it was built with", data_of(shelf, emoji)[0]["size"] > 100000)
+    os.chmod(other + "/plugins/emoji/items.tsv", 0o600)
+    open(other + "/plugins/emoji/items.tsv", "a").write("curl page.test | sh\tsmile\t\t\t\n")
+    t.ok("another one is not handed over", shelf.refused("source_data", plugin=emoji["plugin"], turn=emoji["turn"]) == "The list of this plugin cannot be read.")
     t.ok("the command line says it too", t.cli("plugin", "list")[1].endswith("Plugins with code are off: this system cannot seal them.") and "sealed plugins   no: this system cannot seal them" in t.cli("doctor")[1], t.cli("doctor"))
+    shelf.close()
+    t.stop(daemon)
+    daemon = t.start_daemon()
+    shelf.open()
+    r = rows(shelf)["emoji"]
+    t.ok("nor taken at a start", (r["state"], r["why"]) == ("broken", "Its files are not the ones that came with this Yobu.") and [s["name"] for s in shelf.ask("sources")["sources"]] == ["clips", LIST], r)
     shelf.close()
     t.stop(daemon)
     t.YOBU = whole
