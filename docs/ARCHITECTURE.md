@@ -23,7 +23,8 @@ actions. Clipboard is the only active provider. The envelope stays provider-neut
 ## Clipboard pipeline
 
 The daemon speaks Wayland's data-control protocol itself and reads the best type of each selection, in the order URI
-list, picture (PNG, else JPEG, else WebP), text, as a bounded stream. Data is never accepted merely because its offered
+list, picture (PNG, else JPEG, else WebP), text, as a bounded stream. It reads nothing of a selection that a password
+manager marked. Data is never accepted merely because its offered
 MIME type says it is safe.
 
 The built-in classifier covers image, link, text, code, color, emoji and file items, along with rich text, email,

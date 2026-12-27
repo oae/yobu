@@ -305,7 +305,7 @@ fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
     let now = std.sys.Clock.now()
     for w in ways {
         let .Some(limit) = a.config.mime_limit(w.1) else { continue }
-        let p = Pull { fd: -1, mime: w.1.clone(), limit, data: std.bytes.Bytes.new(), started: now, secret: is_secret(o.mimes.view_of()), from: from.clone(), shot }
+        let p = Pull { fd: -1, mime: w.1.clone(), limit, data: std.bytes.Bytes.new(), started: now, from: from.clone(), shot }
         let fd = a.clip.receive(o.id, w.0, move p) ?? -1
         if fd < 0 { continue }
         a.watch(fd, PIPE, false)
@@ -325,12 +325,12 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
     if a.clip.pull(fd) is .Some(p) {
         a.forget(fd)
         a.moved += p.data.len()
-        let Pull { data, mime, limit, secret, from, shot, .. } = p
-        if capture_of(mime, data.into_vec(), limit, secret, from) is .Some(c) {
+        let Pull { data, mime, limit, from, shot, late, .. } = p
+        if capture_of(mime, data.into_vec(), limit, false, from) is .Some(c) {
             if c.kind == "file" && names_local(c.preview) { c.title = "Local file" }
             if c.kind == "image" && shot { c.title = yobu.base.SCREENSHOT.clone() }
             let kept = try a.surely<i64> { x => try x.keep(c, wall_seconds()) }
-            match kept { .Ok(id) => if a.held == 0 { a.held = id }, .Err(f) => say(f.why) }
+            match kept { .Ok(id) => if a.held == 0 && !late { a.held = id }, .Err(f) => say(f.why) }
         }
         return
     }

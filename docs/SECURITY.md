@@ -80,6 +80,27 @@ plugins are all plausible.
   fields.
 - Source metadata is restricted to application ID, friendly name, icon, and a
   confidence value. Window/document titles are forbidden.
+- A copy that its program marks as one nobody should store, with the type `x-kde-passwordManagerHint`, is left alone:
+  text, picture or file, not a byte of it is asked for, and nothing of it is kept, on disk or in memory. What the mark
+  says is not asked either, so any value counts. Nothing takes its place: when the password manager empties the
+  clipboard, it stays empty. The shelf shows the cards it showed before, and choosing one puts that clip on the clipboard
+  instead of the password. Marked copies from before this rule stay in the history, covered.
+  These set the mark on Linux:
+  - KeePassXC, on what it copies ([Clipboard.cpp](https://github.com/keepassxreboot/keepassxc/blob/develop/src/gui/Clipboard.cpp)).
+  - 1Password, since 8.11.2, on what is copied out of the app
+    ([release notes](https://releases.1password.com/linux/stable/8.11.2/)).
+  - Bitwarden's desktop app, also on names and other fields
+    ([arboard_backend.rs](https://github.com/bitwarden/clients/blob/main/apps/desktop/desktop_native/core/src/clipboard/arboard_backend.rs)).
+    Its browser extension [does not](https://community.bitwarden.com/t/linux-prevent-passwords-from-being-stored-in-clipboard-manager-history/94231).
+  - Firefox, since 142, on passwords copied from its password page and on **everything** copied in a private window, or in
+    any window if it is set to never remember history ([bug 1701974](https://bugzilla.mozilla.org/show_bug.cgi?id=1701974),
+    [nsTransferable.cpp](https://github.com/mozilla-firefox/firefox/blob/main/widget/nsTransferable.cpp)).
+  - Chromium, since 159, on passwords copied from its password manager and on what is copied in an Incognito window
+    ([commit 6b7c450](https://github.com/chromium/chromium/commit/6b7c45030f62b75a5957dbeca5bc9d69a4673e2e)).
+
+  Not recognised: a marked copy that another clipboard program offers again without the mark. It is then a copy like any
+  other, covered only if it looks like a secret. And of two programs under Xwayland that copy within a few milliseconds,
+  Hyprland may hand out the text of the second for that of the first, before the mark of the second is known.
 - Password managers and configured sensitive applications are excluded before
   payload persistence, by window class or by application name. A picture from a
   screenshot tool (swappy, satty) is left out too when one of them has a window
@@ -118,7 +139,7 @@ plugins are all plausible.
   showing never marks the item as harmless. Covering guards against onlookers and screen sharing, not against programs
   of the same user: the text is in the shelf's memory.
 - A sensitive item goes back to the clipboard with the `x-kde-passwordManagerHint` type, so that other clipboard
-  managers can leave it out.
+  managers can leave it out. Yobu's own `application/x-yobu-clip` beside it tells Yobu that this is its own clip.
 - Plugins start with no network, no home directory, a private `/tmp`, and hard
   CPU/address-space/file/process limits. The v1 runtime rejects all requested
   filesystem grants until a user-approved grant store exists. Item content

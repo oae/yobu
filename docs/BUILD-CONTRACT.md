@@ -55,6 +55,9 @@ paused, except for pictures copied since 5 s before it opened. It is restarted a
 at once. A job whose worker dies is failed with `inference_failed`, never retried by itself. For 0.4 s after a request to
 show the shelf the lens is stopped (SIGSTOP, `calm_until`): its niceness means nothing to a program in another unit.
 
+An offer with the type `x-kde-passwordManagerHint` is not read (`wanted`), not even what that type says, so any value counts.
+Yobu offers a covered clip with it too, beside its own `application/x-yobu-clip`, which is looked for first (`is_ours`).
+
 A copy is left out when Hyprland runs but does not say within a second which window has the focus: it may be one of an
 excluded application. Without Hyprland the source is `unknown` and the copy is kept.
 When that window is a screenshot tool (`shot_tool`), a second question, `j/clients`, finds the other windows: a picture gets
@@ -68,8 +71,9 @@ another key: Hyprland looks it up in the layout in use and remembers the answer.
 The window has 35 ms to get its focus. Right before the keys the daemon looks once more whose the clipboard is: if another
 program took or emptied it, nothing is pressed and the request fails, which the shelf says. A program that only keeps the
 clipboard alive offers the same clip again, and that still counts as the chosen one (`held`): by its mark, or by its content
-where that has been read by then. It is not read while capture is paused or an excluded application is in front, and a large
-picture may take longer than the 35 ms. Then it could be anything, and nothing is pressed.
+where that has been read by then. It is not read while capture is paused, an excluded application is in front or it has only
+a password manager's mark, and a large picture may take longer than the 35 ms. Then it could be anything, and nothing is
+pressed. What still comes in from an offer that another one has replaced (`Pull.late`) says nothing about the clipboard.
 A shelf that comes back to say that something failed (`unasked`) leaves the keys to the window they are in: the person types on
 there, and an Enter meant for it must not paste what is first in the row now. It goes with its words, unless it is clicked or
 asked for before that.
