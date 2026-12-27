@@ -22,6 +22,7 @@ def test(t):
     t.ok("the clipboard is on by itself", shelf.ask("status")["clipboard"] is True)
 
     switch(False)
+    t.ok("status knows it before anybody asks for a clip", shelf.ask("status")["clipboard"] is False)
     of_clips = [("query", {}), ("payload", {"id": clip}), ("url_source", {"id": clip}), ("vision_details", {"id": clip}), ("vision_command", {"action": "reindex"}),
                 ("vision_command", {"action": "clear", "id": clip}), ("theme_add", {"id": clip})] + [("action", {"id": clip, "action": a}) for a in ["copy", "paste", "open", "favorite"]]
     for who in (shelf, plain):
