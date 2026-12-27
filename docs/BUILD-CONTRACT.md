@@ -154,7 +154,12 @@ and reads the answer once, into memory of its own; it never maps that memory.
 - One question at a time, each with its own number. A bell that nobody asked for, a second one, another number, a part
   out of order or through the middle of a letter, or a second without an answer end the process.
 - Limits: 24 cards of 1,200 letters, 300 parts each, 32 MB of memory, two seconds of work for its whole life.
-- It may remember what it saw, until it ends. `Awake.end` comes back when it is gone.
+- It may remember what it saw, until it ends.
+- **Nobody waits for it.** The bell does not block, and `Awake.end` kills and comes back; `is_collected` says when nothing
+  of the process is left. The shelf holds it by a descriptor, because it collects its children in more than one place and
+  their numbers come back. The shared memory is new for each process and cannot be made shorter.
+- Between its answer and the next question it may work for 0.1 ms, which the shelf reads from the clock that the processor
+  keeps for each process. More than that ends it: it would measure time, or keep the computer awake.
 
 **The image**: a first page of 16,384 bytes with `YPI2` and seven u32 LE (the processor as ELF counts them, where it
 begins, where its code and its data begin, how many bytes follow, how much memory it takes, how many places) and the

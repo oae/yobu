@@ -2,7 +2,7 @@
 /// scripts/build-test-plugins.sh, behind the real program.
 namespace yobu.looks
 
-bundle Machine = { Awakes, Bell, std.sys.Fs }
+bundle Machine = { Awakes, std.sys.Fs }
 const SECOND: u64 = 1_000_000_000
 
 fn cards(texts: [str]) -> Question {
@@ -68,8 +68,14 @@ fn hostile(does: str) -> Awake needs { Machine } fails { yobu.base.Fault, std.sy
     assert a.ask(cards(["do:$does"]))
     a
 }
-/// It is gone, and nothing is left of it: not even a zombie, and no open file.
-fn over(a: Awake) -> bool { a.pid == 0 && a.is_gone() && a.bell() == -1 && a.rings == -1 && a.hears == -1 && a.question == -1 && a.answer == -1 && a.until() is .None }
+/// It is gone, and nothing is left of it: no open file, and soon not even a zombie.
+fn over(mut a: Awake) -> bool needs { Machine } {
+    let until = std.sys.Clock.now() + 5 * SECOND
+    while !a.is_collected() { if std.sys.Clock.now() > until { return false } }
+    a.pid == 0 && a.is_gone() && a.child == -1 && a.bell() == -1 && a.rings == -1 && a.hears == -1 && a.question == -1 && a.answer == -1 && a.until() is .None
+}
+/// Lets some milliseconds go by.
+fn rest(time: i64) needs { Bell } { let none: [u64; 1] = [0]; let _ = Bell.wait(mut none, 0, [0, time * 1_000_000], 0) }
 
 test "awake: the sample answers, as often as it is asked" {
     provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock, Bell } {
@@ -91,8 +97,13 @@ test "awake: the sample answers, as often as it is asked" {
         }
         // Nothing asked, nothing said.
         assert a.hear() is .Nothing && a.pid == pid && std.sys.Fs.exists("/proc/$pid")?
+        // However long nobody asks, it does nothing in that time.
+        rest(20)
+        assert a.ask(cards(["b"])) && a.wait(5 * SECOND) is .Looks(_)
         a.end()
-        assert over(a) && !std.sys.Fs.exists("/proc/$pid")? && a.hear() is .Gone && !a.ask(cards(["a"]))
+        // Its end is not waited for: until somebody collects it, the kernel keeps its number.
+        assert std.sys.Fs.exists("/proc/$pid")?
+        assert over(mut a) && !std.sys.Fs.exists("/proc/$pid")? && a.hear() is .Gone && !a.ask(cards(["a"]))
         a.end()
     }
 }
@@ -112,7 +123,7 @@ test "awake: everything that is not as agreed ends it" {
             let heard = a.wait(5 * SECOND)
             if !(if looks { heard is .Looks(_) } else { heard is .Gone }) { other.push(does.clone()) }
             a.end()
-            assert over(a) && !std.sys.Fs.exists("/proc/$pid")?
+            assert over(mut a) && !std.sys.Fs.exists("/proc/$pid")?
         }
         assert other == []
     }
@@ -125,7 +136,46 @@ test "awake: one that rings again when nobody has asked" {
         assert a.wait(5 * SECOND) is .Looks(_)
         let until = std.sys.Clock.now() + 5 * SECOND
         while a.hear() is .Nothing { assert std.sys.Clock.now() < until }
-        assert over(a)
+        assert over(mut a)
+    }
+}
+
+test "awake: one that works although nobody has asked" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock, Bell } {
+        std.sys.Process.ignore_sigpipe()
+        let a = hostile("on")?
+        assert a.wait(5 * SECOND) is .Looks(_)
+        rest(20)
+        assert a.hear() is .Nothing && !a.ask(cards(["a"])) && a.hear() is .Gone && over(mut a)
+    }
+}
+
+test "awake: one that does not listen for its bell keeps nobody waiting" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock, Bell } {
+        std.sys.Process.ignore_sigpipe()
+        let a = started("look", 1)?
+        while a.hear() is .Nothing && !a.up {}
+        let _ = std.sys.ProcSys.kill(a.pid, 19)
+        let some: [u8; 4096] = [0; 4096]
+        while (try std.os.FdAtSys.write(a.rings, some)) is .Ok(_) {}
+        assert !a.ask(cards(["a"])) && over(mut a)
+    }
+}
+
+test "awake: its memory is new each time, and nobody can change the size of it" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock, Bell } {
+        std.sys.Process.ignore_sigpipe()
+        for _ in 0..2 {
+            let a = started("look", 1)?
+            for (fd, size) in [(a.question, QUESTION_ROOM), (a.answer, ANSWER_ROOM)] {
+                let all: Vec<u8> = Vec.filled(size + 1, 1)
+                assert std.os.FdAtSys.pread(fd, mut all, 0)?.to_u64() == size && all.view_range(0, size) == Vec.filled(size, 0u8).view_of()
+                assert (try std.os.FdAtSys.pwrite(fd, b"a", size.to_i64())) is .Err(_)
+            }
+            assert a.ask(cards(["- [ ] milk"])) && a.wait(5 * SECOND) is .Looks(_)
+            a.end()
+            assert over(mut a)
+        }
     }
 }
 
@@ -139,7 +189,7 @@ test "awake: an answer that changes while it is read is never half of one" {
                 .Gone => {}
                 .Nothing => assert false
             }
-            assert over(a)
+            assert over(mut a)
         }
     }
 }
@@ -153,17 +203,17 @@ test "awake: one that hangs keeps nobody waiting" {
         // Whoever only listens sees its end after a second at the latest.
         let .Some(until) = a.until() else { return assert false }
         while a.hear() is .Nothing { assert std.sys.Clock.now() < until + SECOND }
-        assert over(a) && std.sys.Clock.now() > until
+        assert over(mut a) && std.sys.Clock.now() > until
         // Nor does somebody who would wait longer.
         let a = hostile("hang")?
         let from = std.sys.Clock.now()
-        assert a.wait(10 * SECOND) is .Gone && over(a) && std.sys.Clock.now() - from < 3 * SECOND
+        assert a.wait(10 * SECOND) is .Gone && over(mut a) && std.sys.Clock.now() - from < 3 * SECOND
         // And closing the shelf in the middle of it takes no time.
         let b = hostile("hang")?
         let _ = b.wait(SECOND / 50)
         let from = std.sys.Clock.now()
         b.end()
-        assert over(b) && std.sys.Clock.now() - from < SECOND / 5
+        assert std.sys.Clock.now() - from < SECOND / 5 && over(mut b)
     }
 }
 
@@ -176,7 +226,7 @@ test "awake: only the file that was allowed" {
             // It may be gone before it is asked, or after.
             let _ = a.ask(cards(["a"]))
             while a.hear() is .Nothing {}
-            assert over(a)
+            assert over(mut a)
         }
         for (program, image) in [("build/no-such-program", "/dev/null"), (REAL, "build/no-such-image")] {
             assert (try Awake.start(program, image, digest, 1)) is .Err(yobu.base.Fault { why: "The plugin could not be started." })

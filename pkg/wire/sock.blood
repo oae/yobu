@@ -16,6 +16,9 @@ pub shareable extern service Sock {
     priv fn munmap(at: u64, len: u64) -> i32 = "munmap"
     priv fn madvise(at: u64, len: u64, advice: i32) -> i32 = "madvise"
     priv fn getpid() -> i32 = "getpid"
+    priv fn pidfd_open(pid: i32, flags: u32) -> i32 fails { std.os.Errno } = "pidfd_open"
+    priv fn pidfd_send_signal(fd: i32, signal: i32, info: u64, flags: u32) -> i32 = "pidfd_send_signal"
+    priv fn waitid(kind: i32, which: i32, @ptr mut info: [u64], options: i32) -> i32 fails { std.os.Errno } = "waitid"
 }
 
 const BUF: u64 = 65536
@@ -104,16 +107,31 @@ pub fn pipe() -> (i32, i32) needs { Sock } fails { std.os.Errno } {
     (ends[0], ends[1])
 }
 
-/// `len` bytes of memory as a file without a name, to be shared with one other process.
+/// `len` bytes of memory as a file without a name, to be shared with one other process. Nobody can change how many.
 pub fn memory(len: u64) -> i32 needs { Sock, std.os.Libc } fails { std.os.Errno } {
-    let fd = Sock.memfd(c"yobu", 1)?
+    // MFD_CLOEXEC and MFD_ALLOW_SEALING, then F_ADD_SEALS: neither shorter nor longer, and no other seal.
+    let fd = Sock.memfd(c"yobu", 3)?
     errdefer shut(fd)
     let _ = Sock.ftruncate(fd, len.to_i64())?
+    let _ = Sock.fcntl(fd, 1033, 7)?
     fd
 }
 
 /// The number of this process.
 pub fn me() -> i32 needs { Sock } { Sock.getpid() }
+
+/// A descriptor of a process that was started a moment ago. Once somebody has collected that one its number can be another
+/// process's, and this is still the same one.
+pub fn hold(pid: i32) -> i32 needs { Sock } fails { std.os.Errno } { Sock.pidfd_open(pid, 0)? }
+
+pub fn kill(child: i32) needs { Sock } { let _ = Sock.pidfd_send_signal(child, 9, 0, 0) }
+
+/// Collects it if it has ended, and does not wait for that. `true`: nothing of it is left but the descriptor.
+pub fn is_gone(child: i32) -> bool needs { Sock } {
+    // siginfo_t: its third word begins with the number of the one that was collected, or stays 0. P_PIDFD; WNOHANG, WEXITED.
+    let info: [u64; 16] = [0; 16]
+    !((try Sock.waitid(3, child, mut info, 5)) is .Ok(_) && info[2] == 0)
+}
 
 /// Memory shared with the compositor: `fd` to hand over, `at` to draw into. Only what was written to takes room.
 @derive(Copy)
