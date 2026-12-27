@@ -560,7 +560,8 @@ open a new one comes in at the end and none goes. `sources` is asked before `que
   While it is open every key but Ctrl+Z, the wheel and what is under the pointer are its own: whoever adds a key to `App.press` or
   a part to `App.spotted` puts it behind that. Its surface is there only while it shows. Parts that get a surface after it would lie
   over it: call `App.lift_chooser` when they are made.
-- The chosen row is kept by the number of its plugin (`Chooser.on`), never by its place: sources come and go while it is open.
+- Its rows and the chosen one are kept by the numbers of their plugins (`Chooser.rows`, `Chooser.on`), never by a place in
+  `App.sources`: those come and go while it is open. `App.source_of` has the place of a plugin, `AWAY` when it is not there.
   When the chosen one goes no other is chosen for it, and Enter does nothing. A pointer that only lies on a row chooses it no more
   once something is written, by a key, an input method or a paste (`App.quiet_hand`), until it moves.
 - As long as the panel is more than half there, also on its way out, no card is seen (`App.note_sight`): a second Enter is not for

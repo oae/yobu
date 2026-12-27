@@ -10,8 +10,8 @@ pub struct Chooser {
     pub show: Spring = Spring { pull: 44.0, near: 0.004 }
     /// What is typed there.
     pub field: Field = Field {}
-    /// The sources that have those words, by their place in `App.sources`.
-    priv rows: Vec<u64> = []
+    /// The sources that have those words, by the number of their plugin: others may stand in `App.sources` before this is drawn again.
+    priv rows: Vec<i64> = []
     /// The number of the plugin whose row is the chosen one; `NOBODY` when it has gone.
     priv on: i64 = NOBODY
     /// The bright ground goes to the chosen row; `roll` is how far the rows have been rolled.
@@ -83,18 +83,14 @@ pub fn App.close_chooser(mut a: App) needs { Sys } {
 fn App.seek(mut a: App) needs { Sys } {
     a.quiet_hand()
     a.chooser.rows = a.found()
-    let first = if a.chooser.rows.is_empty() { AWAY } else { a.chooser.rows[0] }
-    if a.chooser.field.text.trim() == "" { first = a.src }
-    a.chooser.on = if first < a.sources.len() { a.sources[first].card.plugin } else { NOBODY }
+    a.chooser.on = if a.chooser.field.text.trim() == "" { a.here(.Search).plugin } else if a.chooser.rows.is_empty() { NOBODY } else { a.chooser.rows[0] }
     a.show_choice(true)
     a.chooser_blink()
     a.stale.icons = true
 }
-fn App.found(a: App) -> Vec<u64> {
+fn App.found(a: App) -> Vec<i64> {
     let words = Sought.of(a.chooser.field.text)
-    let out: Vec<u64> = []
-    for i in 0..a.sources.len() { if words.is_in([a.sources[i].card.title.clone()]) { out.push(i) } }
-    out
+    [s.card.plugin for s in a.sources if words.is_in([s.card.title.clone()])]
 }
 /// Other sources are switched on. What is typed stays, and so does the chosen one if it is still there.
 fn App.renew_chooser(mut a: App) needs { Sys } {
@@ -109,8 +105,7 @@ fn App.renew_chooser(mut a: App) needs { Sys } {
 }
 /// Which of the rows is the chosen one.
 fn App.chosen_row(a: App) -> Option<u64> {
-    for n in 0..a.chooser.rows.len() { if a.sources[a.chooser.rows[n]].card.plugin == a.chooser.on { return .Some(n) } }
-    .None
+    (try a.chooser.rows.index_of(a.chooser.on)).ok()
 }
 /// The bright ground goes to the chosen row, and the rows roll as far as it takes to have it there as a whole. With `now` both are
 /// there at once.
@@ -165,7 +160,7 @@ fn App.chooser_at(a: App, x: f64, y: f64) -> Spotted {
     let down = y - b.y - ROWS_AT
     if down < 0.0 || x < b.x + CHOOSER_IN || x >= b.x + b.w - CHOOSER_IN { return .Choose(0) }
     let n = ((down + a.chooser.roll.at) / ROW).floor().to_u64()
-    if n < a.chooser.rows.len() { .Choice(a.sources[a.chooser.rows[n]].card.plugin) } else { .Choose(0) }
+    if n < a.chooser.rows.len() { .Choice(a.chooser.rows[n]) } else { .Choose(0) }
 }
 /// The pointer has come to another row: that is the chosen one now.
 fn App.point_at(mut a: App, plugin: i64) {
@@ -214,17 +209,13 @@ fn App.move_choice(mut a: App, by: u64, up: bool) {
         .Some(at) => if up { at - std.num.min(at, by) } else { std.num.min(at + by, n - 1) }
         .None => if up { n - 1 } else { 0 }
     }
-    a.chooser.on = a.sources[a.chooser.rows[to]].card.plugin
+    a.chooser.on = a.chooser.rows[to]
     a.show_choice(false)
 }
 /// Goes to the source of `plugin`, unless that has gone.
 fn App.choose(mut a: App, plugin: i64) needs { Sys } fails { std.os.Errno } {
-    for i in 0..a.sources.len() {
-        if a.sources[i].card.plugin != plugin { continue }
-        a.close_chooser()
-        a.go_source(i)?
-        return
-    }
+    let i = a.source_of(plugin)
+    if i != AWAY { a.close_chooser(); a.go_source(i)? }
 }
 /// The button of the mouse went down on part `n` of it, or was let go there.
 fn App.down_chooser(mut a: App, n: u64) needs { Sys } {
@@ -322,8 +313,8 @@ fn App.draw_choices(mut a: App, p: Pen, b: Rect) needs { Sys } {
     let words = Sought.of(a.chooser.field.text)
     for n in 0..a.chooser.rows.len() {
         let y = from + n.to_f64() * ROW
-        if y + ROW < ROWS_AT || y > b.h { continue }
-        let i = a.chooser.rows[n]
+        let i = a.source_of(a.chooser.rows[n])
+        if i == AWAY || y + ROW < ROWS_AT || y > b.h { continue }
         let card = a.sources[i].card.clone()
         let on = chosen == .Some(n)
         // Signs piled up on a letter stay in their row.
