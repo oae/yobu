@@ -543,9 +543,19 @@ gives them, `App.src` is the chosen one, and `App.tabs` are the tabs of that one
 the history has clips of its kind (`has` of the answer to `query`), and All and the chosen one always are; while the shelf is
 open a new one comes in at the end and none goes. `sources` is asked before `query`, so the bar is right in the first frame.
 
-- With one source the mark of Yobu stands before the field, with two or more their icons do, at most six. On a side edge the
-  icons have a line of their own above the field (`Spot.icons`), and there is room for two lines of tabs, so that no card
-  moves when the source changes. Everything in the bar is `BAR` high.
+- With one source the mark of Yobu stands before the field, with two to six their icons do. When there are more, the first five
+  have one and "…" has the place of the sixth. On a side edge the icons have a line of their own above the field
+  (`Spot.icons`), and there is room for two lines of tabs, so that no card moves when the source changes. Everything in the
+  bar is `BAR` high.
+- "…" and Alt+0 open the panel with all sources (`chooser.blood`). It lies over the row, inside of the body of the shelf, and
+  moves as the sheet about a picture does; the row steps back, and on a side edge the field and the tabs, which it covers, go.
+  While it is open every key, the wheel and what is under the pointer are its own: whoever adds a key to `App.press` or a part to
+  `App.spotted` puts it behind that. Its surface is there only while it shows. Parts that get a surface after it would lie over
+  it: call `App.lift_chooser` when they are made.
+- The chosen row is kept by the number of its plugin (`Chooser.on`), never by its place: sources come and go while it is open.
+  When the chosen one goes no other is chosen for it, and Enter does nothing.
+- A source without an icon that is chosen, there or with its key, takes the fifth place (`App.guest`) until another one needs
+  it or the shelf opens anew. The four before it never move.
 - Hyprland shows the last row of pixels twice when a surface is no whole number of pixels high, as with a scale of 1.6.
   So a part of the bar is drawn with `sketch_part` and `finish_part`: it has a row more then, with nothing in it, and what
   has a ground of its own ends at a whole pixel (`App.whole`).
@@ -553,7 +563,9 @@ open a new one comes in at the end and none goes. `sources` is asked before `que
   source, the field. Who asks for a text, a picture or an answer keeps it, and throws away what comes when `here` is another.
   `App.leave_here` is called before the source or the opening changes, when the shelf closes and when the settings open or
   close: it ends a paste on its way into the field, a half written character and a question that waits. From the input
-  method only what follows the last `Stage.type_anew` counts.
+  method only what follows the last `Stage.type_anew` counts. There are three fields (`Into`): the search, that of the settings
+  and that of the panel. Each opening of the panel is a place of its own, and `App.leave_text` ends what was on its way whenever
+  the keyboard goes from one of them to another.
 - `App.enter_source` takes the cards away before anything new is drawn: no frame has something of two sources. That frame
   waits up to 12 ms for the new cards (`TURN`), and the shelf goes on without them when they take longer. A frame takes as many of them
   as there is time for (`App.one_by_one`, `SHARE`), the others come with the next. The light goes on to its icon meanwhile, and
