@@ -14,6 +14,8 @@ pub struct Sight {
     /// How many places there were. Before the first frame nobody has seen anything, and the row counts as it is.
     many: u64 = AWAY
     scroll: f64 = 0.0
+    /// How far the panel still was from its place.
+    away: f64 = 0.0
     /// The one with the bright line around it, "" when it is gone.
     chosen: Option<str> = .None
 }
@@ -25,6 +27,8 @@ pub struct Held { id: str = "", deed: str = "", box: Rect = Rect { x: 0.0, y: 0.
 const TWICE: u64 = 400000000
 /// The place of a clip that is not in the row any more.
 const AWAY: u64 = 0xffffffffffffffff
+/// A card that lacks no more than this many pixels while the panel comes is there to read.
+const WHOLE: f64 = 8.0
 
 fn Sight.card(s: Sight, index: u64) -> Option<str> {
     for x in s.cards { if x.0 == index { return .Some(x.1.clone()) } }
@@ -40,6 +44,15 @@ fn Sight.lose(mut s: Sight, place: Map<str, u64>) {
 fn App.seen(a: App) -> view Sight { if a.flying { a.sight_was } else { a.sight } }
 /// The clip whose card is seen at place `index`, "" for none.
 pub fn App.card_seen(a: App, index: u64) -> str { if index < a.seen().many { a.seen().card(index) ?? a.id_at(index) } else { "" } }
+/// The one that a number with Ctrl means: its card stood there whole, and it can be pasted as it stands there. "" for none.
+pub fn App.card_whole(a: App, index: u64) -> str {
+    let s = a.seen()
+    if index >= s.many || s.away > WHOLE { return "" }
+    let from = a.start(index) - s.scroll
+    if from < -1.0 || from + a.spot.pitch() - GAP > a.spot.reach() - CLEAR * 2.0 + 1.0 { return "" }
+    let id = s.card(index) ?? ""
+    if a.item_at(a.place_of(id)) is .Some(at) && !a.stands_whole(a.items[at]) { "" } else { id }
+}
 pub fn App.chosen_seen(a: App) -> str { if a.seen().chosen is .Some(id) { id.clone() } else { a.id_at(a.sel) } }
 
 fn id_in(items: Vec<yobu.base.Item>, shown: Vec<u64>, index: u64) -> str { if index < shown.len() { items[shown[index]].id.clone() } else { "" } }
@@ -74,7 +87,7 @@ fn App.card_on(a: App, index: u64) -> Option<str> {
 
 /// A frame is about to be shown: keeps what is on it.
 fn App.note_sight(mut a: App) {
-    let s = Sight { many: a.shown.len(), scroll: a.scroll.at }
+    let s = Sight { many: a.shown.len(), scroll: a.scroll.at, away: (1.0 - a.reveal.at).abs() * a.spot.travel }
     let (from, to) = a.near()
     for i in from..to {
         if !a.in_sight(a.start(i), a.scroll.at) { continue }

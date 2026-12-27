@@ -122,6 +122,11 @@ pub struct Stage {
     priv ime_text: str = ""
     priv ime_preedit: str = ""
     priv ime_sent: str = ""
+    /// Whether the input method was told that text goes in, how often it was told something, and up to which of these times
+    /// what it says is for a field that is not there any more.
+    priv ime_on: bool = false
+    priv ime_told: u32 = 0
+    priv ime_from: u32 = 0
     priv wm: u32 = 0
     priv times: u32 = 0
     pub screens: Vec<Screen> = []
@@ -493,6 +498,8 @@ fn Stage.compose(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) {
     else if e.op == 5 {
         let text = std.mem.take(mut s.ime_text)
         let half = std.mem.take(mut s.ime_preedit)
+        // It answers the time that it heard of last. Redrawing the caret tells it anew, so an older one of this field counts.
+        if s.c.arg(e, 0).wrapping_sub(s.ime_from) > 0x7fffffff { s.ime_sent = ""; return }
         if text != "" { out.push(.Commit { text }) }
         if half != s.ime_sent {
             s.ime_sent = half.clone()
@@ -503,7 +510,9 @@ fn Stage.compose(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) {
 
 /// Tells the input method that text goes in at `at` of the focused window, or that none does.
 pub fn Stage.typing(mut s: Stage, on: bool, at: Rect) {
-    if s.ime == 0 { return }
+    if s.ime == 0 || !on && !s.ime_on { return }
+    s.ime_on = on
+    s.ime_told = s.ime_told.wrapping_add(1)
     s.c.plain(s.ime, if on { 1 } else { 2 })
     if on {
         s.c.begin(s.ime, 5)
@@ -518,6 +527,14 @@ pub fn Stage.typing(mut s: Stage, on: bool, at: Rect) {
         s.c.end()
     }
     s.c.plain(s.ime, 7)
+}
+
+/// Another field gets the text from now on: what the input method has begun ends, and what it said before it heard of this
+/// counts for nothing.
+pub fn Stage.type_anew(mut s: Stage) {
+    s.typing(false, rect(0.0, 0.0, 0.0, 0.0))
+    s.ime_from = s.ime_told
+    s.ime_sent = ""
 }
 
 fn Stage.accessory(mut s: Stage, manager: u32, op: u32, surface: u32) -> u32 {
