@@ -474,6 +474,17 @@ fn App.press_prefs(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         if ok && a.prefs.ask == .Taken { a.reply(2)? }
         return
     }
+    if a.prefs.typing == NOWHERE && (k.sym == HOME || k.sym == END) {
+        a.prefs.roll.way.to = if k.sym == HOME { 0.0 } else { a.prefs.most() }
+        a.prefs.dirty = true
+        return
+    }
+    let free = a.prefs.typing == NOWHERE || a.prefs.typing.piece == SEARCH
+    if free && (k.sym == PAGE_UP || k.sym == PAGE_DOWN) {
+        a.prefs.roll.way.to += (a.prefs.view().h - 60.0) * if k.sym == PAGE_UP { -1.0 } else { 1.0 }
+        a.prefs.dirty = true
+        return
+    }
     let step: i64 = if k.sym == UP { -1 } else if k.sym == DOWN { 1 } else { 0 }
     if a.prefs.kind(on.piece) == .Picks {
         if step > 0 { let _ = a.first_row()? }
@@ -500,23 +511,18 @@ fn App.press_prefs(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         if !a.next_row(on, step)? && step < 0 { a.prefs.roll.way.to = 0.0; a.focus_on(Place { piece: SEARCH })? }
         return
     }
-    if a.prefs.typing == NOWHERE && (k.sym == HOME || k.sym == END) {
-        a.prefs.roll.way.to = if k.sym == HOME { 0.0 } else { a.prefs.most() }
-        a.prefs.dirty = true
-        return
-    }
-    if a.prefs.typing == NOWHERE || a.prefs.typing.piece == SEARCH {
-        if k.sym == PAGE_UP || k.sym == PAGE_DOWN {
-            a.prefs.roll.way.to += (a.prefs.view().h - 60.0) * if k.sym == PAGE_UP { -1.0 } else { 1.0 }
-            a.prefs.dirty = true
-            return
-        }
-        if step > 0 && a.first_row()? { return }
-        let page = a.prefs.home().to_i64() + step
-        while step != 0 && page >= 0 && page < PAGES.len().to_i64() {
+    if step != 0 && free {
+        // Words that lead through the pages have the arrows first. The rows come after the last page.
+        let rows = step > 0 && (a.prefs.plugins.own || a.prefs.plugins.sought.is_empty())
+        if rows && a.first_row()? { return }
+        let home = a.prefs.home()
+        let many = PAGES.len().to_i64()
+        let page = if a.prefs.found[home] { home.to_i64() + step } else if step > 0 { 0 } else { many - 1 }
+        while page >= 0 && page < many {
             if a.prefs.found[page.to_u64()] { a.turn_by_list(page.to_u64())?; return }
             page += step
         }
+        if step > 0 && a.first_row()? { return }
     }
     if a.prefs.typing == NOWHERE { return }
     if ok { a.keep_number()? }
@@ -558,8 +564,9 @@ fn App.typed(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.prefs.typing.piece == SEARCH {
         a.find(a.prefs.field.text.clone())
         let page = a.prefs.page
-        if a.prefs.query.trim() == "" || page < PAGES.len() && a.prefs.found[page] { return }
+        if a.prefs.plugins.sought.is_empty() || page == PLUGINS_PAGE && a.prefs.plugins.own || page < PAGES.len() && a.prefs.found[page] { return }
         a.prefs.left = .None
+        a.prefs.plugins.own = false
         if a.best_page() is .Some(i) { a.turn_to(i)? }
     } else if a.prefs.kind(a.prefs.typing.piece) == .Apps {
         a.prefs.conf.capture.excluded_apps = apps_in(a.prefs.field.text)
@@ -579,11 +586,14 @@ fn App.best_page(a: App) -> Option<u64> {
 }
 fn App.find(mut a: App, words: str) needs { Sys } {
     let other = words != a.prefs.query
+    if a.prefs.plugins.sought.is_empty() { a.prefs.plugins.own = a.prefs.page == PLUGINS_PAGE }
     a.prefs.query = words.clone()
     a.prefs.plugins.sought = Sought.of(words)
-    if a.prefs.plugins.rows.is_empty() { a.rows_anew() }
-    a.prefs.found = if words.trim() == "" { usual_pages() } else { [page_has(i, words) && a.has_page(i) || i == PLUGINS_PAGE && a.has_row(false) for i in 0..PAGES.len()] }
     if other { a.narrow_anew() }
+    let none = a.prefs.plugins.sought.is_empty()
+    // They are found by what stands on them.
+    if !none { a.fit_rows() }
+    a.prefs.found = if none { usual_pages() } else { [page_has(i, words) && a.has_page(i) || i == PLUGINS_PAGE && a.has_row(false) for i in 0..PAGES.len()] }
     if !a.prefs.found.contains(true) { a.prefs.advice = advice_for(words.trim()) }
     a.prefs.pieces[SEARCH].stale = true
     a.prefs.pieces[BARE].stale = true
@@ -665,7 +675,7 @@ fn App.stops(a: App) -> Vec<Place> {
             .Entry | .Gate => for cell in [1u64, 0] { if a.leads(piece, cell) { all.push(Place { piece, cell }) } }
             .Tiles => for x in a.tile_stops(piece) { all.push(x) }
             .Number => all.push(Place { piece, cell: 1 })
-            .Picks => for n in 0..PICKS.len() { if PICKS[n].0 == a.prefs.plugins.pick { all.push(Place { piece, cell: n }) } }
+            .Picks => all.push(Place { piece, cell: a.picked() })
             .Edges | .Choice => all.push(Place { piece, cell: a.choices(a.prefs.lines[piece - LINES].key).index_of(a.prefs.pieces[piece].says) ?? 0 })
             .Deeds => for cell in 0..a.prefs.pieces[piece].cells.len() { if a.prefs.has_cell(piece, cell) { all.push(Place { piece, cell }) } }
             _ => {}
@@ -921,6 +931,7 @@ fn App.turn_to(mut a: App, page: u64) needs { Sys } fails { std.os.Errno } {
 /// Another page, chosen in the list: what was chosen on the page Plugins is forgotten.
 fn App.turn_by_list(mut a: App, page: u64) needs { Sys } fails { std.os.Errno } {
     a.prefs.left = .None
+    a.prefs.plugins.own = false
     if a.prefs.plugins.pick != .All { a.pick_rows(.All) }
     a.turn_to(page)?
 }
@@ -971,7 +982,7 @@ fn App.says(mut a: App, piece: u64) -> str {
     match kind {
         .Switch => "${flag(mut a.prefs.conf, line.key, .None)}"
         .Gate | .Entry => if a.turned(line) is .Some(on) { "$on" } else { "-" }
-        .Picks => { for (pick, name) in PICKS { if pick == a.prefs.plugins.pick { return name.clone() } }; "" }
+        .Picks => PICKS[a.picked()].1.clone()
         .More => "${a.prefs.more}"
         .Number => "${line.number(mut a.prefs.conf)} ${line.unit}".trim()
         .Edges | .Choice => {

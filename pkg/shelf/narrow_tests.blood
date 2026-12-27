@@ -63,7 +63,7 @@ fn words_leave_rows(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { s
     o.type_in("json")?
     for typed in ["made up for a test", "dev"] {
         o.type_in(typed)?
-        assert !o.a.prefs.found.contains(true) && o.shown().is_empty() && o.words().contains("|") && !o.words().contains(NONE_LEFT) && o.a.says(BARE) == "true"
+        assert !o.a.prefs.found.contains(true) && o.shown().is_empty() && o.words().contains(NOTHING_HERE) && !o.words().contains(NONE_LEFT) && o.a.says(BARE) == "true"
     }
     // Words of the page itself leave all of it, and so does its name.
     for typed in ["extension", "switch", "plugins", "Plugin", ""] {
@@ -105,12 +105,17 @@ fn hits_are_marked(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { st
     o.rest()?
     assert shot && !o.row_has("folder/dev.sample.json", t.changed())
 }
-/// Whether a colour stands somewhere on the drawing of a row.
-fn Office.row_has(o: Office, key: str, color: u32) -> bool needs { std.Unsafe } {
-    let n = o.a.prefs.pieces[o.line(key)].node
+/// Whether a colour stands somewhere on the drawing of a row, or of one cell of it.
+fn Office.row_has(o: Office, key: str, color: u32) -> bool needs { std.Unsafe } { o.has_in(o.line(key), rect(0.0, 0.0, 9999.0, 9999.0), color) }
+fn Office.cell_has(o: Office, at: Place, color: u32) -> bool needs { std.Unsafe } { o.has_in(at.piece, o.a.prefs.pieces[at.piece].cells[at.cell], color) }
+fn Office.has_in(o: Office, piece: u64, r: Rect, color: u32) -> bool needs { std.Unsafe } {
+    let n = o.a.prefs.pieces[piece].node
     let .Some(i) = o.a.s.slab_of(n.buffer) else { return false }
     let at = o.a.s.mem.at + o.a.s.slabs[i].at
-    for k in 0..n.pixels_w.to_u64() * n.pixels_h.to_u64() { if std.ffi.MutPtr.from_raw<u32>(at + k * 4).read() == color >> 8 | 0xff000000 { return true } }
+    let wide = n.pixels_w.to_u64()
+    for k in 0..wide * n.pixels_h.to_u64() {
+        if r.has((k % wide).to_f64(), (k / wide).to_f64()) && std.ffi.MutPtr.from_raw<u32>(at + k * 4).read() == color >> 8 | 0xff000000 { return true }
+    }
     false
 }
 
@@ -195,6 +200,22 @@ fn a_switched_one_stays(dir: str) needs { Sys, std.sys.Clock.TestControl } fails
     o.press(Key { sym: ESCAPE })?
     o.rest()?
     assert o.shown() == ["network"] && o.a.prefs.focus == Place { piece: o.line("network"), cell: 1 }
+    // One that is found by a sentence which its own switch takes away.
+    o.pick(0)?
+    for x in mut o.there.plugins { if x.name == "folder/dev.sample.words" { x.why = "Made up: it did not answer." } }
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    o.type_in("answer")?
+    assert o.shown() == ["folder/words"]
+    o.turn("folder/dev.sample.words")?
+    for x in mut o.there.plugins { if x.name == "folder/dev.sample.words" { x.why = "" } }
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    assert o.shown() == ["folder/words"] && o.a.prefs.found[PLUGINS_PAGE] && !o.words().contains("answer")
+    o.type_in("answer ")?
+    assert o.shown().is_empty()
+    o.type_in("")?
+    o.pick(2)?
     // A question that is open stays, with the keyboard, when a plugin comes above it.
     o.pick(0)?
     o.turn("network")?
@@ -246,6 +267,7 @@ fn the_order_is_made_once(dir: str) needs { Sys, std.sys.Clock.TestControl } fai
 fn warnings_stay(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let o = many(dir)?
     o.there.sealed = false
+    o.there.why = "Made up: some folders are left out."
     o.a.obey(yobu.base.Event { event: "sources" })?
     o.rest()?
     o.a.prefs.plugins.why = "Made up: nobody can read the folder."
@@ -255,12 +277,25 @@ fn warnings_stay(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.
         o.type_in(typed)?
         o.pick(n)?
         let bad = [x.about.clone() for x in o.a.prefs.lines if x.kind == .Words && x.key == "bad"]
-        assert bad == ["Made up: nobody can read the folder.", NO_WALL] && o.line("bad") < LINES + 4
+        assert bad == ["Made up: nobody can read the folder.", "Made up: some folders are left out.", NO_WALL] && o.line("bad") < LINES + 4
         // How many wait to be looked at has its number.
         assert o.a.prefs.has_cell(o.line("picks"), 3) && o.a.prefs.plugins.counts[3].of == 5
         // Code of others is on the page only with what is said of it.
         assert o.words().contains(NOT_SAFE) == (o.shown().any { x => x.starts_with("folder/") })
     } }
+}
+/// The daemon cannot say what is there, while the page shows.
+fn no_answer_shows(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = many(dir)?
+    o.type_in("json")?
+    let rows = o.shown()
+    for (why, says) in [("made up: nobody can read the folder", "Made up: nobody can read the folder"), ("", "")] {
+        o.shut = why.clone()
+        o.a.obey(yobu.base.Event { event: "sources" })?
+        o.rest()?
+        let bad = std.text.join([x.about.clone() for x in o.a.prefs.lines if x.key == "bad"], "\n")
+        assert bad == says && o.shown() == rows
+    }
 }
 
 fn keys_and_ways(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
@@ -323,6 +358,57 @@ fn keys_and_ways(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.
     assert o.a.prefs.plugins.pick == .All && o.shown().len() == 11
 }
 
+/// Words that begin on the page Plugins are about it, whatever other pages have them.
+fn words_begun_here_stay(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = many(dir)?
+    // Every letter on the way, also one after which nothing is left.
+    for n in 1..10 { o.type_in("retention"[0..n].clone())?; assert o.a.prefs.page == PLUGINS_PAGE }
+    assert o.shown().is_empty() && o.words().contains(NOTHING_HERE) && o.a.prefs.found[CLIPS_PAGE] && !o.a.prefs.found[PLUGINS_PAGE] && o.a.says(BARE) == "false"
+    // The pages that have them stand in the list, and the arrow goes to the first of them.
+    o.press(Key { sym: DOWN })?
+    o.rest()?
+    assert o.a.prefs.page == CLIPS_PAGE && o.a.prefs.query == "retention"
+    // From there on they lead, as from every other page.
+    o.type_in("edge")?
+    assert o.a.prefs.page == 0
+    for (sym, page) in [(DOWN, CLIPS_PAGE), (UP, CLIPS_PAGE)] {
+        o.a.open_plugins()?
+        o.rest()?
+        o.type_in("retention")?
+        o.press(Key { sym })?
+        assert o.a.prefs.page == page
+    }
+    // With rows left, Down goes into them.
+    o.a.open_plugins()?
+    o.rest()?
+    o.type_in("image")?
+    assert o.a.prefs.found[IMAGES_PAGE] && o.a.prefs.page == PLUGINS_PAGE
+    o.press(Key { sym: DOWN })?
+    assert o.a.prefs.focus == Place { piece: o.line("vision"), cell: 1 }
+    // A sign that nobody sees is no word: nothing is looked for, here and on another page.
+    for page in [PLUGINS_PAGE, 0] {
+        o.a.empty_words()
+        o.a.turn_by_list(page)?
+        o.rest()?
+        o.type_in("\u{200b}")?
+        assert o.a.prefs.page == page && o.a.prefs.found == usual_pages() && (page == 0 || o.shown().len() == 12)
+    }
+}
+/// Words from another page that lead here: the arrows go through all pages that have them, and into the rows after the last.
+fn arrows_go_through_the_pages(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    o.type_in("image")?
+    let pages = [i for i in 0..PAGES.len() if o.a.prefs.found[i]]
+    assert o.a.prefs.page == CLIPS_PAGE && pages == [PLUGINS_PAGE, CLIPS_PAGE, IMAGES_PAGE]
+    for _ in pages { o.press(Key { sym: UP })?; o.rest()? }
+    assert o.a.prefs.page == pages[0]
+    for n in 1..pages.len() { o.press(Key { sym: DOWN })?; o.rest()?; assert o.a.prefs.page == pages[n] }
+    // On the page Plugins the rows come after the last page: here it is that one itself.
+    o.type_in("word lists")?
+    o.press(Key { sym: DOWN })?
+    assert o.a.prefs.page == PLUGINS_PAGE && o.a.prefs.focus.piece == o.line("folder/dev.sample.words")
+}
+
 /// Which page the words lead to from another one: the page of a row of Yobu's own, not the row.
 fn words_lead_to_a_page(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let o = Office.open(dir, 900.0, 680.0)?
@@ -337,12 +423,151 @@ fn words_lead_to_a_page(dir: str) needs { Sys, std.sys.Clock.TestControl } fails
     o.a.open_one("folder/dev.sample.json")
     o.rest()?
     o.type_in("skin")?
-    assert o.a.prefs.page == EMOJI_PAGE
+    assert o.a.prefs.page == EMOJI_PAGE && o.a.prefs.left is .None
     o.press(Key { sym: ESCAPE })?
     assert o.a.prefs.query == "" && o.a.prefs.page == EMOJI_PAGE
     o.press(Key { sym: ESCAPE })?
     assert o.a.prefs.page == PLUGINS_PAGE && o.a.prefs.root != 0
+    // From a row that was opened they lead away for good, and so does the list.
+    for by_list in [false, true] {
+        o.rest()?
+        o.type_in("json")?
+        o.enter("folder/dev.sample.json")?
+        assert o.a.prefs.page == ONE_PAGE && o.a.prefs.left is .Some(_)
+        if by_list { o.click(Place { piece: NAV + PLUGINS_PAGE })? } else { o.type_in("skin")? }
+        assert o.a.prefs.left is .None && o.a.prefs.page == if by_list { PLUGINS_PAGE } else { EMOJI_PAGE }
+        if by_list { assert o.a.prefs.query == "" } else { o.a.turn_by_list(PLUGINS_PAGE)? }
+    }
+    // The arrow on the page of a plugin that no row led to: the words were about something else.
+    o.type_in("json")?
+    o.a.open_one("folder/dev.sample.json")
+    o.rest()?
+    o.a.go_back()?
+    assert o.a.prefs.page == PLUGINS_PAGE && o.a.prefs.query == ""
+    // The field says what is looked for: on this page it is drawn otherwise than on two others.
+    o.a.leave_field()?
+    let said: Vec<u64> = []
+    for page in [0u64, THEMES, PLUGINS_PAGE] { o.a.turn_by_list(page)?; o.rest()?; said.push(o.painted(SEARCH)) }
+    assert said[0] == said[1] && said[1] != said[2]
 }
+/// What stands in the drawing of a piece, as one number.
+fn Office.painted(o: Office, piece: u64) -> u64 needs { std.Unsafe } {
+    let n = o.a.prefs.pieces[piece].node
+    let .Some(i) = o.a.s.slab_of(n.buffer) else { return 0 }
+    let at = o.a.s.mem.at + o.a.s.slabs[i].at
+    let out: u64 = 0
+    for k in 0..n.pixels_w.to_u64() * n.pixels_h.to_u64() { out = (out * 31 + std.ffi.MutPtr.from_raw<u32>(at + k * 4).read().to_u64()) % 1000000007 }
+    out
+}
+
+/// What the words leave is what can be read on the page, however long the name of somebody is.
+fn found_as_it_stands(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 900.0)?
+    for i in 0u64..3 {
+        let x = row_of("folder/dev.sample.wide$i", "Wide $i", "on", 20 + i.to_i64())
+        x.by = std.text.repeat(["W", "漢", "ﷺ"][i], 40)
+        x.version = "9.87.6"
+        o.there.plugins.push(x)
+    }
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    // The first page still shows: the rows were not on any page yet.
+    o.type_in("9.87")?
+    assert !o.a.prefs.found.contains(true)
+    o.a.open_plugins()?
+    o.rest()?
+    let w = o.a.prefs.view().w - ENTRY_X - SWITCH_W
+    for i in 0u64..3 {
+        let about = o.a.prefs.lines[o.line("folder/dev.sample.wide$i") - LINES].about.clone()
+        // Two lines are drawn, and what Yobu says of the name is among them.
+        assert about.ends_with(" (not checked)") && o.a.tall(about, NOTE.within(0.0, 2), w) == o.a.tall(about, NOTE, w)
+        assert about.contains("…") == (i != 1)
+    }
+    // At another width the rows are fitted again, and at a letter they are not.
+    assert !o.words().contains("Sample (not checked)$DOT${theirs("1.0.0")}") || w > 400.0
+    o.type_in("w")?
+    let wide = o.a.prefs.plugins.wide
+    o.a.prefs.plugins.rows[0].h += 100.0
+    let h = o.a.prefs.lines[0].h
+    o.type_in("wi")?
+    assert o.a.prefs.lines[0].h == h + 100.0
+    o.size(760.0, 900.0)?
+    o.rest()?
+    assert o.a.prefs.plugins.wide < wide && o.a.prefs.lines[0].h < h + 100.0
+}
+
+/// What stands only with other rows, or with none of them.
+fn what_goes_with_the_rows(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = many(dir)?
+    // The number of those that ask for something has a colour, as long as there are any.
+    let t = o.a.page_colors()
+    assert o.cell_has(Place { piece: o.line("picks"), cell: 3 }, t.accent_text)
+    o.type_in("json tools")?
+    o.pick(1)?
+    assert o.numbers() == "1 1 0 0" && !o.cell_has(Place { piece: o.line("picks"), cell: 3 }, t.accent_text)
+    o.type_in("")?
+    o.there.hosts = [yobu.base.Host { host: "example.org", name: "folder/dev.sample.json", since: 0 }]
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    for n in 0..PICKS.len() { o.pick(n)?; assert o.shown().contains("wrote") == (n == 0) }
+    // The arrows pass a button by that is not there, and the chosen one stays without a row.
+    o.pick(2)?
+    o.turn("folder/dev.sample.words")?
+    o.turn("network")?
+    o.click(Place { piece: LINES + o.a.prefs.lines.len() + 1, cell: 1 })?
+    o.rest()?
+    o.a.prefs.roll.way.to = 0.0
+    o.rest()?
+    assert o.numbers() == "13 8 0 5" && o.a.prefs.has_cell(o.line("picks"), 2)
+    o.pick(1)?
+    assert o.numbers() == "13 8 - 5"
+    o.press(Key { sym: TAB })?
+    o.press(Key { sym: TAB })?
+    o.press(Key { sym: RIGHT })?
+    o.rest()?
+    assert o.a.prefs.plugins.pick == .New
+    o.press(Key { sym: LEFT })?
+    o.rest()?
+    assert o.a.prefs.plugins.pick == .On
+    // Rows that went just before the window closes go with it.
+    o.click(Place { piece: o.line("picks"), cell: 3 })?
+    let gone = [x.buffer for x in o.a.prefs.gone if x.buffer != 0]
+    o.a.close_prefs()?
+    assert gone.len() > 0 && !(gone.any { x => o.a.s.slab_of(x) is .Some(i) && o.a.s.slabs[i].kept })
+    // Nobody added a plugin, and that is only said when nothing was asked for.
+    o.there.plugins = [row_of(EMOJI, "Emoji", "on", 2)]
+    o.there.hosts = []
+    o.a.open_plugins()?
+    o.size(900.0, 900.0)?
+    o.rest()?
+    assert o.words().contains(NONE_YET)
+    o.type_in("clip")?
+    assert !o.words().contains(NONE_YET) && o.shown() == ["clipboard"]
+}
+
+/// The keyboard is on the row that was nearest, or on the buttons when no row is left.
+fn the_keyboard_stays_near(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = many(dir)?
+    for (typed, pick, key, lands) in [("", 1u64, "folder/dev.sample.arab", "folder/dev.sample.json"), ("word lists", 2, "folder/dev.sample.words", "picks")] {
+        for on_its_page in [true, false] {
+            for x in mut o.there.plugins { if x.name == key { x.state = if pick == 1 { "on" } else { "off" } } }
+            o.a.turn_by_list(0)?
+            o.rest()?
+            o.a.open_plugins()?
+            o.rest()?
+            o.type_in(typed)?
+            o.pick(pick)?
+            o.a.focus_on(Place { piece: o.line(key), cell: 1 })?
+            if on_its_page { o.press(Key { sym: RETURN })?; o.rest()?; assert o.a.prefs.page == ONE_PAGE }
+            for x in mut o.there.plugins { if x.name == key { x.state = if pick == 1 { "off" } else { "on" } } }
+            o.a.obey(yobu.base.Event { event: "sources" })?
+            o.rest()?
+            if on_its_page { o.press(Key { sym: ESCAPE })?; o.rest()? }
+            assert o.a.prefs.page == PLUGINS_PAGE && o.line(key) == 0 && o.a.prefs.focus == Place { piece: o.line(lands), cell: if lands == "picks" { pick } else { 1 } }
+        }
+    }
+}
+
 
 fn many_roll_and_narrow(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let o = Office.open(dir, 900.0, 680.0)?
@@ -350,6 +575,20 @@ fn many_roll_and_narrow(dir: str) needs { Sys, std.sys.Clock.TestControl } fails
     o.a.open_plugins()?
     o.rest()?
     assert o.numbers() == "72 46 22 5"
+    // The keys that roll a page do so on the buttons too, and Up from the first row shows what stands above it.
+    o.press(Key { sym: TAB })?
+    o.press(Key { sym: TAB })?
+    assert o.a.prefs.kind(o.a.prefs.focus.piece) == .Picks
+    for (sym, least, most) in [(PAGE_DOWN, 200.0f64, 700.0f64), (END, o.a.prefs.most(), o.a.prefs.most()), (PAGE_UP, 1000.0, o.a.prefs.most() - 200.0), (HOME, 0.0, 0.0), (END, o.a.prefs.most(), o.a.prefs.most())] {
+        o.press(Key { sym })?
+        o.rest()?
+        assert o.a.prefs.roll.way.at >= least && o.a.prefs.roll.way.at <= most
+    }
+    o.press(Key { sym: DOWN })?
+    assert o.a.prefs.roll.way.to > 0.0
+    o.press(Key { sym: UP })?
+    o.rest()?
+    assert o.a.prefs.typing.piece == SEARCH && o.a.prefs.roll.way.at == 0.0
     // Far down, and the wheel still turns: what is typed shows from its first row, and rolls no further.
     o.a.take_prefs(.Wheel { root: o.a.prefs.root, x: 0.0, y: 0.0, steps: 40.0 })?
     o.pass(0.3)?
@@ -381,14 +620,14 @@ fn many_roll_and_narrow(dir: str) needs { Sys, std.sys.Clock.TestControl } fails
 fn the_same_folders_are_watched() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     assert watched() == [yobu.base.config_dir()]
     let dir = yobu.base.plugins_dir()
-    for i in 0u64..70 { std.sys.Fs.make_dir_all("$dir/p${if i < 10 { "0" } else { "" }}$i")? }
+    for i in 0u64..70 { let n = i * 37 % 70; std.sys.Fs.make_dir_all("$dir/p${if n < 10 { "0" } else { "" }}$n")? }
     std.sys.Fs.make_dir_all("$dir/.hidden")?
     std.sys.write_text("$dir/a-file", "made up")?
     let got = watched()
     assert got.len() == 65 && got[0] == dir && got[1] == "$dir/p00" && got[64] == "$dir/p63"
 }
 
-enum Act { Words, Alone, Marks, Buttons, Stays, Order, Warns, Keys, Page, Many, Watch }
+enum Act { Words, Alone, Marks, Buttons, Stays, Order, Warns, Silent, Keys, Here, Arrows, Page, Stands, With, Near, Many, Watch }
 fn play(which: Act) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -403,7 +642,13 @@ fn play(which: Act) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Mal
             .Stays => a_switched_one_stays(dir)?
             .Order => the_order_is_made_once(dir)?
             .Warns => warnings_stay(dir)?
+            .Silent => no_answer_shows(dir)?
             .Keys => keys_and_ways(dir)?
+            .Here => words_begun_here_stay(dir)?
+            .Arrows => arrows_go_through_the_pages(dir)?
+            .Stands => found_as_it_stands(dir)?
+            .With => what_goes_with_the_rows(dir)?
+            .Near => the_keyboard_stays_near(dir)?
             .Page => words_lead_to_a_page(dir)?
             .Many => many_roll_and_narrow(dir)?
             .Watch => the_same_folders_are_watched()?
@@ -433,6 +678,24 @@ test "what warns on the page Plugins stays, whatever is typed or chosen" {
 }
 test "the keys lead through the field, the buttons and the rows, and Escape empties the words first" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { play(.Keys)? }
+}
+test "while the daemon cannot say what is there the page Plugins says so" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { play(.Silent)? }
+}
+test "words that begin on the page Plugins stay there, and the list shows which other pages have them" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { play(.Here)? }
+}
+test "the arrows go through all pages that have the words" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { play(.Arrows)? }
+}
+test "a row is found by what stands on it, and a long name takes away nothing that Yobu says of it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { play(.Stands)? }
+}
+test "numbers, buttons and sentences come and go with the rows they belong to" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { play(.With)? }
+}
+test "the keyboard goes to the nearest row when its own goes, and to the buttons after the last" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { play(.Near)? }
 }
 test "words lead to the page of a row of Yobu's own, not to the row" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { play(.Page)? }

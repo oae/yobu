@@ -26,6 +26,8 @@ pub struct Installed {
     priv order: Vec<str> = []
     /// What leaves only some of them: the words, the button, and the rows that were switched since then, which stay.
     priv sought: Sought = Sought {}
+    /// The words began on this page: they are about its rows, and lead to no other page.
+    priv own: bool = false
     priv pick: Pick = .All
     priv kept: Vec<str> = []
     priv counts: Vec<Count> = []
@@ -94,14 +96,21 @@ fn App.come_to_plugins(mut a: App, page: u64) needs { Sys } {
     a.prefs.left = .None
     a.prefs.roll.way.jump(std.num.min(at, a.prefs.most()))
     if !by_key { return }
-    // What was done on its page may have taken the row away from here: then the keyboard is on the next one that is left.
+    // What was done on its page may have taken the row away from here.
     let keys = [x.key.clone() for x in a.prefs.plugins.rows]
-    let from = keys.index_of(key) ?? keys.len()
-    for n in from..keys.len() {
-        for i in 0..a.prefs.lines.len() {
-            if a.prefs.lines[i].kind == .Entry && a.prefs.lines[i].key == keys[n] && a.leads(LINES + i, 1) { a.prefs.focus = Place { piece: LINES + i, cell: 1 }; return }
-        }
+    let now: Vec<u64> = [0 for _ in keys]
+    for i in 0..a.prefs.lines.len() { if a.prefs.lines[i].kind == .Entry { now[keys.index_of(a.prefs.lines[i].key) ?? 0] = LINES + i } }
+    a.prefs.focus = a.nearest(now, keys.index_of(key) ?? 0)
+}
+/// Where the keyboard goes from a row that may be gone: to the one that has its place, or else the one above, or else the
+/// buttons. `now` has the pieces of all lines there were, 0 for one that is gone, and `from` is the one it was on.
+fn App.nearest(a: App, now: Vec<u64>, from: u64) -> Place {
+    for k in 0..now.len() {
+        let piece = now[if from + k < now.len() { from + k } else { now.len() - 1 - k }]
+        if a.prefs.kind(piece) == .Entry && a.leads(piece, 1) { return Place { piece, cell: 1 } }
     }
+    for i in 0..a.prefs.lines.len() { if a.prefs.lines[i].kind == .Picks { return Place { piece: LINES + i, cell: a.picked() } } }
+    NOWHERE
 }
 /// The page `was` is left for another one, or with the window.
 fn App.leave_plugins(mut a: App, was: u64) needs { Sys } {
@@ -291,9 +300,9 @@ fn count_of(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { 
 /// What the page Plugins shows of all that is there, in this order. What warns comes first, above all rows.
 fn plugin_rows(there: Option<yobu.base.Plugins>, why: str) -> Vec<Line> {
     let all = there ?? yobu.base.Plugins { plugins: [], sealed: true, hosts: [] }
-    let warns = why != "" || !all.sealed
+    let warns = why != "" || all.why != "" || !all.sealed
     let out: Vec<Line> = [Line { kind: .Heading, h: 76.0 }, Line { kind: .Picks, key: "picks", h: if warns { 48.0 } else { 40.0 } }]
-    if why != "" { out.push(words("bad", why)) }
+    for x in [why.clone(), all.why.clone()] { if x != "" { out.push(words("bad", x)) } }
     if !all.sealed { out.push(words("bad", NO_WALL)) }
     out.push(group("Comes with Yobu", ""))
     for (key, page) in [("clipboard", CLIPS_PAGE), ("vision", IMAGES_PAGE), ("network", LINKS_PAGE)] {
@@ -337,20 +346,20 @@ fn App.site_lines(a: App) -> Vec<Line> needs { std.sys.Clock } {
 fn App.lines_now(mut a: App, page: u64) -> Vec<Line> needs { Sys } {
     if page == THEMES { return a.theme_lines() }
     let wide = a.prefs.view().w
-    if page != PLUGINS_PAGE {
-        let out = a.fitted(page, match page { WROTE_PAGE => a.site_lines(), ONE_PAGE => a.one_lines(wide), _ => lines_of(page) }, wide)
-        stack(mut out)
-        return out
+    let out = if page == PLUGINS_PAGE { a.fit_rows(); a.narrowed() } else {
+        a.fitted(page, match page { WROTE_PAGE => a.site_lines(), ONE_PAGE => a.one_lines(wide), _ => lines_of(page) }, wide)
     }
-    // Measured once: what is typed only takes rows away, and all of them keep their height.
-    if a.prefs.plugins.wide != wide {
-        a.rows_anew()
-        a.prefs.plugins.rows = a.fitted(page, a.prefs.plugins.rows, wide)
-        a.prefs.plugins.wide = wide
-    }
-    let out = a.narrowed()
     stack(mut out)
     out
+}
+/// All rows of the page Plugins as they stand there. Measured once: what is typed only takes rows away, and all of them keep
+/// their height.
+fn App.fit_rows(mut a: App) needs { Sys } {
+    let wide = a.prefs.view().w
+    if a.prefs.plugins.wide == wide { return }
+    a.rows_anew()
+    a.prefs.plugins.rows = a.fitted(PLUGINS_PAGE, a.prefs.plugins.rows, wide)
+    a.prefs.plugins.wide = wide
 }
 /// These lines with their words as they fit, and each as tall as they need it.
 fn App.fitted(a: App, page: u64, there: Vec<Line>, wide: f64) -> Vec<Line> needs { Sys } {
@@ -382,15 +391,21 @@ fn App.fitted(a: App, page: u64, there: Vec<Line>, wide: f64) -> Vec<Line> needs
     out
 }
 /// The words below a name, without the version when all of it does not fit into one line. It stands on the page of the plugin.
+/// Of a long name of who made it only the beginning, so that the two lines show what Yobu says of it.
 fn App.short_note(a: App, x: yobu.base.PluginRow, note: str, wide: f64) -> str needs { Cairo, std.Unsafe } {
-    let end = "$DOT${theirs(x.version)}"
-    if x.version == "" || !note.ends_with(end) { return note.clone() }
     let l = lay(a.s.fonts, note, NOTE, [])
     l.drop()
-    if l.w <= wide { note.clone() } else { note[0..note.len() - end.len()].clone() }
+    if x.by == "" || l.w <= wide || !note.contains("(not checked)") { return note.clone() }
+    let most: u64 = 40
+    loop {
+        let out = "${origin_of(x.name)}${DOT}by ${theirs(short_of(x.by, most))} (not checked)"
+        if most <= 4 || a.tall(out, NOTE, wide) == a.tall(out, NOTE.within(0.0, 2), wide) { return out }
+        most -= 4
+    }
 }
+/// How high words are, with every line they need unless `t` has less.
 fn App.tall(a: App, words: str, t: Type, wide: f64) -> f64 needs { Cairo, std.Unsafe } {
-    let l = lay(a.s.fonts, words, t.within(wide, MANY), [])
+    let l = lay(a.s.fonts, words, t.within(wide, if t.lines > 1 { t.lines } else { MANY }), [])
     l.drop()
     l.h.ceil()
 }
@@ -442,14 +457,7 @@ fn App.words_changed(mut a: App) needs { Sys } {
     for x in kept { a.prefs.pieces.push(Piece { node: x.node, says: x.says.clone() }) }
     if a.prefs.typing.piece != SEARCH { a.drop_field() }
     a.prefs.focus = moved(focus, now, lines.len())
-    // The keyboard was on a row that is gone: the one below it has its place, or else the one above.
-    if a.prefs.focus == NOWHERE && focus.piece >= LINES && focus.piece < end && old[focus.piece - LINES].kind == .Entry {
-        let from = focus.piece - LINES
-        for k in 0..old.len() {
-            let n = if from + k < old.len() { from + k } else { old.len() - 1 - k }
-            if now[n] != 0 && old[n].kind == .Entry && a.leads(now[n], 1) { a.prefs.focus = Place { piece: now[n], cell: 1 }; break }
-        }
-    }
+    if a.prefs.focus == NOWHERE && focus.piece >= LINES && focus.piece < end && old[focus.piece - LINES].kind == .Entry { a.prefs.focus = a.nearest(now, focus.piece - LINES) }
     // A row that stays keeps its light.
     let lights: Vec<Light> = []
     for x in a.prefs.lights { let at = moved(x.at, now, lines.len()); if at != NOWHERE { lights.push(Light { at, show: x.show }) } }

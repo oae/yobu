@@ -18,6 +18,7 @@ struct Count { name: str, of: u64 = 0, left: u64 = 0, asks: bool = false }
 fn Count.is_there(c: Count, chosen: str) -> bool { c.of > 0 || c.name == chosen || c.name == PICKS[0].1 }
 
 const NONE_LEFT: str = "None of them. “All” shows the others."
+const NOTHING_HERE: str = "Nothing found on this page."
 
 /// Whether the words stand in a row: in what can be read on it, or in the name of its plugin. The part of the name that says
 /// whose it is counts only when it is typed as one, with its dots: a word like "com" would find every second plugin.
@@ -26,11 +27,10 @@ fn Line.is_found(l: Line, s: Sought, typed: str) -> bool {
     if !typed.contains(".") && !typed.contains("/") { name = name[(name.rfind(".") ?? 0)..].clone() }
     s.is_in([l.label.clone(), l.about.clone(), name])
 }
+/// Whether the words leave a row, or did when its switch was turned: that may take away what they found.
+fn App.is_hit(a: App, l: Line) -> bool { l.kind == .Entry && (l.is_found(a.prefs.plugins.sought, a.prefs.query) || a.prefs.plugins.kept.contains(l.key)) }
 /// Whether the search has words, and a row has them.
-fn App.has_row(a: App, plugin: bool) -> bool {
-    if a.prefs.plugins.sought.is_empty() { return false }
-    a.prefs.plugins.rows.any { x => x.kind == .Entry && (x.has_plugin() || !plugin) && x.is_found(a.prefs.plugins.sought, a.prefs.query) }
-}
+fn App.has_row(a: App, plugin: bool) -> bool { !a.prefs.plugins.sought.is_empty() && (a.prefs.plugins.rows.any { x => (x.has_plugin() || !plugin) && a.is_hit(x) }) }
 /// Whether a row has a switch, and how it stands.
 fn App.turned(mut a: App, l: Line) -> Option<bool> {
     if !a.has_switch(l) { return .None }
@@ -42,7 +42,7 @@ fn App.fits(mut a: App, l: Line, pick: Pick) -> bool { match pick { .All => true
 fn App.narrowed(mut a: App) -> Vec<Line> {
     let all = a.prefs.plugins.rows.clone()
     let typed = a.prefs.query.trim()
-    let hit = [x.kind == .Entry && x.is_found(a.prefs.plugins.sought, typed) for x in all]
+    let hit = [a.is_hit(x) for x in all]
     // The page itself was meant, or only itself has the words.
     let own = std.text.ascii_lower_str(typed)
     if own == "plugin" || own == "plugins" || !hit.contains(true) && page_has(PLUGINS_PAGE, typed) { hit = [x.kind == .Entry for x in all] }
@@ -85,10 +85,15 @@ fn App.narrowed(mut a: App) -> Vec<Line> {
         if group is .Some(g) { out.push(g.clone()); group = .None }
         out.push(x)
     }
-    if rows == 0 && hit.contains(true) { out.push(words("", NONE_LEFT)) }
+    if rows == 0 { out.push(words("", if hit.contains(true) { NONE_LEFT } else { NOTHING_HERE })) }
     out
 }
 
+/// The button that is chosen.
+fn App.picked(a: App) -> u64 {
+    for n in 0..PICKS.len() { if PICKS[n].0 == a.prefs.plugins.pick { return n } }
+    0
+}
 /// Another choice.
 fn App.pick_rows(mut a: App, pick: Pick) needs { Sys } {
     a.prefs.plugins.pick = pick
