@@ -192,9 +192,24 @@ plugins are all plausible.
   processor's core with other programs, as every program does. A plugin for cards answers with numbers only, so it cannot
   change what a card says; it may remember the cards it saw until the shelf closes, and has nobody to tell but that log.
   Between a hostile plugin and you stand the kernel and the processor alone.
-  No plugin gets a clip yet. Only Yobu's tests, `yobu doctor` and `yobu plugin build` start `yobu-plug`.
+  No plugin gets a clip yet. What starts `yobu-plug` so far are Yobu's tests, `yobu doctor`, `yobu plugin build`, and the
+  daemon when it reads a `plugin.json`.
 - What others wrote about their plugin, its `plugin.json`, is read behind the same wall, never by the daemon itself. A
   plugin without code is a list: nothing of it runs, but it can hold a harmful command to paste.
+- A plugin's folder is somebody else's word. Yobu reads only plain files that are the person's own, no links, no more than
+  a plugin has and none longer than it may be, and each just once. Those bytes are judged, shown, hashed and, after a yes,
+  kept: the images as a copy of Yobu's own, everything else in the encrypted history file. What happens to the folder
+  while somebody looks, or later, changes nothing that runs; Settings says "changed" and asks again.
+- A yes is good once: for the page that was shown last, for exactly those files, for the install as it was then, and only from
+  the shelf that showed it. Another look, any change to a plugin, the end of the shelf or of the daemon make it void.
+  What is allowed belongs to one install, which has a number that is never used again, and a turn that goes up with
+  each change, so a late answer or click for something that was replaced or removed does nothing.
+- What does not come with Yobu may not look as if it did: ids under `app.yobu`, names like those of Yobu's own plugins and pages,
+  and authors, names and buttons that sound like "Yobu", "Checked", "Verified", "Trusted", "Secret" or "Password" are refused, with
+  look-alike letters too. Who made a plugin is what its author wrote, and Yobu says "not checked" beside it. The files of what
+  comes with Yobu have to be the ones that this Yobu was built with.
+- Nobody can read the code in an image. Yobu says where it comes from and what the wall lets it do, and nothing more: a
+  plugin that was allowed can still give back a wrong text.
 - Logs include operational IDs and sizes only. Payloads, queries, URIs, titles,
   clipboard hashes, and keys are not logged.
 - Image cards request thumbnails lazily. Image dimensions are validated before

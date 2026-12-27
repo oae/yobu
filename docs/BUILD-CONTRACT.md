@@ -81,8 +81,8 @@ New:
   `sources`, `source_data`, `entry`, `plugin_look`, `plugin_allow`, `plugin_switch`, `plugin_remove`, `plugin_told`,
   `plugin_option`, `plugin_forget`, `plugin_failed`, `host_forget`, `run`, `run_result`, `run_end`. On any other the error is
   "Only Yobu's own window may do this.", before anything of the request is looked at: `dispatch` hands every method it does
-  not know to `App.own_request`, whose first line refuses, so one that is added there cannot be forgotten. None of them, nor
-  `plugins`, does anything yet: the error is "Not built yet".
+  not know to `App.own_request`, whose first line refuses, so one that is added there cannot be forgotten. What they do stands under
+  Plugins below.
 - With `[clipboard] enabled = false` the error of `query`, `payload`, `url_source`, `vision_details`, `run`, `run_result`, of
   `action` but for `delete` and `clear`, of `vision_command` but for a `clear` of everything, of `run_end` but for `drop`, and
   of `theme_add` with the id of a clip is "The clipboard is switched off." (`App.withheld`, asked before everything else), and `job_next` answers null. `status`
@@ -223,6 +223,43 @@ Config.wear(c, desktop: Option<bool>, scheme_text(), themes_dir()) -> Worn { col
 Config.choose(mut c, id, theme, only: Option<bool>)   // both sides it has, or one: .Some(true) is dark
 scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caelestia's file: the wallpaper's colours
 ```
+
+## Plugins: `sources.blood`, `allow.blood`, `folder.blood`, `runner.blood`, `abilities.blood`
+
+- **An install** is a row of the history file with a number (`plugin`), which is never used again, and a `turn`, which goes up with
+  every Allow, switch, replacement and removal. The shelf sends both with everything it means, and `App.install` finds the row or says
+  "This plugin changed. Look again." Nothing goes by an id alone but `yobu show NAME`. First the turn goes up, then
+  `stop_ability` ends what runs, so whatever comes later of the old one counts for nothing.
+- **States** of a row of `plugins`: `new` (never allowed), `on`, `off`, `broken` and `old` with a sentence in `why`. `changed`: other files
+  lie in the folder than those that go on running. `name` is `folder/ID` or `yobu/ID`, and "" when nothing can be asked about it: there
+  is no usable `plugin.json`, or the first folder by name has the same id. The names of such folders are cleaned (`shown_name`).
+- **Reading** (`App.read_on`): one folder in each round of the loop, so that nobody waits for all of them, at most 64. `read_files` opens
+  the folder and then its files from there without following a link, reads each once to the end, and is the only way in. A `plugin.json`
+  goes through `yobu-plug` (`App.send` with `Errand.Card`); as long as its bytes are the same its answer is kept. `plugins` and `plugin_look`
+  always read anew.
+- **`App.send(ask, errand)`** runs one plugin at a time, in the order they were asked for. The answer comes to `App.arrived`, never before
+  `send` has returned. Timer slot 8 and token 7 are its own.
+- `plugin_look {"name":"folder/ID"}`: `yobu.base.PluginLook`, then the bytes of a list. `look` is a random number that is good for one
+  `plugin_allow`; 0 when there is nothing to allow: a `flaw`, or these files are allowed already. With "" the page was closed.
+- `plugin_allow {"look":N,"digest":"..."}`: stores the bytes that were read for the look, not what lies there now. First the images go to
+  `allowed_dir()/DIGEST` (`lay_out`: written beside, synced, read back, renamed), then the row is written in one step. When either
+  fails the old install goes on as it was.
+- `sources`: `yobu.base.Sources`: what is on, by its number, `tools` for clips, and `news`, which `plugin_told {plugin}` ends. The event
+  `sources` says that it is another one now. The clipboard is `{"plugin":0,"turn":0,"name":"clips"}`.
+- `source_data {plugin, turn, digest}`: `yobu.base.SourceData`, then the bytes of the list; none when `digest` is still the plugin's.
+- `entry {plugin, turn, value, action:"copy"|"paste", digest}` makes `value` the clipboard (`App.give`) without a clip, and counts it. Counts go by
+  the first 16 bytes of the BLAKE3 of the entry's text; `digest` has them when `value` is one of its skin tones.
+- `plugin_switch {plugin, turn, active}`, `plugin_remove {plugin, turn}` (never what comes with Yobu), `plugin_option {plugin, turn, "action":"tone",
+  "value":"0" to "5"}`, `plugin_forget {plugin, turn}` (the counts), `plugin_failed {plugin, turn}` (three in a day switch it off),
+  `host_forget {"value":"page.test"}`.
+- **What comes with Yobu** has no page to allow: `load_ours` takes it when its files have the digest in `SHIPPED`, and only then reads
+  its `plugin.json` itself. Its row is written when somebody first asks, and starts off when an older Yobu was told
+  `plugins.enabled = false`; while config.toml cannot be read it waits.
+- **Without the wall** (`Wall`, tried with the least image there is, at most once for each reading) no `plugin.json` is read, so nothing new can
+  be allowed, and `plugins` has `"sealed":false`. A list that was allowed goes on.
+- **While there is a history file that cannot be opened** plugins are those of the memory; `App.sweep` then leaves all copies where they are,
+  because they may belong to that file.
+- **A new ability**: a case in `yobu.base.Ability`, what it needs in every `match` of `abilities.blood`, and its sentences in `says`.
 
 ## Lists: `yobu.base.List`
 
