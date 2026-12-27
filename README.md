@@ -100,8 +100,10 @@ yobu vision status
 it, and `yobu toggle` does the same from a script. Arrows move across cards, typing searches, Enter or a click
 pastes, Tab switches between cards and search, Ctrl+Tab cycles types, Ctrl+S toggles favourite, Ctrl+H shows or
 covers a secret, Alt switches favourites and all, Delete removes the item (while a search is typed, only with the
-cursor at its end) and Ctrl+Z brings it back within five seconds, Ctrl+1 to 9 activates a visible card, Ctrl+Enter or
-Ctrl+click opens a link, or uses a theme. What counts is the card you saw when the key went down, also when a new clip
+cursor at its end) and Ctrl+Z brings it back within five seconds, Ctrl+1 to 9 activates a card that is wholly in view,
+Ctrl+Enter or Ctrl+click opens a link, or uses a theme. The icons before the search are what can fill the shelf: the
+clipboard, the emoji, lists. Alt+1 to 9 goes to one of them and takes along what you typed, and `:` as the first letter
+goes to the emoji. What counts is the card you saw when the key went down, also when a new clip
 has just moved the row. If another program takes the clipboard before the paste, nothing is pasted and the shelf comes
 back for a few seconds to say so, while what you type still goes to your window.
 
