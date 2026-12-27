@@ -26,7 +26,7 @@ const LEFT_BUTTON: u32 = 272
 pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
     match e {
         .Ready { root, w, h } => if root == a.root { a.furnish(w, h)? }
-        .Frame { root } => if root == a.root { a.flying = false; a.look_under() }
+        .Frame { root } => if root == a.root { a.flying = false; a.news_seen(); a.look_under() }
         .Closed { root } => if root == a.root {
             // Its monitor went away.
             a.tear_down()
@@ -38,12 +38,18 @@ pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
             let .Some(w) = a.s.sheet(a.root) else { return }
             if a.ready && w.scale != a.scale { a.redraw()? }
         }
-        .Focus { root: _, on: _ } => {}
+        .Focus { root: _, on: _ } => a.alt_alone = false
         // Keys may be for the settings window.
         .Press { key } => if a.s.focus == a.root { a.press(key)? }
-        .Release { key: _ } => {}
-        .Commit { text } => if a.s.focus == a.root && a.typing { a.query.half = ""; a.query.insert(text); a.asked_other() }
-        .Preedit { text } => if a.s.focus == a.root && a.typing { a.query.half = text.clone(); a.stale.search = true; a.dirty = true }
+        .Release { key } => if a.s.focus == a.root { a.release(key) }
+        // Written before the shelf went to another source: it was for that one.
+        .Commit { text } => if a.s.focus == a.root && a.typing && !a.deaf {
+            a.query.half = ""
+            if a.is_colon(text)? { return }
+            a.query.insert(text)
+            a.asked_other()
+        }
+        .Preedit { text } => if a.s.focus == a.root && a.typing && !a.deaf { a.query.half = text.clone(); a.stale.search = true; a.dirty = true }
         .Move { root, x, y } => if root == a.root { a.moved(x, y) }
         .Leave { root } => if root == a.root { a.moved(-1.0, -1.0) }
         // A click is meant, also one of a pointer that lay still while the keys were in use.
@@ -62,6 +68,7 @@ fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
     if a.field_at().has(x, y) { return .Search }
     let (bx, by) = a.buttons_at()
     for which in [Spotted.Settings, Spotted.Close] { let r = button_rect(which); if rect(bx + r.x, by, r.w, r.h).has(x, y) { return which } }
+    for n in 0..a.icons.len() { let r = a.icon_at[n]; if rect(a.spot.head.x + r.x, a.spot.head.y, r.w, r.h).has(x, y) { return .Source(a.icons[n]) } }
     let (tx, ty) = a.tabs_at()
     for i in 0..a.tab_at.len() { let r = a.tab_at[i]; if rect(tx + r.x, ty + r.y, r.w, r.h).has(x, y) { return .Tab(i) } }
     if a.way_at(x, y) is .Some(i) { return .Way(i) }
@@ -111,6 +118,8 @@ pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     if at == was { return }
     if at is .Deed(_) || was is .Deed(_) { a.stale.bar = true }
     if at is .Tab(_) || was is .Tab(_) { a.stale.tabs = true }
+    if at is .Source(_) || was is .Source(_) { a.stale.icons = true }
+    a.tip_over(at)
     if at == .Settings || at == .Close || was == .Settings || was == .Close { a.stale.buttons = true }
     if at is .Page(_) || was is .Page(_) { a.stale.report = true }
     a.dirty = true
@@ -128,8 +137,11 @@ pub fn App.warm(mut a: App) {
 }
 
 fn App.down(mut a: App) needs { Sys } {
+    a.alt_alone = false
     let twice = std.sys.Clock.now() < a.held.until && a.held.box.has(a.hand.x, a.hand.y)
     if !twice { a.attend() }
+    // Who clicks knows what it is.
+    a.tip_over(.Nothing)
     a.hand.down = a.hand.at
     a.hand.from_x = a.hand.x
     a.hand.from_y = a.hand.y
@@ -177,7 +189,7 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
         .Settings => a.open_prefs()?
         .Close => if a.prefs.root == 0 { a.hide() }
         .Page(n) => a.press_page(n)?
-        .Way(i) => a.go_way(i)
+        .Way(i) => a.go_way(i)?
         .Source(i) => a.go_source(i)?
         .Full(n) => a.click_full(n)?
         .Made(n) => a.click_made(n)?
@@ -186,18 +198,21 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
 }
 /// What Enter or a click does with an item. With Ctrl held a link opens, and a theme is used.
 fn App.main_deed(a: App, index: u64, ctrl: bool) -> str {
-    let kind = if a.item_at(index) is .Some(at) { a.items[at].kind.clone() } else { "" }
-    if ctrl && kind == "url" { "open" } else if ctrl && a.theme_at(index) is .Some(_) { "use" } else { "paste" }
+    let link = if a.item_at(index) is .Some(at) { a.items[at].kind == "url" && opens(a.items[at]) } else { false }
+    if ctrl && link { "open" } else if ctrl && a.theme_at(index) is .Some(_) { "use" } else { "paste" }
 }
 /// What Enter or a click does with the clip whose card it means.
 fn App.use_card(mut a: App, id: str, ctrl: bool) needs { Sys } fails { std.os.Errno } {
     let i = a.place_of(id)
     if a.item_at(i) is .Some(_) { a.deed(i, a.main_deed(i, ctrl))?; return }
+    // An entry of a list that is not shown any more.
+    if id.starts_with("e:") { return }
     // The answer to a search has taken its place, and is not to see yet.
     if id != "" { a.paste(yobu.base.Params { id: .Some(id.clone()), action: "paste" })? }
 }
 
 fn App.wheel(mut a: App, x: f64, y: f64, steps: f64) needs { std.sys.Clock } {
+    a.alt_alone = false
     let by = if x.abs() > y.abs() { x } else { y }
     a.hand.quiet = false
     if a.report.open { a.roll_page(if steps != 0.0 { steps * 60.0 } else { by }); return }
@@ -230,7 +245,7 @@ fn App.asked_other(mut a: App) needs { Sys } {
 }
 
 pub fn App.choose_tab(mut a: App, tab: u64) needs { Sys } {
-    if a.tab == tab { return }
+    if a.tab == tab || tab >= a.tabs.len() { return }
     a.peek_at("")
     a.drop_made()
     a.tab = tab
@@ -251,17 +266,19 @@ fn App.paste(mut a: App, move p: yobu.base.Params) needs { Sys } fails { std.os.
 /// Does `name` with the item at `index` of the row.
 pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.Errno } {
     let .Some(at) = a.item_at(index) else { return }
+    if is_entry(a.items[at]) { if name == "paste" || name == "copy" { a.use_entry(at, name)? }; return }
     let p = yobu.base.Params { id: .Some(a.items[at].id.clone()), action: name.clone() }
     if a.items[at].placeholder && (name == "paste" || name == "copy") { a.tell("This one was too large to keep, so it cannot be pasted")?; return }
     match name {
         "paste" => a.paste(p)?
         "copy" => if a.send("action", p, .Act) { a.tell("Copied")? }
         "open" => {
-            if !a.send("action", p, .Open) { return }
+            if !opens(a.items[at]) || !a.send("action", p, .Open) { return }
             if a.prefs.root == 0 { a.hide() }
         }
         "use" => a.press_offer(index, 1)?
         "scan" => {
+            a.sheet_for = a.here(.Search)
             if a.items[at].metadata.vision is .Some(_) { let _ = a.send("vision_details", p, .Details); return }
             p.action = "reanalyze"
             let _ = a.send("vision_command", p, .Scan)
@@ -292,8 +309,17 @@ pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
     }
 }
 
+/// Alt alone goes to the favorites and back when it is let go: with a number it goes to another source.
+fn App.release(mut a: App, k: Key) needs { Sys } {
+    if k.sym != ALT_L && k.sym != ALT_R { return }
+    let alone = std.mem.replace(mut a.alt_alone, false)
+    if !alone || !a.open || !a.at_clips() || a.report.open || a.full.open { return }
+    if a.kind() == "favorite" { a.choose_tab(0) } else { a.choose_kind("favorite") }
+}
+
 fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     if !a.open { return }
+    a.alt_alone = (k.sym == ALT_L || k.sym == ALT_R) && !k.ctrl && !k.logo && !k.shift
     a.caret_on = true
     if !a.hand.quiet { a.hand.quiet = true; a.look_under() }
     if a.report.open {
@@ -312,13 +338,16 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     let n = a.shown.len()
     if k.sym == ESCAPE { a.hide(); return }
     if k.sym == TAB || k.sym == BACK_TAB {
-        if k.ctrl { a.choose_tab(if k.shift || k.sym == BACK_TAB { (a.tab + 7) % 8 } else { (a.tab + 1) % 8 }) } else { a.type_on(!a.typing) }
+        let tabs = std.num.max(a.tabs.len(), 1)
+        if k.ctrl { a.choose_tab((a.tab + if k.shift || k.sym == BACK_TAB { tabs - 1 } else { 1 }) % tabs) } else { a.type_on(!a.typing) }
         return
     }
-    if k.sym == ALT_L || k.sym == ALT_R { a.choose_tab(if a.tab == 1 { 0 } else { 1 }); return }
+    if k.sym == ALT_L || k.sym == ALT_R { return }
+    let digit = if k.sym >= 0x31 && k.sym <= 0x39 { (k.sym - 0x30).to_u64() } else { 0 }
+    if k.alt && !k.ctrl && !k.logo && digit != 0 { if !k.again { a.go_number(digit.to_i64())? }; return }
     if k.ctrl && !k.alt && !k.logo {
         if k.sym == 0x66 { a.type_on(true); return }
-        if k.sym == 0x7a && a.talk.undo.len() > 0 { a.undo(); return }
+        if k.sym == 0x7a && a.talk.undo.len() > 0 && a.at_clips() { a.undo(); return }
         if k.sym == 0x73 { a.deed(a.sel, "star")?; return }
         if k.sym == 0x68 {
             if a.item_at(a.sel) is .Some(at) && a.items[at].sensitive && !a.items[at].placeholder {
@@ -328,10 +357,10 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
             }
             return
         }
-        if k.sym >= 0x31 && k.sym <= 0x39 { let id = a.card_seen((k.sym - 0x31).to_u64()); a.use_card(id, false)?; return }
+        if digit != 0 { let id = a.card_whole(digit - 1); a.use_card(id, false)?; return }
     }
     if k.sym == RETURN || k.sym == ENTER {
-        if n == 0 && !a.talk.asking && a.seen().many == 0 { a.go_way(0); return }
+        if n == 0 && a.filled && !a.talk.asking && a.seen().many == 0 { a.go_way(0)?; return }
         let id = a.chosen_seen()
         a.use_card(id, k.ctrl)?
         return
@@ -354,7 +383,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         }
         _ => {}
     }
-    if k.text == "" || k.ctrl || k.alt || k.logo { return }
+    if k.text == "" || k.ctrl || k.alt || k.logo || a.is_colon(k.text)? { return }
     a.query.go(a.query.text.len(), false)
     a.query.insert(k.text)
     a.typing = true
@@ -367,11 +396,15 @@ fn App.screenful(a: App) -> u64 {
     std.num.max(a.index_at(a.start(a.sel) + a.spot.reach()) - a.sel, 2) - 1
 }
 
-/// Text from the clipboard for the search field.
+/// Text from the clipboard, for the field that asked for it: if that is not the one with the caret any more, for none.
 pub fn App.pasted(mut a: App, text: str) needs { Sys } fails { std.os.Errno } {
-    if a.took_theme(text) || text == "" { return }
-    if a.prefs.root != 0 && a.s.focus == a.prefs.root { a.type_prefs(text)?; return }
-    if !a.typing { return }
+    let to = std.mem.replace(mut a.fetched_for, Where {})
+    if to != a.here(to.into) { return }
+    if to.into == .Settings {
+        if !a.took_theme(text) && text != "" && a.prefs.root != 0 && a.s.focus == a.prefs.root { a.type_prefs(text)? }
+        return
+    }
+    if !a.open || !a.typing || a.prefs.root != 0 || text == "" { return }
     a.query.insert(text)
     a.asked_other()
 }
@@ -381,6 +414,7 @@ fn App.type_key(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     if k.sym == DOWN || k.sym == RIGHT && end && !k.shift { a.type_on(false); return }
     if k.sym == BACKSPACE && a.query.text == "" { a.choose_tab(0); return }
     if a.query.spare(k) { a.deed(a.sel, "delete")?; return }
+    if !k.ctrl && !k.alt && !k.logo && a.is_colon(k.text)? { return }
     match a.query.press(k) {
         .Changed => a.asked_other()
         .Moved => a.type_on(true)

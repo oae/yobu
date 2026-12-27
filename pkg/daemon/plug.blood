@@ -120,6 +120,10 @@ pub struct Run {
     priv until: u64
 }
 
+/// One that could not be started. Its first turn answers why.
+fn Run.failed(why: str) -> Run { Run { to: -1, from: -1, ask: Ask { bytes: [], text: 0 }, nap: 0, until: 0, bad: why.clone() } }
+fn Run.is_over(r: Run) -> bool { r.pid == 0 }
+
 /// Starts `program` with nothing of the daemon's: no environment, no other descriptor. It opens the image itself. `poll` answers with
 /// `token` when `turn` is to be called.
 pub fn Run.start(program: str, move ask: Ask, mut poll: std.sys.Poller, token: std.sys.Token, now: u64) -> Run
@@ -421,26 +425,33 @@ fn actions_of(b: [u8], mut at: u64) -> Vec<CardAction> fails { yobu.base.Fault }
 }
 
 /// What could be read as the letter behind it, in the small form: a large Greek upsilon is a Y, a small one a u. From
-/// Unicode's list of characters that look alike.
-const ALIKE: [(str, u8); 18] = [
+/// Unicode's list of characters that look alike. An l stands with the i.
+const ALIKE: [(str, u8); 25] = [
     ("4@ªàáâãäåāăąǎǟǡǻȁȃȧɑάαаӑӓᎪᗅḁẚạảấầẩẫậắằẳẵặἀἁἂἃἄἅἆἇὰάᾀᾁᾂᾃᾄᾅᾆᾇᾰᾱᾲᾳᾴᾶᾷꓮ", 'a')
     ("8ßƀƃƅɓβбвьѣҍᏏᏴᑲᑳᖯᗷḃḅḇʙⲃꓐ", 'b')
     ("¢çćĉċčȼϲсҫငၚᏟḉⲥꓚ", 'c')
     ("ðďđƌɖɗԁᎠᏧᑯᗞᗪḋḍḏḑḓꓒꓓ", 'd')
     ("3ɛèéêëēĕėęěȅȇȩɇέεеѐёєҽҿӗᎬḕḗḙḛḝẹẻẽếềểễệἐἑἒἓἔἕὲέ€ⴹꓰ", 'e')
     ("ƒϝքᖴḟṡẝꓝ", 'f')
+    ("ĝğġģǧǵḡɡɢցԍɠǥ", 'g')
     ("ĥħȟɦʜʰήηнћңһӈӊհᎻᏂᏲᕼḣḥḧḩḫẖἠἡἢἣἤἥἦἧὴήᾐᾑᾒᾓᾔᾕᾖᾗῃⲏꓧꚕ", 'h')
     ("!1l|ⁱìíîïĩīĭįİıĺļľłƚǀǐȉȋɨɩɪɫɭͺΐίιϊіїӏւᎥᛁḭḯḷḹḻḽỉịἰἱἲἳἴἵἶἷὶίῐῑῒῖῗⲓⵏꓲꙇ\u{5d5}\u{5df}\u{627}\u{661}\u{6f1}", 'i')
+    ("ĵǰјϳʝɉյ", 'j')
     ("ķĸƙǩκкќқҟᏦᛕḱḳḵⲕꓗ", 'k')
+    ("ḿṁṃмᴍɱʍϻӎ", 'm')
+    ("ñńņňǹṅṇṉṋոռպпŋɲɳƞնղ", 'n')
     ("0ºòóôõöøōŏőơǒǫǭǿȍȏȫȭȯȱɵθοσόϭоѳӧөӫօ०০੦૦ଠ୦௦౦೦ഠ൦๐໐ဝ၀ჿዐᎤᎾᏫ០ṍṏṑṓọỏốồổỗộớờởỡợὀὁὂὃὄὅὸόⲑⲟⴱⵁⵔ〇ꓳ\u{5e1}\u{647}\u{665}\u{6be}\u{6c1}\u{6d5}\u{7c0}", 'o')
     ("þƥƿρϸрᏢᑭṕṗῤῥⲣⳏꓑ", 'p')
+    ("ԛզգɋ", 'q')
     ("ŕŗřȑȓɍɼɽʀʳгѓғᎡᎱᏒᖇṙṛṝṟⲅꓣ", 'r')
     ("5śŝşšƽșʂˢѕտടᏕᏚṡṣṥṧṩꓢ$", 's')
     ("7ţťŧƭțʈτтҭᎢṫṭṯṱẗⲧꓔ", 't')
     ("vùúûüũūŭůűųưǔǖǘǚǜȕȗʉʋΰυϋύџսሀᏌᑌṳṵṷṹṻụủứừửữựὐὑὒὓὔὕὖὗὺύῠῡῢῦῧꓴ", 'u')
     ("νѵѷᏙᐯṽṿⴸꓦꛟ\u{5d8}\u{667}\u{6f7}", 'v')
     ("ŵɯʷωшѡѽԝաᎳᏔẁẃẅẇẉẘⲽꓪ", 'w')
+    ("ẋẍхχӽӿ", 'x')
     ("¥ýÿŷƴȳɏɣʏʸγυϋύϒϓϔуўүұӯӱӳყᎩᎽẏẙỳỵỷỹỿὑὓὕὗὺύῠῡⲩꓬ", 'y')
+    ("źżžẑẓẕʐʑʒƶȥӡ", 'z')
 ]
 /// Letters in another dress, from where to where: small capitals and raised ones, in circles and boxes, for mathematics,
 /// joined, numbers that are letters. No name needs them.
@@ -455,23 +466,44 @@ fn reads_as(c: u32, letter: u8) -> bool {
     false
 }
 
-/// Whether a text could be taken for one of the things that only Yobu says.
-fn sounds_like_yobu(name: str) -> bool {
+/// The letters of a text in the small form, none when they are in another dress.
+fn letters_of(text: str) -> Option<Vec<u32>> {
     let letters: Vec<u32> = []
-    for c in name.chars() {
+    for c in text.chars() {
         let c: u32 = std.text.fold_char(c)
         // Wide ones, and those that flags are made of.
         let c = if c >= 0xff01 && c <= 0xff5e { c - 0xfee0 } else if c >= 0x1f1e6 && c <= 0x1f1ff { c - 0x1f185 } else { c }
-        for (from, to) in DRESSED { if c >= from && c <= to { return true } }
+        for (from, to) in DRESSED { if c >= from && c <= to { return .None } }
         // What cannot be read as a letter does not part the others: `Y.o.b.u`.
         if c >= 'a' && c <= 'z' || ALIKE.any(|a| reads_as(c, a.1)) { letters.push(c) }
     }
+    .Some(letters)
+}
+
+/// Where `word` ends if it can be read from `from` on, else 0.
+fn reads_from(letters: Vec<u32>, from: u64, word: str) -> u64 {
+    let at = from
+    for k in 0..word.len() {
+        let c = word.byte(k)
+        if at < letters.len() && (reads_as(letters[at], c) || c == 'l' && reads_as(letters[at], 'i')) { at += 1; continue }
+        // Two letters that stand close together.
+        if c != 'm' || at + 1 >= letters.len() || !reads_as(letters[at], 'r') || !reads_as(letters[at + 1], 'n') { return 0 }
+        at += 2
+    }
+    at
+}
+
+/// Whether a text could be taken for one of the things that only Yobu says.
+fn sounds_like_yobu(name: str) -> bool {
+    let .Some(letters) = letters_of(name) else { return true }
     for word in ["yobu", "secret", "checked", "verified", "password", "trusted"] {
-        for from in 0..letters.len() {
-            let same: u64 = 0
-            while same < word.len() && from + same < letters.len() && reads_as(letters[from + same], word.byte(same)) { same += 1 }
-            if same == word.len() { return true }
-        }
+        for from in 0..letters.len() { if reads_from(letters, from, word) > 0 { return true } }
     }
     false
+}
+
+/// Whether a name as a whole could be taken for `other`, which has small letters only.
+fn looks_like(name: str, other: str) -> bool {
+    let .Some(letters) = letters_of(name) else { return true }
+    letters.len() > 0 && reads_from(letters, 0, other) == letters.len()
 }

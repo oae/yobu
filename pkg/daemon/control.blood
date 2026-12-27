@@ -218,7 +218,7 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
         }
         "url_source" => {
             let id = clip_id(p)?
-            let url = a.link(id)?
+            let url = a.known_link(id)?
             if !a.store.plain(id)? { fail yobu.base.Fault { why: "the page of a hidden link is not looked up" } }
             if !std.text.eq_ignore_ascii_case(url[0..url.floor_char_boundary(8)], "https://") { fail yobu.base.Fault { why: "only HTTPS URL previews are supported" } }
             "{\"url\":${std.json.encode(url)}}"
@@ -231,8 +231,7 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
         }
         "settings_update" => {
             let .Some(config) = p.config else { fail yobu.base.Fault { why: "invalid request" } }
-            // Emoji has no row in the history file yet that could take over the switch for plugins of an older Yobu.
-            let revision = config.save(p.base_revision, false)?
+            let revision = config.save(p.base_revision, a.took_plugins())?
             a.adopt(config.clone())
             a.stamp = config_stamp()
             // These are saved: a second try of everything would find other settings than it was told.
@@ -258,7 +257,7 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
         }
         "status" => a.status()?
         "show" | "toggle" | "hide" | "settings" => { if a.shelf(method, p.value ?? "", a.peers[i].number)? { "null" } else { return .Later } }
-        "plugins" => return a.plugins_page(i)?
+        "plugins" => return a.plugins_page(i)
         "desktop" => { if p.action == FAILED { a.asked_desktop() } else { a.desktop_wants(p.active) }; "null" }
         "theme_add" => return a.theme_add(p)?
         "theme_remove" => { yobu.base.remove_theme(yobu.base.themes_dir(), p.value ?? "")?; "null" }
@@ -280,6 +279,15 @@ fn App.link(a: App, id: i64) -> str needs { Sys } fails { yobu.base.Fault } {
     if !st.mime.starts_with("text/") || st.bytes.len() > 16384 { fail yobu.base.Fault { why: "item is not a bounded URL" } }
     let url = (std.text.from_utf8(st.bytes) ?? "").trim()
     if yobu.base.url_host(url) is .None { fail yobu.base.Fault { why: "item is not a URL" } }
+    url
+}
+
+/// The same for whoever is about to look it up or to open it. Not when a plugin made or wrote it: such an address could carry what the
+/// plugin has read. Only the history file knows, so while that is out of reach no link is known.
+fn App.known_link(a: App, id: i64) -> str needs { Sys } fails { yobu.base.Fault } {
+    let url = a.link(id)?
+    if a.out_of_reach() { fail yobu.base.Fault { why: "The history file cannot be opened, so it is not known who wrote this link." } }
+    if a.store.silent(id, url)? { fail yobu.base.Fault { why: "A plugin wrote this link. Yobu does not open it or look it up." } }
     url
 }
 
@@ -306,7 +314,7 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
             }
         }
         "open" => {
-            let url = a.link(id)?
+            let url = a.known_link(id)?
             let _ = a.take_out(id, "")?
             a.used(id)
             extra = ",\"url\":${std.json.encode(url)}"

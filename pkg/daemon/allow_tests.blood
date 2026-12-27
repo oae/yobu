@@ -1,0 +1,419 @@
+/// Plugins of strangers: what their folders may hold, what they may call themselves, and what a person's yes is good for. Every
+/// plugin here is made up, and what `yobu-plug` would say of its plugin.json is known already, so that no process has to start.
+/// scripts/e2e/allow.py does the same with the real programs.
+namespace yobu.daemon
+
+/// The number of the first install in a history that is in memory only.
+const FIRST: i64 = 1 << 40
+
+fn card(id: str, name: str) -> Card { Card { id: id.clone(), name: name.clone(), by: "Sample", version: (1, 0, 0), about: "Made up.", icon: "" } }
+fn list_card(id: str, name: str) -> Card { let c = card(id, name); c.list = "items.tsv"; c }
+fn tool_card(id: str, name: str) -> Card { let c = card(id, name); c.actions = [CardAction { id: "sort", label: "Sort it", kinds: ["text"] }]; c }
+
+/// Puts a folder where the person would, with these files beside a plugin.json that stands for `c`.
+fn App.put(mut a: App, folder: str, c: Card, files: Vec<(str, Vec<u8>)>) needs { Sys } fails { std.sys.IoError } {
+    let dir = "${yobu.base.plugins_dir()}/$folder"
+    std.sys.Fs.make_dir_all(dir)?
+    let json = text_bytes("made up for $folder ${c.name} ${c.id}")
+    a.folder.cards.push((yobu.base.hex(std.hash.blake3(json)), c.clone()))
+    std.sys.Fs.write("$dir/plugin.json", json)?
+    for f in files { std.sys.Fs.write("$dir/${f.0}", f.1)? }
+}
+fn unread_why(dir: str) -> str needs { std.os.Libc, std.os.FdAtSys } { match try read_files(dir, true) { .Ok(_) => "", .Err(f) => f.why } }
+fn App.called(mut a: App, name: str) -> str needs { Sys } { match try a.source_called(name) { .Ok(whole) => whole, .Err(f) => f.why } }
+fn App.nothing(a: App) -> bool needs { Sys } { (a.store.plugins() catch { yobu.base.Fault { .. } => return false }).is_empty() }
+fn stranger(c: Card) -> str { foreign_to(["Emoji", "Applications"], c) }
+/// What a small image looks like from outside.
+fn an_image(n: u8) -> Vec<u8> { let b = least_image(); b[2 * PAGE - 1] = n; b }
+
+/// The answer to a request that needs the folder to be read.
+fn App.asks(mut a: App, i: u64, method: str, params: str) -> str needs { Sys } {
+    a.peers[i].out.clear()
+    let said = hears(mut a, i, method, params)
+    if said != "later" { return said }
+    let cards = a.folder.cards.clone()
+    while a.folder.has_more() { a.read_on() }
+    // A real one would be read again.
+    a.folder.cards = cards
+    for piece in a.peers[i].out { let line = std.text.from_utf8_lossy(piece); if line.starts_with("{\"ok\"") { return line } }
+    "nothing"
+}
+fn App.rows(mut a: App) -> Vec<str> needs { Sys } fails { std.json.Bad } {
+    let r = std.json.decode<yobu.base.Reply>(a.asks(0, "plugins", ""))?
+    [std.text.join([p.name.clone(), p.title.clone(), p.state.clone(), "${p.changed}", p.why.clone()], "|") for p in std.json.decode<yobu.base.Plugins>(r.data)?.plugins]
+}
+fn App.looks_at(mut a: App, name: str) -> yobu.base.PluginLook needs { Sys } fails { std.json.Bad } {
+    let r = std.json.decode<yobu.base.Reply>(a.asks(1, "plugin_look", "\"name\":\"$name\""))?
+    std.json.decode<yobu.base.PluginLook>(r.data)?
+}
+fn App.says_yes(mut a: App, i: u64, look: u64, digest: str) -> str needs { Sys } { hears(mut a, i, "plugin_allow", "\"look\":$look,\"digest\":\"$digest\"") }
+fn App.shows(mut a: App) -> yobu.base.Sources needs { Sys } fails { std.json.Bad } { std.json.decode<yobu.base.Sources>(hears(mut a, 1, "sources", ""))? }
+/// `"plugin":N,"turn":N` of the one install there is.
+fn App.the_one(mut a: App) -> str needs { Sys } fails { yobu.base.Fault, std.NotFound } {
+    let all = a.store.plugins()?.map(|p| "\"plugin\":${p.plugin},\"turn\":${p.turn}")
+    if all.len() != 1 { fail std.NotFound {} }
+    all[0].clone()
+}
+fn ready(mut a: App) { a.folder.wall = .Holds; a.shown.ours = [Ours { folder: "emoji", face: Face { name: "Emoji", by: "Yobu", version: "1.0.0", about: "", ability: "list" }, digest: "" }] }
+
+test "a plugin's folder: only plain files of the person, and nothing but what a plugin has" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let at = dir.path()
+        let good = "$at/good"
+        std.sys.Fs.create_dir_mode(good, 0o700)?
+        std.sys.Fs.write("$good/plugin.json", b"{}".to_vec())?
+        assert unread_why(good) == "" && unread_why("$at/none") == NO_FOLDER && unread_why("$good/plugin.json") == NO_FOLDER
+        // A link to it is another thing than the folder: where it leads can change at any moment.
+        std.sys.Fs.symlink(good, "$at/link")?
+        assert unread_why("$at/link") == NO_FOLDER && (try read_files("$at/link", false)) is .Ok(_)
+        // What belongs to somebody else can be changed by them.
+        if (std.os.current_euid() ?? 0) != 0 { assert unread_why("/etc") == "It belongs to somebody else." }
+
+        // A link to a file of the person's own would show it on the Allow page and keep it as the plugin's list.
+        std.sys.Fs.write("$at/secret", b"a\tb\n".to_vec())?
+        std.sys.Fs.symlink("$at/secret", "$good/items.tsv")?
+        assert unread_why(good).starts_with("items.tsv is not a file of a plugin.")
+        std.sys.Fs.remove("$good/items.tsv")?
+        // A folder and a socket with the name of a file.
+        std.sys.Fs.create_dir_mode("$good/items.tsv", 0o700)?
+        assert unread_why(good).starts_with("items.tsv is not a file of a plugin.")
+        std.sys.Fs.remove_tree("$good/items.tsv")?
+        std.os.close(std.os.unix_listen("$good/items.tsv", 1)?)?
+        assert unread_why(good) == "items.tsv cannot be read, or is too long."
+        std.sys.Fs.remove("$good/items.tsv")?
+        std.sys.Fs.write("$good/items.tsv", Vec.filled(yobu.base.LIST_BYTES + 1, 'a'))?
+        assert unread_why(good) == "items.tsv cannot be read, or is too long."
+        std.sys.Fs.write("$good/items.tsv", Vec.filled(yobu.base.LIST_BYTES, 'a'))?
+        assert unread_why(good) == ""
+        // Every other name, and names that would do something to a terminal.
+        for name in ["README.md", "x64.img.old", ".hidden", "a\u{1b}]0;b\u{7}", "a\nb", "\u{202e}gmi.46x", "a b"] {
+            std.sys.Fs.write("$good/$name", b"a".to_vec())?
+            let said = unread_why(good)
+            assert said.contains("is not a file of a plugin.") || said.starts_with("A file in it has a name")
+            for c in said.chars() { assert !yobu.base.unseen(c) && !yobu.base.turning(c) }
+            std.sys.Fs.remove("$good/$name")?
+        }
+        // So many files that only listing them takes a while.
+        for i in 0..300u64 { std.sys.Fs.write("$good/a$i", [])? }
+        assert unread_why(good) == "It has more files than a plugin has."
+    }
+}
+
+test "strangers: what is kept for Yobu, and names that look like it" {
+    assert stranger(list_card("dev.sample.a", "Kaomoji")) == "" && stranger(list_card("dev.sample.a", "Emoji kitchen")) == "" && stranger(list_card("org.yobu-fans.a", "Fun")) == ""
+    for id in ["app.yobu", "app.yobu.emoji", "app.yobu.new"] { assert stranger(list_card(id, "Fun")) == "Its id is kept for what comes with Yobu." }
+    for name in ["Emoji", "EMOJI", "emoji ", "E-moji", "Em0ji", "Emoj1", "Ernoji", "\u{415}\u{43c}\u{43e}\u{458}\u{456}", "Émòjî", "\u{1d404}moji", "\u{ff25}moji", "App1ications", "Appl\u{131}cat\u{131}ons"] {
+        assert stranger(list_card("dev.sample.a", name)) != ""
+    }
+    for by in ["Yobu", "yobu", "The Yobu project", "Y0bu", "\u{403}\u{443}obu Yo.bu", "\u{3a5}\u{43e}bu", "Checked by all", "Verified author"] {
+        let c = list_card("dev.sample.a", "Fun")
+        c.by = by.clone()
+        assert stranger(c) == "Its author has a name that only Yobu may use."
+    }
+}
+
+test "the Plugins page: every state of a folder, and the first of two with one id" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            ready(mut a)
+            let list = text_bytes("a\tthe first\n")
+            a.put("a-list", list_card("dev.sample.list", "Sample list"), [("items.tsv", list.clone())])?
+            a.put("b-again", list_card("dev.sample.list", "Another"), [("items.tsv", list.clone())])?
+            a.put("c-tool", tool_card("dev.sample.tool", "Sample tool"), [("x64.img", an_image(1)), ("arm64.img", least_image())])?
+            a.put("d-app", list_card("app.yobu.emoji", "Smileys"), [("items.tsv", list.clone())])?
+            a.put("e-emoji", list_card("dev.sample.emoji", "Emo\u{458}i"), [("items.tsv", list.clone())])?
+            a.put("f-unseen", list_card("dev.sample.unseen", "Unseen"), [("items.tsv", text_bytes("a\tb\nrm\u{200b}\tc\n"))])?
+            a.put("g-both", list_card("dev.sample.both", "Both"), [("items.tsv", list.clone()), ("x64.img", an_image(1))])?
+            a.put("h-none", tool_card("dev.sample.none", "None"), [])?
+            a.put("i-odd", tool_card("dev.sample.odd", "Odd"), [("x64.img", b"\x7fELF".to_vec()), ("arm64.img", an_image(1))])?
+            let look = card("dev.sample.look", "Look")
+            look.looks = ["code"]
+            a.put("j-look", look, [("x64.img", an_image(1))])?
+            let elsewhere = list_card("dev.sample.elsewhere", "Elsewhere")
+            elsewhere.list = "other.tsv"
+            a.put("k-elsewhere", elsewhere, [("items.tsv", list.clone())])?
+            // What is hidden or no folder is not looked at.
+            a.put(".l", list_card("dev.sample.hidden", "Hidden"), [("items.tsv", list.clone())])?
+            std.sys.Fs.write("${yobu.base.plugins_dir()}/notes", b"a".to_vec())?
+            std.sys.Fs.symlink("${yobu.base.plugins_dir()}/a-list", "${yobu.base.plugins_dir()}/m-link")?
+            std.sys.Fs.make_dir_all("${yobu.base.plugins_dir()}/n\u{202e}\u{1b}[2J")?
+            let rows = a.rows()?
+            let want = [
+                "folder/dev.sample.list|Sample list|new|false|"
+                "folder/dev.sample.unseen|Unseen|broken|false|Line 2: a character that cannot be seen."
+                "folder/dev.sample.both|Both|broken|false|x64.img is not a file of such a plugin."
+                "folder/dev.sample.none|None|broken|false|It has no arm64.img and no x64.img."
+                "folder/dev.sample.look|Look|old|false|Needs a newer Yobu."
+                "folder/dev.sample.elsewhere|Elsewhere|broken|false|Its list has to be in items.tsv."
+                "|b-again|broken|false|Another folder has a plugin with the same id: a-list"
+                "|d-app|broken|false|Its id is kept for what comes with Yobu."
+                "|e-emoji|broken|false|Its name is that of a plugin that comes with Yobu."
+                "|m-link|broken|false|It is a link. The folder itself has to be here."
+                "|A folder with an odd name|broken|false|It has no plugin.json."
+            ]
+            for w in want { if !yobu.base.one_of(rows, w) { std.sys.Stdio.eprintln("missing: $w\n${std.text.join(rows, "\n")}"); assert false } }
+            assert !rows.any(|r| r.contains("Hidden") || r.contains("notes")) && rows.any(|r| r.contains("|Odd|broken|false|") && r.contains(".img is not what `yobu plugin build` makes."))
+            // None of these can be allowed, and a broken list is not even shown.
+            for w in want {
+                let name = w.split("|")[0].clone()
+                if name == "" || name == "folder/dev.sample.list" { continue }
+                let l = a.looks_at(name)?
+                assert l.look == 0 && l.flaw != "" && l.size == 0 && a.says_yes(1, 0, l.digest) == CHANGED_PLUGIN && a.store.plugins()?.is_empty()
+            }
+            assert a.asks(1, "plugin_look", "\"name\":\"folder/app.yobu.emoji\"").contains("This plugin is not there any more.")
+            assert a.asks(1, "plugin_look", "\"name\":\"\"") == "null"
+        }
+    }
+}
+
+test "the Plugins page: not more folders than anybody has" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            ready(mut a)
+            for i in 0..80u64 { a.put("p${100 + i}", list_card("dev.sample.p$i", "P$i"), [("items.tsv", text_bytes("a\tb\n"))])? }
+            let rows = a.rows()?.filter(|r| !r.contains("Emoji"))
+            assert rows.len() == 65 && rows[64] == "|p164|broken|false|Only the first 64 folders are looked at."
+        }
+    }
+}
+
+test "Allow: only what was looked at, once, by the one who looked" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            ready(mut a)
+            a.shown.ours = [Ours { folder: "x", face: Face { name: "X", by: "Yobu", version: "", about: "", ability: "" }, digest: "" }]
+            let name = "folder/dev.sample.tool"
+            let c = tool_card("dev.sample.tool", "Sample tool")
+            a.put("tool", c, [(own_image(), an_image(1))])?
+            let folder = "${yobu.base.plugins_dir()}/tool"
+            let l = a.looks_at(name)?
+            assert l.look != 0 && l.flaw == "" && l.plugin == 0 && l.from.ends_with("/plugins/tool") && l.buttons == ["Sort it"] && l.says.len() == 3 && l.size == 0 && l.digest.len() == 64
+            // Guessed, for another digest, by somebody else, and for a page that was closed: each try ends the look.
+            assert a.says_yes(1, l.look + 1, l.digest) == CHANGED_PLUGIN && a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.nothing()
+            let l = a.looks_at(name)?
+            assert a.says_yes(1, l.look, "00".repeat(32)) == CHANGED_PLUGIN && a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.nothing()
+            let l = a.looks_at(name)?
+            assert a.says_yes(0, l.look, l.digest) == "Only Yobu's own window may do this." && a.asks(1, "plugin_look", "\"name\":\"\"") == "null" && a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.nothing()
+            // A look of before another one, of before the history was opened, and of a shelf that has gone.
+            let old = a.looks_at(name)?
+            let l = a.looks_at(name)?
+            assert old.look != l.look && a.says_yes(1, old.look, old.digest) == CHANGED_PLUGIN
+            let l = a.looks_at(name)?
+            a.plugins_anew()
+            assert a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.nothing()
+            let l = a.looks_at(name)?
+            a.close_own()
+            assert a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.nothing()
+            // Another shelf has another number, even if it learned what this one was told.
+            let l = a.looks_at(name)?
+            a.peers[1].number = 77
+            assert a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.nothing()
+            a.peers[1].number = 2
+
+            // The folder is swapped between the look and the yes: what is kept is what was looked at.
+            let l = a.looks_at(name)?
+            std.sys.Fs.write("$folder/${own_image()}", an_image(66))?
+            assert a.says_yes(1, l.look, l.digest) == "{\"plugin\":$FIRST,\"turn\":1}"
+            let kept = "${yobu.base.allowed_dir()}/${l.digest}"
+            assert std.sys.Fs.read("$kept/${own_image()}")? == an_image(1) && std.sys.Fs.stat(kept)?.mode & 0o777 == 0o700 && std.sys.Fs.stat("$kept/${own_image()}")?.mode & 0o777 == 0o400
+            assert std.sys.Fs.list(yobu.base.allowed_dir())?.len() == 1 && a.store.plugin_images(FIRST)? == l.files.filter(|f| f.name == own_image())
+            assert a.rows()?.contains("$name|Sample tool|on|true|")
+            assert a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.store.plugins()?.len() == 1 && a.store.plugins()?[0].turn == 1
+            assert a.shows()?.tools == [yobu.base.Tool { plugin: FIRST, turn: 1, title: "Sample tool", action: "sort", label: "Sort it", kinds: ["text"] }]
+
+            // Once it is allowed as it lies there, there is nothing to allow: the page shows what is installed.
+            std.sys.Fs.write("$folder/${own_image()}", an_image(1))?
+            let l = a.looks_at(name)?
+            assert l.look == 0 && l.flaw == "" && l.plugin == FIRST && l.buttons == ["Sort it"] && a.says_yes(1, 0, l.digest) == CHANGED_PLUGIN
+            // Without its folder it goes on.
+            let all = l.files.clone()
+            std.sys.Fs.remove_tree(folder)?
+            let l = a.looks_at(name)?
+            assert a.rows()?.contains("$name|Sample tool|on|false|") && l.look == 0 && l.plugin == FIRST && l.files == all
+            // Without Yobu's own copy it does not.
+            std.sys.Fs.remove_tree(kept)?
+            assert a.rows()?.contains("$name|Sample tool|broken|false|$OLD_IMAGE") && a.shows()?.tools.is_empty()
+        }
+    }
+}
+
+test "Allow: an update, a switch and a removal each end what was meant before" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            ready(mut a)
+            let name = "folder/dev.sample.list"
+            let put = "${yobu.base.plugins_dir()}/list/items.tsv"
+            a.put("list", list_card("dev.sample.list", "Sample list"), [("items.tsv", text_bytes("a\tone\n"))])?
+            let l = a.looks_at(name)?
+            assert l.size == 6 && l.says.len() == 1 && a.says_yes(1, l.look, l.digest) == "{\"plugin\":$FIRST,\"turn\":1}"
+            let first = a.the_one()?
+            assert a.shows()?.sources.map(|s| "${s.name} ${s.number}") == ["clips 1", "$name 2"] && a.shows()?.news.len() == 1
+            assert hears(mut a, 1, "plugin_told", "\"plugin\":$FIRST") == "null" && a.shows()?.news.is_empty()
+            assert hears(mut a, 1, "entry", "$first,\"value\":\"\",\"action\":\"copy\"") == "invalid request" && hears(mut a, 1, "entry", "$first,\"value\":\"${"a".repeat(1001)}\",\"action\":\"copy\"") == "invalid request"
+            assert hears(mut a, 1, "plugin_option", "$first,\"action\":\"tone\",\"value\":\"3\"") == "null"
+            for odd in ["\"action\":\"tone\",\"value\":\"6\"", "\"action\":\"color\",\"value\":\"1\"", "\"action\":\"tone\""] { assert hears(mut a, 1, "plugin_option", "$first,$odd") == "invalid request" }
+            assert hears(mut a, 1, "source_data", first) == "{\"size\":6,\"uses\":[],\"tone\":3}" && hears(mut a, 1, "source_data", "$first,\"digest\":\"${l.digest}\"") == "{\"size\":0,\"uses\":[],\"tone\":3}"
+
+            // Another version: the old one runs until the yes. An open page for it ends when anything else changes.
+            std.sys.Fs.write(put, text_bytes("a\tone\nb\ttwo\n"))?
+            let l = a.looks_at(name)?
+            assert l.look != 0 && l.plugin == FIRST && l.turn == 1 && a.rows()?.contains("$name|Sample list|on|true|") && hears(mut a, 1, "source_data", first).contains("\"size\":6")
+            let l = a.looks_at(name)?
+            assert hears(mut a, 1, "plugin_switch", "$first,\"active\":false") == "null" && a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.shows()?.sources.len() == 1
+            for method in ["source_data", "entry", "plugin_switch", "plugin_remove", "plugin_option", "plugin_forget"] { assert hears(mut a, 1, method, "$first,\"active\":true,\"value\":\"a\",\"action\":\"copy\"") == CHANGED_PLUGIN }
+            let second = a.the_one()?
+            assert second != first && hears(mut a, 1, "source_data", second).contains("no list") && hears(mut a, 1, "plugin_switch", "$second,\"active\":true") == "null"
+            let l = a.looks_at(name)?
+            assert a.says_yes(1, l.look, l.digest) == "{\"plugin\":$FIRST,\"turn\":4}" && a.shows()?.sources[1].number == 2 && hears(mut a, 1, "source_data", a.the_one()?) == "{\"size\":12,\"uses\":[],\"tone\":3}"
+
+            // Three failures in a day. One of an earlier turn is nobody's.
+            let now = a.the_one()?
+            for _ in 0..5 { assert hears(mut a, 1, "plugin_failed", second) == "null" }
+            for _ in 0..2 { assert hears(mut a, 1, "plugin_failed", now) == "null" && a.shows()?.sources.len() == 2 }
+            assert hears(mut a, 1, "plugin_failed", now) == "null" && a.shows()?.sources.len() == 1 && a.rows()?.contains("$name|Sample list|off|false|Switched off: it failed three times today.")
+            assert hears(mut a, 1, "plugin_switch", "${a.the_one()?},\"active\":true") == "null" && a.rows()?.contains("$name|Sample list|on|false|")
+
+            // Removed: the folder stays, and what comes of it next has nothing of the old one.
+            let last = a.the_one()?
+            let l = a.looks_at(name)?
+            assert hears(mut a, 1, "plugin_remove", last) == "null" && a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.rows()?.contains("$name|Sample list|new|false|")
+            let l = a.looks_at(name)?
+            assert l.plugin == 0 && a.says_yes(1, l.look, l.digest) == "{\"plugin\":${FIRST + 2},\"turn\":1}" && hears(mut a, 1, "source_data", last) == CHANGED_PLUGIN && hears(mut a, 1, "source_data", a.the_one()?) == "{\"size\":12,\"uses\":[],\"tone\":0}"
+        }
+    }
+}
+
+test "sources by name, and none of the tools while the clipboard is off" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            ready(mut a)
+            a.shown.ours[0].id = "app.yobu.emoji"
+            for n in ["emoji", "app.yobu.emoji", "yobu/app.yobu.emoji"] { assert a.called(n) == "yobu/app.yobu.emoji" }
+            assert a.called("clips") == "clips" && a.called("moji") == "There is no source with this name." && a.called("") == "There is no source with this name."
+            a.put("list", list_card("dev.sample.emoji", "Sample list"), [("items.tsv", text_bytes("a\tone\n"))])?
+            a.put("tool", tool_card("dev.sample.tool", "Sample tool"), [(own_image(), an_image(1))])?
+            for n in ["list", "tool"] {
+                let l = a.looks_at(if n == "list" { "folder/dev.sample.emoji" } else { "folder/dev.sample.tool" })?
+                assert a.says_yes(1, l.look, l.digest).starts_with("{\"plugin\":")
+            }
+            // Only what comes with Yobu has a short name.
+            assert a.called("emoji") == "yobu/app.yobu.emoji" && a.called("dev.sample.emoji") == "folder/dev.sample.emoji" && a.called("dev.sample.tool") == "folder/dev.sample.tool cannot be opened: it is no source."
+            let s = a.shows()?
+            assert s.sources.map(|x| x.number) == [1, 2, 3] && s.tools.len() == 1
+            std.sys.Fs.make_dir_all(yobu.base.config_dir())?
+            std.sys.write_text(yobu.base.config_path(), "[clipboard]\nenabled = false\n")?
+            let s = a.shows()?
+            assert s.sources.map(|x| x.number) == [2, 3] && s.tools.is_empty() && a.called("clips") == OFF
+            let emoji = a.store.plugins()?[0].clone()
+            assert hears(mut a, 1, "plugin_remove", "\"plugin\":${emoji.plugin},\"turn\":${emoji.turn}") == "What comes with Yobu can be switched off, but not removed."
+            assert hears(mut a, 1, "plugin_switch", "\"plugin\":${emoji.plugin},\"turn\":${emoji.turn},\"active\":false") == "null" && a.called("emoji") == "yobu/app.yobu.emoji is switched off."
+        }
+    }
+}
+
+test "an older Yobu was told to use no plugins: then what comes with Yobu starts off" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            std.sys.Fs.make_dir_all(yobu.base.config_dir())?
+            for (text, on) in [("[plugins]\nenabled = false\n", false), ("[plugins]\nenabled = true\n", true), ("", true)] {
+                let a = an_app(dir.path())?
+                defer { no_app(move a); std.sys.Fs.remove("${dir.path()}/w") ?? () }
+                ready(mut a)
+                a.shown.ours[0].id = "app.yobu.emoji"
+                // As long as nobody can read what it was told, nothing is decided.
+                std.sys.write_text(yobu.base.config_path(), "plugins = 1\n")?
+                assert a.shows()?.sources.len() == 1 && a.store.plugins()?.is_empty()
+                std.sys.write_text(yobu.base.config_path(), text)?
+                assert a.shows()?.sources.len() == (if on { 2 } else { 1 }) && a.store.plugins()?[0].enabled == on
+            }
+        }
+    }
+}
+
+test "Yobu's own copies: only what is nobody's goes, and a link is no folder" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let at = dir.path()
+        provide { std.sys.Env.Fixed(at_home(at)?) } {
+            let images: Vec<FileBytes> = [FileBytes { name: own_image(), bytes: an_image(1), digest: std.hash.blake3(an_image(1)) }]
+            let digest = "ab".repeat(32)
+            let all = yobu.base.allowed_dir()
+            // Somebody has put a link there that leads to a folder of theirs, or left half a copy.
+            std.sys.Fs.make_dir_all("$at/theirs")?
+            std.sys.Fs.write("$at/theirs/mine", b"a".to_vec())?
+            std.sys.Fs.make_dir_all(all)?
+            for name in [digest.clone(), "$digest.new"] { std.sys.Fs.symlink("$at/theirs", "$all/$name")? }
+            keep_images(images, digest)?
+            assert std.sys.Fs.lstat("$all/$digest")?.kind is .Dir && std.sys.Fs.read("$all/$digest/${own_image()}")? == an_image(1) && std.sys.Fs.list("$at/theirs")?.len() == 1 && std.sys.Fs.list(all)?.len() == 1
+            // One that is not what was allowed is written anew.
+            std.sys.Fs.remove("$all/$digest/${own_image()}")?
+            std.sys.Fs.write("$all/$digest/${own_image()}", an_image(2))?
+            keep_images(images, digest)?
+            assert holds("$all/$digest", images)
+            clear_away("$all/$digest")
+
+            let a = an_app(at)?
+            defer no_app(move a)
+            ready(mut a)
+            for name in [digest, "$digest.new", "older", "AB".repeat(32), "ab".repeat(31)] { std.sys.Fs.make_dir_all("$all/$name")? }
+            std.sys.Fs.symlink("$at/theirs", "$all/${"cd".repeat(32)}")?
+            // A history in memory does not know whose they are.
+            a.sweep()
+            assert std.sys.Fs.list(all)?.len() == 6
+            yobu.store.Store.close(std.mem.replace(mut a.store, yobu.store.Store.open("$at/made-up.db", Vec.filled(32, 7u8).view_of())?))
+            a.shown.read = false
+            a.sweep()
+            let left = std.sys.Fs.list(all)?.map(|f| f.name.clone())
+            left.sort()
+            assert left == ["AB".repeat(32), "ab".repeat(31), "older"] && std.sys.Fs.list("$at/theirs")?.len() == 1
+        }
+    }
+}
+
+test "links: one that a plugin wrote is not handed out, and none while nobody can tell" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            assert hears(mut a, 0, "url_source", "\"id\":\"2\"") == "{\"url\":\"https://page.test/\"}"
+            a.store.remember([(yobu.base.link_key("https://page.test/"), "page.test")])?
+            for i in 0..2u64 {
+                assert hears(mut a, i, "url_source", "\"id\":\"2\"").starts_with("A plugin wrote this link.") && hears(mut a, i, "action", "\"id\":\"2\",\"action\":\"open\"").starts_with("A plugin wrote this link.")
+            }
+            assert a.store.hosts()?.is_empty()
+            // The file with what is known of links is there, but cannot be opened.
+            std.sys.Fs.make_dir_all(yobu.base.data_dir())?
+            std.sys.Fs.write(database_path(), b"made up".to_vec())?
+            let .Some(c) = taken(TEXT, text_bytes("https://other.test/"), 9999) else { fail std.NotFound {} }
+            let id = a.store.insert(c, a.config, wall_seconds())?.id
+            assert hears(mut a, 1, "url_source", "\"id\":\"$id\"").starts_with("The history file cannot be opened") && hears(mut a, 1, "action", "\"id\":\"$id\",\"action\":\"open\"").starts_with("The history file cannot be opened")
+        }
+    }
+}

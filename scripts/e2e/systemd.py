@@ -212,3 +212,20 @@ def test(t):
     t.ok("and nothing opens by itself later", [shelf.line()["event"] for _ in "12"] == ["scheme", "show"] and shelf.ask("status") and shelf.events == ["scheme", "show"], shelf.events)
     t.stop(daemon)
     t.ok("the shelf hears that the daemon is gone", shelf.f.readline() == b"")
+
+
+def start_programs(program):
+    """`systemd.py PROGRAM`: starts it whenever a shelf is asked for, with this output and environment, for a look at the real one in a
+    compositor of its own. One line for each: its number."""
+    def start(_name, _mode, _properties, fd):
+        shelf = subprocess.Popen([program], stdin=fd)
+        os.close(fd)
+        print(shelf.pid, flush=True)
+        threading.Thread(target=shelf.wait, daemon=True).start()
+        return True
+    serve(start)
+    threading.Event().wait()
+
+
+if __name__ == "__main__":
+    start_programs(sys.argv[1])

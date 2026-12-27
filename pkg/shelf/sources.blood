@@ -2,11 +2,55 @@
 /// where it does not belong.
 namespace yobu.shelf
 
-/// One group of a source. `kind` is that of a query for clips, `group` that of a list.
+/// One group of a source. `kind` is that of a query for clips, "" for all of them, and `group` that of a list.
 pub struct Tab { pub name: str, pub short: str, pub mark: str, pub kind: str = "", pub group: str = "" }
 
 /// `card` as the daemon gives it. `list` is read when the source is first looked at.
-pub struct Source { pub card: yobu.base.SourceCard, pub tabs: Vec<Tab> = [], pub tab: u64 = 0, pub list: Option<yobu.base.List> = .None }
+pub struct Source { pub card: yobu.base.SourceCard, pub list: Option<yobu.base.List> = .None }
+
+/// The tabs of the clipboard: the kind of a query, the long and the short name, the mark.
+const CLIPS: [(str, str, str, str); 8] = [
+    ("", "Clipboard History", "All", "history"), ("favorite", "Favorites", "Favorites", "do-star"), ("url", "Useful Links", "Links", "link")
+    ("image", "Images", "Images", "image"), ("code", "Code Snippets", "Code", "code"), ("color", "Colors", "Colors", "color")
+    ("emoji", "Emoji", "Emoji", "emoji"), ("file", "Files", "Files", "file")
+]
+/// The emoji that come with Yobu. While they are switched on they are a source, and the clipboard has no tab for them.
+pub const EMOJI: str = "yobu/app.yobu.emoji"
+/// As many sources have an icon; the others have only their number.
+const ICONS_MOST: u64 = 6
+/// Seconds in which the tabs of another source come in.
+const TABS_COME: f64 = 0.09
+/// How long the frame with another source waits for its cards, so that none is shown without any.
+const TURN: u64 = 12000000
+
+/// The clipboard alone: so it is until the daemon has said what is switched on.
+fn only_clips() -> Vec<Source> {
+    [Source { card: yobu.base.SourceCard { plugin: 0, turn: 0, name: "clips", title: "Clipboard", by: "Yobu", icon: "", number: 1, ability: "", digest: "" } }]
+}
+/// The tabs of the clipboard when it has clips of the kinds `has`. The chosen one stays, also when it is empty.
+fn clip_tabs(has: Vec<str>, emoji_apart: bool, chosen: str) -> Vec<Tab> {
+    let out: Vec<Tab> = []
+    for (kind, name, short, mark) in CLIPS {
+        if kind != "" && kind != chosen && !(yobu.base.one_of(has, kind) && !(kind == "emoji" && emoji_apart)) { continue }
+        out.push(Tab { name: name.clone(), short: short.clone(), mark: mark.clone(), kind: kind.clone() })
+    }
+    out
+}
+fn all_of_list() -> Vec<Tab> { [Tab { name: "All", short: "All", mark: "text" }] }
+/// The mark that stands for a source; "" when it is the first letter of its name.
+fn source_mark(card: yobu.base.SourceCard) -> str {
+    if card.plugin == 0 { return "clipboard" }
+    if card.name == EMOJI { return "emoji" }
+    if !yobu.base.one_of(yobu.base.ICONS, card.icon) { "" } else if card.icon == "text" { "text" } else { "lang-${card.icon}" }
+}
+/// Which of `n` sources have an icon. The chosen one always has.
+fn with_icon(n: u64, chosen: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if n < 2 { return out }
+    for i in 0..std.num.min(n, ICONS_MOST) { out.push(i) }
+    if chosen >= ICONS_MOST { out[ICONS_MOST - 1] = chosen }
+    out
+}
 
 /// The field that a text is for.
 @derive(Copy, Eq)
@@ -16,13 +60,24 @@ pub enum Into { Search, Settings }
 @derive(Copy, Eq)
 pub struct Where { pub opening: u64 = 0, pub plugin: i64 = 0, pub into: Into = .Search }
 
+/// The settings are a window of their own: for them only that one counts, and not what the shelf shows.
 pub fn App.here(a: App, into: Into) -> Where {
-    let plugin = if a.src < a.sources.len() { a.sources[a.src].card.plugin } else { 0 }
-    Where { opening: a.opening, plugin, into }
+    if into == .Settings { return Where { opening: a.prefs.root.to_u64(), into } }
+    Where { opening: a.opening, plugin: if a.src < a.sources.len() { a.sources[a.src].card.plugin } else { -1 }, into }
 }
 
-/// The source, the field or the opening is about to change: what was asked for here is of no use after this.
-pub fn App.leave_here(mut _a: App) needs { Sys } {}
+/// The source or the opening is about to change, or the shelf closes. What was asked for here is of no use after this: a text
+/// on its way into the field, a character that is half written, a question that waits, an answer.
+pub fn App.leave_here(mut a: App) needs { Sys } {
+    if a.fetched_for.into == .Search { a.s.fetch_no_more() }
+    a.fetched_for = Where {}
+    a.sheet_for = Where {}
+    a.query.half = ""
+    // The settings have the keyboard while they are open.
+    if a.prefs.root == 0 { a.s.type_anew(); a.deaf = true }
+    a.talk.ask_at = .None
+    if a.talk.asking { a.talk.stale = true }
+}
 
 /// Asks for the clipboard's text for a field.
 pub fn App.fetch_for(mut a: App, into: Into) needs { Sys } fails { std.os.Errno } {
@@ -30,17 +85,242 @@ pub fn App.fetch_for(mut a: App, into: Into) needs { Sys } fails { std.os.Errno 
     a.s.fetch()?
 }
 
+pub fn App.at_clips(a: App) -> bool { a.src < a.sources.len() && a.sources[a.src].card.plugin == 0 }
+fn App.at_list(a: App) -> bool { a.src < a.sources.len() && a.sources[a.src].card.plugin != 0 }
+/// Whether what is shown now comes from the history: at the clipboard, or under a tab of clips at another source.
+fn App.asks_history(a: App) -> bool { a.at_clips() || a.at_list() && a.kind() != "" }
+/// The kind and the group that the chosen tab is for.
+fn App.kind(a: App) -> str { if a.tab < a.tabs.len() { a.tabs[a.tab].kind.clone() } else { "" } }
+fn App.group(a: App) -> str { if a.tab < a.tabs.len() { a.tabs[a.tab].group.clone() } else { "" } }
+fn App.source_named(a: App, name: str) -> Option<u64> {
+    for i in 0..a.sources.len() { if a.sources[i].card.name == name { return .Some(i) } }
+    .None
+}
+/// The words in the empty search field.
+fn App.field_says(a: App) -> str {
+    if a.at_clips() { "Search clipboard" } else if a.src < a.sources.len() { "Search ${a.sources[a.src].card.title}" } else { "Search" }
+}
+
 /// Other sources are switched on now, or a list has changed.
-pub fn App.sources_changed(mut _a: App) needs { Sys } {}
+pub fn App.sources_changed(mut a: App) needs { Sys } {
+    a.sources_known = false
+    if a.open { a.ask_sources() }
+}
+/// Asks what is switched on, unless that is known. It is asked for before the first cards, so the bar is right from the first frame.
+fn App.ask_sources(mut a: App) needs { Sys } {
+    if a.sources_known { return }
+    a.sources_known = a.send("sources", yobu.base.Params {}, .Sources)
+}
 
 /// The answer to `sources`: `yobu.base.Sources`.
-pub fn App.sources_came(mut _a: App, _r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } {}
+pub fn App.sources_came(mut a: App, r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } {
+    if !r.ok { a.sources_known = false; return }
+    let s = std.json.decode<yobu.base.Sources>(r.data) catch { std.json.Bad { .. } => return }
+    let was = if a.src < a.sources.len() { a.sources[a.src].card.plugin } else { -1 }
+    let old = std.mem.replace(mut a.sources, [])
+    let to: Option<u64> = .None
+    let same = old.len() == s.sources.len()
+    for card in s.sources.clone() {
+        if card.plugin == was { to = .Some(a.sources.len()) }
+        let now = Source { card: card.clone() }
+        for x in mut old {
+            if x.card.plugin != now.card.plugin { continue }
+            // A list is read again only when it is another one.
+            if x.card.turn == now.card.turn && x.card.digest == now.card.digest { now.list = std.mem.replace(mut x.list, .None) }
+        }
+        let n = a.sources.len()
+        if same && !(old[n].card == now.card) { same = false }
+        a.sources.push(now)
+    }
+    a.news = s.news.clone()
+    a.news.retain(|n| !a.told.contains(n))
+    a.src = to ?? 0
+    if same {} else if to is .Some(i) && (a.at_clips() || a.sources[i].list is .Some(_)) || !a.open {
+        // The chosen one is there as it was: only the bar is another.
+        a.set_tabs()
+        a.arrange()
+    } else { a.enter_source(a.src, "")? }
+    if a.wanted != "" { let name = std.mem.take(mut a.wanted); a.go_named(name)? }
+}
 
+/// Has the list of source `i` sent, unless it is here or on its way.
+pub fn App.want_list(mut a: App, i: u64) needs { Sys } {
+    if i >= a.sources.len() || a.sources[i].card.plugin == 0 || a.sources[i].list is .Some(_) { return }
+    let of = (a.sources[i].card.plugin, a.sources[i].card.turn)
+    if a.talk.lists.contains(of) { return }
+    if a.send("source_data", yobu.base.Params { plugin: .Some(of.0), turn: .Some(of.1) }, .Source) { a.talk.lists.push(of) }
+}
 /// The answer to `source_data`: `yobu.base.SourceData`, and the list.
-pub fn App.source_came(mut _a: App, _r: yobu.base.Reply, _list: std.bytes.Bytes) needs { Sys } fails { std.os.Errno } {}
+pub fn App.source_came(mut a: App, r: yobu.base.Reply, list: std.bytes.Bytes) needs { Sys } fails { std.os.Errno } {
+    let .Ok(of) = try a.talk.lists.remove(0) else { return }
+    if !r.ok { return }
+    for i in 0..a.sources.len() {
+        if (a.sources[i].card.plugin, a.sources[i].card.turn) != of { continue }
+        let .Ok(l) = try yobu.base.List.read(list.view_of()) else { return }
+        a.sources[i].list = .Some(l)
+        if i == a.src && a.open { a.set_tabs(); a.arrange(); a.ask() }
+    }
+}
 
-/// Goes to another source, by its place among them.
-pub fn App.go_source(mut _a: App, _src: u64) needs { Sys } fails { std.os.Errno } {}
+/// The tabs of the chosen source, as they are when the shelf opens there. The chosen one stays.
+fn App.set_tabs(mut a: App) {
+    let kind = a.kind()
+    let group = a.group()
+    a.tabs = if a.at_clips() { clip_tabs(a.has, a.source_named(EMOJI) is .Some(_), kind) } else if a.at_list() { all_of_list() } else { [] }
+    a.tab = 0
+    for i in 0..a.tabs.len() { if a.tabs[i].kind == kind && a.tabs[i].group == group { a.tab = i } }
+}
+/// The history has clips of these kinds. Nothing jumps away under the pointer: once the shelf shows its tabs, a new one comes in
+/// at the end, and one that is empty goes with the next opening.
+fn App.has_kinds(mut a: App, has: Vec<str>) needs { Sys } {
+    a.has = has.clone()
+    if !a.at_clips() { return }
+    let was = a.tabs.clone()
+    if a.settling { a.set_tabs() } else {
+        for t in clip_tabs(has, a.source_named(EMOJI) is .Some(_), "") { if !a.has_tab(t.kind) { a.tabs.push(t.clone()) } }
+    }
+    let same = was.len() == a.tabs.len()
+    if same { for i in 0..was.len() { if was[i].kind != a.tabs[i].kind { same = false } } }
+    if !same { a.arrange() }
+}
+fn App.has_tab(a: App, kind: str) -> bool {
+    for t in a.tabs { if t.kind == kind { return true } }
+    false
+}
+/// Goes to the tab for clips of one kind, which comes in at the end when there was none.
+pub fn App.choose_kind(mut a: App, kind: str) needs { Sys } {
+    for i in 0..a.tabs.len() { if a.tabs[i].kind == kind { a.choose_tab(i); return } }
+    for (id, name, short, mark) in CLIPS { if id == kind { a.tabs.push(Tab { name: name.clone(), short: short.clone(), mark: mark.clone(), kind: kind.clone() }) } }
+    a.arrange()
+    a.choose_tab(a.tabs.len() - 1)
+}
 
+/// The icons or the tabs are others: everything in the bar gets its place again. On a side edge that can move the cards.
+fn App.arrange(mut a: App) needs { Sys } {
+    a.icons = with_icon(a.sources.len(), a.src)
+    if !a.ready { return }
+    let new = a.spot_for(a.spot.w, a.spot.h)
+    if new.icons != a.spot.icons || new.rows != a.spot.rows { a.redraw() ?? (); return }
+    a.lay_bar(!a.settling)
+}
+/// Where the window has everything when it is so large.
+fn App.spot_for(a: App, w: f64, h: f64) -> Spot {
+    let tabs = (a.tabs.len() + 3) / 4
+    // With icons there can be a source with more tabs than this one has: the cards stay where they are.
+    Spot.new(a.spot.edge, w, h, a.warning != "", !a.icons.is_empty(), if a.icons.is_empty() { tabs } else { std.num.max(tabs, 2) })
+}
+/// `keep`: the search field stays as wide as it is.
+fn App.lay_bar(mut a: App, keep: bool) needs { Sys } {
+    a.icon_at.clear()
+    for n in 0..a.icons.len() { a.icon_at.push(rect(n.to_f64() * TAB_LINE, 0.0, BAR, BAR)) }
+    a.measure_tabs(keep)
+    a.glow_to(true)
+    a.light_to(true)
+    a.stale.search = true
+    a.stale.tabs = true
+    a.stale.icons = true
+}
+/// The bright ground goes to the icon of the chosen source.
+fn App.light_to(mut a: App, now: bool) {
+    a.src_glow.go(a.icon_at, a.lit_icon(), now)
+    a.dirty = true
+}
+/// Which of the icons is that of the chosen source.
+fn App.lit_icon(a: App) -> u64 {
+    for n in 0..a.icons.len() { if a.icons[n] == a.src { return n } }
+    AWAY
+}
+
+/// Goes to another source, by its place among them. The field is empty there.
+pub fn App.go_source(mut a: App, src: u64) needs { Sys } fails { std.os.Errno } {
+    if src < a.sources.len() && src != a.src { a.enter_source(src, "")? }
+}
+/// Alt and a number. What was typed is searched for there too: every source there is searches on this computer.
+fn App.go_number(mut a: App, number: i64) needs { Sys } fails { std.os.Errno } {
+    for i in 0..a.sources.len() { if a.sources[i].card.number == number && i != a.src { a.enter_source(i, a.query.text.clone())?; return } }
+}
 /// The shelf was opened with a source by name, as `yobu show emoji` does; "" is the first.
-pub fn App.go_named(mut _a: App, _name: str) needs { Sys } fails { std.os.Errno } {}
+pub fn App.go_named(mut a: App, name: str) needs { Sys } fails { std.os.Errno } {
+    if name == "" { return }
+    if a.source_named(name) is .Some(i) { a.go_source(i)? } else if a.talk.wants.contains(.Sources) { a.wanted = name.clone() }
+}
+/// `:` as the first letter at the clipboard goes to the emoji, and is not typed there.
+fn App.is_colon(mut a: App, text: str) -> bool needs { Sys } fails { std.os.Errno } {
+    if text != ":" || a.query.text != "" || !a.at_clips() { return false }
+    let .Some(i) = a.source_named(EMOJI) else { return false }
+    a.go_source(i)?
+    a.type_on(true)
+    true
+}
+
+/// The source `src` takes the place of the one before it, with `words` in the field. Nothing of the old one is in the next frame:
+/// that waits a moment for the new cards, which then come in like those of another tab.
+fn App.enter_source(mut a: App, src: u64, words: str) needs { Sys } fails { std.os.Errno } {
+    a.leave_here()
+    a.clear_row()
+    a.src = src
+    a.tabs = []
+    a.tab = 0
+    a.set_tabs()
+    a.query.set(words)
+    a.settling = true
+    a.talk.many = PAGE
+    a.talk.more = false
+    a.talk.other = true
+    a.filled = false
+    a.hold_until = std.sys.Clock.now() + TURN
+    if a.reveal.still() { a.tabs_in = Clock { at: 0.0, to: 1.0, time: TABS_COME } }
+    // The one that is chosen now may have no icon yet.
+    let icons = with_icon(a.sources.len(), src)
+    let glow = a.src_glow
+    let same = icons == a.icons
+    if same && a.ready { a.lay_bar(true); a.src_glow = glow; a.light_to(false) } else { a.arrange() }
+    a.type_on(a.typing)
+    a.ask()
+}
+/// Takes away every card and what lies over the cards. What a key means is not known again before others were seen.
+fn App.clear_row(mut a: App) needs { Sys } {
+    a.peek_at("")
+    a.ask_on_card("")
+    a.drop_made()
+    if a.report.open { a.close_report() }
+    a.report.show.jump(0.0)
+    a.close_full()
+    a.full.show.jump(0.0)
+    a.end_veil()
+    a.pin.id = ""
+    a.before = 0
+    for x in mut a.slots { if x.id != "" { if !x.leaving { a.before = std.num.max(a.before, x.index + 1) }; x.free() } }
+    a.items = []
+    a.shown = []
+    a.sel = 0
+    a.hot = .None
+    a.hot_at = .None
+    a.hot_show.jump(0.0)
+    a.held = Held {}
+    a.scroll.jump(0.0)
+    a.drop_empty()
+    a.pick(0, false)
+    a.ring.settle()
+    a.ring_was.settle()
+    a.sight = Sight { many: 0, chosen: .Some("") }
+    a.sight_was = Sight { many: 0, chosen: .Some("") }
+    a.anew = true
+    if a.note_key != "" { a.note_until = .Some(0) }
+}
+
+/// Says of a plugin that was allowed that it can be used now: once the shelf is there, and no other words are.
+fn App.say_news(mut a: App) needs { Sys } fails { std.os.Errno } {
+    if a.news.is_empty() || !a.open || a.unasked || !a.filled || !a.reveal.still() || a.note_until is .Some(_) || a.note_show.at > 0.0 { return }
+    let title = a.news[0].title.clone()
+    a.tell("$title can be used now")?
+    a.telling = true
+}
+/// The compositor has shown a frame. If the words were there as a whole, the daemon need not have them said again.
+fn App.news_seen(mut a: App) needs { Sys } {
+    if !a.telling || !a.open || a.note_show.at < 1.0 || a.news.is_empty() { return }
+    a.telling = false
+    let .Ok(n) = try a.news.remove(0) else { return }
+    let _ = a.send("plugin_told", yobu.base.Params { plugin: .Some(n.plugin) }, .Nothing)
+    a.told.push(n)
+}
