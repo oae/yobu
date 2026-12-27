@@ -1045,6 +1045,50 @@ fn a_button_is_no_card(dir: str) needs { Sys, std.sys.Clock.TestControl } fails 
     assert d.click(x - DEED / 2.0 - 5.0, y)? == "" && d.a.shown.len() == 12
 }
 
+/// The words of a link are there first; its picture comes later, or not at all.
+fn words_before_the_picture(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.providers.url_preview.network = true
+    let row = dozen()
+    row[2].kind = "url"
+    row[2].preview = "https://example.org/a-made-up-page"
+    let words = yobu.base.UrlPreview { title: "Some One", description: "Made up", host: "example.org", image_path: "" }
+    let full = words.clone()
+    full.image_path = "$dir/yobu/a.bgra"
+    full.w = 1
+    full.h = 1
+    for n in 0u64..3 {
+        let says: Vec<yobu.base.UrlPreview> = if n == 0 { [words.clone(), full.clone()] } else if n == 1 { [words.clone()] } else { [] }
+        d.say(dozen())?
+        d.pass(0.3)?
+        d.a.talk.seen.clear()
+        d.a.talk.seen.insert("10", Seen { created: 0 })
+        d.say(row.clone())?
+        d.pass(0.3)?
+        let at = d.a.slot_of("10") ?? 99
+        let ends: [i32; 2] = [-1, -1]
+        let _ = Posix.pair(1, 1 | 0o2000000, 0, mut ends)
+        let far = Pipe { fd: ends[1] }
+        d.a.talk.lookups[0] = Lookup { pipe: Pipe { fd: ends[0] }, id: "10" }
+        assert !d.a.slots[at].whole
+        for x in says {
+            assert far.say(std.json.encode(x))
+            d.a.hear_link(0)
+            // It is drawn anew for every answer, and the lookup goes on.
+            assert !d.a.slots[at].whole && d.a.talk.lookups[0].pipe.open() && d.a.talk.looking("10")
+            d.pass(0.6)?
+            assert d.a.slots[at].whole && d.a.slots[at].over_show.still()
+        }
+        if says.len() == 0 { assert far.say("{\"error\":\"fetch_failed\"}") }
+        far.close(false)
+        for _ in 0..3 { if d.a.talk.lookups[0].pipe.open() { d.a.hear_link(0) } }
+        d.pass(0.6)?
+        assert !d.a.talk.looking("10") && d.a.slots[at].whole
+        let .Some(s) = d.a.talk.seen.get_view("10") else { assert false; return }
+        if s.link is .Some(l) { assert s.stand == .Ready && l.title == "Some One" && l.w == (if n == 0 { 1 } else { 0 }) } else { assert n == 2 && s.stand == .Failed }
+    }
+}
+
 /// A paste was refused after the shelf had closed.
 fn it_says_so_and_goes(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.open(dir)?
@@ -1084,7 +1128,7 @@ fn it_says_so_and_goes(dir: str) needs { Sys, std.sys.Clock.TestControl } fails 
     } }
 }
 
-enum Trial { Anew, Again, Goes, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked }
+enum Trial { Anew, Again, Goes, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked, Words }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
@@ -1109,6 +1153,7 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Bare => on_the_empty_shelf(dir)?
             .Theme => a_deleted_theme(dir)?
             .Asked => a_question_on_a_card(dir)?
+            .Words => words_before_the_picture(dir)?
             .Keys => keys_mean_what_was_drawn(dir)?
             .Click => a_click_means_what_was_drawn(dir)?
             .Far => far_places_follow_the_list(dir)?
@@ -1179,4 +1224,7 @@ test "a click where a button of a card stands or comes, and the second click of 
 }
 test "a closed shelf comes back to say what went wrong without taking the keys, and goes again" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Refused)? }
+}
+test "the words of a link come first and its picture later" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Words)? }
 }

@@ -11,7 +11,13 @@ enum Stand { Asked, Ready, Failed }
 struct Seen { created: i64, stand: Stand = .Asked, preview: yobu.base.Preview = yobu.base.Preview {}, link: Option<yobu.base.UrlPreview> = .None }
 
 /// A program that asks a site about one link, so a slow site holds up nothing but itself.
-pub struct Lookup { pub pipe: Pipe = Pipe {}, priv id: str = "", pub end: Option<u64> = .None }
+pub struct Lookup {
+    pub pipe: Pipe = Pipe {}
+    priv id: str = ""
+    pub end: Option<u64> = .None
+    /// The words are there already, and the picture is still on its way.
+    priv told: bool = false
+}
 
 /// A deleted item, its place, and until when it can be brought back.
 pub struct Gone { pub item: yobu.base.Item, pub at: u64, pub until: u64 }
@@ -284,6 +290,8 @@ pub fn App.want_preview(mut a: App, at: u64) needs { Sys } {
 fn App.settle_preview(mut a: App, id: str, stand: Stand, move preview: yobu.base.Preview, move link: Option<yobu.base.UrlPreview>) {
     let created = if a.talk.seen.get_view(id) is .Some(s) { s.created } else { return }
     a.talk.seen.insert(id.clone(), Seen { created, stand, preview, link })
+    // A card that shows an earlier answer fades to this one.
+    for i in 0..a.slots.len() { if a.slots[i].id == id { a.slots[i].whole = false } }
     a.dirty = true
 }
 
@@ -319,22 +327,27 @@ pub fn App.next_links(mut a: App) needs { Sys } {
             for x in a.items { if x.id == id { url = x.preview.trim().clone(); break } }
             if url == "" || url.contains("\n") || url.ends_with("…") { a.settle_preview(id, .Failed, yobu.base.Preview {}, .None); continue }
             reap()
-            a.talk.lookups[i] = Lookup { pipe: Pipe.start([yobu.base.sibling("yobu-link")], true), id, end: .Some(std.sys.Clock.now() + 20 * SECOND) }
-            if !a.talk.lookups[i].pipe.say(url) { a.end_link(i, .None) }
+            a.talk.lookups[i] = Lookup { pipe: Pipe.start([yobu.base.sibling("yobu-link"), "early"], true), id, end: .Some(std.sys.Clock.now() + 20 * SECOND) }
+            if !a.talk.lookups[i].pipe.say(url) { a.late_link(i) }
         }
     }
 }
-fn App.end_link(mut a: App, i: u64, move got: Option<yobu.base.UrlPreview>) needs { Sys } {
-    let was = std.mem.replace(mut a.talk.lookups[i], Lookup {})
-    was.pipe.close(true)
-    let stand: Stand = if got is .Some(_) { .Ready } else { .Failed }
-    a.settle_preview(was.id, stand, yobu.base.Preview {}, got)
-}
+/// Every answer replaces the one before it, and the program ends after the last.
 pub fn App.hear_link(mut a: App, i: u64) needs { Sys } {
     let alive = a.talk.lookups[i].pipe.fill()
-    if a.talk.lookups[i].pipe.line() is .Some(line) { a.end_link(i, (try std.json.decode<yobu.base.UrlPreview>(line)).ok()) } else if !alive { a.end_link(i, .None) }
+    while a.talk.lookups[i].pipe.line() is .Some(line) {
+        let p = std.json.decode<yobu.base.UrlPreview>(line) catch { std.json.Bad { .. } => continue }
+        a.talk.lookups[i].told = true
+        a.settle_preview(a.talk.lookups[i].id.clone(), .Ready, yobu.base.Preview {}, .Some(p))
+    }
+    if !alive { a.late_link(i) }
 }
-pub fn App.late_link(mut a: App, i: u64) needs { Sys } { a.end_link(i, .None) }
+/// Nothing more comes for a link: what is there stays.
+pub fn App.late_link(mut a: App, i: u64) needs { Sys } {
+    let was = std.mem.replace(mut a.talk.lookups[i], Lookup {})
+    was.pipe.close(true)
+    if !was.told { a.settle_preview(was.id, .Failed, yobu.base.Preview {}, .None) }
+}
 
 pub fn App.hear_lens(mut a: App) needs { Sys } {
     let alive = a.talk.lens.fill()

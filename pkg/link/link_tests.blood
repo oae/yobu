@@ -292,6 +292,24 @@ test "a preview is private, is read back without the network, and a planted link
     }
 }
 
+fn preview(url: str) -> yobu.base.UrlPreview needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Dns, Curl, yobu.base.Posix } fails { yobu.base.Fault } {
+    provide { std.sys.Stdio.Capture } {
+        let p = seek(url, false)?
+        // Who does not ask for it gets one answer.
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "?") == ""
+        p
+    }
+}
+/// The preview, and what was told before it.
+fn early(url: str) -> (yobu.base.UrlPreview, str) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Dns, Curl, yobu.base.Posix } fails { yobu.base.Fault } {
+    provide { std.sys.Stdio.Capture } { let p = seek(url, true)?; (p, std.sys.Stdio.Capture.stdout_text() ?? "?") }
+}
+
+/// Whether the picture of a link is still to be asked for.
+fn still_asked(url: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if cached("${yobu.base.runtime_dir()}/url-previews/${yobu.base.revision_of(url)}.json") is .Some(k) { k.post != "" } else { false }
+}
+
 fn post(n: u64, words: str) -> Answer {
     Answer { url: "https://publish.x.com/oembed?omit_script=1&dnt=1&url=https%3A%2F%2Fx.com%2Fi%2Fstatus%2F$n", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
         body: html_page("{\"author_name\":\"Some One\",\"html\":\"<blockquote><p>$words</p></blockquote>\"}") }
@@ -328,12 +346,29 @@ test "the picture of an X post: only when allowed, only when it has one, only fr
             std.sys.Fs.make_dir_all("$dir/config/yobu")?
             std.sys.write_text("$dir/config/yobu/config.toml", conf)?
             provide { std.sys.Env.Fixed(env(dir)?), Canned(answers) } {
+                // The words come before the picture does, and once it is there both come at once.
+                std.sys.DnsTable.set("x.com", ["1.1.1.1"])
+                let first = std.json.encode(yobu.base.UrlPreview { title: "Some One", description: "A photo", host: "x.com", image_path: "" })
+                for again in [false, true] {
+                    let (p, before) = early("https://x.com/some_one/status/1")?
+                    assert p.w == wide && before == (if wide == 1 && !again { "$first\n" } else { "" })
+                }
                 for (n, words) in [(1u64, "A photo"), (2, "A film")] {
                     let p = preview("https://x.com/some_one/status/$n?s=46")?
                     assert p.title == "Some One" && p.description == words && p.w == wide && (p.image_path != "") == (wide == 1)
                 }
-                assert preview("https://x.com/some_one/status/3")?.image_path == ""
-                for n in 4u64..10 { let p = preview("https://x.com/some_one/status/$n")?; assert p.description == "Else" && p.image_path == "" }
+                assert early("https://x.com/some_one/status/3")?.1 == ""
+                for n in 4u64..10 {
+                    let p = preview("https://x.com/some_one/status/$n?s=46")?
+                    // Only where nobody answered is the picture asked for again.
+                    assert p.description == "Else" && p.image_path == "" && still_asked("https://x.com/some_one/status/$n?s=46") == (wide == 0 || n == 8)
+                }
+            }
+            // The switch counts for the links that were looked up before it, and X is not asked again.
+            std.sys.write_text("$dir/config/yobu/config.toml", X_ON)?
+            let late: Vec<Answer> = [told(1, photo), told(8, photo), answers[answers.len() - 2].clone()]
+            provide { std.sys.Env.Fixed(env(dir)?), Canned(late) } {
+                for n in [1u64, 8] { let p = preview("https://x.com/some_one/status/$n?s=46")?; assert p.w == 1 && p.title == "Some One" && !still_asked("https://x.com/some_one/status/$n?s=46") }
             }
         }
     }

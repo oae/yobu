@@ -27,8 +27,8 @@ if [[ ! $work/compositor -nt $here/e2e/compositor.c ]]; then
   cc -DWLR_USE_UNSTABLE -o "$work/compositor" "$here/e2e/compositor.c" $(pkg-config --cflags --libs "$wlroots" wayland-server xkbcommon)
 fi
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=made-up \
-  -addext 'subjectAltName=DNS:page.test' -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
-printf '127.0.0.1 localhost\n93.184.216.34 page.test\n' >"$work/hosts"
+  -addext 'subjectAltName=DNS:page.test,DNS:publish.x.com,DNS:api.fxtwitter.com,DNS:pbs.twimg.com' -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
+printf '127.0.0.1 localhost\n93.184.216.34 page.test publish.x.com api.fxtwitter.com pbs.twimg.com\n' >"$work/hosts"
 printf 'hosts: files\n' >"$work/nsswitch.conf"
 
 old=()

@@ -114,7 +114,10 @@ or `{"error":"code"}` with exit 1. It needs `url_preview.enabled`, `providers.ur
 `providers.url_preview.network`. The shelf or the CLI starts it, never the daemon, which may not use the network.
 The shelf runs up to three at a time. YouTube, X and Reddit are asked at their oEmbed addresses (`embed_of`), always
 without what a copied link of theirs says about who shared it, everything else by its own page. A page that says no more
-than its site's name counts as none.
+than its site's name counts as none. X's own pages are not asked at all: they say nothing to programs.
+The picture of an X post needs `providers.x_pictures` as well: FxTwitter is asked for it, only when X's answer has a
+picture in it. That takes seconds, so the shelf starts `yobu-link early`, which prints the words on a line first. Each
+line replaces the one before, and the last one is there when the program ends.
 It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes both with the clip.
 
 ## Themes
