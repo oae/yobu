@@ -8,7 +8,7 @@ export BLOOD_QUERY_V2_COLD=1 BLOOD_TOOLCHAIN_AUTO=0
 mkdir -p build
 blood build pkg/plug --emit staticlib --opt s -o build/yobu-plug.a
 warn=(-std=gnu11 -Wall -Wextra)
-gcc "${warn[@]}" -O2 -fPIE -ffreestanding -fno-stack-protector -fno-tree-loop-distribute-patterns -fno-jump-tables -fcf-protection=none \
+gcc "${warn[@]}" -O2 -fPIE -ffreestanding -mgeneral-regs-only -fno-stack-protector -fno-tree-loop-distribute-patterns -fno-jump-tables -fcf-protection=none \
   -c pkg/plug/native/last.c -o build/last.o
 # It runs when the rest of the program is gone, so it may not call any of it.
 [[ -z $(nm --undefined-only build/last.o) ]] || { echo "native/last.c needs something from outside" >&2; exit 1; }

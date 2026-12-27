@@ -1,16 +1,20 @@
 // yobu-plug: one plugin, behind a wall. Here is what happens before the first instruction of it runs.
-//   yobu-plug                 reads a plugin.json; that is a part of this program, not of a plugin
-//   yobu-plug once DIGEST     one question on descriptor 0, one answer on 1, end; the image is descriptor 3
-//   yobu-plug awake DIGEST    a question in the memory 4 and an answer in the memory 5 for every byte on 0, until 0 ends
+//   yobu-plug STARTER                 reads a plugin.json; that is a part of this program, not of a plugin
+//   yobu-plug once DIGEST STARTER     one question on descriptor 0, one answer on 1, end; the image is descriptor 3
+//   yobu-plug awake DIGEST STARTER    a question in the memory 4 and an answer in the memory 5 for every byte on 0, until 0 ends
+// STARTER is the number of the process that starts it: it does not run without that one.
 // The order is part of the wall: a copy of the image that nobody can change, the digest of that copy, the copy in its
-// place, the list of everything that is given back. The rest is done by last.c, which is all that stays of this program.
+// place, then every step of main() in the order it stands there, then the list of everything that is given back. The rest
+// is done by last.c, which is all that stays of this program.
 // All the memory a plugin will ever have is set aside here. Behind the wall it can do three things: read descriptor 0,
 // write descriptor 1, end. Every limit ends the process, so a plugin never sees one.
 #define _GNU_SOURCE
 #include "last.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/auxv.h>
@@ -23,11 +27,12 @@
 #include <sys/syscall.h>
 #include <linux/audit.h>
 #include <linux/seccomp.h>
+#if defined(__x86_64__)
+#include <sys/platform/x86.h>
+#endif
 
 #define KB 1024ul
 #define MB (1024 * KB)
-#define HOLE (64 * MB)               // nothing below the stack: more than any single frame of a plugin
-#define STACK (4 * MB)
 #define CLICK_ROOM (128 * MB)
 #define AWAKE_ROOM (32 * MB)
 
@@ -40,6 +45,8 @@ uint64_t plug_manifest(const uint8_t *json, size_t n, uint8_t *out, size_t room)
 #define AT_RSEQ_FEATURE_SIZE 27
 #define AT_RSEQ_ALIGN 28
 #endif
+// And this one only a header that the C library's own does not allow beside it.
+#define SS_AUTODISARM (1u << 31)
 
 static _Noreturn void refuse(void) { _exit(NO_WALL); }
 
@@ -66,6 +73,18 @@ struct image {
 #elif defined(__aarch64__)
 #define CPU 183
 #endif
+
+// Whether this processor has everything that the kit builds images for: x86-64-v3, ARMv8.2 (CPUS in kit.blood).
+static int fits(void) {
+#if defined(__x86_64__)
+#define HAS CPU_FEATURE_ACTIVE
+    return HAS(CMPXCHG16B) && HAS(LAHF64_SAHF64) && HAS(POPCNT) && HAS(SSE3) && HAS(SSSE3) && HAS(SSE4_1) && HAS(SSE4_2)
+        && HAS(AVX) && HAS(AVX2) && HAS(BMI1) && HAS(BMI2) && HAS(F16C) && HAS(FMA) && HAS(LZCNT) && HAS(MOVBE);
+#elif defined(__aarch64__)
+    const unsigned long need = HWCAP_ATOMICS | HWCAP_CRC32 | HWCAP_ASIMDRDM | HWCAP_DCPOP;
+    return (getauxval(AT_HWCAP) & need) == need;
+#endif
+}
 
 struct file { int fd; size_t n; const uint8_t *at; };
 
@@ -97,9 +116,11 @@ static const struct image *checked(struct file f) {
     return h;
 }
 
-// Its code can never be written, its data never be run.
+// Three kinds of memory: what comes before its code can only be read, its code can never be written, its data never be run.
 static door *lay(struct file f, const struct image *h, uint8_t *to) {
-    if (mmap(to, h->data, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, f.fd, PAGE) != to) refuse();
+    if (h->code && mmap(to, h->code, PROT_READ, MAP_PRIVATE | MAP_FIXED, f.fd, PAGE) != to) refuse();
+    uint8_t *code = to + h->code;
+    if (mmap(code, h->data - h->code, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, f.fd, (off_t)PAGE + h->code) != code) refuse();
     memcpy(to + h->data, f.at + PAGE + h->data, h->travels - h->data);
     for (uint32_t i = 0; i < h->places; i++) {
         uint64_t v;
@@ -112,14 +133,23 @@ static door *lay(struct file f, const struct image *h, uint8_t *to) {
 
 // ---------------------------------------------------------------- the wall
 
-// A second wall where the kernel has it. The numbers are the kernel's own; the headers of an older system lack some.
+// A second wall where the kernel has it, with every right that this kernel knows. The numbers are its own; the headers of
+// an older system lack some. scripts/e2e/plug.py says when one of a newer kernel is missing here.
+struct rights { uint64_t files, net, scoped, quiet[3], used; };
 static void landlock(void) {
-    long abi = syscall(SYS_landlock_create_ruleset, NULL, 0, 1);
-    if (abi < 1) return;
-    const struct { uint64_t files, net, scoped; } all = {
-        .files = abi >= 5 ? 0xffff : abi >= 3 ? 0x7fff : abi >= 2 ? 0x3fff : 0x1fff,
-        .net = abi >= 4 ? 3 : 0, .scoped = abi >= 6 ? 3 : 0,
+    static const struct { int since; struct rights more; } table[] = {
+        { 1, { .files = 0x1fff } }, { 2, { .files = 1 << 13 } }, { 3, { .files = 1 << 14 } }, { 4, { .net = 3 } }, { 5, { .files = 1 << 15 } },
+        { 6, { .scoped = 3 } }, { 9, { .files = 1 << 16 } }, { 10, { .net = 3 << 2 } }, { 12, { .used = 3 } },
     };
+    const long abi = syscall(SYS_landlock_create_ruleset, NULL, 0, 1);
+    if (abi < 1) return;
+    struct rights all = { 0 };
+    for (size_t i = 0; i < sizeof table / sizeof *table && table[i].since <= abi; i++) {
+        all.files |= table[i].more.files;
+        all.net |= table[i].more.net;
+        all.scoped |= table[i].more.scoped;
+        all.used |= table[i].more.used;
+    }
     long fd = syscall(SYS_landlock_create_ruleset, &all, sizeof all, 0);
     if (fd < 0 || syscall(SYS_landlock_restrict_self, fd, 0)) refuse();
     close((int)fd);
@@ -160,23 +190,35 @@ static uintptr_t first_stack(void) {
 // From the first address to the last one, but for `keep`: this program, its library and data, that stack, and the pages
 // where the kernel shows the time. Whether something is there does not matter to the kernel.
 static void give_back(struct plan *p, struct piece *keep, int keeps) {
-#if defined(__x86_64__)
-    const uintptr_t end = (1ul << 47) - 4096;
-#else
-    const uintptr_t end = first_stack();
-#endif
     uintptr_t at = 0;
-    for (int i = 0; i <= keeps; i++) {
+    for (int i = 0; i < keeps; i++) {
         for (int j = i + 1; j < keeps; j++) if (keep[j].at < keep[i].at) { struct piece k = keep[i]; keep[i] = keep[j]; keep[j] = k; }
-        const uintptr_t to = i < keeps ? keep[i].at : end;
-        if (to > at) p->gone[p->pieces++] = (struct piece){ at, to - at };
-        if (i < keeps) at = to + keep[i].n;
+        if (keep[i].at > at) p->gone[p->pieces++] = (struct piece){ at, keep[i].at - at };
+        at = keep[i].at + keep[i].n;
     }
+    p->gone[p->pieces++] = (struct piece){ at, 0 };
 }
 
-// The kernel notes for every thread on which core it runs, in memory that will be gone. It must stop that first, and
-// wants to hear the size again that the C library told it, which is not the size that this one shows.
+// ---------------------------------------------------------------- what the kernel knows of this process
+
+// Every signal does what it does in a new program, whatever the starter had, and none is held back. Then the five of a
+// crash get a handler that ends the process: on its own way the kernel writes bytes of the code into the system's log.
+// The handler has a stack of its own, from its beginning each time, or an image could leave it none.
+static void signals(uint8_t *stack) {
+    const unsigned long none[4] = { 0 };
+    for (int s = 1; s <= 64; s++) if (s != SIGKILL && s != SIGSTOP && syscall(SYS_rt_sigaction, s, none, NULL, 8)) refuse();
+    const stack_t own = { .ss_sp = stack, .ss_size = ((size_t)sysconf(_SC_MINSIGSTKSZ) + 4 * KB + 15) & ~15ul, .ss_flags = (int)SS_AUTODISARM };
+    if (syscall(SYS_rt_sigprocmask, SIG_SETMASK, none, NULL, 8) || sigaltstack(&own, NULL)) refuse();
+    const struct sigaction end = { .sa_handler = died, .sa_flags = SA_ONSTACK };
+    const int crash[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP };
+    for (int i = 0; i < 5; i++) if (sigaction(crash[i], &end, NULL)) refuse();
+}
+
+// The C library has given the kernel three places to write to, which will be gone: two for the end of a thread, and one
+// where it notes for every thread on which core it runs. For the last one it wants to hear the size again that the library
+// told it, which is not the size that this one shows.
 static void no_notes(void) {
+    if (syscall(SYS_set_robust_list, NULL, 3 * sizeof(void *)) || syscall(SYS_set_tid_address, NULL) < 0) refuse();
     if (!__rseq_size) return;
     void *at = (char *)__builtin_thread_pointer() + __rseq_offset;
     const unsigned long edge = getauxval(AT_RSEQ_ALIGN), all = getauxval(AT_RSEQ_FEATURE_SIZE);
@@ -202,15 +244,17 @@ static void *shared(int fd, size_t n, int how) {
 }
 
 int main(int argc, char **argv) {
-    const int image = argc == 3, awake = image && !strcmp(argv[1], "awake");
-    if (!image && argc != 1) refuse();
+    const int image = argc == 4, awake = image && !strcmp(argv[1], "awake");
+    if (!image && argc != 2) refuse();
     const struct rlimit none = { 0, 0 }, seconds = { awake ? 2 : 1, awake ? 2 : 1 };
-    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || prctl(PR_SET_DUMPABLE, 0) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
-        || setrlimit(RLIMIT_CORE, &none) || setrlimit(RLIMIT_CPU, &seconds)) refuse();
+    if (prctl(PR_SET_DUMPABLE, 0) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || setrlimit(RLIMIT_CORE, &none) || setrlimit(RLIMIT_CPU, &seconds)) refuse();
+    struct stat s;
+    for (int fd = 0; fd < 2; fd++) if (fstat(fd, &s) || !S_ISFIFO(s.st_mode)) refuse();       // it may read from one and write to the other
 
     struct file f = { 0 };
     const struct image *h = NULL;
     if (image) {
+        if (!fits()) _exit(WRONG_CPU);
         f = sealed(3);
         if (!plug_allowed(f.at, f.n, (const uint8_t *)argv[2], strlen(argv[2]))) _exit(CHANGED);
         h = checked(f);
@@ -226,7 +270,8 @@ int main(int argc, char **argv) {
     uint8_t *top = hole + HOLE + STACK;
 
     struct plan *p = (struct plan *)(top - ((sizeof *p + 63) & ~63ul));
-    p->door = h ? lay(f, h, top) : manifest;
+    p->image = h ? lay(f, h, top) : NULL;
+    p->door = h ? enter : manifest;
     p->begin.room = top + body;
     p->begin.size = room;
     if (awake) {
@@ -243,9 +288,14 @@ int main(int argc, char **argv) {
         };
         give_back(p, keep, awake ? 4 : 2);
     } else p->gone[p->pieces++] = (struct piece){ first_stack() - 8 * MB, 8 * MB };
+
     if (syscall(SYS_close_range, 2u, ~0u, 0)) refuse();
-    landlock();
+    signals(hole + HOLE);
     no_notes();
+    // First the wish to end with the starter, then the look: so it does not matter when that one goes.
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != atoi(argv[argc - 1])) refuse();
+    if (unshare(CLONE_VM)) refuse();                       // does nothing, and that only for a single thread
+    landlock();
 #if defined(__x86_64__)
     if (prctl(PR_SET_TSC, PR_TSC_SIGSEGV)) refuse();       // and with it goes the clock
     __asm__ volatile("mov %0, %%rsp\n xor %%ebp, %%ebp\n call *%1" :: "r"(p), "r"(last), "D"(p) : "memory");

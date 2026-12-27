@@ -13,8 +13,9 @@ interface and code rules.
 4. `yobu-link` fetches the title and picture of one link, if the user allowed network access, and exits.
 5. `yobu-plug` runs one plugin: machine code made from Blood. It takes a copy of the file that nobody can change, looks
    whether that is the one that was allowed, gives up everything but reading its input, writing its answer and ending,
-   and only then runs its first instruction. For an action it is a new process each time, for the looks of cards one that
-   stays while the shelf is open. Nothing starts it yet but the tests and `yobu plugin build`.
+   and only then runs its first instruction. It does not outlive whoever started it. For an action it is a new process
+   each time, for the looks of cards one that stays while the shelf is open. Nothing starts it yet but the tests and
+   `yobu plugin build`.
 
 The plugins of today run outside all of them, through Bubblewrap, and speak newline-delimited JSON-RPC 2.0 over stdio. Their UI
 contribution is data, never executable code.

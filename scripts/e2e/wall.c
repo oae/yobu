@@ -4,6 +4,10 @@
 //   wall unit HOST ARGS...             becomes a HOST with the rules of systemd/yobu.service that are about memory with code
 //   wall change N TO FROM HOST ARGS... a HOST for which the bytes of FROM are in the file TO after its Nth step into or
 //                                      out of the system. Ends with its exit code, or 100 when it has fewer steps.
+//   wall orphan N HOST ARGS...         a HOST whose starter dies after its Nth step. Ends in the same way.
+//   wall thread HOST ARGS...           a HOST that has a second thread from its first instruction on. Ends with its exit code.
+//   wall rights N HOST ARGS...         what a HOST takes away with Landlock when the kernel says that it has version N of it
+//   wall rights                        what this kernel can take away, and its version
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -17,11 +21,14 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
+#include <linux/sched.h>
 #include <linux/seccomp.h>
 
 static char *none[] = {NULL};
@@ -32,12 +39,21 @@ static void need(int good, const char *what) {
 	exit(2);
 }
 
+// The last word for a HOST is the number of the process that starts it.
+static void starter(char **argv) {
+	static char me[16];
+	snprintf(me, sizeof me, "%d", getpid());
+	while (argv[1]) argv++;
+	*argv = me;
+}
+
 struct host { pid_t pid; int in, out; };
 
 // Starts it with two files more than it should have, and waits until its wall is up.
 static struct host start(char **argv, char **env) {
 	int in[2], out[2], go[2], more[2];
 	need(!pipe2(in, O_CLOEXEC) && !pipe2(out, O_CLOEXEC) && !pipe2(go, O_CLOEXEC) && !pipe2(more, O_CLOEXEC), "pipe");
+	starter(argv);
 	struct host h = {fork(), in[1], out[0]};
 	if (!h.pid) {
 		char b;
@@ -95,7 +111,9 @@ static void put(char *to, char *from) {
 	close(c);
 }
 
-static int change(long steps, char *to, char *from, char **argv) {
+// Starts it and holds it at its first instruction. From there on every step into or out of the system can be seen.
+static pid_t held(char **argv) {
+	starter(argv);
 	const pid_t pid = fork();
 	if (!pid) {
 		need(!ptrace(PTRACE_TRACEME, 0, 0, 0), "traceme");
@@ -105,15 +123,116 @@ static int change(long steps, char *to, char *from, char **argv) {
 	int s;
 	need(waitpid(pid, &s, 0) == pid && WIFSTOPPED(s), "exec");
 	need(!ptrace(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_TRACESYSGOOD | PTRACE_O_EXITKILL), "options");
-	for (long i = 0; i < steps; i++) {
+	return pid;
+}
+
+// Lets it take so many steps. 0: it has ended before.
+static int steps(pid_t pid, long n) {
+	int s;
+	while (n--) {
 		need(!ptrace(PTRACE_SYSCALL, pid, 0, 0) && waitpid(pid, &s, 0) == pid, "step");
-		if (!WIFSTOPPED(s)) return 100;
+		if (!WIFSTOPPED(s)) return 0;
 		need(WSTOPSIG(s) == (SIGTRAP | 0x80), "a signal");
 	}
-	put(to, from);
-	need(!ptrace(PTRACE_DETACH, pid, 0, 0) && waitpid(pid, &s, 0) == pid, "end");
-	return WIFEXITED(s) ? WEXITSTATUS(s) : 128 + WTERMSIG(s);
+	return 1;
 }
+static int code(int s) { return WIFEXITED(s) ? WEXITSTATUS(s) : 128 + WTERMSIG(s); }
+
+static int change(long n, char *to, char *from, char **argv) {
+	const pid_t pid = held(argv);
+	if (!steps(pid, n)) return 100;
+	put(to, from);
+	int s;
+	need(!ptrace(PTRACE_DETACH, pid, 0, 0) && waitpid(pid, &s, 0) == pid, "end");
+	return code(s);
+}
+
+// Whoever looks at a process also hears of its end, so the starter is somebody else here.
+static int orphan(long n, char **argv) {
+	int go[2], who[2], s;
+	pid_t pid;
+	need(!pipe2(go, O_CLOEXEC) && !pipe2(who, O_CLOEXEC) && !prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0), "pipe");
+	const pid_t parent = fork();
+	if (!parent) {
+		starter(argv);
+		if (!(pid = fork())) {
+			char b;
+			if (read(go[0], &b, 1) != 1) _exit(2);
+			execve(argv[0], argv, none);
+			_exit(2);
+		}
+		need(write(who[1], &pid, sizeof pid) == sizeof pid, "write");
+		for (;;) pause();
+	}
+	need(parent > 0 && read(who[0], &pid, sizeof pid) == sizeof pid, "fork");
+	need(!ptrace(PTRACE_SEIZE, pid, 0, PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEEXEC | PTRACE_O_EXITKILL), "ptrace");
+	need(write(go[1], "g", 1) == 1 && waitpid(pid, &s, 0) == pid && s >> 8 == (SIGTRAP | PTRACE_EVENT_EXEC << 8), "exec");
+	const int more = steps(pid, n);
+	need(!kill(parent, SIGKILL) && waitpid(parent, &s, 0) == parent, "the starter");
+	if (!more) return 100;
+	ptrace(PTRACE_DETACH, pid, 0, 0);                      // it may be dead already
+	need(waitpid(pid, &s, 0) == pid && !WIFSTOPPED(s), "end");
+	return code(s);
+}
+
+// What Landlock takes away: files, network, scopes, three that only say what is logged, and what a process may use.
+struct rights { uint64_t of[7]; };
+static int version(void) { return (int)syscall(SYS_landlock_create_ruleset, NULL, 0, 1); }
+
+static int known(void) {
+	struct rights all = {0};
+	for (int i = 0; i < 7; i++) for (int bit = 0; bit < 64 && (i < 3 || i > 5); bit++) {
+		struct rights one = {0};
+		one.of[i] = 1ull << bit;
+		const int fd = (int)syscall(SYS_landlock_create_ruleset, &one, sizeof one, 0);
+		if (fd >= 0) all.of[i] |= one.of[i];
+		if (fd >= 0) close(fd);
+	}
+	for (int i = 0; i < 7; i++) printf("%lx ", all.of[i]);
+	printf("%x\n", version());
+	return 0;
+}
+
+#if defined(__x86_64__)
+static int rights(long version, char **argv) {
+	const pid_t pid = held(argv);
+	struct user_regs_struct r;
+	for (int asked = 0;;) {
+		need(steps(pid, 1) && !ptrace(PTRACE_GETREGS, pid, 0, &r), "it does not ask");
+		if (r.orig_rax != SYS_landlock_create_ruleset) continue;
+		if (r.rdi) break;
+		if (!asked++) continue;
+		r.rax = (unsigned long)version;
+		need(!ptrace(PTRACE_SETREGS, pid, 0, &r), "version");
+	}
+	struct rights its = {0};
+	need(r.rsi <= sizeof its, "it knows more than this program");
+	struct iovec here = {&its, r.rsi}, there = {(void *)r.rdi, r.rsi};
+	need(process_vm_readv(pid, &here, 1, &there, 1, 0) == (ssize_t)r.rsi, "its rights");
+	for (int i = 0; i < 7; i++) printf("%lx ", its.of[i]);
+	return 0;
+}
+
+static int thread(char **argv) {
+	const pid_t pid = held(argv);
+	struct user_regs_struct r, old;
+	int s;
+	need(!ptrace(PTRACE_GETREGS, pid, 0, &old), "registers");
+	const long at = (long)old.rip, was = ptrace(PTRACE_PEEKTEXT, pid, at, 0);
+	r = old;
+	r.rax = SYS_clone;
+	r.rdi = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_PTRACE;      // which keeps the new one stopped
+	r.rsi = r.rdx = r.r10 = r.r8 = 0;
+	need(!ptrace(PTRACE_POKETEXT, pid, at, (was & ~0xffffl) | 0x050f /* syscall */) && !ptrace(PTRACE_SETREGS, pid, 0, &r), "call");
+	need(!ptrace(PTRACE_SINGLESTEP, pid, 0, 0) && waitpid(pid, &s, 0) == pid && WIFSTOPPED(s) && !ptrace(PTRACE_GETREGS, pid, 0, &r) && (long)r.rax > 0, "clone");
+	need(!ptrace(PTRACE_POKETEXT, pid, at, was) && !ptrace(PTRACE_SETREGS, pid, 0, &old) && !ptrace(PTRACE_DETACH, pid, 0, 0), "go on");
+	while (waitpid(-1, &s, __WALL) != pid || WIFSTOPPED(s));
+	return code(s);
+}
+#else
+static int rights(long version, char **argv) { (void)version; (void)argv; need(0, "not here"); return 1; }
+static int thread(char **argv) { (void)argv; need(0, "not here"); return 1; }
+#endif
 
 #define LOAD(at) BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, at))
 #define IF(v, yes, no) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (v), (yes), (no))
@@ -130,11 +249,19 @@ static void filter(struct sock_filter *f, size_t n) {
 	need(!prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) && !syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &p), "filter");
 }
 
-// Behind the name, for the calls that only fail with this third word: only so is the one of the program itself meant.
-static const struct { const char *name; int nr; unsigned third; } calls[] = {
-	{"nothing", 9999, 0}, {"mmap", SYS_mmap, 0}, {"mprotect", SYS_mprotect, 0}, {"munmap", SYS_munmap, 0}, {"prctl", SYS_prctl, 0}, {"prlimit64", SYS_prlimit64, 0},
-	{"seccomp", SYS_seccomp, 0}, {"close_range", SYS_close_range, 0}, {"landlock_restrict_self", SYS_landlock_restrict_self, 0}, {"memfd_create", SYS_memfd_create, 0},
-	{"fcntl", SYS_fcntl, 0}, {"sendfile", SYS_sendfile, 0}, {"rseq", SYS_rseq, 1},
+// Every call that the start of a HOST needs. Where a word of it counts too, which one, or the C library's own would be meant.
+static const struct { const char *name; int nr, at; unsigned value; } calls[] = {
+	{"nothing", 9999, -1, 0}, {"mmap", SYS_mmap, -1, 0}, {"mprotect", SYS_mprotect, -1, 0}, {"munmap", SYS_munmap, -1, 0},
+	{"no dump", SYS_prctl, 0, PR_SET_DUMPABLE}, {"no new rights", SYS_prctl, 0, PR_SET_NO_NEW_PRIVS}, {"no crash file", SYS_prlimit64, 1, RLIMIT_CORE},
+	{"a time limit", SYS_prlimit64, 1, RLIMIT_CPU}, {"memfd_create", SYS_memfd_create, -1, 0}, {"sendfile", SYS_sendfile, -1, 0}, {"seals", SYS_fcntl, 1, F_ADD_SEALS},
+	{"close_range", SYS_close_range, -1, 0}, {"signals", SYS_rt_sigaction, 0, 64}, {"no held signals", SYS_rt_sigprocmask, -1, 0}, {"a stack for signals", SYS_sigaltstack, -1, 0},
+	{"no robust list", SYS_set_robust_list, 0, 0}, {"no word at its end", SYS_set_tid_address, 0, 0}, {"rseq", SYS_rseq, 2, 1},
+	{"death with the starter", SYS_prctl, 0, PR_SET_PDEATHSIG}, {"getppid", SYS_getppid, -1, 0}, {"unshare", SYS_unshare, -1, 0},
+	{"landlock_create_ruleset", SYS_landlock_create_ruleset, 2, 0}, {"landlock_restrict_self", SYS_landlock_restrict_self, -1, 0},
+	{"seccomp", SYS_seccomp, -1, 0}, {"seccomp for one thread", SYS_seccomp, 1, 0},
+#if defined(__x86_64__)
+	{"no clock", SYS_prctl, 0, PR_SET_TSC}, {"no place for threads", SYS_arch_prctl, 1, 0},
+#endif
 };
 
 int main(int argc, char **argv, char **env) {
@@ -158,7 +285,7 @@ int main(int argc, char **argv, char **env) {
 		while (i < sizeof calls / sizeof *calls && strcmp(argv[2], calls[i].name)) i++;
 		need(i < sizeof calls / sizeof *calls, argv[2]);
 		struct sock_filter f[] = {
-			LOAD(nr), IF((unsigned)calls[i].nr, 0, 3), LOAD(args[2]), IF(calls[i].third, 0, calls[i].third ? 1 : 0), FAIL(ENOSYS), PASS,
+			LOAD(nr), IF((unsigned)calls[i].nr, 0, 3), LOAD(args[calls[i].at < 0 ? 0 : calls[i].at]), IF(calls[i].value, 0, calls[i].at >= 0), FAIL(ENOSYS), PASS,
 		};
 		filter(f, sizeof f / sizeof *f);
 		alarm(0);
@@ -181,5 +308,9 @@ int main(int argc, char **argv, char **env) {
 		execve(argv[2], argv + 2, none);
 	}
 	if (argc >= 6 && !strcmp(argv[1], "change")) return change(atol(argv[2]), argv[3], argv[4], argv + 5);
+	if (argc >= 4 && !strcmp(argv[1], "orphan")) return orphan(atol(argv[2]), argv + 3);
+	if (argc >= 3 && !strcmp(argv[1], "thread")) return thread(argv + 2);
+	if (argc >= 4 && !strcmp(argv[1], "rights")) return rights(atol(argv[2]), argv + 3);
+	if (argc == 2 && !strcmp(argv[1], "rights")) return known();
 	need(0, "nothing to do");
 }

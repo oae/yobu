@@ -2,6 +2,7 @@
 // only then calls the image for the first time. Nothing here may need anything that lies outside of this file, so it is
 // built without the C library and without the guard of the stack; build-plug.sh looks that it asks for nothing.
 #include "last.h"
+#include <errno.h>
 #include <linux/seccomp.h>
 #include <sys/syscall.h>
 
@@ -23,6 +24,33 @@ HERE static long sys(long n, long a, long b, long c) {
 #endif
 
 HERE static void quit(int code) { for (;;) sys(SYS_exit_group, code, 0, 0); }
+HERE void died(int signal) { (void)signal; quit(SILENT); }
+
+// The way into an image. It gets its four words and a stack, and every other register is empty, the vector ones too: what
+// the program did with them before is not for a plugin.
+_Static_assert(offsetof(struct plan, image) == 32, "enter: takes it from there");
+#if defined(__x86_64__)
+// All that `xrstor` knows of goes back to how it is in a new process, but for the keys of the memory (bit 9).
+__asm__(".pushsection lastpage, \"ax\"\n"
+    ".balign 64\nempty: .skip 24\n .long 0x1f80\n .skip 548\n"
+    ".globl enter\nenter:\n"
+    ".irp r, rbx, rbp, r12, r13, r14, r15\n push %\\r\n .endr\n"
+    " sub $8, %rsp\n mov %rdx, %r8\n mov $-1, %edx\n mov $~0x200, %eax\n xrstor empty(%rip)\n mov %r8, %rdx\n"
+    ".irp r, eax, ebx, ebp, r8d, r9d, r10d, r11d, r12d, r13d, r14d, r15d\n xor %\\r, %\\r\n .endr\n"
+    " call *32(%rdi)\n add $8, %rsp\n"
+    ".irp r, r15, r14, r13, r12, rbp, rbx\n pop %\\r\n .endr\n"
+    " ret\n.popsection");
+#elif defined(__aarch64__)
+// But for x16, where the image itself is, and x30, the way back.
+__asm__(".pushsection lastpage, \"ax\"\n"
+    ".globl enter\nenter:\n stp x29, x30, [sp, #-96]!\n"
+    " stp x19, x20, [sp, #16]\n stp x21, x22, [sp, #32]\n stp x23, x24, [sp, #48]\n stp x25, x26, [sp, #64]\n stp x27, x28, [sp, #80]\n"
+    ".irp r, 4,5,6,7,8,9,10,11,12,13,14,15,17,18,19,20,21,22,23,24,25,26,27,28,29\n mov x\\r, xzr\n .endr\n"
+    ".irp r, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n movi v\\r\\().2d, #0\n .endr\n"
+    " msr fpcr, xzr\n msr fpsr, xzr\n msr tpidr_el0, xzr\n ldr x16, [x0, #32]\n blr x16\n"
+    " ldp x19, x20, [sp, #16]\n ldp x21, x22, [sp, #32]\n ldp x23, x24, [sp, #48]\n ldp x25, x26, [sp, #64]\n ldp x27, x28, [sp, #80]\n"
+    " ldp x29, x30, [sp], #96\n ret\n.popsection");
+#endif
 
 HERE static void hear(uint8_t *b, size_t n) {
     while (n) {
@@ -81,9 +109,26 @@ HERE static void awake(struct plan *p) {
     quit(0);                                               // nobody is there to ask any more
 }
 
+// Gives back everything from there on. Where the addresses end differs from kernel to kernel, and one answers EINVAL when
+// it is asked for more than it has: so this begins above all of them. x86 leaves the last page out.
+HERE static long the_rest(uintptr_t at) {
+    long no = -EINVAL;
+    for (uintptr_t end = 1ul << 56; no == -EINVAL && end > at; end /= 2) {
+        no = sys(SYS_munmap, (long)at, (long)(end - at), 0);
+        if (no == -EINVAL) no = sys(SYS_munmap, (long)at, (long)(end - 4096 - at), 0);
+    }
+    return no;
+}
+
 HERE _Noreturn void last(struct plan *p) {
-    for (uint32_t i = 0; i < p->pieces; i++) if (sys(SYS_munmap, (long)p->gone[i].at, (long)p->gone[i].n, 0)) quit(NO_WALL);
-    if (sys(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, (long)&p->wall)) quit(NO_WALL);
+    for (uint32_t i = 0; i < p->pieces; i++) {
+        const struct piece g = p->gone[i];
+        if (g.n ? sys(SYS_munmap, (long)g.at, (long)g.n, 0) : the_rest(g.at)) quit(NO_WALL);
+    }
+#if defined(__x86_64__)
+    if (p->image && sys(SYS_arch_prctl, 0x1002 /* ARCH_SET_FS */, 0, 0)) quit(NO_WALL);       // it pointed into the program
+#endif
+    if (sys(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, (long)&p->wall)) quit(NO_WALL);
     const uint8_t up = 'W';
     tell(&up, 1);
     p->begin.quit = quit;

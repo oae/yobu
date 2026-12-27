@@ -160,17 +160,18 @@ fn Run.hang_up(mut r: Run, mut poll: std.sys.Poller) needs { std.sys.Poll, std.o
     r.from = -1
 }
 
-fn spawn_plug(program: str, ask: Ask, input: i32, output: i32) -> i32 needs { std.sys.ProcSys } fails { std.os.Errno } {
+fn spawn_plug(program: str, ask: Ask, input: i32, output: i32) -> i32 needs { yobu.wire.Sock, std.sys.ProcSys } fails { std.os.Errno } {
     let acts = std.sys.SpawnActions { words: [0; 12] }
     let _ = std.sys.ProcSys.actions_init(mut acts)
     let _ = std.sys.ProcSys.actions_dup(mut acts, input, 0)
     let _ = std.sys.ProcSys.actions_dup(mut acts, output, 1)
     let _ = std.sys.ProcSys.actions_open(mut acts, 2, "/dev/null", std.os.O_WRONLY, 0)
-    let argv: Vec<str> = ["yobu-plug"]
+    // Its last word is who starts it.
+    let argv: Vec<str> = ["yobu-plug", "${yobu.wire.me()}"]
     if !ask.reads() {
         // Whatever lies there now, only what has the digest is run. A pipe does not make this wait.
         let _ = std.sys.ProcSys.actions_open(mut acts, 3, ask.image, std.os.O_RDONLY | std.os.O_NONBLOCK, 0)
-        argv = ["yobu-plug", "once", ask.digest.clone()]
+        argv = ["yobu-plug", "once", ask.digest.clone(), "${yobu.wire.me()}"]
     }
     let pid = std.sys.SpawnPid { value: 0 }
     // posix_spawn answers its failure, it does not leave it in errno.
@@ -204,7 +205,7 @@ pub fn Run.turn(mut r: Run, mut poll: std.sys.Poller, now: u64) -> RunStep needs
         if gone is .Ok(0) { r.nap = std.num.min(2 * r.nap, MS); return .Wait(now + r.nap) }
         // One that somebody else has collected: how it ended is not known, and its number may be another's by now.
         r.pid = 0
-        if r.got.len() == 0 { r.stop(if status.value == CHANGED { OTHER } else { NO_START }) }
+        if r.got.len() == 0 { r.stop(if status.value == CHANGED { OTHER } else if status.value == WRONG_CPU { OLD_CPU } else { NO_START }) }
         if gone is .Err(_) || status.value != 0 { r.stop(ENDED) }
     }
     if r.bad != "" { return .Done(.Failed(r.bad.clone())) }
@@ -222,8 +223,11 @@ const BROKEN: str = "The plugin's answer is broken."
 const ENDED: str = "The plugin did not finish."
 const NO_START: str = "The plugin could not be started."
 const OTHER: str = "The plugin's file is not the one that was allowed."
-/// `yobu-plug` ends with 8 before the wall is up when the digest is another one.
+/// It may be all right, but not here.
+pub const OLD_CPU: str = "Not made for this kind of processor."
+/// How `yobu-plug` ends before the wall is up when the digest is another one, and when this processor lacks something.
 const CHANGED: i32 = 8 << 8
+const WRONG_CPU: i32 = 7 << 8
 
 /// The length of everything that will have come, as far as is known.
 fn Run.whole(r: Run) -> u64 fails { yobu.base.Fault } {

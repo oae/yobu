@@ -7,6 +7,7 @@ void *memcpy(void *to, const void *from, size_t n) { for (size_t i = 0; i < n; i
 void *memset(void *to, int c, size_t n) { for (size_t i = 0; i < n; i++) { ((uint8_t *)to)[i] = (uint8_t)c; KEEP; } return to; }
 
 #if defined(__x86_64__)
+#define X64 1
 #define READ 0
 #define WRITE 1
 static long call(int way, long n, long a, long b, long c) {
@@ -17,6 +18,7 @@ static long call(int way, long n, long a, long b, long c) {
     return r;
 }
 #else
+#define X64 0
 #define READ 63
 #define WRITE 64
 static long call(int way, long n, long a, long b, long c) {
@@ -72,6 +74,17 @@ static void past_the_page(struct plan *p, uint32_t question, size_t len) {
     call(64, WRITE, 1, (long)"!", 1);
 }
 
+#if defined(REGISTERS) && X64
+// Its first instructions keep what is in the registers, and that is its answer.
+uint8_t registers[16512] __attribute__((aligned(64)));
+__asm__(".globl yobu_image\nyobu_image:\n at = 0\n"
+    ".irp r, rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp, r8, r9, r10, r11, r12, r13, r14, r15\n mov %\\r, registers+8*at(%rip)\n at = at + 1\n .endr\n"
+    " rdfsbase %rax\n mov %rax, registers+128(%rip)\n rdgsbase %rax\n mov %rax, registers+136(%rip)\n"
+    " mov %rdx, %r8\n mov $-1, %eax\n mov $-1, %edx\n xsave registers+192(%rip)\n mov %r8, %rdx\n jmp all_of_them");
+void all_of_them(const struct begin *d) { d->say(d, 'T', registers, sizeof registers); }
+#define yobu_image nobody
+#endif
+
 __attribute__((visibility("default"))) void yobu_image(const struct begin *d, const uint8_t *in, size_t name, size_t n) {
 #ifdef FIRST
     // Before anything is asked: a file, a socket, a program of its own.
@@ -106,9 +119,30 @@ __attribute__((visibility("default"))) void yobu_image(const struct begin *d, co
     }
     else if (is("half")) { out[0] = 0xff; len = 1; }
     else if (is("kind")) { d->say(d, 'X', in, n); return; }
-    else if (is("trap")) __builtin_trap();
+    // The five signals of a crash.
     else if (is("null")) *(volatile int *)8 = 1;
+#if defined(__x86_64__)
+    else if (is("illegal")) __asm__ volatile("ud2");
+    else if (is("trap")) __asm__ volatile("int3");
+    else if (is("divide")) __asm__ volatile("xor %%ecx, %%ecx\n div %%ecx" ::: "eax", "ecx", "edx");
+    else if (is("bus")) __asm__ volatile("pushf\n orl $0x40000, (%rsp)\n popf\n incl 1(%rsp)");       // now an address has to be even
+    else if (is("keys")) __asm__ volatile("wrpkru" :: "a"(-1), "c"(0), "d"(0));                       // no memory can be reached any more
+    // The same with a stack pointer that stands where the handler has its own: at its end, in it, at its beginning, far away.
+    else if (is("onto")) {
+        const uintptr_t low = (uintptr_t)p + ((sizeof *p + 63) & ~63ul) - STACK, to[] = { low, low + 64, low + 2048, low + 4096, low + 8192, 8, ~0ul };
+        __asm__ volatile("mov %0, %%rsp\n ud2" :: "r"(to[number() % 7]));
+    }
+#else
+    else if (is("illegal")) __asm__ volatile("udf #0");
+    else if (is("trap")) __asm__ volatile("brk #0");
+    else if (is("bus")) __asm__ volatile("ldxr x0, [%0]" :: "r"(mine + 1) : "x0");
+#endif
     else if (is("patch")) *(volatile uint8_t *)(uintptr_t)yobu_image = 0xc3;                // its own code
+    else if (is("constants")) {              // what can only be read
+        static const uint32_t back = X64 ? 0xc3 : 0xd65f03c0;
+        ((void (*)(void))(uintptr_t)&back)();
+        len = put(0, "ran");
+    }
     else if (is("data")) { mine[0] = 0xc3; ((void (*)(void))(uintptr_t)mine)(); }           // and code of its own making
     else if (is("stack")) { volatile uint8_t c[8] = { 0xc3 }; ((void (*)(void))(uintptr_t)c)(); }
     else if (is("deep")) len = put_number(0, (long)deep(1));
@@ -138,6 +172,10 @@ __attribute__((visibility("default"))) void yobu_image(const struct begin *d, co
         for (unsigned long i = 0; i < 100000000; i++) spin++;
         call(64, WRITE, 1, (long)"!", 1);
         for (;;) call(64, READ, 0, (long)mine, 1);
+    }
+    else if (is("on")) {                     // answers, and goes on working for itself
+        past_the_page(p, *(const uint32_t *)p->question, nothing(cards));
+        for (;;) spin++;
     }
     else if (is("late")) {                   // an answer under the number of the question before
         past_the_page(p, *(const uint32_t *)p->question - 1, nothing(cards));

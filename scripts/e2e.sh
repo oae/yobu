@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The five built programs together, cut off from this session: a private home, runtime folder, D-Bus, keyring,
 # network and compositor, made-up clips, wl-clipboard as the other application and a script as the shelf.
-#   scripts/build.sh && scripts/build-test-plugins.sh && scripts/e2e.sh        what has to work, about twenty seconds
+#   scripts/build.sh && scripts/build-test-plugins.sh && scripts/e2e.sh        what has to work, about half a minute
 #   scripts/e2e.sh measure                    memory, wake-ups and times with 1000 clips, about a minute
 # YOBU_BIN: folder with the programs, build/ by default. YOBU_OLD_DB and YOBU_OLD_KEY (hex): also open a copy of
 # a history written by the older Rust program. Needs bubblewrap, dbus, gnome-keyring, libsecret, wl-clipboard,

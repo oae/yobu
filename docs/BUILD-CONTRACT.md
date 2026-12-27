@@ -96,24 +96,39 @@ program lays every image, whoever made it, and it has three forms:
 
 | Command | For | In and out |
 |---|---|---|
-| `yobu-plug` | a `plugin.json`; reading one is a part of the program and needs no image | as `once` |
-| `yobu-plug once DIGEST` | an action, a new process each time | descriptor 0 the question, 1 the answer, 3 the image |
-| `yobu-plug awake DIGEST` | looks of cards, one process while the shelf is open | 0 and 1 the bell, 3 the image, 4 and 5 shared memory: 128 KB for the question, 64 KB for the answer |
+| `yobu-plug STARTER` | a `plugin.json`; reading one is a part of the program and needs no image | as `once` |
+| `yobu-plug once DIGEST STARTER` | an action, a new process each time | descriptor 0 the question, 1 the answer, 3 the image |
+| `yobu-plug awake DIGEST STARTER` | looks of cards, one process while the shelf is open | 0 and 1 the bell, 3 the image, 4 and 5 shared memory: 128 KB for the question, 64 KB for the answer |
+
+`STARTER` is the number of the process that starts it.
 
 **The order of a start is part of the wall** (`native/host.c`, then `native/last.c`), and the first instruction of the
 image is the last step:
 
-1. The image is copied into memory that nobody can change any more, whatever happens to the file.
-2. The BLAKE3 digest *of that copy* must be `DIGEST`, else it exits with 8.
-3. The copy is laid in its place. Its code can never be written, its data never be run.
-4. Everything else is given back: this program, the C library, the first stack, the pages where the kernel shows the
-   time. What stays is one page with `last.c`, which therefore may call nothing outside of itself.
-5. The wall. Behind it are three calls: read descriptor 0, write descriptor 1, end. The processor's own clock is
-   off, too, on ARM from Linux 6.12 on. Without a wall it exits with 9.
-6. It says `W`, and only then somebody may ask.
+1. Nobody may trace or dump it, it can never get more rights, and its limits are set. 0 and 1 have to be pipes: it may
+   read from the one and write to the other, whatever that is.
+2. The processor must have all that images are built for (x86-64-v3, Armv8.2), else it exits with 7.
+3. The image is copied into memory that nobody can change any more, whatever happens to the file.
+4. The BLAKE3 digest *of that copy* must be `DIGEST`, else it exits with 8.
+5. The copy is laid in its place. What comes before its code can only be read, its code can never be written, its data
+   never be run. All the memory that it will ever have is set aside, with nothing below the stack.
+6. Every descriptor from 2 on is closed. Every signal does what it does in a new program and none is held back, whatever
+   the starter had; but the five of a crash get a handler that ends the process, on a stack of its own, from its beginning
+   each time. The kernel forgets the places in the C library that it writes to.
+7. It asks to be killed when whoever started it ends, and only then looks whether that is still `STARTER`.
+8. Landlock, with every right that the kernel knows; `plug.py` says when the kernel or its header knows a newer one. A
+   second thread, which Landlock would leave out, ends the process before that. The processor's own clock is off, too, on
+   ARM from Linux 6.12 on.
+9. Everything else is given back, from the first address to the last: this program, the C library, the first stack, the
+   pages where the kernel shows the time. What stays is one page with `last.c`, which therefore may call nothing outside
+   of itself.
+10. The wall. Behind it are three calls: read descriptor 0, write descriptor 1, end.
+11. It says `W`, and only then somebody may ask. When the question is there the image is called, with four words, a stack,
+    and every other register empty, the vector ones too.
 
-No digest is asked for anywhere else, so who starts it says what may run. A limit ends the process, so no plugin sees
-one. When whoever started it ends, it ends.
+A step that fails ends it with 9. A crash of the image ends it with 1, as no answer does, and the kernel's log says nothing
+of it; a forbidden call is a line there. No digest is asked for anywhere else, so who starts it says what may run. A limit
+ends the process, so no plugin sees one.
 
 **Once** (`Run` in `pkg/daemon/plug.blood`): with an empty environment and two pipes, which `Run` watches and closes
 itself. The loop calls `Run.turn` when the token given to `Run.start` is ready and at the time that `Wait` names, until it

@@ -201,7 +201,7 @@ test "a plugin: nothing is sent before the wall is up, and nothing of the daemon
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let got = "${dir.path()}/got"
-        for (first, reply) in [("", "The plugin took too long."), ("printf X;", BROKEN), ("exit 9;", "The plugin could not be started."), ("exit 8;", "The plugin's file is not the one that was allowed.")] {
+        for (first, reply) in [("", "The plugin took too long."), ("printf X;", BROKEN), ("exit 9;", "The plugin could not be started."), ("exit 8;", "The plugin's file is not the one that was allowed."), ("exit 7;", "Not made for this kind of processor.")] {
             std.sys.Fs.write(got, [])?
             let w = lies(dir.path(), "$first exec /usr/bin/tee $got", small()?, 300 * MS)?
             assert w.reply == failed(reply) && std.sys.Fs.read(got)?.is_empty()
@@ -217,9 +217,10 @@ test "a plugin: nothing is sent before the wall is up, and nothing of the daemon
         let poll = std.sys.Poll.open()?
         defer std.sys.Poll.close(mut poll) ?? ()
         // What a program is started with. The shell itself sets PWD and the like, so this looks from outside.
-        let r = Run.start("/bin/sh", Ask.card(b"exit")?, mut poll, std.sys.Token { raw: 1 }, std.sys.Clock.now())?
+        let r = Run.start(liar(dir.path(), "read line")?, small()?, mut poll, std.sys.Token { raw: 1 }, std.sys.Clock.now())?
         // For a moment it still shows what this program was started with. When it waits for its input it is itself.
-        while std.sys.Fs.read("/proc/${r.pid}/cmdline")? != b"yobu-plug\0".to_vec() || !std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${r.pid}/status")?).contains("State:\tS") {}
+        let end = "/host\0once\0$ANY\0${yobu.wire.me()}\0"
+        while !std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${r.pid}/cmdline")?).ends_with(end) || !std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${r.pid}/status")?).contains("State:\tS") {}
         assert std.sys.Fs.read("/proc/${r.pid}/environ")?.is_empty()
         r.stop("stopped")
         r.stop("another word changes nothing")
