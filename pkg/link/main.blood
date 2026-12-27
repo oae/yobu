@@ -42,7 +42,7 @@ fn preview(url: str) -> yobu.base.UrlPreview needs { std.sys.Env, std.sys.Fs, st
     yobu.base.secure_dir(dir) catch { _ => fail yobu.base.Fault { why: "cache_failed" } }
     let base = "$dir/${yobu.base.revision_of(url)}"
     if cached("$base.json") is .Some(p) { return p }
-    let p = look(page, "$base.bgra")?
+    let p = look(page, "$base.bgra", c.providers.x_pictures.enabled && c.providers.x_pictures.network)?
     yobu.base.write_private("$base.json", std.json.encode(p)) catch { _ => fail yobu.base.Fault { why: "cache_failed" } }
     p
 }
@@ -107,13 +107,49 @@ fn name_in(s: str) -> str {
     s[0..end].clone()
 }
 
-fn embedded(page: std.url.Url, ask: str, picture_path: str) -> yobu.base.UrlPreview needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } fails { yobu.base.Fault } {
+/// What FxTwitter tells about a post: a photo's `url` is a picture, that of a film is not.
+@derive(std.Json)
+struct Told { status: Option<Status> = .None }
+@derive(std.Json)
+struct Status { possibly_sensitive: Option<bool> = .None, media: Option<Media> = .None }
+@derive(std.Json)
+struct Media { all: Option<Vec<Piece>> = .None }
+@derive(std.Json)
+struct Piece { url: Option<str> = .None, thumbnail_url: Option<str> = .None }
+
+const X_PICTURES: str = "https://pbs.twimg.com/"
+
+/// The address of the first picture of post `n`, or "". Only one of X's own counts, whatever the answer says, and
+/// none of a post that X marks as sensitive.
+fn x_picture(n: str) -> str needs { std.sys.Dns, Curl } fails { yobu.base.Fault } {
+    let got = fetch("https://api.fxtwitter.com/2/status/$n", 262144, "application/json", 0)?
+    let told = std.json.decode_bytes<Told>(got.body) catch { _ => return "" }
+    if told.status is .Some(s) {
+        if s.possibly_sensitive ?? false { return "" }
+        if s.media is .Some(m) {
+            if m.all is .Some(all) {
+                for x in all {
+                    let at = if x.thumbnail_url is .Some(t) { t.clone() } else if x.url is .Some(u) { u.clone() } else { "" }
+                    if at.starts_with(X_PICTURES) { return "${at[0..at.find("?") ?? at.len()]}?name=small" }
+                }
+            }
+        }
+    }
+    ""
+}
+
+fn embedded(page: std.url.Url, ask: str, picture_path: str, x_pictures: bool) -> yobu.base.UrlPreview needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } fails { yobu.base.Fault } {
     let got = fetch(ask, 131072, "application/json", 1)?
     let o = std.json.decode_bytes<OEmbed>(got.body) catch { _ => fail yobu.base.Fault { why: "not_a_page" } }
     let (title, about, host) = if ask.starts_with("https://publish.x.com/") { (o.author_name.clone(), post_words(o.html), "x.com") }
         else if ask.starts_with("https://www.reddit.com/") { (o.title.clone(), "${place_of(page.path)}u/${o.author_name}", "reddit.com") }
         else { (o.title.clone(), "Video by ${o.author_name}", "youtube.com") }
     if title.trim() == "" { fail yobu.base.Fault { why: "not_a_page" } }
+    // X says itself whether a post has a picture: nobody else is asked about one without.
+    if x_pictures && host == "x.com" && (o.html.contains(">pic.twitter.com/") || o.html.contains(">pic.x.com/")) {
+        let n = ask[(ask.find("%2Fstatus%2F") ?? 0) + 12..ask.len()].clone()
+        return finish(title, about, host, got.url, (try x_picture(n)).ok() ?? "", picture_path)
+    }
     // YouTube names a picture with black bars; most videos have one without them as well.
     let wide = o.thumbnail_url.replace("/hqdefault.jpg", "/hq720.jpg")
     let p = finish(title, about, host, got.url, wide, picture_path)
@@ -125,17 +161,17 @@ fn place_of(path: str) -> str {
     if parts.len() > 2 && parts[1] == "r" { "r/${parts[2]} · " } else { "" }
 }
 
-pub fn look(page: std.url.Url, picture_path: str) -> yobu.base.UrlPreview needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } fails { yobu.base.Fault } {
+pub fn look(page: std.url.Url, picture_path: str, x_pictures: bool) -> yobu.base.UrlPreview needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } fails { yobu.base.Fault } {
     let (ask, address) = embed_of(page)
     if ask != "" {
-        if (try embedded(page, ask, picture_path)) is .Ok(p) { return p }
-        // The page of a post says nothing without scripts.
-        if ask.starts_with("https://publish.x.com/") { fail yobu.base.Fault { why: "not_a_page" } }
+        if (try embedded(page, ask, picture_path, x_pictures)) is .Ok(p) { return p }
     }
+    // Its pages say nothing without scripts, and it asks programs to leave them alone.
+    if yobu.base.one_of(X_HOSTS, site(page.host)) { fail yobu.base.Fault { why: "not_a_page" } }
     let got = fetch(address, PAGE_LIMIT, "text/html,application/xhtml+xml", 2)?
     // A shortened address led to one of them.
     let then = embed_of(got.url).0
-    if then != "" && then != ask { if (try embedded(got.url, then, picture_path)) is .Ok(p) { return p } }
+    if then != "" && then != ask { if (try embedded(got.url, then, picture_path, x_pictures)) is .Ok(p) { return p } }
     // Some forget to say what it is.
     if !yobu.base.one_of(["text/html", "application/xhtml+xml", ""], got.kind) { fail yobu.base.Fault { why: "not_a_page" } }
     let h = Head.of(got.body)
