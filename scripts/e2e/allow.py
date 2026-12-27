@@ -113,6 +113,8 @@ def strangers(t, daemon):
     while got.get("event") != "show" or "source" not in got:
         got = shelf.line()
     t.ok("by its whole name", got["source"] == LIST, got)
+    # One that leaves without a word is started once more, and the next part would have two.
+    shelf.ask("status")
     shelf.close()
 
 
