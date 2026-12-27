@@ -17,7 +17,10 @@ pub struct Veil {
     priv picture: Option<Pen> = .None
     /// How far it had gone when it was painted last.
     priv painted: f64 = -1.0
+    /// How much of it is there. Below 1 it was cut short: it stays as it was painted last, and fades.
+    priv left: Clock = Clock { at: 1.0, to: 1.0, time: CUT }
 }
+const CUT: f64 = 0.024
 /// The words of a secret come in this time, after its cover.
 const WORDS_IN: f64 = 0.04
 
@@ -62,8 +65,22 @@ fn App.end_veil(mut a: App) needs { Cairo } {
     a.veil = Veil { node }
     a.dirty = true
 }
+/// The next card goes or comes before this one has: nothing more is painted of it. A secret is covered at once.
+fn App.cut_veil(mut a: App) needs { Cairo } {
+    if a.veil.id == "" || a.veil.left.to == 0.0 { return }
+    let .Some(i) = a.slot_of(a.veil.id) else { a.end_veil(); return }
+    if a.veil.cover { if a.look.peek != a.veil.id { a.end_veil() }; return }
+    // One that comes back is there itself from now on, and one of which nothing was painted yet goes like the next.
+    if !a.slots[i].leaving { a.slots[i].held = false; a.slots[i].come(0.0, 0.0, BRIEF) } else if a.veil.painted < 0.0 { a.slots[i].held = false; a.slots[i].go(0.0, BRIEF) }
+    if a.veil.painted < 0.0 { a.end_veil() } else { a.veil.left.to = 0.0 }
+}
 fn App.step_veil(mut a: App, dt: f64) needs { Cairo } {
     if a.veil.id == "" { return }
+    if a.veil.left.to == 0.0 {
+        a.veil.left.step(dt)
+        if a.veil.left.still() { a.end_veil() }
+        return
+    }
     // A card comes back when no other is where it stands.
     let i = a.slot_of(a.veil.id)
     if a.veil.cover || a.veil.go.to == 1.0 || i is .None || i is .Some(n) && a.is_clear(n) { a.veil.go.step(dt) }
@@ -103,7 +120,7 @@ fn App.lay_veil(mut a: App, dx: f64, dy: f64, fade: f64, row: Rect) needs { Sys 
     let cover = a.veil.cover
     let r = if cover { inset_of(a.spot.card_w, a.spot.card_h) } else { rect(0.0, 0.0, a.spot.card_w, a.spot.card_h) }
     // The bare cover goes when the words come, the last of a card just before its place is free.
-    let left = if cover { 1.0 - ramp(a.bare(), 1.0, a.veil.go.at) } else { 1.0 - ramp(0.72, 1.0, at) }
+    let left = ease(a.veil.left.at) * if cover { 1.0 - ramp(a.bare(), 1.0, a.veil.go.at) } else { 1.0 - ramp(0.72, 1.0, at) }
     let (x, y) = a.card_at(i)
     let node = a.veil.node
     if at != a.veil.painted && (cover || at < 1.0) { a.paint_veil(mut node, r, at)? }

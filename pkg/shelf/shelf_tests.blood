@@ -408,9 +408,9 @@ fn there_and_back(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std
     while d.a.veil.id != "" { d.frame()?; assert d.aside("10") == 0.0 }
     let _ = d.rest()?
     assert d.reads(PLAIN_ONE)
-    // One after the other, faster than they can go: each command counts, and the last one is to see.
+    // One after the other, faster than they can go: each command counts, and no edge burns for the last ones.
     for _ in 0..4 { d.press(Key { sym: DELETE })?; d.frame()?; d.frame()? }
-    assert d.a.shown.len() == 8 && d.a.veil.id == "8" && d.aside("7") > 354.0
+    assert d.a.shown.len() == 8 && d.a.veil.id == "" && d.aside("7") > 354.0
     let _ = d.rest()?
     for _ in 0..4 { d.press(Key { sym: 0x7a, ctrl: true })?; d.frame()? }
     let _ = d.rest()?
@@ -431,15 +431,16 @@ fn Desk.seen(d: Desk) -> Vec<(str, f64)> {
     for i in 0..d.a.slots.len() { let s = d.a.slots[i]; if s.id != "" && (s.card.strength() > 0 || s.over.strength() > 0 || d.a.is_veiled(i) && d.a.veil.node.strength() > 0) { out.push((s.id.clone(), d.a.along(i))) } }
     out
 }
-/// Goes on for `n` frames in which no card jumps and none lies over another.
+/// Goes on for `n` frames in which no card jumps and none lies over another. In a series the row moves faster, by up to two places
+/// at once.
 fn Desk.evenly(mut d: Desk, n: u64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     for _ in 0..n {
         let was = d.seen()
         d.frame()?
         let now = d.seen()
         for (id, x) in now {
-            for (old, y) in was { assert old != id || (x - y).abs() < 130.0 }
-            for (other, y) in now { assert other == id || (x - y).abs() > 340.0 }
+            for (old, y) in was { assert old != id || (x - y).abs() < if d.a.edits.quick { 230.0 } else { 130.0 } }
+            for (other, y) in now { assert other == id || (x - y).abs() > if d.a.edits.quick { 337.0 } else { 340.0 } }
         }
     }
 }
@@ -449,8 +450,13 @@ fn quick_hand(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.
     for name in ["yobu", "blood"] {
         d.a.look.motion = yobu.base.Motion.of(name)
         d.a.look.pace = pace_of(d.a.look.motion)
-        for gap in [9u64, 3, 14] {
-            for _ in 0..5 { d.press(Key { sym: DELETE })?; assert d.a.veil.id != ""; d.evenly(gap)? }
+        for gap in [9u64, 3, 14, 17] {
+            for n in 0..5 {
+                let id = d.a.id_at(d.a.sel)
+                d.press(Key { sym: DELETE })?
+                assert (d.a.veil.id == id) == (n == 0 || gap == 17)
+                d.evenly(gap)?
+            }
             d.evenly(60)?
             assert d.a.still() && d.a.shown.len() == 7 && d.seen().len() >= 6
             for _ in 0..5 { d.press(Key { sym: 0x7a, ctrl: true })?; d.evenly(gap)? }

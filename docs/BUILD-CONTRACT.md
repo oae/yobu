@@ -610,6 +610,10 @@ Its faint layers are drawn on a `Pen.fine_plate`, which is rounded to 8 bits onc
 - A change of tab or source is one change for the eye, although the daemon's answer comes after the cards that are here already
   (`Talk.turned`, `Change.Rest`). A card at its place stands still. Any other comes in where it belongs, in 75 ms, from nothing
   and from 4 px below: also one that was still going out somewhere else. None goes sideways, and the next change replaces it.
+- When a Delete or an Undo follows the last one within 140 ms, nobody waits for the full motion of each (`App.count_edit`): the
+  edge that burns stays as it was painted and fades in 24 ms (`cut_veil`), and no other is painted. A card goes in 36 ms, and the
+  row follows with a pull of 88 from where it is. A card that comes back takes 36 ms too, as soon as its own place is free, however
+  far the row still has to go. After 160 ms without another one the motion of the theme is back.
 - The row runs to the chosen card, but not past more than 90 (`LONG_WAY`): it would run faster than cards can be drawn, and stand
   empty on the way. From there the new cards take the places of the old ones with the next frame (`App.leap`).
 - The surface of a veil that is turned around stays: taken off and put on again it is missing for one frame.
