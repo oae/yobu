@@ -233,7 +233,7 @@ class Line:
         self.take(socket.socket(socket.AF_UNIX))
         self.s.connect(SOCKET)
         # Older programs believe whoever says that he is the shelf. The others have one channel for it.
-        if shelf and not json.loads(self.raw("attach", role="shelf"))["ok"]:
+        if shelf and not self.reply("attach", role="shelf")["ok"]:
             self.close()
             self.take(channel())
             self.ask("status")
@@ -247,10 +247,14 @@ class Line:
         self.s.sendall(json.dumps({"method": method, "params": params}).encode() + b"\n")
         return self.f.readline()
 
-    def ask(self, method, **params):
+    def reply(self, method, **params):
         got = json.loads(self.raw(method, **params))
         while "event" in got:
             got = json.loads(self.f.readline())
+        return got
+
+    def ask(self, method, **params):
+        got = self.reply(method, **params)
         if not got["ok"]:
             sys.exit(f"the daemon refuses {method}: {got['error']}")
         return got["data"]
