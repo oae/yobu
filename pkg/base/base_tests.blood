@@ -186,6 +186,66 @@ test "protocol: a copied theme, what the desktop prefers, and the answer to them
     assert std.json.encode(Added { id: "sea-2", name: "Sea 2", result: "added" }) == r#"{"id":"sea-2","name":"Sea 2","result":"added"}"#
 }
 
+test "protocol: what plugins need is left out where there is none, and older messages still read" {
+    // Before there were plugins, byte for byte.
+    let ask = "{\"method\":\"action\",\"params\":{\"query\":\"q\",\"kind\":\"url\",\"limit\":5,\"id\":\"7\",\"action\":\"copy\",\"value\":\"v\",\"active\":true,\"role\":\"r\",\"base_revision\":\"b\"}}"
+    let p = std.json.decode<Request>(ask)?
+    assert std.json.encode(p) == ask && p.params is .Some(p) && p.plugin is .None && p.turn is .None && p.look is .None && p.run is .None && p.name == "" && p.digest == ""
+    let found = r#"{"elapsedMicros":1,"items":[],"memoryOnly":false,"provider":"clipboard","query":"","warning":null}"#
+    assert std.json.decode<QueryResponse>(found)?.has == [] && std.json.encode(std.json.decode<QueryResponse>(found)?) == found
+    let m = r#"{"language":"c","vision":null}"#
+    assert std.json.decode<Metadata>(m)?.made is .None && std.json.decode<Metadata>(m)?.quiet is .None && std.json.encode(std.json.decode<Metadata>(m)?) == m
+    let e = r#"{"event":"show","monitor":"DP-1"}"#
+    assert std.json.decode<Event>(e)? == Event { event: "show", monitor: "DP-1" } && std.json.encode(std.json.decode<Event>(e)?) == e
+    // An older program leaves out what it does not know.
+    assert std.json.decode<Event>(r#"{"event":"show","later":[1]}"#)? == Event { event: "show" }
+
+    let with = Params { action: "sort", plugin: .Some(12), turn: .Some(3), look: .Some(18446744073709551615), run: .Some(7), name: "folder/dev.sample.json", digest: "d" }
+    let text = std.json.encode(with)
+    assert text == r#"{"action":"sort","plugin":12,"turn":3,"look":18446744073709551615,"run":7,"name":"folder/dev.sample.json","digest":"d"}"#
+    let back = std.json.decode<Params>(text)?
+    assert std.json.encode(back) == text && back.look == .Some(18446744073709551615)
+    // The clipboard is plugin 0, which is not the same as none.
+    assert std.json.encode(Params { plugin: .Some(0), turn: .Some(0) }) == r#"{"plugin":0,"turn":0}"#
+    let made = Metadata { made: .Some("JSON tools"), quiet: .Some(true) }
+    assert std.json.encode(made) == r#"{"language":null,"made":"JSON tools","quiet":true,"vision":null}"# && std.json.decode<Metadata>(std.json.encode(made))? == made
+    let has = QueryResponse { elapsed_micros: 1, has: ["url", "favorite"], items: [], memory_only: false, query: "", warning: .None }
+    assert std.json.encode(has).starts_with(r#"{"elapsedMicros":1,"has":["url","favorite"],"items":[]"#) && std.json.decode<QueryResponse>(std.json.encode(has))? == has
+    for (e, text) in [
+        (Event { event: "ran", run: .Some(7) }, r#"{"event":"ran","run":7}"#), (Event { event: "sources" }, r#"{"event":"sources"}"#)
+        (Event { event: "show", source: "yobu/app.yobu.emoji" }, r#"{"event":"show","source":"yobu/app.yobu.emoji"}"#)
+    ] { assert std.json.encode(e) == text && std.json.decode<Event>(text)? == e }
+}
+
+test "protocol: what is said about plugins comes back as it was sent" {
+    let far = 1 << 40
+    let s = Sources {
+        sources: [SourceCard { plugin: 0, turn: 0, name: "clips", title: "Clipboard", by: "Yobu", icon: "text", number: 1, ability: "", digest: "" }]
+        tools: [Tool { plugin: far, turn: 2, title: "JSON tools", action: "sort", label: "Sort the keys", kinds: ["code/json", "text"] }]
+        looks: [Looks { plugin: 3, turn: 1, kinds: ["code"], image: "x64.img", digest: "d", names: ["code/json", "own"], title: "Code", icon: "json" }]
+        news: [News { plugin: far, turn: 2, title: "JSON tools" }]
+    }
+    let text = std.json.encode(s)
+    assert std.json.decode<Sources>(text)? == s && text.contains(r#"{"plugin":1099511627776,"turn":2,"title":"JSON tools","action":"sort","label":"Sort the keys","kinds":["code/json","text"]}"#)
+    let d = SourceData { size: 5, uses: [EntryUse { entry: "00112233445566778899aabbccddeeff", times: 12 }], tone: 0 }
+    assert std.json.encode(d) == r#"{"size":5,"uses":[{"entry":"00112233445566778899aabbccddeeff","times":12}],"tone":0}"# && std.json.decode<SourceData>(std.json.encode(d))? == d
+    let row = PluginRow { plugin: 0, turn: 0, name: "folder/dev.sample.json", title: "JSON tools", by: "Sample", version: "1.0.0", about: "a", ability: "actions", icon: "json", state: "broken", changed: false, why: "Line 12", number: 0 }
+    let all = Plugins { plugins: [row], sealed: true, hosts: [Host { host: "page.test", name: "JSON tools", since: 7 }] }
+    assert std.json.decode<Plugins>(std.json.encode(all))? == all
+    let look = PluginLook {
+        look: 18446744073709551615, plugin: 0, turn: 0, name: "folder/dev.sample.json", title: "JSON tools", by: "Sample", version: "1.0.0", about: "a", from: "f"
+        says: ["s"], buttons: ["b"], names: [], files: [FileLine { name: "plugin.json", size: 9, digest: "d" }], digest: "d", flaw: "", size: 0
+    }
+    assert std.json.decode<PluginLook>(std.json.encode(look))? == look
+    assert std.json.encode(Install { plugin: 12, turn: 3 }) == r#"{"plugin":12,"turn":3}"# && std.json.encode(RunStart { run: 7 }) == r#"{"run":7}"#
+    let r = RunResult { run: 7, title: "JSON tools", label: "Sort the keys", original: 3, size: 4, sensitive: false, hosts: ["page.test"] }
+    assert std.json.decode<RunResult>(std.json.encode(r))? == r
+    let e = ListEntry { id: "i", name: "n", note: "", text: "t", open: "", group: "g" }
+    assert std.json.decode<ListEntry>(std.json.encode(e))? == e
+    for a in [Ability.List, .Actions] { assert ability_of(ability_id(a)) == .Some(a) }
+    assert ability_of("apps") is .None && ability_of("") is .None
+}
+
 test "pictures: what follows the end of a PNG is left out" {
     let png = b"\x89PNG\r\n\x1a\n\0\0\0\x02IDATab....\0\0\0\0IEND...."
     for more in ["", "x", "\0\0\0\0IEND...."] {

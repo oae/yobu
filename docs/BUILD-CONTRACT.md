@@ -380,7 +380,28 @@ Store.sound(s) -> bool, Store.trial(s, now), Store.again(mut s), Store.afresh(mu
 Store.mend(mut s, sure: bool) -> Loss               // `sure`: also when the disk fails to read, which is DISK otherwise
 Store.aside(s) -> Option<i64>, Store.age(s, now), Store.drop_aside(s)    // `yobu.db-damaged`: since when, its end, away with it
 damaged(why: str) -> bool                           // whether a Fault with this sentence is the fault of the file
+
+// Plugins (`plugins.blood`). The tables are there; these answer "Not built yet" so far, and so do those below
+Plugin { plugin, turn, origin, id, number, enabled, allowed: Option<str>, card, digest, allowed_at, told, failed, failed_at }
+Store.plugins(s) -> Vec<Plugin>                     // the rows, no files
+Store.plugin_files(s, plugin) -> Option<(Vec<u8>, Option<Vec<u8>>)>, Store.plugin_images(s, plugin) -> Vec<FileLine>
+Store.allow(mut s, p, manifest, body, images, now) -> (i64, i64)     // all of it in one change: its number and its turn
+Store.come(mut s, id, enabled, allowed) -> i64      // the row of one that comes with Yobu
+Store.switch(mut s, plugin, on), Store.told(s, plugin), Store.remove_plugin(mut s, plugin), Store.failed(mut s, plugin, turn, now) -> u32
+Store.option(s, plugin, name) -> Option<str>, Store.set_option(s, plugin, name, value)
+Store.entry_used(s, plugin, entry: [u8], now), Store.uses(s, plugin) -> Vec<([u8; 16], u32)>, Store.forget_uses(s, plugin)
+
+// What plugins made (`marks.blood`)
+Store.marked(s) -> bool                             // false until a plugin made anything: then nobody has to ask the rest
+Store.insert_made(mut s, c, config, now, by: str) -> Inserted        // the clip and its mark in one change
+Store.remember(mut s, addresses: Vec<([u8; 16], str)>), Store.remember_hosts(mut s, hosts, name, now)
+Store.quiet(s, address, host) -> bool, Store.hosts(s) -> Vec<Host>, Store.forget_host(s, host)
 ```
+
+The number of a plugin is never given out twice: the highest one stands in `sqlite_sequence`, which `Store.fill` copies too,
+and in memory they begin at 2^40. After damage a plugin is there with its files or not at all; one that is gone has to be
+allowed again (`Loss.plugins`). When a page with marks is damaged and a plugin that is not Yobu's own was ever there, nobody
+knows which links were its: every link that had its mark on that page counts as made by a plugin without a name (`Loss.links`).
 
 After one page that it cannot read, SQLCipher refuses everything on that connection until the file is opened again
 (`again`), and that page itself comes as zeros. `sound` tells, and what hands out clips asks it.

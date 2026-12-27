@@ -918,6 +918,9 @@ def damaged_history():
     good = open(DB, "rb").read()
     pages = len(good) // 4096
     kept = DB + "-damaged"
+    # Behind the pages that say which tables there are, and the first ones of each.
+    most = range(50, pages)
+    ok("which is most of it", pages > 200, pages)
     def damage(*damaged):
         bad = bytearray(good)
         for page in damaged:
@@ -1036,7 +1039,7 @@ def damaged_history():
     stop(daemon)
     ok("and nothing is left of making it", sorted(os.listdir("/tmp/small/yobu")) == ["yobu.db", "yobu.db-damaged"], os.listdir("/tmp/small/yobu"))
 
-    bad = damage(*range(pages // 8, pages))
+    bad = damage(*most)
     daemon = start_daemon()
     status = json.loads(cli("status")[1])
     shelf = Shelf()
@@ -1059,13 +1062,13 @@ def damaged_history():
     ok("and nothing else comes back", [i["title"] for i in shelf.items()] == ["copied after clearing"] and shelf.ask("status")["warning"] is None, shelf.items())
     stop(daemon)
 
-    damage(*range(pages // 8, pages))
+    damage(*most)
     daemon = start_daemon()
     shelf = Shelf()
     ok("it is damaged all over once more", shelf.ask("status")["memoryOnly"])
     copy("copied beside it")
     shelf.newest(lambda i: i["title"] == "copied beside it", "and a clip kept in memory")
-    heal(*range(pages // 8, pages))
+    heal(*most)
     until("a file that can be read again is used again", lambda: not shelf.ask("status")["memoryOnly"], 40)
     ok("with all that was in it, and what was copied meanwhile", sorted(i["title"] for i in shelf.items()) == sorted([i["title"] for i in before] + ["copied beside it"]), shelf.items())
     stop(daemon)

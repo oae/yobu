@@ -2,8 +2,9 @@
 /// moves freely between this program and the older one.
 namespace yobu.store
 
-/// Tables, indexes and triggers of today's database, word for word, plus `clips_list_idx`, `clips_meta_idx`, `clip_covered` and
-/// `clip_themes`: what `metadata.theme` says of the clips that are themes, as JSON.
+/// Tables, indexes and triggers of today's database, word for word, plus `clips_list_idx`, `clips_meta_idx`, `clip_covered`,
+/// `clip_themes`: what `metadata.theme` says of the clips that are themes, as JSON, and the eight tables of the plugins at the
+/// end. It runs whenever a file is opened, so an older one gets what it lacks, and an older Yobu does not mind.
 ///
 /// A row keeps its payload before its numbers, so reading `favorite` or `size` from the table walks and
 /// decrypts the whole payload. The list, retention and counting read those from the first index instead,
@@ -141,6 +142,60 @@ const SCHEMA: str = """
       source_id,source_name,source_icon,source_confidence);
     CREATE INDEX IF NOT EXISTS clips_meta_idx ON clips(
       id,favorite,created_at,expires_at,sensitive,placeholder,size,source_id,source_name,source_icon,source_confidence);
+    CREATE TABLE IF NOT EXISTS plugins (
+      plugin INTEGER PRIMARY KEY AUTOINCREMENT,
+      turn INTEGER NOT NULL DEFAULT 1,
+      origin TEXT NOT NULL,
+      id TEXT NOT NULL,
+      number INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL,
+      allowed TEXT,
+      card TEXT NOT NULL DEFAULT '',
+      digest TEXT NOT NULL DEFAULT '',
+      allowed_at INTEGER,
+      told INTEGER NOT NULL DEFAULT 0,
+      failed INTEGER NOT NULL DEFAULT 0,
+      failed_at INTEGER NOT NULL DEFAULT 0,
+      UNIQUE (origin, id)
+    );
+    CREATE TABLE IF NOT EXISTS plugin_files (
+      plugin INTEGER PRIMARY KEY REFERENCES plugins(plugin) ON DELETE CASCADE,
+      manifest BLOB NOT NULL,
+      body BLOB
+    );
+    CREATE TABLE IF NOT EXISTS plugin_images (
+      plugin INTEGER NOT NULL REFERENCES plugins(plugin) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      digest BLOB NOT NULL,
+      PRIMARY KEY (plugin, name)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS plugin_options (
+      plugin INTEGER NOT NULL REFERENCES plugins(plugin) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      value TEXT NOT NULL,
+      PRIMARY KEY (plugin, name)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS plugin_uses (
+      plugin INTEGER NOT NULL REFERENCES plugins(plugin) ON DELETE CASCADE,
+      entry BLOB NOT NULL,
+      times INTEGER NOT NULL,
+      used_at INTEGER NOT NULL,
+      PRIMARY KEY (plugin, entry)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS clip_made (
+      clip_id INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE,
+      name TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS plugin_hosts (
+      host TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      since INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS plugin_addresses (
+      address BLOB PRIMARY KEY,
+      host TEXT NOT NULL
+    ) WITHOUT ROWID;
     """
 
 pub linear struct Store {
@@ -174,6 +229,10 @@ pub struct Loss {
     pub marks: bool = false
     /// Pictures whose text and objects are to be found again.
     pub unread: u64 = 0
+    /// Plugins that have to be allowed again.
+    pub plugins: bool = false
+    /// Something of what plugins wrote: which clips are theirs, and the links that are not looked up.
+    pub links: bool = false
 }
 pub fn Loss.any(l: Loss) -> bool { l != Loss {} }
 /// As it follows "clipboard history was damaged".
@@ -183,6 +242,8 @@ pub fn Loss.told(l: Loss) -> str {
     if l.bare > 0 { out.push("${l.bare} lost ${if l.bare == 1 { "its" } else { "their" }} content") }
     if l.marks { out.push("collections lost their colors or order") }
     if l.unread > 0 { out.push("${l.unread} ${if l.unread == 1 { "picture is" } else { "pictures are" }} analyzed again") }
+    if l.plugins { out.push("plugins have to be allowed again") }
+    if l.links { out.push("links that plugins wrote are no longer known") }
     std.text.join(out, ", ")
 }
 
@@ -398,10 +459,10 @@ fn Store.fill(mut s: Store, path: str, bare: bool) -> (Loss, Vec<i64>) needs { S
         if !got.gone.is_empty() && !bare { fail fault(11) }
         if !got.gone.is_empty() || !got.torn.is_empty() && !all { loss.marks = true }
     }
-    let (ids, known) = s.every("")?
+    let (ids, known) = s.every_clip("")?
     for id in ids { s.top = std.num.max(s.top, id) }
     if bare {
-        let kept = s.every("WHERE favorite=1 OR id IN (${to.listed("SELECT clip_id FROM clip_collections")?})")?
+        let kept = s.every_clip("WHERE favorite=1 OR id IN (${to.listed("SELECT clip_id FROM clip_collections")?})")?
         ids = kept.0
         known = kept.1
     }
@@ -430,20 +491,67 @@ fn Store.fill(mut s: Store, path: str, bare: bool) -> (Loss, Vec<i64>) needs { S
     for (table, column, parent) in [
         ("clip_tags", "clip_id", "clips"), ("clip_tags", "tag_id", "tags"), ("clip_collections", "clip_id", "clips"), ("clip_collections", "collection_id", "collections")
     ] { to.exec("DELETE FROM $table WHERE $column NOT IN (SELECT id FROM $parent)")? }
+    s.fill_plugins(to, here, mut loss)?
     for version in s.db.numbers("PRAGMA user_version")? { to.exec("PRAGMA user_version=$version")? }
     to.exec("COMMIT")?
     (loss, got.torn)
 }
 
-/// The ids of all clips or of those that `which` names, from the first source that can be read to its end. When there is
-/// none, what the damaged ones have together, and false.
-fn Store.every(mut s: Store, which: str) -> (Vec<i64>, bool) needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } {
+/// The part of `fill` about plugins; `here` are the clips of the new file. A plugin is allowed with all that belongs to it or
+/// not at all: one whose row or files cannot be read goes, and comes back as a new one that has to be allowed.
+fn Store.fill_plugins(mut s: Store, to: Db, here: Vec<i64>, mut loss: Loss) needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } {
+    let (ids, known) = s.every(["SELECT plugin FROM plugins INDEXED BY sqlite_autoindex_plugins_1", "SELECT plugin FROM plugins NOT INDEXED"])?
+    let gone = s.pour(to, "plugins", 13, ["SELECT * FROM plugins NOT INDEXED WHERE plugin=?1"], ids, ANY)?.gone
+    for (table, width) in [("plugin_files", 3u64), ("plugin_images", 4)] {
+        for id in s.pour(to, table, width, ["SELECT * FROM $table WHERE plugin=?1"], ids, ANY)?.gone { gone.push(id) }
+    }
+    for id in gone { let _ = to.run("DELETE FROM plugins WHERE plugin=?1", [id])? }
+    loss.plugins = !known || !gone.is_empty()
+    // Without these a plugin starts as it did on its first day, which is not worth a word.
+    for (table, width) in [("plugin_options", 3u64), ("plugin_uses", 4)] { let _ = s.pour(to, table, width, ["SELECT * FROM $table WHERE plugin=?1"], ids, ANY)? }
+    for table in ["plugin_files", "plugin_images", "plugin_options", "plugin_uses"] { to.exec("DELETE FROM $table WHERE plugin NOT IN (SELECT plugin FROM plugins)")? }
+
+    // The highest number that was ever given out, so that a removed plugin never comes to be another one. When nobody knows
+    // it, the next one is far away from all that may have been.
+    let last: i64 = 0
+    for id in ids { last = std.num.max(last, id) }
+    let numbers: Vec<i64> = []
+    let read = try s.db.list("SELECT seq FROM sqlite_sequence WHERE name='plugins'", mut numbers)
+    let sure = read is .Ok(_) && s.sound()
+    if sure { for n in numbers { last = std.num.max(last, n) } } else { s.look_again()?; last += FAR }
+    if last > 0 { to.exec("DELETE FROM sqlite_sequence WHERE name='plugins'; INSERT INTO sqlite_sequence(name,seq) VALUES('plugins',$last)")? }
+
+    let lost = s.pour(to, "clip_made", 2, ["SELECT * FROM clip_made WHERE clip_id=?1"], here, ANY)?.gone
+    let unknown = !lost.is_empty()
+    for (table, width) in [("plugin_hosts", 3u64), ("plugin_addresses", 2)] {
+        if !s.pour(to, table, width, ["SELECT * FROM $table"], [0], ANY)?.gone.is_empty() { unknown = true }
+    }
+    // Only a plugin that is not Yobu's own writes anything. Without one there was nothing to lose.
+    if !unknown || sure && to.numbers("SELECT count(*) FROM plugins WHERE origin='yobu'")? == [last] { return }
+    loss.links = true
+    // Nobody knows which of these were a plugin's: links count as such, of one without a name.
+    for id in lost { let _ = to.run("INSERT INTO clip_made SELECT id,'' FROM clips WHERE id=?1 AND kind='url'", [id])? }
+}
+/// So far the number of the next plugin is moved when the highest one cannot be read. In memory they begin at `ALOFT`, so
+/// that none of them ever means one of the file; there is room for a million such moves before that.
+const FAR: i64 = 1 << 20
+const ALOFT: i64 = 1 << 40
+
+/// The ids of all clips or of those that `which` names.
+fn Store.every_clip(mut s: Store, which: str) -> (Vec<i64>, bool) needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } {
+    let sources = ["INDEXED BY clips_meta_idx", "INDEXED BY clips_list_idx", "INDEXED BY clips_created_idx", "INDEXED BY clips_kind_idx", "NOT INDEXED"]
+    s.every(["SELECT id FROM clips $source $which" for source in sources])?
+}
+
+/// The numbers from the first of `sources` that can be read to its end. When there is none, what the damaged ones have
+/// together, and false.
+fn Store.every(mut s: Store, sources: Vec<str>) -> (Vec<i64>, bool) needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } {
     let some: Vec<i64> = []
     let tries: u64 = 0
     loop {
-        for source in ["INDEXED BY clips_meta_idx", "INDEXED BY clips_list_idx", "INDEXED BY clips_created_idx", "INDEXED BY clips_kind_idx", "NOT INDEXED"] {
+        for source in sources {
             let ids: Vec<i64> = []
-            let done = try s.db.list("SELECT id FROM clips $source $which", mut ids)
+            let done = try s.db.list(source, mut ids)
             if done is .Err(f) && !s.db.torn(f) { fail yobu.base.Fault { why: f.why.clone() } }
             if done is .Ok(_) && s.sound() { return (ids, true) }
             for id in ids { some.push(id) }
@@ -549,6 +657,7 @@ pub fn Store.memory(why: str) -> Store needs { Sqlite } fails { yobu.base.Fault 
     let db = Db.open(":memory:")?
     errdefer Db.close(move db)
     db.exec(SCHEMA)?
+    db.exec("INSERT INTO sqlite_sequence(name,seq) VALUES('plugins',${ALOFT - 1})")?
     Store { db, memory: true, why: .Some(why.clone()), top: 0, gone: [], wide: false }
 }
 

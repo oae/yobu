@@ -431,9 +431,132 @@ test "a new file has every table of the old one" {
         defer Store.close(move s)
         assert s.classify(2, 11, "magika", "rust", 0.5, "Rust snippet")?
         s.db.exec("INSERT INTO clip_vision_labels VALUES(4,'cat',0.5,1); INSERT INTO clip_themes VALUES(2,'{}')")?
+        s.db.exec(TWO_PLUGINS)?
         let was = tables(s)?
-        assert was.len() == 10 && was.all(|t| t.1 > 0) && !s.mend(false)?.any()
-        assert tables(s)? == was && s.unjudged(5)? is .None && s.unjudged(6)? is .Some(_)
+        let rows = plugin_rows(s)?
+        assert was.len() == 19 && was.all(|t| t.1 > 0) && !s.mend(false)?.any()
+        assert tables(s)? == was && plugin_rows(s)? == rows && s.unjudged(5)? is .None && s.unjudged(6)? is .Some(_)
+        // 9 was given out and is gone.
+        assert next_plugin(s)? == 10
+    }
+}
+
+/// Emoji, and one of a person's own that was the third of its name: with files, options and counts, a clip and a link of its
+/// own, in a history that has the clips 2 and 5.
+const TWO_PLUGINS: str = """
+    INSERT INTO plugins(origin,id,number,enabled) VALUES('yobu','app.yobu.emoji',2,1);
+    INSERT INTO plugins VALUES(7,4,'folder','dev.sample.json',0,1,'It gets the text of one clip.','{}','d',100,1,2,90);
+    INSERT INTO plugins(origin,id,enabled) VALUES('folder','dev.sample.gone',0);
+    INSERT INTO plugins(origin,id,enabled) VALUES('folder','dev.sample.gone.too',0);
+    DELETE FROM plugins WHERE plugin>7;
+    INSERT INTO plugin_files VALUES(7,x'7b7d',NULL);
+    INSERT INTO plugin_images VALUES(7,'arm64.img',5,x'01'),(7,'x64.img',6,x'02');
+    INSERT INTO plugin_options VALUES(1,'tone','3');
+    INSERT INTO plugin_uses VALUES(1,x'00112233445566778899aabbccddeeff',12,80);
+    INSERT INTO clip_made VALUES(5,'JSON tools');
+    INSERT INTO plugin_hosts VALUES('page.test','JSON tools',70);
+    INSERT INTO plugin_addresses VALUES(x'ffeeddccbbaa99887766554433221100','page.test');
+    """
+const PLUGIN_TABLES: [str; 8] = ["plugins", "plugin_files", "plugin_images", "plugin_options", "plugin_uses", "clip_made", "plugin_hosts", "plugin_addresses"]
+/// Everything in those tables, a line for each row.
+fn plugin_rows(s: Store) -> Vec<str> needs { Sqlite } fails { yobu.base.Fault } {
+    let out: Vec<str> = []
+    for table in PLUGIN_TABLES {
+        let st = s.db.prepare("SELECT * FROM $table")?
+        defer Stmt.close(move st)
+        while st.step()? {
+            let line = table.clone()
+            for i in 0..Sqlite.columns(st.h) { line.push(" ${std.bytes.of_str(st.text_at(i))}${if st.is_null(i) { "-" } else { "" }}") }
+            out.push(line)
+        }
+    }
+    out
+}
+fn of(rows: Vec<str>, table: str) -> Vec<str> { [row.clone() for row in rows if row.starts_with("$table ")] }
+/// The number that the next install gets.
+fn next_plugin(s: Store) -> i64 needs { Sqlite } fails { yobu.base.Fault } { s.db.numbers("INSERT INTO plugins(origin,id,enabled) VALUES('folder','dev.sample.next',0) RETURNING plugin")?[0] }
+
+test "a history from before there were plugins opens with all it has" {
+    provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("h.db")?
+        let key: Vec<u8> = Vec.filled(32, 7)
+        let clips: Vec<yobu.base.Item> = []
+        {
+            let s = Store.open(path, key)?
+            defer Store.close(move s)
+            for i in 10..34i64 { let _ = add(mut s, sample(i), i)? }
+            s.set_favorite(7, true, 16)?
+            s.judged(5)?
+            for table in PLUGIN_TABLES { s.db.exec("DROP TABLE $table")? }
+            clips = s.query("", "", 99, 99)?
+        }
+        for _ in 0..2 {
+            let s = Store.open(path, key)?
+            defer Store.close(move s)
+            assert s.query("", "", 99, 99)? == clips && intact(s)? == 24 && s.unjudged(5)? is .None && s.unjudged(6)? is .Some(_)
+            assert plugin_rows(s)?.is_empty()
+        }
+        // As new as a new one.
+        let (old, new) = (Store.open(path, key)?, Store.open(dir.join("new.db")?, key)?)
+        defer { Store.close(move old); Store.close(move new) }
+        assert [t.0.clone() for t in tables(old)?] == [t.0.clone() for t in tables(new)?] && next_plugin(old)? == 1
+    }
+}
+
+test "plugins outlive a damaged page, but nobody guesses what was allowed" {
+    provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("h.db")?
+        let key: Vec<u8> = Vec.filled(32, 7)
+        let _ = history(path, key)?
+        {
+            let s = Store.open(path, key)?
+            defer Store.close(move s)
+            s.db.exec(TWO_PLUGINS)?
+            // A link that a plugin made, and one that it did not.
+            s.db.exec("UPDATE clips SET kind='url' WHERE id IN (2,5)")?
+        }
+        let good = std.sys.Fs.read(path)?
+        let all: Vec<str> = []
+        { let s = Store.open(path, key)?; defer Store.close(move s); all = plugin_rows(s)? }
+        assert all.len() == 10
+        let (dropped, unmarked, moved) = (0u64, 0u64, 0u64)
+        for page in 1..good.len() / 4096 {
+            let _ = hurt(path, good, [page])?
+            let s = Store.open(path, key) catch { yobu.base.Fault { .. } => continue }
+            defer Store.close(move s)
+            let loss = s.mend(false) catch { yobu.base.Fault { .. } => continue }
+            let left = plugin_rows(s)?
+            // What is left is as it was, and a plugin is there with all that belongs to it or not at all.
+            for row in left { assert all.contains(row) || row.starts_with("clip_made ") }
+            if loss.plugins {
+                dropped += 1
+                assert of(left, "plugins").len() < 2 && (of(left, "plugin_files").len() == 0) == (of(left, "plugin_images").len() == 0)
+            } else { assert of(left, "plugins").len() == 2 && of(left, "plugin_files").len() == 1 && of(left, "plugin_images").len() == 2 }
+            if loss.links {
+                unmarked += 1
+                // Either the sites are not known, or the marks: then every link counts as made by a plugin.
+                assert of(left, "plugin_hosts").len() + of(left, "plugin_addresses").len() == 1 || of(left, "clip_made").len() == 2
+            } else { assert s.gone.contains((5, "")) && loss.gone > 0 || of(left, "clip_made") == of(all, "clip_made") }
+            // No number is given out again.
+            let next = next_plugin(s)?
+            assert next == 10 || next > FAR
+            if next != 10 { moved += 1 }
+        }
+        assert dropped == 3 && unmarked == 3 && moved == 1
+    }
+}
+
+test "in memory the numbers of plugins are never those of the file" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        assert next_plugin(s)? == 1 << 40
+        s.leave()?
+        assert next_plugin(s)? == 1 << 40
     }
 }
 
@@ -533,8 +656,8 @@ test "a disk that fails costs no clip, unless it goes on failing" {
         let path = dir.join("h.db")?
         let key: Vec<u8> = Vec.filled(32, 7)
         let good = history(path, key)?
-        // A page in the middle has content.
-        let bad = hurt(path, good, [good.len() / 8192])?
+        // The last pages have content.
+        let bad = hurt(path, good, [good.len() / 4096 - 40])?
         let s = Store.open(path, key)?
         defer Store.close(move s)
         provide { std.sys.Fs.Failing } {
@@ -581,15 +704,14 @@ test "the damaged file is kept for two weeks, or until something is to be gone" 
         let path = dir.join("h.db")?
         let key: Vec<u8> = Vec.filled(32, 7)
         let bad = history(path, key)?
-        let middle = bad.len() / 8192
-        let first = hurt(path, bad, [middle])?
+        let first = hurt(path, bad, [bad.len() / 4096 - 40])?
         let s = Store.open(path, key)?
         defer Store.close(move s)
         assert s.mend(false)?.any() && std.sys.Fs.lstat("$path-damaged")?.mode & 0o777 == 0o600
         // The first one stays when it happens again.
         s.unhand()?
         let now = std.sys.Fs.read(path)?
-        for i in 0..100u64 { now[(now.len() / 4096 - 20) * 4096 + 200 + i] ^= 0x5a }
+        for i in 0..100u64 { now[(now.len() / 4096 - 40) * 4096 + 200 + i] ^= 0x5a }
         std.sys.Fs.write(path, now)?
         s.again()?
         assert s.mend(false)?.any() && std.bytes.eq(std.sys.Fs.read("$path-damaged")?, first)

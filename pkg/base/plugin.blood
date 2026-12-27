@@ -1,5 +1,159 @@
-/// What all programs have to know of plugins.
+/// What all programs have to know of plugins, and what the daemon and the shelf say to each other about them.
+///
+/// `plugin` is the number of an install and never given out twice; `turn` goes up whenever something changes about it. A
+/// message that acts on an install names both, so a late one is refused instead of meaning another plugin.
 namespace yobu.base
+
+/// What a plugin can do for a person.
+@derive(Copy, Eq, Show)
+pub enum Ability {
+    /// It is a source: Yobu shows the entries of its list.
+    List
+    /// It brings text tools: the text of one clip in, another text out.
+    Actions
+}
+/// How it is called in messages and in the database.
+pub fn ability_id(a: Ability) -> str { match a { .List => "list", .Actions => "actions" } }
+/// `.None` for one that this build does not know.
+pub fn ability_of(id: str) -> Option<Ability> { match id { "list" => .Some(.List), "actions" => .Some(.Actions), _ => .None } }
+
+/// What fills the row of cards. The clipboard is plugin 0 with turn 0, and has the number 1.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct SourceCard {
+    pub plugin: i64
+    pub turn: i64
+    /// `ORIGIN/ID`, or `clips`.
+    pub name: str
+    pub title: str
+    pub by: str
+    pub icon: str
+    pub number: i64
+    /// As `ability_id` has it; "" for the clipboard.
+    pub ability: str
+    /// Of the list, so that the shelf asks for one it has only when it changed.
+    pub digest: str
+}
+
+/// One action of a text tool, and the kinds of clips it is for.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Tool { pub plugin: i64, pub turn: i64, pub title: str, pub action: str, pub label: str, pub kinds: Vec<str> }
+
+/// A plugin that gives cards their looks. `kinds` and `names` are ids of the kinds list; a name can be `own`, which
+/// stands for its title and icon.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Looks {
+    pub plugin: i64
+    pub turn: i64
+    pub kinds: Vec<str>
+    /// The file with its code, and the digest of that file.
+    pub image: str
+    pub digest: str
+    pub names: Vec<str>
+    pub title: str
+    pub icon: str
+}
+
+/// A plugin that can be used now, which the shelf says once.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct News { pub plugin: i64, pub turn: i64, pub title: str }
+
+/// The answer to `sources`: what is switched on, in the order of the numbers.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Sources { pub sources: Vec<SourceCard>, pub tools: Vec<Tool>, pub looks: Vec<Looks>, pub news: Vec<News> }
+
+/// How often an entry was used. `entry`: the first 16 bytes of the BLAKE3 of its text, as 32 small letters and digits.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct EntryUse { pub entry: str, pub times: u32 }
+
+/// The answer to `source_data`; `size` raw bytes of the list follow, none when the shelf has them. `tone`: of the skin.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct SourceData { pub size: u64, pub uses: Vec<EntryUse>, pub tone: u32 }
+
+/// One line of the Plugins page. `state` is `new`, `on`, `off`, `ask`, `broken` or `old`, `why` the sentence for the last
+/// two. `changed`: the files in the folder are not the ones that were allowed, and those go on running.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct PluginRow {
+    pub plugin: i64
+    pub turn: i64
+    pub name: str
+    pub title: str
+    pub by: str
+    pub version: str
+    pub about: str
+    pub ability: str
+    pub icon: str
+    pub state: str
+    pub changed: bool
+    pub why: str
+    pub number: i64
+}
+
+/// A site that a plugin wrote into a text: never looked up. `name` is the plugin's, `since` in milliseconds.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Host { pub host: str, pub name: str, pub since: i64 }
+
+/// The answer to `plugins`. `sealed`: this system can shut in a plugin with code.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Plugins { pub plugins: Vec<PluginRow>, pub sealed: bool, pub hosts: Vec<Host> }
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct FileLine { pub name: str, pub size: u64, pub digest: str }
+
+/// The answer to `plugin_look`: all that the Allow page shows. `size` raw bytes of a list follow.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct PluginLook {
+    /// Random and good for one Allow.
+    pub look: u64
+    pub plugin: i64
+    pub turn: i64
+    pub name: str
+    pub title: str
+    pub by: str
+    pub version: str
+    pub about: str
+    pub from: str
+    /// What it may do and where its code comes from, in whole sentences.
+    pub says: Vec<str>
+    pub buttons: Vec<str>
+    pub names: Vec<str>
+    pub files: Vec<FileLine>
+    pub digest: str
+    /// Why it cannot be allowed, as a sentence, or "".
+    pub flaw: str
+    pub size: u64
+}
+
+/// The answer to `plugin_allow`: the install that came of it.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Install { pub plugin: i64, pub turn: i64 }
+
+/// The answer to `run`, at once. The end of it comes as the event `ran`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct RunStart { pub run: u64 }
+
+/// The answer to `run_result`: `original` bytes of the text of the clip follow, then `size` bytes of the plugin's.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct RunResult { pub run: u64, pub title: str, pub label: str, pub original: u64, pub size: u64, pub sensitive: bool, pub hosts: Vec<str> }
+
+/// An entry of a source that makes its entries itself.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct ListEntry { pub id: str, pub name: str, pub note: str, pub text: str, pub open: str, pub group: str }
 
 /// The digest of a plugin: BLAKE3, as 64 small letters and digits, over its files in the order of their names, of each
 /// the name, a zero byte, the length (8 bytes, small end first) and the BLAKE3 of the content. So the whole can be
@@ -16,3 +170,6 @@ pub fn digest_of(files: Vec<(str, u64, [u8; 32])>) -> str {
     }
     hex(std.hash.blake3(b.view_of()))
 }
+
+/// What a function answers whose place is kept and that is still to be written.
+pub fn not_built() -> Fault { Fault { why: "Not built yet" } }
