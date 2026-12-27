@@ -6,8 +6,20 @@ const STEP: f64 = 100.0
 const WAY: f64 = 36.0
 /// Search results are there at once and only brighten a little.
 const DIM: f64 = 0.75
+/// A card of another tab or source comes in this time, from so many pixels below its place.
+const TURN_IN: f64 = 0.075
+const TURN_RISE: f64 = 4.0
 /// Seconds in which a card is gone, and what its place means with it.
 const GONE: f64 = 0.085
+
+/// The last card that was deleted or brought back. When the next one follows within `SOON` the same way, a series begins that goes
+/// on for as long as no more than `GOES_ON` is between them: nobody waits for the full motion of each then.
+pub struct Edits { at: u64 = 0, back: bool = false, pub quick: bool = false }
+const SOON: u64 = 140000000
+const GOES_ON: u64 = 160000000
+/// In a series a card comes or goes in this time, and the row follows with this pull.
+const BRIEF: f64 = 0.036
+const HURRY: f64 = 88.0
 
 /// A place for one card. Its nodes are used again for the next item that scrolls in.
 pub struct Slot {
@@ -64,6 +76,7 @@ fn Slot.come(mut s: Slot, dim: f64, rise: f64, time: f64) {
     s.rise = rise
 }
 fn Slot.go(mut s: Slot, rise: f64, time: f64) {
+    s.late = false
     s.show.to = 0.0
     s.show.time = time
     s.dim = 0.0
@@ -192,6 +205,13 @@ pub fn App.peek_at(mut a: App, id: str) needs { std.sys.Clock } {
     a.stale.bar = true
 }
 
+/// Another card is deleted now, or comes back.
+fn App.count_edit(mut a: App, back: bool) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let e = a.edits
+    a.edits = Edits { at: now, back, quick: e.at > 0 && e.back == back && now - e.at <= if e.quick { GOES_ON } else { SOON } }
+}
+
 /// The slot to draw next: a card that is missing before a preview, and the nearest to the middle first.
 fn App.lacks(a: App) -> Option<u64> needs { Cairo } {
     let best: Option<u64> = .None
@@ -236,7 +256,8 @@ fn App.paint(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
     let new = !a.slots[i].drawn
     let turns = a.slots[i].turns && !new
     // Cards that come in after the panel fade in. The ones drawn in its first 40 ms are simply there: it moves as a whole.
-    if !new || a.slots[i].held {} else if a.swap is .Some(n) { a.slots[i].come(if a.slots[i].index < n { DIM } else { 0.0 }, 6.0, 0.065) }
+    if !new || a.slots[i].held || a.slots[i].late {} else if a.turned && a.reveal.still() && (a.swap is .Some(_) || a.scroll.still() && a.in_sight(a.along(i), a.scroll.at)) { a.slots[i].come(0.0, TURN_RISE, TURN_IN) }
+    else if a.swap is .Some(n) { a.slots[i].come(if a.slots[i].index < n { DIM } else { 0.0 }, 6.0, 0.065) }
     else if a.reveal.at > 0.6 && a.scroll.still() && a.in_sight(a.along(i), a.scroll.at) {
         // While the panel itself still comes, a rise of its own would be one motion too many.
         a.slots[i].come(0.0, if a.reveal.still() { 7.0 } else { 0.0 }, if a.reveal.still() { 0.112 } else { GONE })
@@ -482,13 +503,14 @@ pub fn App.roll_to(mut a: App, to: f64) needs { Cairo, std.sys.Clock } {
 
 /// So many cards the row runs past, and there is always one to see. Past more than that it would run faster than they are drawn.
 const LONG_WAY: f64 = 90.0
-/// The row is at `to` with the next frame, and its cards take the places of the ones before, as those of another tab do.
+/// The row is at `to` with the next frame, and its cards take the places of the ones before, as those of a search do.
 fn App.leap(mut a: App, to: f64) needs { Cairo } {
     a.end_veil()
     for x in mut a.slots { x.free() }
     a.scroll.jump(to)
     a.scouted = a.near().0
     a.swap = .Some(a.shown.len())
+    a.turned = false
     a.ring.settle()
     a.ring_was.settle()
     a.dirty = true
@@ -529,20 +551,46 @@ pub enum Change {
     /// Another tab, or other words: start from the first card.
     Tab
     Other
+    /// All of what belongs under the tab that was chosen a moment ago, of which some was here. The row stays where it is, and
+    /// what the tab brings comes in where it belongs, as those before it did.
+    Rest
 }
 
 /// Where the card of slot `i` is along the row.
 fn App.along(a: App, i: u64) -> f64 { a.start(a.slots[i].index) + a.slots[i].off.at }
 /// Once every card that goes has gone, the others go on to their own places.
 fn App.move_up(mut a: App) {
-    for x in a.slots { if x.stays() { return } }
-    for x in mut a.slots { x.off.to = 0.0 }
+    let going = false
+    let coming = false
+    for x in a.slots { if x.stays() { going = true }; if x.hop || x.late { coming = true } }
+    if !going { for x in mut a.slots { x.off.to = 0.0 }; return }
+    if !a.edits.quick || coming { return }
+    // In a series each waits only for those before it that still go, and one that goes moves up with the row.
+    for i in 0..a.slots.len() {
+        let s = a.slots[i]
+        if s.id == "" { continue }
+        // One that goes has the place after the card before it.
+        let own: u64 = 0
+        let next = a.shown.len()
+        let ahead: f64 = 0.0
+        for k in 0..a.slots.len() {
+            let x = a.slots[k]
+            if k == i || x.id == "" { continue }
+            let before = a.along(k) < a.along(i)
+            if x.leaving { if before { ahead += a.spot.pitch() } } else if s.leaving { if before { own = std.num.max(own, x.index + 1) } else { next = std.num.min(next, x.index) } }
+        }
+        a.slots[i].off.to = a.start(if !s.leaving { s.index } else if own > 0 { own } else { next }) + ahead - a.start(s.index)
+    }
 }
 /// Whether no other card is where that of slot `i` comes, or comes there too.
 fn App.is_clear(a: App, i: u64) -> bool {
+    let quick = a.edits.quick
+    let room = a.spot.pitch() - if quick { GAP } else { 10.0 }
     for k in 0..a.slots.len() {
         let x = a.slots[k]
-        if k != i && x.id != "" && (x.stays() || !x.leaving) && (a.along(k) - a.along(i)).abs() < a.spot.pitch() - 10.0 { return false }
+        // In a series the one that came back first is further along, and does not wait for the next.
+        if quick && x.late && x.index < a.slots[i].index { continue }
+        if k != i && x.id != "" && (x.stays() || !x.leaving) && (a.along(k) - a.along(i)).abs() < room { return false }
     }
     true
 }
@@ -598,7 +646,8 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
     a.items = items
     a.keep_made()
     let shift: f64 = 0.0
-    if how != .Refresh { shift = -a.scroll.at; a.scroll.jump(0.0) } else if a.scroll.at > 150.0 {
+    let same = how == .Refresh || how == .Rest
+    if !same { shift = -a.scroll.at; a.scroll.jump(0.0) } else if a.scroll.at > 150.0 {
         // Something came before the cards in view: they stay where they are.
         let first: Option<u64> = .None
         for i in 0..a.slots.len() {
@@ -611,16 +660,19 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
         a.scroll.at += shift
         a.scroll.to = std.num.clamp(a.scroll.to + shift, 0.0, a.most())
     }
-    a.swap = if how != .Refresh && a.reveal.still() { .Some(std.num.max(old_shown.len(), a.before)) } else { .None }
+    if how != .Rest { a.swap = if !same && a.reveal.still() { .Some(std.num.max(old_shown.len(), a.before)) } else { .None } }
+    a.turned = how == .Tab || how == .Rest
     a.scouted = a.near().0
     let far = a.spot.reach() + 700.0
-    // What goes now. Of more than one, none is shown going.
+    if a.edits.quick && std.sys.Clock.now() - a.edits.at > GOES_ON { a.edits.quick = false }
+    let quick = a.edits.quick && how == .Refresh
+    // What goes now. Of more than one, none is shown going, nor in a series.
     let gone: Vec<u64> = []
     for i in 0..a.slots.len() { let s = a.slots[i]; if s.id != "" && !s.leaving && !place.contains(s.id) { gone.push(i) } }
-    if how != .Refresh || gone.len() > 0 { a.end_veil() }
+    if quick { a.cut_veil() } else if !same || gone.len() > 0 { a.end_veil() }
     // One that still goes for an earlier change makes room for them.
-    if how == .Refresh && gone.len() > 0 { for x in mut a.slots { if x.leaving { x.free() } }; a.move_up() }
-    if gone.len() == 1 && how == .Refresh {
+    if how == .Refresh && !quick && gone.len() > 0 { for x in mut a.slots { if x.leaving { x.free() } }; a.move_up() }
+    if gone.len() == 1 && how == .Refresh && !quick {
         let i = gone[0]
         let item = old[old_shown[a.slots[i].index]].clone()
         if a.open && a.reveal.still() && a.in_sight(a.along(i), a.scroll.at - shift) && a.slots[i].drawn && !item.placeholder && a.look.offer.asks != item.id {
@@ -630,13 +682,14 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
     for i in 0..a.slots.len() {
         if a.slots[i].id == "" { continue }
         let was = a.slots[i].index
-        a.slots[i].off.pull = 8.88 / a.look.pace.shift
+        a.slots[i].off.pull = if quick { HURRY } else { 8.88 / a.look.pace.shift }
         if place.lookup(a.slots[i].id) is .Some(now) {
             if a.slots[i].leaving {
                 // It is back.
                 a.slots[i].leaving = false
                 a.slots[i].fresh = false
                 a.slots[i].show.to = 1.0
+                if a.turned { a.slots[i].show.time = TURN_IN }
                 if a.is_veiled(i) { a.veil.go.to = 0.0 }
             } else {
                 if !(old[old_shown[was]] == a.items[a.shown[now]]) { a.slots[i].fresh = false }
@@ -651,7 +704,7 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
             a.slots[i].off.at = std.num.clamp(a.slots[i].off.at + by, -far, far)
             a.slots[i].off.to = std.num.clamp(a.slots[i].off.to + by, -far, far)
             if how != .Refresh {
-                if a.slots[i].off.at.abs() > 1.0 { a.slots[i].come(DIM, 6.0, 0.065) }
+                if a.slots[i].off.at.abs() <= 1.0 {} else if a.turned { a.slots[i].come(0.0, TURN_RISE, TURN_IN) } else { a.slots[i].come(DIM, 6.0, 0.065) }
                 a.slots[i].off.jump(0.0)
                 a.slots[i].hop = false
                 a.slots[i].late = false
@@ -664,21 +717,21 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
             if out && a.along(i) < a.start(a.shown.len()) - 1.0 { a.slots[i].free(); continue }
             if a.slots[i].leaving { continue }
             a.slots[i].leaving = true
-            if how == .Tab { a.slots[i].go(5.0, 0.15) } else if how == .Other { a.slots[i].go(-5.0, 0.067) } else { a.slots[i].go(0.0, GONE) }
+            if a.turned { a.slots[i].go(5.0, 0.15) } else if how == .Other { a.slots[i].go(-5.0, 0.067) } else { a.slots[i].go(0.0, if quick { BRIEF } else { GONE }) }
         }
     }
     if how == .Refresh { a.part_ways(); a.move_up() }
     // The chosen item keeps its mark; when it is gone, the card that took its place gets it.
-    let index = if how != .Refresh { 0 } else { place.lookup(chosen) ?? a.sel }
+    let index = if !same { 0 } else { place.lookup(chosen) ?? a.sel }
     a.hot = place.lookup(hot)
     if place.lookup(hot_was) is .Some(i) { a.hot_was = i } else { a.hot_show.jump(0.0) }
-    if how != .Refresh { a.anew = true } else {
+    if !same { a.anew = true } else {
         a.sight.lose(place)
         a.sight_was.lose(place)
         if !place.contains(a.held.id) { a.held.id = "" }
     }
     a.pick(index, false)
-    if how != .Refresh { a.ring.settle(); a.ring_was.settle() }
+    if !same { a.ring.settle(); a.ring_was.settle() }
     // The field says how many there are.
     a.stale.search = true
     a.stale.bar = true

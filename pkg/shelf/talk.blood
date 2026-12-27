@@ -40,8 +40,9 @@ pub struct Talk {
     /// A query is on its way; `stale` when its answer will be of no use any more.
     pub asking: bool = false
     pub stale: bool = false
-    /// The next answer belongs to other words than the cards shown now.
+    /// The next answer belongs to other words than the cards shown now, and to another tab or source.
     pub other: bool = false
+    pub turned: bool = false
     pub tries: u64 = 0
     pub ask_at: Option<u64> = .None
     /// While the shelf is open: when to tell the daemon so again, and to look at the ages. Every full minute.
@@ -72,6 +73,15 @@ pub struct Talk {
     /// The settings let links be looked up, and pictures be read.
     pub links_on: bool = true
     pub reads_on: bool = true
+}
+
+/// What the next items are, when without anything else they were `same`. `first`: there were none before.
+fn Talk.change(mut t: Talk, first: bool, same: Change) -> Change {
+    let anew = t.other || first
+    let turned = t.turned
+    t.other = false
+    t.turned = false
+    if anew { if turned { .Tab } else { .Other } } else if turned { .Rest } else { same }
 }
 
 /// Items asked for at a time.
@@ -140,6 +150,7 @@ fn App.undo(mut a: App) needs { Sys } {
     let at = std.num.min(g.at, back.len())
     let id = g.item.id.clone()
     back.insert(at, g.item) ?? ()
+    a.count_edit(true)
     a.fill(back, .Refresh)
     a.note_gone()
     let there = a.place_of(id)
@@ -150,7 +161,9 @@ fn App.undo(mut a: App) needs { Sys } {
     // The others make room, and then it comes back the way it went.
     a.recall()
     let .Some(i) = a.slot_at(there) else { return }
-    if a.slots[i].drawn || a.items[at].placeholder { return }
+    if a.slots[i].drawn { return }
+    if a.edits.quick { a.slots[i].come(0.0, 0.0, BRIEF); a.slots[i].late = true; return }
+    if a.items[at].placeholder { return }
     a.take_veil(i, Veil { marked: true, item: .Some(a.items[at].clone()), go: Clock { at: 1.0, to: 0.0, time: a.look.pace.remove } })
     a.slots[i].come(0.0, 0.0, GONE)
     a.slots[i].late = true
@@ -295,9 +308,7 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
             if !r.ok { a.ask_later(); return }
             let q = std.json.decode<yobu.base.QueryResponse>(r.data) catch { std.json.Bad { .. } => { a.ask_later(); return } }
             a.talk.tries = 0
-            let first = !a.filled
-            let how: Change = if a.talk.other || first { .Other } else { .Refresh }
-            a.talk.other = false
+            let how = a.talk.change(!a.filled, .Refresh)
             a.filled = true
             a.look.now = wall()
             a.talk.more = q.items.len() >= a.talk.many && a.talk.many < MOST

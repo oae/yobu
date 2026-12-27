@@ -544,9 +544,9 @@ the history has clips of its kind (`has` of the answer to `query`), and All and 
 open a new one comes in at the end and none goes. `sources` is asked before `query`, so the bar is right in the first frame.
 
 - With one source the mark of Yobu stands before the field, with two to six their icons do. When there are more, the first five
-  have one and "…" has the place of the sixth. On a side edge the icons have a line of their own above the field
-  (`Spot.icons`), and there is room for two lines of tabs, so that no card moves when the source changes. Everything in the
-  bar is `BAR` high.
+  have one and "…" has the place of the sixth. On a side edge the icons, or that mark, have a line of their own above the field
+  (`Spot.icons`), with settings and close, and there is room for two lines of tabs, so that no card moves when the source
+  changes. Everything in the bar is `BAR` high.
 - "…" and Alt+0 open the panel with all sources (`chooser.blood`). It lies over the row, inside of the body of the shelf, and
   moves as the sheet about a picture does; the row steps back, and on a side edge the field and the tabs, which it covers, go.
   While it is open every key, the wheel and what is under the pointer are its own: whoever adds a key to `App.press` or a part to
@@ -556,6 +556,10 @@ open a new one comes in at the end and none goes. `sources` is asked before `que
   When the chosen one goes no other is chosen for it, and Enter does nothing.
 - A source without an icon that is chosen, there or with its key, takes the fifth place (`App.guest`) until another one needs
   it or the shelf opens anew. The four before it never move.
+- The words that show for a moment ("Deleted Ctrl+Z" and all others) stand in the bar (`App.beside`): after the tabs, and on a
+  side edge after the icons or at the end of the field. `measure_tabs` keeps what those about a deletion need, with 14 px on
+  each side, from the first frame on: a field that is a little shorter, then shorter names of the tabs. Nothing moves for them.
+  Longer ones take two lines, and what does not fit then lies over the end of the tabs, never over a card or a warning.
 - Hyprland shows the last row of pixels twice when a surface is no whole number of pixels high, as with a scale of 1.6.
   So a part of the bar is drawn with `sketch_part` and `finish_part`: it has a row more then, with nothing in it, and what
   has a ground of its own ends at a whole pixel (`App.whole`).
@@ -619,9 +623,17 @@ Its faint layers are drawn on a `Pen.fine_plate`, which is rounded to 8 bits onc
 - First goes what leaves, then the others move up (`App.move_up`), then comes what is new, when no other card is where it
   stands (`App.is_clear`). Another command on the way sends them on from where they are: no card ever jumps. One that would
   have to pass over others goes out where it is and comes in where it belongs (`part_ways`). Search results are there at once.
+- A change of tab or source is one change for the eye, although the daemon's answer comes after the cards that are here already
+  (`Talk.turned`, `Change.Rest`). A card at its place stands still. Any other comes in where it belongs, in 75 ms, from nothing
+  and from 4 px below: also one that was still going out somewhere else. None goes sideways, and the next change replaces it.
+- When a Delete or an Undo follows the last one within 140 ms, nobody waits for the full motion of each (`App.count_edit`): the
+  edge that burns stays as it was painted and fades in 24 ms (`cut_veil`), and no other is painted. A card goes in 36 ms, and the
+  row follows with a pull of 88 from where it is. A card that comes back takes 36 ms too, as soon as its own place is free, however
+  far the row still has to go. After 160 ms without another one the motion of the theme is back.
 - The row runs to the chosen card, but not past more than 90 (`LONG_WAY`): it would run faster than cards can be drawn, and stand
   empty on the way. From there the new cards take the places of the old ones with the next frame (`App.leap`).
 - The surface of a veil that is turned around stays: taken off and put on again it is missing for one frame.
+- Words in the bar come in 100 ms, from 4 px to the left, and go in 80 ms where they stand. Other words change them at once.
 - Questions, warnings and what says why something is off never have an effect of a theme.
 - At rest there is no clock that runs, and the drawings of the lip and of the veil are given back (`Stage.bare`).
 
