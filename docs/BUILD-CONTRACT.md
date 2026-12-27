@@ -131,7 +131,8 @@ asked for before that.
 
 What a key or a click on the shelf means is in `sight.blood`: Ctrl+1 to 9, Enter and the mouse button mean the card that
 stood at that place in the last frame the compositor had drawn when they went down, not the one there in the newest list.
-Nobody has seen a place that is out of sight, so there the newest list counts. A card is no card where its buttons are, whether
+A number with Ctrl counts only for a card that stood there whole (`card_whole`), with the panel in its place. Where the
+chosen card is out of sight, Enter takes the newest list, because nobody has seen that place. A card is no card where its buttons are, whether
 they show yet or not, nor for the second click of two on what has come to that place after the first, whether that was on a
 card or on a button of the empty shelf. A button of the mouse that is let go after the shelf has closed was no click: the
 compositor does that by itself.
@@ -525,6 +526,36 @@ picture without a result stays covered.
 The daemon runs in a sandbox, so it never starts a browser. `action open` copies the item and answers
 `{"activated":12,"action":"open","url":"https://.."}`; the client (shelf or CLI) runs `xdg-open` with that URL as one argument.
 As a systemd unit (`SYSTEMD_EXEC_PID` is its own id) the shelf puts `systemd-run --user --scope` before it (`open_link`).
+
+## Sources in the shelf
+
+What fills the row is a source: the clipboard, or a list of a plugin (`sources.blood`). `App.sources` has them as the daemon
+gives them, `App.src` is the chosen one, and `App.tabs` are the tabs of that one alone. A tab of the clipboard is there when
+the history has clips of its kind (`has` of the answer to `query`), and All and the chosen one always are; while the shelf is
+open a new one comes in at the end and none goes. `sources` is asked before `query`, so the bar is right in the first frame.
+
+- With one source the mark of Yobu stands before the field, with two or more their icons do, at most six. On a side edge the
+  icons have a line of their own above the field (`Spot.icons`), and there is room for two lines of tabs, so that no card
+  moves when the source changes. Everything in the bar is `BAR` high.
+- Hyprland shows the last row of pixels twice when a surface is no whole number of pixels high, as with a scale of 1.6.
+  So a part of the bar is drawn with `sketch_part` and `finish_part`: it has a row more then, with nothing in it, and what
+  has a ground of its own ends at a whole pixel (`App.whole`).
+- **What comes in late belongs to where it was asked for.** `App.here` says where that is: the opening of the shelf, the
+  source, the field. Who asks for a text, a picture or an answer keeps it, and throws away what comes when `here` is another.
+  `App.leave_here` is called before the source or the opening changes, when the shelf closes and when the settings open or
+  close: it ends a paste on its way into the field, a half written character and a question that waits. From the input
+  method only what follows the last `Stage.type_anew` counts.
+- `App.enter_source` takes the cards away before anything new is drawn: no frame has something of two sources. That frame
+  waits up to 12 ms for the new cards (`TURN`), and the shelf goes on without them when they take longer.
+- An entry of a list is an `Item` with the id `e:PLUGIN:TURN:LINE` (`entries.blood`): the row, the ring, scrolling and what
+  was seen know only one kind, and a key for an entry of an older list finds nothing. There are only as many as are near.
+- When the screen is locked Hyprland ends the shelf's grab, which is `Input.Outside`: it hides, and its field is empty.
+- `news` in the answer to `sources` are plugins that were allowed a moment ago. The shelf says so once no other words show,
+  and sends `plugin_told` when a frame with the whole words was on the screen.
+
+`Rows.of(fonts, text, type, wide)` in `rows.blood` cuts a long text into rows, at line ends and where one is full; `draw` lays
+out only those in view, and answers whether the last one was. A row that turns out wider in the font is halved then, so ask
+`tall` after `draw`. It never fails, and a megabyte takes about 3 ms.
 
 ## How the shelf moves
 
