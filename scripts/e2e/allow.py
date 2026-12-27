@@ -405,8 +405,8 @@ def no_wall(t, daemon):
     t.stop(daemon)
     daemon = t.start_daemon()
     shelf.open()
-    r = rows(shelf)["emoji"]
-    t.ok("nor taken at a start", (r["state"], r["why"]) == ("broken", "Its files are not the ones that came with this Yobu.") and [s["name"] for s in shelf.ask("sources")["sources"]] == ["clips", LIST], r)
+    r = rows(shelf).get("emoji", {})
+    t.ok("nor taken at a start", (r.get("state"), r.get("why")) == ("broken", "Its files are not the ones that came with this Yobu.") and [s["name"] for s in shelf.ask("sources")["sources"]] == ["clips", LIST], r)
     shelf.close()
     t.stop(daemon)
     t.YOBU = whole

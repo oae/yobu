@@ -415,7 +415,7 @@ pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno }
             a.prefs.dirty = true
         }
         .Focus { root, on } => if root == own {
-            if on { a.back_from_elsewhere() }
+            if on { a.back_from_elsewhere(); a.wait_again() }
             if a.prefs.typing == NOWHERE { return }
             // The input method leaves with the keyboard, and has to be told of the field again.
             a.prefs.caret = NO_CARET
@@ -424,8 +424,8 @@ pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno }
         }
         .Frame { root } => if root == own { a.page_was_shown(std.sys.Clock.now()) }
         .Press { key } => if a.s.focus == own { a.press_prefs(key)? }
-        .Commit { text } => if a.s.focus == own { a.type_prefs(text)? }
-        .Preedit { text } => if a.s.focus == own && a.prefs.typing != NOWHERE { a.prefs.field.half = text.clone(); a.blink() }
+        .Commit { text } => if a.s.focus == own && !a.deaf { a.type_prefs(text)? }
+        .Preedit { text } => if a.s.focus == own && a.prefs.typing != NOWHERE && !a.deaf { a.prefs.field.half = text.clone(); a.blink() }
         .Move { root, x, y } => if root == own { a.point_prefs(x, y) }
         .Leave { root } => if root == own { a.point_prefs(-1.0, -1.0) }
         .Down { root, button, x, y } => if root == own && button == LEFT_BUTTON { a.point_prefs(x, y); a.down_prefs()? }
@@ -534,7 +534,8 @@ fn App.typed(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.blink()
     if a.prefs.typing.piece == SEARCH {
         a.find(a.prefs.field.text.clone())
-        if a.prefs.found[a.prefs.home()] { return }
+        let page = a.prefs.page
+        if a.prefs.query.trim() == "" || page < PAGES.len() && a.prefs.found[page] { return }
         for i in 0..PAGES.len() { if a.prefs.found[i] { a.turn_to(i)?; return } }
     } else if a.prefs.kind(a.prefs.typing.piece) == .Apps {
         a.prefs.conf.capture.excluded_apps = apps_in(a.prefs.field.text)
@@ -597,7 +598,9 @@ fn App.drop_field(mut a: App) needs { Sys } {
     a.prefs.caret = NO_CARET
     a.prefs.blink_at = .None
     a.prefs.dirty = true
-    a.s.typing(false, a.prefs.caret)
+    // What the input method still writes was meant for this field, also what came together with the click that ends it.
+    a.s.type_anew()
+    a.deaf = true
 }
 /// A typed number counts from here on; until then it only stands in its field.
 fn App.keep_number(mut a: App) needs { Sys } fails { std.os.Errno } {
@@ -693,10 +696,16 @@ fn Prefs.under(p: Prefs) -> Place {
 }
 /// The pointer is at `x`, `y`, or gone.
 fn App.point_prefs(mut a: App, x: f64, y: f64) needs { Sys } {
+    if a.prefs.x < 0.0 && x >= 0.0 { a.wait_again() }
     a.prefs.x = x
     a.prefs.y = y
     if a.prefs.choosing { a.prefs.field.go(a.field_hit(), true); a.blink() }
     a.light_up()
+}
+/// What was under the pointer is gone. The next frame finds what is there now.
+fn App.under_nothing(mut a: App) {
+    if a.prefs.at != NOWHERE { a.s.point_with(1) }
+    a.prefs.at = NOWHERE
 }
 /// Lights the cell under the pointer: it moved, or what is under it did.
 fn App.light_up(mut a: App) {
@@ -882,7 +891,7 @@ fn App.build_page(mut a: App, now: u64) needs { Sys } {
     a.prefs.roll = Roll {}
     a.prefs.turn.jump(0.0)
     a.prefs.turn.to = 1.0
-    a.prefs.at = NOWHERE
+    a.under_nothing()
     a.prefs.down = NOWHERE
     a.prefs.hold_at = .None
     a.prefs.focus = NOWHERE
@@ -968,6 +977,7 @@ pub fn App.step_prefs(mut a: App, now: u64) needs { Sys } fails { std.os.Errno }
     a.tend_saving(now)
     if a.prefs.root == 0 { return }
     a.tend_prefs(now)?
+    a.mind_cover()
     let .Some(w) = a.s.sheet(a.prefs.root) else { return }
     // New colours do not wait: the shelf has them with this frame too.
     if w.waiting && a.look.theme == a.prefs.theme || w.w == 0.0 { return }

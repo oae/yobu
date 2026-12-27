@@ -47,11 +47,11 @@ Use only what Yobu needs: Blood's own `std` and `pkg/*`, no community packages.
 
 They are built in steps. There today: the wall and what starts it (`yobu-plug`,
 `Run`, `Awake`), the reader of `plugin.json`, the kit, the way in for a text
-(`Door`), lists, and the digests of what comes with Yobu. Only the tests,
-`yobu doctor` and `yobu plugin build` start `yobu-plug`. Still to come:
-installs, Allow, the channel between the daemon and the shelf, sources, tools,
-looks of cards, marks and `abilities.blood`. These rules hold for whoever builds
-them:
+(`Door`), lists, installs, Allow, the shelf's own channel, sources, marks and
+`abilities.blood`. No clip is handed to a plugin yet: the daemon starts
+`yobu-plug` only to read a `plugin.json`, and so do `yobu doctor` and
+`yobu plugin build`. Still to come: running a text tool, and looks of cards.
+These rules hold for whoever builds them:
 
 - Only the clipboard is built in, and with it, until they can be plugins, code
   and colours, link previews, picture search and the look into copied files.
