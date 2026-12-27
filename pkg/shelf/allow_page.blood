@@ -1,7 +1,330 @@
-/// The Allow page: all that a plugin may do and all that is in it, before it may do anything.
+/// The Allow page: all that a plugin may do and all that is in it, before it may do anything. The same page shows a plugin
+/// that was allowed, then without the buttons.
+///
+/// "Allow" counts only for exactly what was on the screen: every line has to have stood on it whole, in a frame that the
+/// compositor has shown, and the button too, as one that can be pressed, before the press that means it. Of a long list the
+/// first and the last part have to: whoever wants to skip what is between them can, and it can be read.
 namespace yobu.shelf
 
+/// Whether something was drawn, and then shown.
+@derive(Copy, Eq)
+enum Stood { No, Drawn, Shown }
+
+/// The plugin whose page is open, or on its way.
+pub struct Viewed {
+    /// Its name, as in `PluginRow`. "" when there is none.
+    priv name: str = ""
+    priv look: Option<yobu.base.PluginLook> = .None
+    /// The lines of its list, or "", and cut into rows for the page as wide as it is.
+    priv text: str = ""
+    priv list: Rows = Rows {}
+    priv ink: u32 = 0
+    /// Why there is no look at it, and what the last answer was that asks to look again.
+    priv why: str = ""
+    priv say: str = ""
+    /// Which lines stood whole in the frame drawn last, and in one that was shown.
+    priv drawn: Vec<bool> = []
+    priv seen: Vec<bool> = []
+    /// All of it was seen: from then on the button counts.
+    priv ready_at: Option<u64> = .None
+    priv ready: bool = false
+    /// The button as one that can be pressed, and the line that the keyboard draws around it.
+    priv button: Stood = .No
+    priv ring: Stood = .No
+    /// The press that is going on began on a button that had been shown.
+    priv meant: bool = false
+    /// Its files changed while it was on its way here; the permission is on its way.
+    priv stale: bool = false
+    priv sent: bool = false
+}
+/// Between the moment all of it was seen and the first press that counts: a click that was meant for what stood there before
+/// is over by then, the second one of a double click too.
+const A_LOOK: u64 = 700000000
+/// The cells of the buttons, and the one that allows.
+const LATER: u64 = 0
+const ALLOW: u64 = 1
+const REST: u64 = 2
+const ALLOW_AT: Place = Place { piece: VERDICT, cell: ALLOW }
+const LOOK_AGAIN: str = "This plugin changed. Look again."
+const UNREADABLE: str = "Nobody can read the code in the file itself."
+
+/// The next moment something changes about the button by itself.
+pub fn Viewed.wake_at(v: Viewed) -> Option<u64> { if v.ready { .None } else { v.ready_at } }
+
+/// Asks for all of a plugin; its page opens with the answer.
+fn App.open_one(mut a: App, name: str) needs { Sys } {
+    a.prefs.one = Viewed { name: name.clone() }
+    a.ask_look()
+}
+/// Every look that was given before is void from now on.
+fn App.ask_look(mut a: App) needs { Sys } {
+    a.prefs.one.stale = a.talk.wants.contains(.Look)
+    a.not_ready()
+    if a.prefs.one.stale { return }
+    if !a.send("plugin_look", yobu.base.Params { name: a.prefs.one.name.clone() }, .Look) { a.blame(NO_DAEMON) }
+}
+/// The page is left. What the daemon keeps for it is not needed any more.
+fn App.close_one(mut a: App) needs { Sys } {
+    a.prefs.one = Viewed {}
+    let _ = a.send("plugin_look", yobu.base.Params {}, .Nothing)
+}
+/// The button cannot be pressed until all of the page was seen once more, or until its pause is over.
+fn App.not_ready(mut a: App) {
+    a.prefs.one.ready = false
+    a.prefs.one.button = .No
+    a.prefs.one.ring = .No
+    a.prefs.one.meant = false
+    if a.prefs.focus == ALLOW_AT { a.no_focus() }
+    a.prefs.pieces[VERDICT].stale = true
+    a.prefs.dirty = true
+}
+
 /// The answer to `plugin_look`: `yobu.base.PluginLook`, and the list if it is one.
-pub fn App.look_came(mut _a: App, _r: yobu.base.Reply, _list: std.bytes.Bytes) needs { Sys } fails { std.os.Errno } {}
+pub fn App.look_came(mut a: App, r: yobu.base.Reply, list: std.bytes.Bytes) needs { Sys } fails { std.os.Errno } {
+    if a.prefs.root == 0 || a.prefs.one.name == "" { return }
+    if a.prefs.one.stale { a.ask_look(); return }
+    let got: Option<yobu.base.PluginLook> = if r.ok { (try std.json.decode<yobu.base.PluginLook>(r.data)).ok() } else { .None }
+    if got is .Some(x) { if x.name != a.prefs.one.name { return } }
+    let text = list.to_str() ?? ""
+    // The same as before, with another number: nothing on the page moves, and what was seen was seen.
+    if got is .Some(x) && a.prefs.one.look is .Some(old) && a.prefs.page == ONE_PAGE {
+        let was = old.clone()
+        was.look = x.look
+        if was == x && text == a.prefs.one.text {
+            a.prefs.one.look = got
+            a.count_seen(std.sys.Clock.now())
+            return
+        }
+    }
+    let again = a.prefs.page == ONE_PAGE && a.prefs.one.look is .Some(_)
+    let say = if a.prefs.one.say != "" || !again { a.prefs.one.say.clone() } else { LOOK_AGAIN.clone() }
+    let why = if got is .Some(_) { "" } else { yobu.base.capital(r.error ?? "Invalid response from the Yobu daemon") }
+    a.prefs.one = Viewed { name: a.prefs.one.name.clone(), look: got, text, say: if why == "" { say } else { "" }, why }
+    if list.len() > 0 && a.prefs.one.text == "" { a.prefs.one.why = "This list cannot be shown." }
+    if a.prefs.page == ONE_PAGE { a.prefs.built = .None } else { a.turn_to(ONE_PAGE)? }
+    a.measure()
+}
 /// The answer to `plugin_allow`: `yobu.base.Install`.
-pub fn App.allowed(mut _a: App, _r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } {}
+pub fn App.allowed(mut a: App, r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } {
+    a.prefs.one.sent = false
+    if a.prefs.root == 0 { return }
+    a.ask_plugins()
+    if a.prefs.page != ONE_PAGE { return }
+    if r.ok { a.go_back()?; return }
+    a.prefs.one.say = yobu.base.capital(r.error ?? LOOK_AGAIN)
+    a.words_changed()
+    a.ask_look()
+}
+/// The daemon said what there is. If the plugin of this page is another now, so is the page.
+fn App.one_is_old(mut a: App) needs { Sys } {
+    let .Some(x) = a.row_named(a.prefs.one.name) else { return }
+    if a.prefs.one.look is .Some(l) && !a.prefs.one.sent && (l.plugin != x.plugin || l.turn != x.turn) { a.ask_look() }
+}
+
+/// Whether "Allow" stands on this page.
+fn Viewed.asks(v: Viewed) -> bool { if v.look is .Some(l) { l.look != 0 && l.flaw == "" && v.why == "" } else { false } }
+/// How tall the part with the buttons is, 0 when there is none.
+fn Prefs.verdict_h(p: Prefs) -> f64 { if p.page == ONE_PAGE && p.one.asks() { 72.0 } else { 0.0 } }
+/// Whether a line has to be seen: all of them, but of a long list the first and the last part.
+fn Prefs.counts(p: Prefs, i: u64) -> bool { p.lines[i].kind != .Part || p.lines[i].first == 0 || i + 1 == p.lines.len() }
+/// The first line that was not seen yet.
+fn Prefs.unseen(p: Prefs) -> Option<u64> {
+    for i in 0..p.lines.len() { if p.counts(i) && !(i < p.one.seen.len() && p.one.seen[i]) { return .Some(i) } }
+    .None
+}
+/// Whether the button can be pressed.
+fn Prefs.can_allow(p: Prefs) -> bool { p.page == ONE_PAGE && p.built == .Some(ONE_PAGE) && p.one.asks() && p.one.ready && !p.one.sent && !p.one.stale && p.unseen() is .None }
+
+/// A frame was drawn. It is answered when it was shown, if the compositor was asked to; else nobody knows when that is.
+fn App.note_page(mut a: App, answered: bool) {
+    if a.prefs.page != ONE_PAGE || a.prefs.built != .Some(ONE_PAGE) || !a.prefs.one.asks() { return }
+    if !answered { a.prefs.dirty = true; return }
+    let n = a.prefs.lines.len()
+    let free = !a.prefs.asking && a.prefs.ask_show.at == 0.0
+    a.prefs.one.drawn = [free && a.prefs.stands_whole(LINES + i) for i in 0..n]
+    let can = free && a.prefs.can_allow() && a.prefs.stands_whole(VERDICT) && a.prefs.pieces[VERDICT].on.at == 1.0
+    if !can { a.prefs.one.button = .No } else if a.prefs.one.button == .No { a.prefs.one.button = .Drawn }
+    if !can || a.prefs.focus != ALLOW_AT { a.prefs.one.ring = .No } else if a.prefs.one.ring == .No { a.prefs.one.ring = .Drawn }
+}
+/// Whether all of a piece is on the window as it should be.
+fn Prefs.stands_whole(p: Prefs, i: u64) -> bool {
+    let (r, within, alpha) = p.spot(i)
+    let x = p.pieces[i]
+    alpha == 1.0 && !x.stale && x.node.surface != 0 && r.w > 0.0 && r.h > 0.0 && r.x >= within.x && r.y >= within.y && r.x + r.w <= within.x + within.w && r.y + r.h <= within.y + within.h && r.y + r.h <= p.h && r.x + r.w <= p.w
+}
+/// The frame drawn last was shown.
+fn App.page_was_shown(mut a: App, now: u64) {
+    if a.prefs.page != ONE_PAGE || a.prefs.one.drawn.is_empty() { return }
+    let n = a.prefs.lines.len()
+    if a.prefs.one.seen.len() != n { a.prefs.one.seen = [false for _ in 0..n] }
+    if a.prefs.one.drawn.len() == n { for i in 0..n { if a.prefs.one.drawn[i] { a.prefs.one.seen[i] = true } } }
+    a.prefs.one.drawn = []
+    if a.prefs.one.button == .Drawn { a.prefs.one.button = .Shown }
+    if a.prefs.one.ring == .Drawn { a.prefs.one.ring = .Shown }
+    a.count_seen(now)
+}
+fn App.count_seen(mut a: App, now: u64) {
+    if a.prefs.unseen() is .Some(_) { a.prefs.one.ready_at = .None; a.prefs.one.ready = false; return }
+    if a.prefs.one.ready { return }
+    if a.prefs.one.ready_at is .None { a.prefs.one.ready_at = .Some(now + A_LOOK) }
+    if a.prefs.one.ready_at is .Some(at) { if at <= now { a.prefs.one.ready = true } }
+    a.prefs.dirty = true
+}
+
+/// What stands beside the buttons, and whether the one that allows can be pressed. Both are drawn when they change.
+fn App.verdict_says(a: App) -> str {
+    if a.prefs.verdict_h() == 0.0 { return "" }
+    let what = if a.prefs.one.sent { "One moment." } else if a.prefs.unseen() is .Some(_) { "There is more to see first." } else { "This allows exactly what stands here." }
+    "${if a.prefs.can_allow() { "1" } else { "0" }}$what"
+}
+fn App.click_verdict(mut a: App, cell: u64) needs { Sys } fails { std.os.Errno } {
+    if cell == LATER { a.go_back()?; return }
+    if cell == REST {
+        let v = a.prefs.view().h
+        if a.prefs.unseen() is .Some(i) {
+            let y = a.prefs.lines[i].y
+            let most = a.prefs.most()
+            // As far as it goes without passing over anything that was not seen, and to the very end if nothing is left but that.
+            a.prefs.roll.way.to = std.num.min(if y > a.prefs.roll.way.to || i + 1 == a.prefs.lines.len() && y >= most { y } else { std.num.max(y + a.prefs.lines[i].h - v, 0.0) }, most)
+            a.prefs.dirty = true
+        }
+        return
+    }
+    let meant = a.prefs.one.meant && a.prefs.one.button == .Shown && a.prefs.can_allow()
+    a.prefs.one.meant = false
+    let .Some(l) = a.prefs.one.look.clone() else { return }
+    if !meant { return }
+    a.prefs.one.sent = a.send("plugin_allow", yobu.base.Params { look: .Some(l.look), digest: l.digest.clone() }, .Allowed)
+    if !a.prefs.one.sent { a.blame(NO_DAEMON) }
+    a.not_ready()
+}
+/// Takes a plugin away, after the question.
+fn App.remove_plugin(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let .Some(x) = a.row_named(a.prefs.one.name) else { return }
+    a.change_plugin("plugin_remove", x, "", .None)
+    a.go_back()?
+}
+/// Where its folder is, for the question before that.
+fn App.one_folder(a: App) -> str { if a.prefs.one.look is .Some(l) { if l.from != "" { return theirs(l.from) } }; "~/.config/yobu/plugins" }
+
+/// Words with a sign for each character that cannot be seen. The daemon refuses plugins with some, but not the name of a folder.
+fn shown(name: str) -> str {
+    let out = ""
+    for c in name.chars() { let n: u32 = c; if yobu.base.unseen(n) && n != 32 { out.push("\u{fffd}") } else { out.push_char(c) } }
+    out
+}
+
+/// The heading of a page that opened from another one, and what stands below it.
+fn App.gate_words(a: App, page: u64) -> (str, str) {
+    if page != ONE_PAGE {
+        let x = PAGES[page]
+        if page == CLIPS_PAGE && !a.prefs.conf.clipboard.enabled {
+            let kept = if a.prefs.clips is .Some(c) { if c.0 == 0 { "" } else { " ${count_of(c.0, "clip stays", "clips stay")} ${if c.1 { "in memory until Yobu ends." } else { "encrypted on this computer." }}" } } else { "" }
+            return (x.title.clone(), "Nothing you copy is read.$kept")
+        }
+        if page == CLIPS_PAGE && a.prefs.clips is .Some(c) { if c.1 { return (x.title.clone(), "Keeps what you copy in memory, until Yobu ends.") } }
+        if (page == IMAGES_PAGE || page == LINKS_PAGE) && !a.prefs.conf.clipboard.enabled { return (x.title.clone(), "Waits until the clipboard is switched on. ${x.about}") }
+        return (x.title.clone(), x.about.clone())
+    }
+    let state = if a.row_named(a.prefs.one.name) is .Some(x) { x.state.clone() } else { "" }
+    let own = "Words in a box are the plugin's own. Nobody has checked them."
+    if a.prefs.one.asks() {
+        if state == "on" || state == "off" { return ("Allow the changed plugin?", "Its files are not the ones you allowed.${if state == "on" { " Those stay in use until you allow these." } else { "" }} $own") }
+        return ("Allow this plugin?", own)
+    }
+    if a.prefs.one.name.starts_with("yobu/") { return ("A plugin of Yobu", "It comes with Yobu.") }
+    if state == "on" || state == "off" { return ("You allowed this plugin", own) }
+    ("This plugin cannot be allowed", own)
+}
+
+fn own(key: str, label: str, theirs: str, right: str) -> Line { Line { kind: .Own, key: key.clone(), label: label.clone(), about: theirs.clone(), unit: right.clone() } }
+/// A digest in two lines and groups of eight, so that two of them can be compared by eye.
+fn in_groups(digest: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in digest.chars() {
+        if n > 0 && n % 8 == 0 { out.push(if n % 32 == 0 { "\n" } else { " " }) }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+/// Everything on the page of a plugin, on a page so wide.
+fn App.one_lines(a: App, wide: f64) -> Vec<Line> needs { Sys } {
+    let v = a.prefs.one
+    let row = a.row_named(v.name) ?? yobu.base.PluginRow { plugin: 0, turn: 0, name: "", title: "", by: "", version: "", about: "", ability: "", icon: "", state: "", changed: false, why: "", number: 0 }
+    let out: Vec<Line> = [Line { kind: .Gate, key: v.name.clone(), h: 84.0 }]
+    let flaw = if v.look is .Some(l) { if v.why != "" { v.why.clone() } else { l.flaw.clone() } } else { v.why.clone() }
+    if flaw != "" { out.push(words("bad", flaw)) }
+    if v.say != "" { out.push(words("bad", v.say)) }
+    let (title, by, version, about) = if v.look is .Some(l) { (l.title.clone(), l.by.clone(), l.version.clone(), l.about.clone()) } else { (row.title.clone(), row.by.clone(), row.version.clone(), row.about.clone()) }
+    out.push(own("name", "Name", title, ""))
+    if by != "" { out.push(own("by", "Made by", by, "not checked")) }
+    if version != "" { out.push(own("version", "Version", version, "")) }
+    if about != "" { out.push(own("about", "It says", about, "")) }
+    if v.look is .Some(l) {
+        if l.says.len() > 0 { out.push(group("What it can do", "Yobu enforces this")) }
+        if a.prefs.plugins.there is .Some(all) && !all.sealed { for x in l.files { if x.name.ends_with(".img") { out.push(words("bad", NO_WALL)); break } } }
+        for x in l.says { if x != UNREADABLE { out.push(words("says", x)) } }
+        a.put_chips(mut out, l.buttons, "buttons", if l.buttons.len() == 1 { "Its button" } else { "Its buttons" }, wide)
+        a.put_chips(mut out, l.names, "names", "Names it can give a card", wide)
+        out.push(group("Where it comes from", ""))
+        if l.from != "" { out.push(own("from", origin_of(l.name), l.from, "")) } else { out.push(words("says", "${origin_of(l.name)}.")) }
+        for x in l.files { if x.name.ends_with(".img") { out.push(words("says", UNREADABLE)); break } }
+        let size: u64 = 0
+        for x in l.files { size += x.size }
+        if l.files.len() > 0 { out.push(own("files", if l.files.len() == 1 { "Its file" } else { "Its files" }, "${std.text.join([x.name.clone() for x in l.files], ", ")} (${bytes_text(size.to_i64())})", "")) }
+        if l.digest != "" { out.push(own("digest", "Digest", in_groups(l.digest), "")) }
+    }
+    if row.plugin != 0 && !v.name.starts_with("yobu/") { out.push(deed("remove", "Remove", "Yobu deletes its own copy and what you chose for it. Your folder stays.", "Remove")) }
+    if v.text != "" {
+        out.push(group("Its whole list", count_of(v.text.lines().len(), "line", "lines")))
+        let tall = v.list.tall() + PART_PAD * 2.0
+        let n: u64 = 0
+        while n.to_f64() * PART_H < tall { out.push(Line { kind: .Part, first: n, h: std.num.min(PART_H, (tall - n.to_f64() * PART_H).ceil()) }); n += 1 }
+    }
+    for x in mut out { if x.kind == .Own { x.h = std.num.max(a.tall(x.about, OWN, wide - IN * 2.0 - OWN_X - 24.0 - if x.unit == "" { 0.0 } else { RIGHT_W }) + 22.0, 42.0) } }
+    out
+}
+/// Short names below a heading, if there are any.
+fn App.put_chips(a: App, mut out: Vec<Line>, names: Vec<str>, what: str, title: str, wide: f64) needs { Cairo, std.Unsafe } {
+    if names.len() == 0 { return }
+    out.push(group(title, ""))
+    for x in a.in_rows(names, what, wide - IN * 2.0) { out.push(Line { kind: .Chips, key: what.clone(), names: x.clone(), h: 44.0 }) }
+}
+/// Short names in as many rows as they need.
+fn App.in_rows(a: App, names: Vec<str>, what: str, wide: f64) -> Vec<Vec<str>> needs { Cairo, std.Unsafe } {
+    let out: Vec<Vec<str>> = []
+    let x: f64 = 0.0
+    for name in names {
+        let w = a.chip_w(name, what)
+        if out.len() == 0 || x + w > wide { out.push([]); x = 0.0 }
+        out[out.len() - 1].push(name.clone())
+        x += w + 8.0
+    }
+    out
+}
+/// Has the list cut into rows for a page as wide as this one, in the colour that it can be read in.
+fn App.cut_list(mut a: App) needs { Cairo, std.Unsafe } {
+    let t = a.prefs.theme.telling(.Allow)
+    let wide = a.prefs.view().w - IN * 2.0 - 32.0
+    if a.prefs.one.text == "" || a.prefs.one.list.wide == wide && a.prefs.one.ink == t.text { return }
+    a.prefs.one.ink = t.text
+    // The end of the last line is no line of its own.
+    let text = a.prefs.one.text.clone()
+    let n = if text.ends_with("\n") { text.len() - 1 } else { text.len() }
+    a.prefs.one.list = Rows.of(a.s.fonts, text[0..n].clone(), OWN.in_color(t.text), wide)
+}
+/// Before a frame: the list is in the colours of now, and its pieces hold all of it. A row that turned out too wide when it was
+/// drawn makes two, so what stood below it stands elsewhere now and has to be seen there.
+fn App.keep_list(mut a: App) needs { Sys } {
+    if a.prefs.built != .Some(ONE_PAGE) || a.prefs.one.text == "" { return }
+    a.cut_list()
+    let there: f64 = 0.0
+    for l in a.prefs.lines { if l.kind == .Part { there += l.h } }
+    if (a.prefs.one.list.tall() + PART_PAD * 2.0 - there).abs() < 1.0 { return }
+    a.words_changed()
+    a.prefs.one.seen = []
+    a.prefs.one.ready_at = .None
+    a.not_ready()
+}
