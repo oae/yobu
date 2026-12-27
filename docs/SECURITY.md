@@ -86,8 +86,9 @@ plugins are all plausible.
   meanwhile. Nothing else of Yobu, its environment or the login name is in its memory or its registers. It cannot be
   traced or dumped, and it ends with whoever started it. When it crashes the system's log gets nothing of it. What it can
   still do: draw random numbers, see the model of the processor and on which of its cores it runs, and leave a line in the
-  system's log with a few bytes of its own choice, by asking the kernel for something that it may not. A plugin for cards answers with numbers only, so it cannot change what a
-  card says; it may remember the cards it saw until the shelf closes, and has nobody to tell.
+  system's log with a few bytes of its own choice, by asking the kernel for something that it may not. It shares the
+  processor's core with other programs, as every program does. A plugin for cards answers with numbers only, so it cannot
+  change what a card says; it may remember the cards it saw until the shelf closes, and has nobody to tell.
 - Logs include operational IDs and sizes only. Payloads, queries, URIs, titles,
   clipboard hashes, and keys are not logged.
 - Image cards request thumbnails lazily. Image dimensions are validated before

@@ -289,6 +289,13 @@ int main(int argc, char **argv) {
         give_back(p, keep, awake ? 4 : 2);
     } else p->gone[p->pieces++] = (struct piece){ first_stack() - 8 * MB, 8 * MB };
 
+#if QUIET
+    // A core of its own for as long as it runs, and a processor that guesses nothing for it, neither where a branch goes nor
+    // whether a load may overtake a store. Not every kernel and processor has them. docs/BUILD-CONTRACT.md: what they cost.
+    prctl(PR_SCHED_CORE, PR_SCHED_CORE_CREATE, 0, PR_SCHED_CORE_SCOPE_THREAD, 0);
+    prctl(PR_SET_SPECULATION_CTRL, PR_SPEC_INDIRECT_BRANCH, PR_SPEC_FORCE_DISABLE, 0, 0);
+    prctl(PR_SET_SPECULATION_CTRL, PR_SPEC_STORE_BYPASS, PR_SPEC_FORCE_DISABLE, 0, 0);
+#endif
     if (syscall(SYS_close_range, 2u, ~0u, 0)) refuse();
     signals(hole + HOLE);
     no_notes();

@@ -130,6 +130,10 @@ A step that fails ends it with 9. A crash of the image ends it with 1, as no ans
 of it; a forbidden call is a line there. No digest is asked for anywhere else, so who starts it says what may run. A limit
 ends the process, so no plugin sees one.
 
+`YOBU_QUIET=1 scripts/build-plug.sh` builds one that also gets a core of its own while it runs, and a processor that does
+not guess for it. That is off, because it costs time. The core: when others compute, every third click waits for more than
+2 ms, up to 44 ms. No guessing: 0.03 ms for each click, and a third more work with a text of 1 MB.
+
 **Once** (`Run` in `pkg/daemon/plug.blood`): with an empty environment and two pipes, which `Run` watches and closes
 itself. The loop calls `Run.turn` when the token given to `Run.start` is ready and at the time that `Wait` names, until it
 is `Done`. A turn never waits and does two milliseconds of work at the most: an answer goes through the door
