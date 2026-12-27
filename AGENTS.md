@@ -74,7 +74,8 @@ them:
   covered clip, a title, an application or what is typed in the search. No code
   of a plugin runs while the shelf is closed.
 - The daemon parses nothing that a plugin wrote: `plugin.json` is read behind the
-  wall as well. `Door` is the only way in for a text.
+  wall as well. `Door` is the only way in for a text. Only a list, which has no
+  code, is checked by it, once, before it is allowed.
 - Only the files whose digest was allowed run. Permissions, sign-ins and answers
   are taken only over the channel that the daemon gives the shelf at its start,
   after a key or click on what was completely drawn; never by the command line, a
