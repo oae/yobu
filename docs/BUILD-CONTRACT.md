@@ -256,7 +256,9 @@ scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caele
   but only a few of them, and a whole word has to read as the other. An honest name in another script stays free. A letter of
   Greek, Cyrillic or East Asia that is in no row, or a picture, counts as any letter only where no other such one is beside it. In
   the names of groups (`Alike.loose`) an l is no i, a word without Latin letters is none of ours, a number of two digits or more
-  is a number, and "yobu" has to be a word of its own. All groups are judged, each by its first 36 characters (`SHORT`).
+  is a number, and "yobu" has to be a word of its own. A word also begins inside of what stands together: at a sign or a digit
+  and behind it, where capital letters begin or end, and where the script changes (`letter_kind`). A sign that looks like a letter
+  can be that letter or nothing: `|All|` is All. All groups are judged, each by its first 36 characters (`SHORT`).
 - **`App.send(ask, errand)`** runs one plugin at a time, in the order they were asked for. The answer comes to `App.arrived`, never before
   `send` has returned. Timer slot 8 and token 7 are its own.
 - `plugin_look {"name":"folder/ID"}`: `yobu.base.PluginLook`, then the bytes of a list. `look` is a random number that is good for one
