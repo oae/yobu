@@ -38,7 +38,8 @@ Yobu's programs include the following components:
   names and logos remain the trademarks of their respective owners; inclusion
   does not imply endorsement.
 - **Unicode 18.0 emoji and CLDR 49 names**, in `plugins/emoji/items.tsv` and, from
-  Unicode alone, `pkg/base/built.blood` -
+  Unicode alone, `pkg/base/built.blood` and the letters that look alike in
+  `pkg/daemon/plug.blood` -
   Copyright (c) 1991-2026 Unicode, Inc., licensed under Unicode-3.0. See
   `docs/licenses/UNICODE-3.0.txt` (or the installed copy). `scripts/make-emoji.py`
   makes the list from checksum-pinned files of Unicode.
