@@ -323,6 +323,11 @@ class Yobu:
     def toggle(self):
         os.posix_spawn(self.bin + "/yobu", ["yobu", "toggle"], self.env)
 
+    def show_emoji(self):
+        """Opens the shelf at Emoji, or as ever when the program has no such place."""
+        there = os.path.exists(self.bin + "/plugins/emoji")
+        os.posix_spawn(self.bin + "/yobu", ["yobu", "show", "emoji"] if there else ["yobu", "toggle"], self.env)
+
     def shelf(self):
         return next((p for p in alive() if name_of(p) == "yobu-shelf"), None)
 
@@ -682,18 +687,19 @@ def times(patience, rounds, openings, colds, only, *stages):
 
 # Memory and wake-ups.
 def rest(name, how, starts, minute):
-    """Memory at rest, with the shelf open, and a minute after it closed. Every start of the program is another chance."""
+    """Memory at rest, with the shelf open, and a minute after it closed. Every start of the program is another chance. As for the README also with
+    the shelf open at Emoji, in starts of its own after the others."""
     world()
     unit, count = how == "unit", int(starts)
-    for i in range(-unit, count):
+    for i in range(-unit, count if unit else 2 * count):
         # When the README was written the shelf found no font caches and made them. An installed one has them: the first start is not counted.
         if not unit:
             shutil.rmtree(f"/tmp/homes/{name}/small/.cache", True)
-        y = Yobu(name, "small", unit=unit)
+        y, emoji = Yobu(name, "small", unit=unit), i >= count
         y.line.close()
         time.sleep(3)
         waiting = memory()
-        y.toggle()
+        y.show_emoji() if emoji else y.toggle()
         # What the shelf starts for its cards leaves again soon: it is looked at while it is there.
         end, started = time.monotonic() + 1.5, set()
         while time.monotonic() < end:
@@ -710,12 +716,14 @@ def rest(name, how, starts, minute):
         if os.path.exists("/tmp/channel"):
             if not has_channel(y.shelf()) or has_channel(y.shelf(), [0]):
                 fault("the shelf has its channel in the wrong place")
-            if not started:
+            if not started and not emoji:
                 fault("the open shelf has started nothing")
             for whose in sorted(name for name, too in started if too):
                 fault(f"the shelf's channel is open in {whose} too")
         y.toggle()
-        if i >= 0:
+        if emoji:
+            tell(name, "emoji open", opened)
+        elif i >= 0:
             tell(name, how + " waiting", waiting)
             tell(name, how + " open", opened)
         if i == count - 1 and minute == "minute":

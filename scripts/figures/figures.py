@@ -43,6 +43,8 @@ FIGURES = [
     Figure("Search, results in place", "search last", "ms", (3, 3), "Search, results in place"),
     Figure("Memory while waiting", "readme waiting", "MB", (.5, 2.3), "Memory while waiting", pick=PSS),
     Figure("Memory with the shelf open", "readme open", "MB", (.5, 2.3), "Memory with the shelf open", pick=PSS),
+    # Of the old programs the README's limit alone counts: those from before Emoji was a place of its own open at the clipboard.
+    Figure("Memory with the shelf open at Emoji", "emoji open", "MB", (.5, float("inf")), "Memory with the shelf open", pick=PSS),
     Figure("Memory after use, closed for a minute", "readme closed", "MB", (.5, 2.3), "Memory after use, closed for a minute", pick=PSS, slow=True),
     Figure("Newest 100 of 4,258 clips (206 MB)", "newest", "ms", (.3, .15), "Newest 100 of 4,258 clips (206 MB)"),
     Figure("One letter searched in them", "letter", "ms", (.8, .4), "One letter searched in them"),
