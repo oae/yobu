@@ -3,6 +3,8 @@
 A list is a plugin that offers things to choose from: symbols, kaomoji, HTTP codes, your own snippets. You open it, type
 a word and get what you chose. It is data and nothing in it runs, so it is two files in one folder.
 
+**Yobu does not show lists yet.** It brings the first one, the emoji, and can read it; the format is settled.
+
 `plugin.json`, at most 4 KiB, has exactly these fields:
 
 ```json

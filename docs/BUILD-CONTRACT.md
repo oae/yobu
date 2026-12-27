@@ -432,6 +432,9 @@ end (`legible`), it fails and changes nothing. A fault of the disk and a damaged
 second look tells them apart. **Every new table has to be copied in `Store.fill`**; the search indexes fill themselves by
 their triggers. What deletes for good has to call `drop_aside` too.
 
+An older file gets the tables that it lacks when it is opened. If a free page of it is damaged they may find no place: then it
+opens without them and is not `sound`, so `mend` follows, which passes over a table that is not there (`Db.older_than`).
+
 In the daemon, whatever uses the store because of a request, a copy or a timer goes through `App.answer`, `App.tried` or
 `App.surely`: on a fault that is `damaged` they call `App.mend` and try again. The first time within ten seconds that only
 opens the file again (`afresh`), the second time it calls `Store.mend`. Only `damaged` may lead there: a full disk, a lock or

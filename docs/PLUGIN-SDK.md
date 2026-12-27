@@ -28,6 +28,6 @@ colour and what the card is called. It runs as fast as Yobu itself. There are no
   looks that goes on working after its answer is ended, too. A function that fails says that nothing can be done with this
   text.
 - **Only text in Blood is built**: no C, no assembler, no binary files, no other packages, and no options for the compiler or
-  the linker. So everybody can build a plugin again from its source and see that it is the same file.
+  the linker. So everybody can build a plugin again from its source, and with the same clang and lld it is the same file.
 - The images are for processors with x86-64-v3 or Armv8.2. On an older one Yobu says so.
 - The image for ARM is built beside the other one. Try it on such a computer before you give it to others.
