@@ -87,6 +87,10 @@ pub shareable extern service Cairo {
     priv fn glyphs_width(g: u64) -> i32 = "pango_glyph_string_get_width"
     priv fn shape(@ptr s: [u8], n: i32, how: u64, g: u64) = "pango_shape"
     priv fn line_base(i: u64) -> i32 = "pango_layout_iter_get_baseline"
+    priv fn shaper(font: u64) -> u64 = "pango_font_get_hb_font"
+    priv fn glyph_png(shaper: u64, glyph: u32) -> u64 = "hb_ot_color_glyph_reference_png"
+    priv fn blob(b: u64, @ptr mut size: [u32]) -> u64 = "hb_blob_get_data"
+    priv fn blob_drop(b: u64) = "hb_blob_destroy"
     priv fn text_box(l: u64, @ptr mut ink: [i32], @ptr mut r: [i32]) = "pango_layout_get_extents"
     priv fn text_base(l: u64) -> i32 = "pango_layout_get_baseline"
     priv fn line_box(i: u64, ink: u64, @ptr mut r: [i32]) = "pango_layout_iter_get_line_extents"
@@ -452,6 +456,44 @@ pub fn Pen.show(p: Pen, t: Text, x: f64, y: f64) needs { Cairo } {
     }
     Cairo.lines_free(i)
     Cairo.restore(p.c)
+}
+/// The same for a text that is one emoji. cairo keeps every glyph that it has drawn, and all emoji of a list together are 75 MB,
+/// or 200 on a fine screen: so its picture is taken from the font, drawn and let go. A font may draw its emoji in another way,
+/// and other texts can stand here too: those are drawn as ever.
+pub fn Pen.show_emoji(p: Pen, t: Text, x: f64, y: f64) needs { Cairo, std.Unsafe } {
+    let .Some(b) = emoji_picture(t) else { p.show(t, x, y); return }
+    let ink: [i32; 4] = [0; 4]
+    let all: [i32; 4] = [0; 4]
+    Cairo.text_box(t.l, mut ink, mut all)
+    let k = t.k / PANGO
+    // On whole pixels, as cairo puts a glyph.
+    let r = rect(x + ink[0].to_f64() * k, y + ink[1].to_f64() * k, ink[2].to_f64() * k, ink[3].to_f64() * k)
+    p.stamp(b, rect(p.whole(r.x), p.whole(r.y), p.whole(r.w), p.whole(r.h)))
+}
+fn Pen.whole(p: Pen, long: f64) -> f64 { (long * p.scale).round() / p.scale }
+/// The picture that the font has for `t`, when that is one glyph with a picture.
+fn emoji_picture(t: Text) -> Option<Bitmap> needs { Cairo, std.Unsafe } {
+    let i = Cairo.lines(t.l)
+    defer Cairo.lines_free(i)
+    let run = Cairo.line_run(i)
+    if run == 0 { return .None }
+    // PangoGlyphItem: the PangoItem, whose font stands behind three numbers and two pointers, and the PangoGlyphString: how many, and
+    // where they are. A glyph begins with its number.
+    let item = std.ffi.Ptr.from_raw<u64>(run).read()
+    let string = std.ffi.Ptr.from_raw<u64>(run + 8).read()
+    let first = std.ffi.Ptr.from_raw<u64>(string + 8).read()
+    if std.ffi.Ptr.from_raw<i32>(string).read() != 1 || first == 0 || Cairo.line_next(i) != 0 || (Cairo.glyphs_width(string).to_f64() / PANGO * t.k - t.w).abs() > 1.0 { return .None }
+    let shaper = Cairo.shaper(std.ffi.Ptr.from_raw<u64>(item + 32).read())
+    if shaper == 0 { return .None }
+    let png = Cairo.glyph_png(shaper, std.ffi.Ptr.from_raw<u32>(first).read())
+    defer Cairo.blob_drop(png)
+    let size: [u32; 1] = [0]
+    let at = Cairo.blob(png, mut size)
+    if at == 0 || size[0] == 0 { return .None }
+    let raw: Vec<u8> = Vec.with_capacity(size[0].to_u64())
+    for n in 0..size[0].to_u64() { raw.push(std.ffi.Ptr.from_raw<u8>(at + n).read()) }
+    let .Ok(got) = try image.png_decode(raw.view_of(), image.Caps { max_pixels: 1048576 }, .Libpng) else { return .None }
+    .Some(flip(got.w.to_i32(), got.h.to_i32(), got.pixels.view_of()))
 }
 pub fn Text.drop(t: Text) needs { Cairo } { Cairo.unref(t.l) }
 /// Where the caret stands before byte `at`: its x from the text's left edge.

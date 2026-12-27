@@ -146,6 +146,17 @@ fn tabs_of_the_emoji(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { 
     let _ = d.rest()?
     d.press(Key { sym: DELETE })?
     assert d.a.shown.len() == 11 && d.a.talk.undo.len() == 1
+    // Under a tab of the list that key is not for it: nobody would see what comes back.
+    d.a.choose_tab(0)
+    let _ = d.rest()?
+    d.press(Key { sym: 0x7a, ctrl: true })?
+    assert d.a.talk.undo.len() == 1 && d.a.shown.len() == 5
+    d.a.choose_tab(1)
+    let left = dozen()
+    for x in mut left { x.kind = "emoji" }
+    let _ = try left.remove(0)
+    d.say(left)?
+    let _ = d.rest()?
     d.press(Key { sym: 0x7a, ctrl: true })?
     assert d.a.shown.len() == 12 && d.a.talk.undo.is_empty()
     // The tab is there only when something was copied, and while the clipboard is on.
@@ -184,7 +195,7 @@ fn tone_and_use(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.o
     // What was used most stands first, and what its card shows is pasted. It counts as itself, whatever its tone.
     assert [x.preview.clone() for x in d.a.items] == ["👋🏼", "🦊", "👍🏼"]
     d.press(Key { sym: ENTER })?
-    assert d.entry_said() == "7 1 paste 👋🏼;"
+    assert d.entry_said() == "7 1 paste 👋🏼 as ${l.digest(1)};"
     // Nothing moves under the hand; the next time it is counted.
     for _ in 0..5 { d.press(Key { sym: 0x32, ctrl: true })? }
     assert d.a.items[0].preview == "👋🏼"
@@ -202,11 +213,34 @@ fn tone_and_use(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.o
     d.data("", [yobu.base.EntryUse { entry: l.digest(0), times: 9 }], 5)?
     d.press(Key { sym: ENTER })?
     d.press(Key { sym: 0x31, ctrl: true })?
+    d.press(Key { sym: 0x63, ctrl: true })?
     assert d.entry_said() == ""
     let _ = d.rest()?
     assert [x.preview.clone() for x in d.a.items] == ["👍🏿", "👋🏿", "🦊"]
     d.press(Key { sym: 0x63, ctrl: true })?
-    assert d.entry_said() == "7 1 copy 👍🏿;" && d.a.note == "Copied"
+    assert d.entry_said() == "7 1 copy 👍🏿 as ${l.digest(0)};" && d.a.note == "Copied"
+    // Held down it is copied once. What is picked in the field is copied from there.
+    d.press(Key { sym: 0x63, ctrl: true, again: true })?
+    d.letter("f")?
+    d.press(Key { sym: 0x61, ctrl: true })?
+    d.press(Key { sym: 0x63, ctrl: true })?
+    assert d.entry_said() == ""
+    d.a.query.set("")
+    d.a.asked_other()
+    let _ = d.rest()?
+    // Another list, where the same one was expected: its cards have not been seen either.
+    d.a.ask_list(1, "")
+    d.data("🐸\tfrog\t\tAnimals\n🦊\tfox\n", [], 5)?
+    assert d.a.items[0].preview == "🐸" && d.a.chosen_seen() == ""
+    d.press(Key { sym: ENTER })?
+    assert d.entry_said() == ""
+    // It was let go while it was on its way as "still the same": it is asked for again, whole.
+    let _ = d.rest()?
+    d.a.ask_list(1, "d7")
+    d.a.sources[1].list = .None
+    d.data("", [], 0)?
+    assert d.a.talk.lists.len() == 1 && d.a.sources[1].list is .None
+    d.data(list, [], 0)?
     // And back to none.
     d.offer(switched_on(2), [])?
     assert d.a.sources[1].tone == 0
@@ -367,6 +401,82 @@ fn whole_on_a_low_screen(dir: str) needs { Sys, std.sys.Clock.TestControl } fail
         }
     }
 }
+/// A card of somebody else's list pastes only when it was to see whole; one of Yobu's own when its text stands on it.
+fn seen_before_it_is_pasted(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_signs(dir, grouped([("One", 30)]))?
+    // Half out of view, by the wheel and not by an arrow.
+    d.a.pull(d.a.spot.pitch() / 2.0)
+    let _ = d.rest()?
+    assert d.a.sel == 0
+    d.press(Key { sym: ENTER })?
+    assert d.a.full.open && d.entry_said() == ""
+    // It comes in: nothing of it counts as seen before it stands there, nor while the compositor has not shown that.
+    while d.a.full.show.at < 1.0 { assert d.a.full.end == .No; d.frame()? }
+    while d.a.full.end == .No { d.frame()? }
+    assert d.a.full.end == .Drawn
+    d.wait(1)
+    d.press(Key { sym: ENTER })?
+    d.press(Key { sym: 0x63, ctrl: true })?
+    assert d.a.full.open && d.entry_said() == ""
+    d.frame()?
+    d.wait(1)
+    d.press(Key { sym: 0x63, ctrl: true, again: true })?
+    assert d.a.full.open && d.entry_said() == ""
+    d.press(Key { sym: 0x63, ctrl: true })?
+    assert !d.a.full.open && d.entry_said() == "8 1 copy sign0;"
+    // The same card once it was brought into view, and one of the emoji, which nobody else wrote.
+    d.a.pick(0, true)
+    let _ = d.rest()?
+    d.press(Key { sym: ENTER })?
+    assert d.entry_said() == "8 1 paste sign0;"
+    d.a.go_source(1)?
+    let _ = d.rest()?
+    d.a.pull(d.a.spot.pitch() / 2.0)
+    let _ = d.rest()?
+    d.press(Key { sym: ENTER })?
+    assert d.entry_said() == "7 1 paste 🦊;" && !d.a.full.open
+    let own = switched_on(3)
+    own[2].name = "yobu/made-up"
+    own[2].turn = 2
+    d.offer(own, [])?
+    d.a.go_source(2)?
+    d.hand_over("two  spaces\tgap\n→\tarrow\n")?
+    let _ = d.rest()?
+    d.press(Key { sym: ENTER })?
+    assert d.entry_said() == "" && d.a.full.open
+    d.press(Key { sym: ESCAPE })?
+    // On a shelf that is still on its way in.
+    d.a.hide()
+    let _ = d.rest()?
+    d.a.show("made-up", std.sys.Clock.now())?
+    d.size()?
+    if d.a.src != 2 { d.a.go_source(2)? }
+    let turns: u64 = 0
+    while !d.a.reveal.still() && turns < 200 {
+        turns += 1
+        if d.a.reveal.at > 0.7 && !d.a.full.open && d.a.shown.len() > 0 { d.press(Key { sym: ENTER })? }
+        d.frame()?
+        assert d.a.reveal.still() || d.a.full.end == .No
+    }
+    assert d.a.full.open && d.entry_said() == ""
+}
+/// A list waits for the fonts: before that nobody knows which emoji there is a picture for, and its names would hold up a frame.
+fn after_the_fonts(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    // As at every start but the first: only the kept answers are here.
+    d.a.s.fonts.keep()
+    Cairo.use_whole_map(0)
+    d.a.s.fonts = Fonts.open()
+    if d.a.s.fonts.whole() { return }
+    d.offer(switched_on(2), [])?
+    d.a.want_list(1)
+    d.hand_over(LIST)?
+    assert d.a.sources[1].list is .Some(_) && !d.a.sources[1].ready
+    d.a.go_source(1)?
+    assert d.a.tabs.is_empty() && d.a.shown.is_empty()
+    while !d.a.sources[1].ready { d.a.scout(); d.frame()?; assert d.a.sources[1].ready || d.a.shown.is_empty() && d.a.tabs.is_empty() }
+    assert d.a.s.fonts.whole() && d.a.shown.len() == 5 && d.a.tabs.len() > 1
+}
 /// It goes with the list, and the pointer finds what is on it.
 fn the_view_and_its_list(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.with_signs(dir, "one\\ntwo\tlines\n")?
@@ -410,9 +520,32 @@ fn the_view_and_its_list(dir: str) needs { Sys, std.sys.Clock.TestControl } fail
     d.pass(1.0)?
     let _ = d.click(b.x + q.x + 9.0, b.y + q.y + 9.0)?
     assert d.a.note == "Copied" && !d.a.full.open
+    // The first screen of a long one is not gone before anybody has seen it, wherever the two clicks fell.
+    d.a.ask_list(2, "")
+    d.hand_over("${"line\\n".repeat(60)}end\tmany\n")?
+    let _ = d.rest()?
+    let (x, y) = (b.x + q.x + 9.0, b.y + q.y + 9.0)
+    let _ = d.click(x, y)?
+    assert d.a.full.open
+    let _ = d.click(x, y)?
+    assert d.a.full.open && d.a.full.roll.to == 0.0
+    d.pass(1.0)?
+    let _ = d.click(x, y)?
+    assert d.a.full.roll.to > 0.0
+    // More rows than were counted: the end is further down than it was.
+    let _ = d.a.press_full(Key { sym: END })?
+    d.pass(1.0)?
+    assert d.a.was_read()
+    let most = d.a.full.most
+    d.a.full.rows.look.px = 1000.0
+    d.a.full.rows.look.anywhere = false
+    d.a.full.stale = true
+    d.a.dirty = true
+    d.frame()?
+    assert d.a.full.most > most && !d.a.was_read()
 }
 
-enum Trying { Tabs, Names, Low, Tone, Long, Read, View }
+enum Trying { Tabs, Names, Low, Seen, Fonts, Tone, Long, Read, View }
 fn with_a_list(which: Trying) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -423,6 +556,8 @@ fn with_a_list(which: Trying) needs { Sys } fails { std.sys.IoError, std.os.Errn
             .Tabs => tabs_of_the_emoji(dir)?
             .Names => names_in_the_bar(dir)?
             .Low => whole_on_a_low_screen(dir)?
+            .Seen => seen_before_it_is_pasted(dir)?
+            .Fonts => after_the_fonts(dir)?
             .Tone => tone_and_use(dir)?
             .Long => a_long_list(dir)?
             .Read => read_before_it_is_pasted(dir)?
@@ -438,6 +573,12 @@ test "the name of a group stays inside of its tab, with a mark or without one" {
 }
 test "the chosen card stands whole in the list, also where there is room for only one" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_a_list(.Low)? }
+}
+test "a card of somebody else's list pastes only what was to see whole" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_a_list(.Seen)? }
+}
+test "a list is shown when its fonts are there, tabs and cards at once" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_a_list(.Fonts)? }
 }
 test "an emoji is pasted in the tone its card shows, and what was used most comes first the next time" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_a_list(.Tone)? }

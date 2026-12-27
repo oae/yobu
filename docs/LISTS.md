@@ -40,7 +40,7 @@ left out at the end of the line:
 | text | what you get, exactly | `→` |
 | names | the first is shown; others behind `\|` are only searched | `right arrow\|sağ ok\|->` |
 | words | more words that find it, separated by spaces | `next east` |
-| group | the heading it stands under; empty means the one of the line above | `Arrows` |
+| group | the tab it stands under; empty means the one of the line above | `Arrows` |
 | skin tones | only for an emoji: itself in the 5 tones from light to dark, separated by one space | |
 
 In the text, and nowhere else, `\n` is a line break, `\t` a tab and `\\` a backslash. There are no comments, no quotes
@@ -58,7 +58,8 @@ Here `⇥` stands for the tab.
 for f in *.png; do\n\techo "$f"\ndone⇥loop over pictures⇥bash shell for⇥Snippets
 ```
 
-The text itself is not searched. If people will type it, as they do `404`, say it in the name as well.
+The text itself is found only when all of it is typed or pasted, and then it comes first. If people will type a part of it, say
+that in the name or the words as well.
 
 A name is what people type when they mean just this entry: give it a second and third one freely.
 
@@ -79,7 +80,14 @@ Yobu takes a file whole or not at all, and says which line is wrong:
   after them.
 
 A line break inside a text can still run the line before it. So a text with a line break, a tab or two spaces in a row
-is shown as a whole before it can be pasted, and so is one that is too long for its card. Prefer one short line.
+is shown as a whole before it can be pasted, and so is one that is too long for its card, or that has a word too long for one
+of its lines. There Enter goes on by a screen and pastes once the end was to see for a moment. Prefer one short line.
+
+## On the shelf
+
+Every entry has a card: the text in the middle, its group above and its first name below. The six largest groups have a tab each, in
+the order of the file, with at most 24 letters of their name; all entries are under All. Few groups with short names are best,
+and none is called "All" or "Copied", which are tabs of Yobu's own.
 
 ## Searching
 

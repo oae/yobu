@@ -83,3 +83,41 @@ test "fonts: an emoji the font cannot draw as one picture is not offered" {
         }
     }
 }
+
+/// A sheet of its own in memory with one emoji on it, 160 by 130.
+fn drawn_emoji(f: Fonts, s: str, scale: f64, once: bool) -> (Pen, bool) needs { Cairo, std.Unsafe } {
+    let p = Pen.plate(f, 160.0, 130.0, scale)
+    let l = p.lay(s, Type { px: 76.0, color: 0xff, width: 160.0, lines: 2, align: .Centre }, [])
+    let has = emoji_picture(l) is .Some(_)
+    if once { p.show_emoji(l, 0.0, 10.0) } else { p.show(l, 0.0, 10.0) }
+    l.drop()
+    Cairo.surface_flush(p.s)
+    (p, has)
+}
+test "fonts: an emoji drawn from its own picture looks as cairo draws it, and other texts stay with cairo" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Cairo, Posix, std.Unsafe } {
+        let t = std.r#test.TempDir.with_prefix("yobu-picture")?
+        defer t.close_quiet()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", t.path().clone())])?) } {
+            let f = Fonts.open()
+            for scale in [1.0f64, 1.25, 1.6, 2.0] {
+                for (s, one) in [("🙂", true), ("👩‍💻", true), ("🏴󠁧󠁢󠁷󠁬󠁳󠁿", true), ("❤️", true), ("🚀🙂", false), ("🚀\n🙂", false), ("ab", false), ("", false)] {
+                    let (a, _) = drawn_emoji(f, s, scale, false)
+                    let (b, has) = drawn_emoji(f, s, scale, true)
+                    assert !has || one
+                    let n = Cairo.width(a.s).to_u64() * Cairo.height(a.s).to_u64() * 4
+                    let sum: u64 = 0
+                    let inked: u64 = 0
+                    for i in 0..n {
+                        let x = std.ffi.MutPtr.from_raw<u8>(Cairo.pixels(a.s) + i).read().to_i32()
+                        let y = std.ffi.MutPtr.from_raw<u8>(Cairo.pixels(b.s) + i).read().to_i32()
+                        if x != 0 { inked += 1 }
+                        sum += (x - y).abs().to_u64()
+                    }
+                    // Only the edges are a little softer or harder.
+                    assert sum <= if has { inked * 10 } else { 0 }
+                }
+            }
+        }
+    }
+}

@@ -2,7 +2,7 @@
 
 The rule for every part: only what Yobu uses, nothing more. No community Blood packages. Blood's own
 `std` and `pkg/*` are fine. C libraries: SQLCipher (`store`), ncnn (`lens`), and the desktop's own
-cairo/pango/fontconfig/xkbcommon (`shelf`). Nothing else.
+cairo/pango/harfbuzz/fontconfig/xkbcommon (`shelf`; pango brings harfbuzz along). Nothing else.
 
 ## Programs
 
@@ -268,15 +268,16 @@ What a plugin without code offers. `docs/LISTS.md` has the format for authors, `
 - `List.open(path)` or `List.read(bytes)` takes the file whole or fails with a sentence that has the line and nothing of
   the file in it. Only the entries and their words are kept, about 1.5 times the file; reading takes some milliseconds.
   Whoever opens one lets it go with its tab, and calls `malloc_trim` after both.
-- `List.search(typed, most)` goes through the whole list, in well under a millisecond, and gives entry numbers for
-  `text`, `name`, `group` and `tones`. With nothing typed it gives the whole list in its order.
+- `List.search(typed, group, most)` goes through the whole list and gives entry numbers for `text`, `name`, `group` and `tones`,
+  only of one group unless `group` is "". With nothing typed it gives the whole list in its order. The entry whose own text
+  was typed comes first, in whatever skin tone.
 - **`List.plain(i)` says whether a card can show the text as it is.** When it says no, or when the card has to cut the
   text, the first Enter opens the full view and only that pastes: a list of somebody else can hold `command`, a line
   break and a harmless line, and the command runs in a terminal without anybody pressing Enter.
 - `List.tones(i)` has no entry, 5 (light to dark) or 25 (20 mixed ones of two people after them). The reader made sure
   that the five are the text in these tones. The card shows the one that gets pasted.
-- `List.used(text, times)` once for each entry that was used before, right after opening it. `text` is the entry's own
-  text, also when what was taken is a tone of it. Each call goes through the list: a hundred of them are plenty.
+- `List.used(uses)` takes what `source_data` says was used. An entry is counted by `List.digest`, the first 16 bytes of the BLAKE3
+  of its own text, also when what was taken is a tone of it. `was_used` counts one more.
 - Only for the emoji: `Fonts.hide_undrawn(list)` in the shelf takes out what the installed font has no picture for, and
   the tones of an emoji when only they are too new. It takes about 2 ms, once, after the fonts are there (`await`) and
   before the tab is drawn.
@@ -548,10 +549,23 @@ open a new one comes in at the end and none goes. `sources` is asked before `que
 - `App.enter_source` takes the cards away before anything new is drawn: no frame has something of two sources. That frame
   waits up to 12 ms for the new cards (`TURN`), and the shelf goes on without them when they take longer.
 - An entry of a list is an `Item` with the id `e:PLUGIN:TURN:LINE` (`entries.blood`): the row, the ring, scrolling and what
-  was seen know only one kind, and a key for an entry of an older list finds nothing. There are only as many as are near.
+  was seen know only one kind, and a key for an entry of an older list finds nothing. There are only as many as are near;
+  `App.hits` has the numbers of all that were found.
+- The tabs of a list are All and its six largest groups (`list_tabs`), for the emoji also Copied: that one asks the history, as the
+  tabs of the clipboard do (`App.asks_history`). A list has no tabs and no cards before it is `ready`: that is when its fonts
+  are there. When its uses or the skin tone changed it is searched again, and with another tone the cards are taken away first.
+- **What is pasted from a card has stood on it.** `on_card` lays the text of an entry out as it is, sign by sign, and has nothing
+  for one with a line break, a tab, two spaces, a line that does not end at a space, or more lines than the card has.
+  Then Enter opens the full view (`full.blood`), and so it does for an entry of somebody else's list whose card was not whole on the
+  screen. There a key pastes only when its end was in a frame that the compositor has shown, 0.4 s ago or more
+  (`App.was_read`), and only when it was pressed anew. Whatever draws an entry keeps to these two.
 - When the screen is locked Hyprland ends the shelf's grab, which is `Input.Outside`: it hides, and its field is empty.
 - `news` in the answer to `sources` are plugins that were allowed a moment ago. The shelf says so once no other words show,
   and sends `plugin_told` when a frame with the whole words was on the screen.
+
+`Pen.show_emoji` draws the emoji of a card from the picture in the font and lets go of it. cairo would keep each one for as long as
+the shelf lives: after a walk through all emoji that was 75 MB, and is 4 now. Fonts that draw theirs in another way still go
+through cairo.
 
 `Rows.of(fonts, text, type, wide)` in `rows.blood` cuts a long text into rows, at line ends and where one is full; `draw` lays
 out only those in view, and answers whether the last one was. A row that turns out wider in the font is halved then, so ask
