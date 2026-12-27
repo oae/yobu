@@ -176,7 +176,7 @@ def hosts(a, b, o):
 
 # ---- the door
 TABLES = r"for $c (0..0x10ffff) { next if $c == 32 || $c >= 0xd800 && $c < 0xe000; $_ = chr $c; print qq($c\n) if /\p{DI}|\p{Cc}|\p{Co}|\p{Z}/ }"
-NO_INK = {0x2800, *range(0xFFF9, 0xFFFC), *range(0x13430, 0x13440), 0x13441, 0x13442, 0x16FE4, 0x1D159, *range(0xE0000, 0x110000)}
+NO_INK = {0x2800, 0x11D45, 0x11D97, *range(0xFFF9, 0xFFFC), *range(0x13430, 0x13440), 0x13441, 0x13442, 0x16FE4, 0x1D159, *range(0xE0000, 0x110000)}
 UNSEEN = NO_INK | set(map(int, subprocess.run(["perl", "-e", TABLES], capture_output=True, check=True).stdout.split()))
 TURNING = {0x61C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
 
