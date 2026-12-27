@@ -1,0 +1,33 @@
+namespace yobu.shelf
+
+fn is_found(typed: str, texts: Vec<str>) -> bool { Sought.of(typed).is_in(texts) }
+/// The parts of `text` that get a mark.
+fn parts_marked(typed: str, text: str) -> Vec<str> { [text[x.from.to_u64()..x.to.to_u64()].clone() for x in Sought.of(typed).marks(text, 1, 2)] }
+
+test "a row is found when every word stands in one of its texts" {
+    let row: Vec<str> = ["JSON tools", "From your own folder  ·  by Sample (not checked)  ·  1.0.0"]
+    for typed in ["json", "JSON", "tool", "ools", "tools json", "json sample", "  json  ", "1.0.0", "not checked", "", "   "] { assert is_found(typed, row) }
+    for typed in ["jsonx", "json table", "json tools by nobody", "·json"] { assert !is_found(typed, row) }
+    assert Sought.of(" \t ").is_empty() && !Sought.of("a").is_empty()
+    assert !is_found("a", []) && !is_found("a", [""]) && is_found("", [])
+}
+test "capitals and accents make no difference, in whatever script" {
+    for (typed, text) in [("cafe", "Café"), ("CAFÉ", "cafe\u{301} list"), ("istanbul", "İstanbul"), ("ISI", "ısı"), ("ИНСТРУ", "Новые инструменты"), ("strasse", "Strasse"), ("整形", "テキスト整形ツール"), ("النص", "أدوات النص"), ("c++", "C++ notes")] {
+        assert is_found(typed, [text.clone()]) && parts_marked(typed, text).len() == 1
+    }
+}
+test "a mark covers the word as it stands there, with its accents, wherever that is" {
+    assert parts_marked("cal", "Calculator, Scala, CAL") == ["Cal", "cal", "CAL"]
+    assert parts_marked("cafe", "a cafe\u{301}!") == ["cafe\u{301}"]
+    assert parts_marked("i", "İsı") == ["İ", "ı"]
+    // Two words, and what holds the direction of somebody else's words in place.
+    assert parts_marked("النص json", "\u{200e}\u{2068}أدوات النص\u{2069} JSON") == ["النص", "JSON"]
+    assert parts_marked("aa", "aaaa") == ["aa", "aa"]
+    assert parts_marked("", "anything").is_empty() && parts_marked("x", "").is_empty()
+}
+test "a long text in the field costs nothing" {
+    let long = "json "
+    for _ in 0..16 { long.push(long.clone()) }
+    assert Sought.of(long).words.len() == 8 && is_found(long, ["JSON"])
+    assert Sought.of(std.text.repeat("é", 500)).words[0].len() == 100
+}

@@ -1,0 +1,70 @@
+/// Finding the words of a search in the few short texts of a row, and where they stand in them: for the page Plugins and
+/// for the panel of sources. Letters are compared as in the search of a list, but a word may begin inside of another one.
+namespace yobu.shelf
+
+/// What was typed: its words, letter by letter as they are compared.
+pub struct Sought { priv words: Vec<Vec<u32>> = [] }
+
+/// The letters of `text` as they are compared, and from which byte of it to which each stands.
+fn letters_of(text: str) -> (Vec<u32>, Vec<(u64, u64)>) {
+    let letters: Vec<u32> = []
+    let places: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let from = at
+        at += d.len
+        if yobu.base.unseen(d.c) { continue }
+        // An accent that is a character of its own belongs to the letter before it.
+        if d.c >= 0x300 && d.c < 0x332 { if places.len() > 0 { places[places.len() - 1].1 = at }; continue }
+        let c: u32 = yobu.base.compared_letter(d.c)
+        letters.push(c)
+        places.push((from, at))
+    }
+    (letters, places)
+}
+
+/// The words of `typed`, eight at the most.
+pub fn Sought.of(typed: str) -> Sought {
+    let s = Sought {}
+    for word in std.text.split_whitespace(typed[..typed.floor_char_boundary(std.num.min(typed.len(), 200))]) {
+        let (letters, _) = letters_of(word)
+        if letters.len() > 0 && s.words.len() < 8 { s.words.push(move letters) }
+    }
+    s
+}
+/// Whether nothing is looked for.
+pub fn Sought.is_empty(s: Sought) -> bool { s.words.is_empty() }
+
+/// Whether each of the words stands in one of these texts. Without words it is so.
+pub fn Sought.is_in(s: Sought, texts: Vec<str>) -> bool {
+    let all: Vec<Vec<u32>> = []
+    for x in texts { let (letters, _) = letters_of(x); all.push(move letters) }
+    for word in s.words { if !(all.any { x => next_place(x, word, 0) is .Some(_) }) { return false } }
+    true
+}
+/// The marks for all places of the words in `text`, as it is drawn.
+pub fn Sought.marks(s: Sought, text: str, color: u32, ground: u32) -> Vec<Tint> {
+    let out: Vec<Tint> = []
+    if s.words.is_empty() { return out }
+    let (letters, places) = letters_of(text)
+    for word in s.words {
+        let at: u64 = 0
+        while next_place(letters, word, at) is .Some(n) {
+            at = n + word.len()
+            out.push(Tint { from: places[n].0.to_u32(), to: places[at - 1].1.to_u32(), color, ground })
+        }
+    }
+    out
+}
+/// Where `word` stands next in `letters`, from `at` on.
+fn next_place(letters: Vec<u32>, word: Vec<u32>, at: u64) -> Option<u64> {
+    let i = at
+    while i + word.len() <= letters.len() {
+        let n: u64 = 0
+        while n < word.len() && letters[i + n] == word[n] { n += 1 }
+        if n == word.len() { return .Some(i) }
+        i += 1
+    }
+    .None
+}
