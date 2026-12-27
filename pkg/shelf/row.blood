@@ -18,7 +18,7 @@ pub struct Slot {
     /// The item shown; empty when the slot is free.
     pub id: str = ""
     pub index: u64 = 0
-    /// How far it still is from its own place.
+    /// How far it still is from its own place. While another one goes out, it goes no further than that leaves room for.
     pub off: Spring = Spring { pull: 60.0, near: 0.5 }
     /// How far it has come. It begins with `dim` of it there, and `rise` pixels below its row.
     pub show: Clock = Clock { at: 1.0, to: 1.0 }
@@ -41,6 +41,9 @@ pub struct Slot {
     pub turns: bool = false
     /// Nothing is missing on it: the preview is there, or it is not to show.
     pub whole: bool = false
+    /// The age and what Enter does are drawn on it as on the chosen card: it goes out or comes in, and through those
+    /// that lie on it its own would be seen.
+    pub marked: bool = false
     /// Where the star stands on it.
     pub star: f64 = 0.0
     /// It is not in the row any more, and goes out.
@@ -64,14 +67,9 @@ fn Slot.go(mut s: Slot, rise: f64, time: f64) {
     s.dim = 0.0
     s.rise = rise
 }
-/// Whether there is room in the row for the cards that go to other places: one that leaves still stands where they go
-/// to, they are on their way, or they are there.
-@derive(Copy, Eq)
-pub enum Room { Taken, Free, Clear }
-fn Slot.step(mut s: Slot, dt: f64, room: Room) {
+fn Slot.step(mut s: Slot, dt: f64) {
     if s.id == "" { return }
-    if room != .Taken { s.off.step(dt) }
-    if room == .Clear { s.late = false }
+    s.off.step(dt)
     if !s.late && (s.drawn || !s.waits) { s.show.step(dt) }
     s.press.step(dt)
     if s.held { return }
@@ -92,6 +90,7 @@ fn Slot.free(mut s: Slot) {
     s.covered = false
     s.turns = false
     s.whole = false
+    s.marked = false
     s.leaving = false
     s.waits = false
     s.late = false
@@ -143,16 +142,16 @@ fn App.near(a: App) -> (u64, u64) {
     (if from > 0 { from - 1 } else { 0 }, std.num.min(a.index_at(std.num.max(a.scroll.at, next) + a.spot.reach()) + 2, n))
 }
 
-/// Whether a card at `index` is to see, if only its edge, when the row has been scrolled to `at`.
-fn App.in_sight(a: App, index: u64, at: f64) -> bool {
-    let from = a.start(index) - at + CLEAR
+/// Whether a card that begins at `along` is to see, if only its edge, when the row has been scrolled to `at`.
+fn App.in_sight(a: App, along: f64, at: f64) -> bool {
+    let from = along - at + CLEAR
     from < a.spot.reach() && from + a.spot.pitch() - GAP > 0.0
 }
 
 /// Gives every place that shows a slot, and takes back the ones that left.
 fn App.recall(mut a: App) needs { std.sys.Clock } {
     // Scrolled away, the shown clip, which is the chosen one, is covered.
-    if a.look.peek != "" && !a.in_sight(a.sel, a.scroll.at) && !a.in_sight(a.sel, a.scroll.to) { a.peek_at("") }
+    if a.look.peek != "" && !a.in_sight(a.start(a.sel), a.scroll.at) && !a.in_sight(a.start(a.sel), a.scroll.to) { a.peek_at("") }
     let (from, to) = a.near()
     for i in 0..a.slots.len() {
         let s = a.slots[i]
@@ -170,6 +169,8 @@ fn App.recall(mut a: App) needs { std.sys.Clock } {
         a.slots[i].free()
         a.slots[i].id = id
         a.slots[i].index = index
+        // Those before it still move up: it comes along behind them.
+        if index > 0 && a.slot_at(index - 1) is .Some(n) && a.slots[n].off.at > 0.0 { a.slots[i].off = a.slots[n].off }
     }
 }
 
@@ -221,18 +222,17 @@ fn App.paint(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
     a.dirty = true
     let new = !a.slots[i].drawn
     let turns = a.slots[i].turns && !new
-    // Words that wait for their cover to go are drawn anew where they wait.
-    a.draw_card(i, turns || !new && a.slots[i].fresh && !a.slots[i].held)?
-    if turns { a.turn_cover(i) }
-    if !new { return }
-    // Cards that come in after the panel fade in; the ones it brought are simply there.
-    if a.slots[i].held {} else if a.swap is .Some(n) { a.slots[i].come(if a.slots[i].index < n { DIM } else { 0.0 }, 6.0, 0.065) }
-    else if a.reveal.at > 0.3 && a.scroll.still() && a.in_sight(a.slots[i].index, a.scroll.at) {
+    // Cards that come in after the panel fade in. The ones drawn in its first 40 ms are simply there: it moves as a whole.
+    if !new || a.slots[i].held {} else if a.swap is .Some(n) { a.slots[i].come(if a.slots[i].index < n { DIM } else { 0.0 }, 6.0, 0.065) }
+    else if a.reveal.at > 0.6 && a.scroll.still() && a.in_sight(a.along(i), a.scroll.at) {
         // While the panel itself still comes, a rise of its own would be one motion too many.
         a.slots[i].come(0.0, if a.reveal.still() { 7.0 } else { 0.0 }, if a.reveal.still() { 0.112 } else { GONE })
         a.slots[i].late = a.reveal.still()
     }
-    if a.item_at(a.slots[i].index) is .Some(at) { a.want_preview(at) }
+    // Words that wait for their cover to go are drawn anew where they wait.
+    a.draw_card(i, turns || !new && a.slots[i].fresh && !a.slots[i].held)?
+    if turns { a.turn_cover(i) }
+    if new && a.item_at(a.slots[i].index) is .Some(at) { a.want_preview(at) }
 }
 
 /// Draws what a slot shows on `n`; true when no preview is missing on it.
@@ -242,11 +242,14 @@ fn App.draw_on(mut a: App, i: u64, mut n: Node) -> bool needs { Sys } fails { st
     let h = a.spot.card_h
     let item = a.items[at].clone()
     item.sensitive = covers(item, a.look.peek)
+    item.favorite = item.favorite && !a.grows(item.id)
     let extra: Option<Extra> = if item.sensitive { .None } else { a.preview_of(item) }
     let k = a.s.sketch(w, h, a.scale)?
     k.pen.card(mut a.look, item, w, h, if extra is .Some(x) { .Some(x) } else { .None })
-    a.s.finish(k, mut n, w, h)
     a.slots[i].star = a.look.star
+    a.slots[i].marked = a.slots[i].dim == 0.0 && !a.slots[i].show.still() && a.slots[i].id == a.ring.id && !item.placeholder
+    if a.slots[i].marked { a.mark_card(k.pen, item) }
+    a.s.finish(k, mut n, w, h)
     item.sensitive || extra is .Some(_)
 }
 /// Draws a slot's card anew, in its place or, with `turn`, to fade to it.
@@ -399,7 +402,7 @@ fn App.lay_ring(mut a: App, mut r: Ring, marked: f64, dx: f64, dy: f64, row: Rec
     }
     let .Some(n) = i else { let _ = a.s.place(mut r.key, 0.0, 0.0, 1.0, 0.0, row); return }
     let plain = if a.item_at(a.place_of(r.id)) is .Some(at) { !a.items[at].placeholder } else { true }
-    let lit = if plain && r.age + r.chip > 0.0 && !a.is_veiled(n) { part } else { 0.0 }
+    let lit = if plain && r.age + r.chip > 0.0 && !a.is_veiled(n) && !a.slots[n].marked { part } else { 0.0 }
     if r.stale && lit > 0.0 { r.stale = false; a.draw_key(mut r)? }
     let (x, y) = a.card_at(n)
     let _ = a.s.place(mut r.key, x + a.spot.card_w - 16.0 - r.key.w + dx, y + 10.0 + dy, 1.0, lit, row)
@@ -498,19 +501,21 @@ pub enum Change {
     Other
 }
 
-/// Whatever still moves for an earlier change is where it was going.
-fn App.settle_row(mut a: App) needs { Cairo } {
-    a.end_veil()
-    for x in mut a.slots {
-        if x.id == "" { continue }
-        if x.leaving { x.free(); continue }
-        if x.hop { x.hop = false; x.show.jump(1.0) }
-        x.late = false
-        x.off.jump(0.0)
-    }
-}
 /// Where the card of slot `i` is along the row.
 fn App.along(a: App, i: u64) -> f64 { a.start(a.slots[i].index) + a.slots[i].off.at }
+/// Once every card that goes has gone, the others go on to their own places.
+fn App.move_up(mut a: App) {
+    for x in a.slots { if x.stays() { return } }
+    for x in mut a.slots { x.off.to = 0.0 }
+}
+/// Whether no other card is where that of slot `i` comes, or comes there too.
+fn App.is_clear(a: App, i: u64) -> bool {
+    for k in 0..a.slots.len() {
+        let x = a.slots[k]
+        if k != i && x.id != "" && (x.stays() || !x.leaving) && (a.along(k) - a.along(i)).abs() < a.spot.pitch() - 10.0 { return false }
+    }
+    true
+}
 /// Cards that would pass over others go out and come in at their new places: as few as it takes, and of two the one
 /// that is another now.
 fn App.part_ways(mut a: App) {
@@ -532,6 +537,7 @@ fn App.part_ways(mut a: App) {
         }
         if most == 0 { return }
         a.slots[one].hop = true
+        if a.slots[one].id == a.ring.id { a.slots[one].fresh = false }
         a.slots[one].go(-4.0, 0.084)
     }
 }
@@ -571,17 +577,20 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
     // What goes now. Of more than one, none is shown going.
     let gone: Vec<u64> = []
     for i in 0..a.slots.len() { let s = a.slots[i]; if s.id != "" && !s.leaving && !place.contains(s.id) { gone.push(i) } }
-    if how != .Refresh { a.end_veil() } else if gone.len() > 0 { a.settle_row() }
+    if how != .Refresh || gone.len() > 0 { a.end_veil() }
+    // One that still goes for an earlier change makes room for them.
+    if how == .Refresh && gone.len() > 0 { for x in mut a.slots { if x.leaving { x.free() } }; a.move_up() }
     if gone.len() == 1 && how == .Refresh {
         let i = gone[0]
         let item = old[old_shown[a.slots[i].index]].clone()
-        if a.open && a.reveal.still() && a.in_sight(a.slots[i].index, a.scroll.at - shift) && a.slots[i].drawn && !item.placeholder && a.look.offer.asks != item.id {
-            a.take_veil(i, Veil { marked: chosen == item.id, item: .Some(item), go: Clock { to: 1.0, time: a.look.pace.remove } })
+        if a.open && a.reveal.still() && a.in_sight(a.along(i), a.scroll.at - shift) && a.slots[i].drawn && !item.placeholder && a.look.offer.asks != item.id {
+            a.take_veil(i, Veil { marked: a.ring.id == item.id && a.ring.chip == 1.0, item: .Some(item), go: Clock { to: 1.0, time: a.look.pace.remove } })
         }
     }
     for i in 0..a.slots.len() {
         if a.slots[i].id == "" { continue }
         let was = a.slots[i].index
+        a.slots[i].off.pull = 8.88 / a.look.pace.shift
         if place.lookup(a.slots[i].id) is .Some(now) {
             if a.slots[i].leaving {
                 // It is back.
@@ -597,8 +606,10 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
                 if old[old_shown[was]].created_at != made && a.talk.seen.remove(a.slots[i].id) is .Some(s) { s.created = made; a.talk.seen.insert(a.slots[i].id.clone(), s) }
             }
             a.slots[i].index = now
-            a.slots[i].off.at = std.num.clamp(a.slots[i].off.at + a.start(was) - a.start(now) + shift, -far, far)
-            a.slots[i].off.pull = 8.88 / a.look.pace.shift
+            // On the screen it is where it was, and goes on to where it was going.
+            let by = a.start(was) - a.start(now) + shift
+            a.slots[i].off.at = std.num.clamp(a.slots[i].off.at + by, -far, far)
+            a.slots[i].off.to = std.num.clamp(a.slots[i].off.to + by, -far, far)
             if how != .Refresh {
                 if a.slots[i].off.at.abs() > 1.0 { a.slots[i].come(DIM, 6.0, 0.065) }
                 a.slots[i].off.jump(0.0)
@@ -606,7 +617,8 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
                 a.slots[i].late = false
             }
         } else {
-            a.slots[i].off.jump(a.slots[i].off.at + shift)
+            a.slots[i].off.at += shift
+            a.slots[i].off.to += shift
             // What the tab or the search leaves out makes room at once where the new row has a card.
             let out = how != .Refresh || a.slots[i].leaving && !a.slots[i].stays()
             if out && a.along(i) < a.start(a.shown.len()) - 1.0 { a.slots[i].free(); continue }
@@ -615,7 +627,7 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
             if how == .Tab { a.slots[i].go(5.0, 0.15) } else if how == .Other { a.slots[i].go(-5.0, 0.067) } else { a.slots[i].go(0.0, GONE) }
         }
     }
-    if how == .Refresh { a.part_ways() }
+    if how == .Refresh { a.part_ways(); a.move_up() }
     // The chosen item keeps its mark; when it is gone, the card that took its place gets it.
     let index = if how != .Refresh { 0 } else { place.lookup(chosen) ?? a.sel }
     a.hot = place.lookup(hot)

@@ -49,7 +49,9 @@ fn App.end_veil(mut a: App) needs { Cairo } {
     if a.slot_of(a.veil.id) is .Some(i) {
         if a.slots[i].held {
             a.slots[i].held = false
-            if !a.veil.cover { if a.slots[i].leaving { a.slots[i].free() } else { a.slots[i].show.jump(1.0) } }
+            // Cut short on its way back, the card fades in with what is there of it.
+            let there = 1.0 - a.veil_at()
+            if !a.veil.cover { if a.slots[i].leaving { a.slots[i].free() } else if there == 1.0 { a.slots[i].show.jump(1.0) } else { a.slots[i].come(there, 0.0, GONE) } }
             else if a.look.peek != a.veil.id { let _ = a.slots[i].side(true) }
         }
         a.slots[i].over_show.jump(a.slots[i].over_show.to)
@@ -60,11 +62,12 @@ fn App.end_veil(mut a: App) needs { Cairo } {
     a.veil = Veil { node }
     a.dirty = true
 }
-fn App.step_veil(mut a: App, dt: f64, room: Room) needs { Cairo } {
+fn App.step_veil(mut a: App, dt: f64) needs { Cairo } {
     if a.veil.id == "" { return }
-    // A card comes back when nothing else is where it stands.
-    if a.veil.cover || a.veil.go.to == 1.0 || room == .Clear { a.veil.go.step(dt) }
-    if a.veil.cover && a.veil.go.at >= a.bare() && a.slot_of(a.veil.id) is .Some(i) {
+    // A card comes back when no other is where it stands.
+    let i = a.slot_of(a.veil.id)
+    if a.veil.cover || a.veil.go.to == 1.0 || i is .None || i is .Some(n) && a.is_clear(n) { a.veil.go.step(dt) }
+    if a.veil.cover && a.veil.go.at >= a.bare() && i is .Some(i) {
         a.slots[i].held = false
         a.slots[i].over_show.jump(a.slots[i].over_show.to)
     }
@@ -79,17 +82,14 @@ fn App.turn_cover(mut a: App, i: u64) needs { Cairo } {
     if a.items[at].kind == "file" || a.items[at].metadata.theme is .Some(_) { return }
     let bare = !covers(a.items[at], a.look.peek)
     let to = a.slots[i].over_show.to
-    let from = if bare { 0.0 } else { a.bare() }
-    if a.veil.cover && a.veil.id == a.slots[i].id {
-        // Turned around, it goes on from where it is.
-        from = std.num.min(a.veil.go.at, a.bare())
-        a.slots[i].held = false
-        a.end_veil()
-    }
+    let go = Clock { at: if bare { 0.0 } else { a.bare() }, to: if bare { 1.0 } else { 0.0 }, time: a.look.pace.reveal }
     // What was to read is gone at once. What is to read waits on the other side until the cover has gone.
     a.slots[i].over_show.jump(to)
-    if !a.open || !a.reveal.still() || !a.slots[i].show.still() || a.slots[i].leaving || !a.in_sight(index, a.scroll.at) { return }
-    a.take_veil(i, Veil { cover: true, go: Clock { at: from, to: if bare { 1.0 } else { 0.0 }, time: a.look.pace.reveal } })
+    let again = a.veil.cover && a.veil.id == a.slots[i].id
+    if again { a.slots[i].held = false }
+    if !a.open || !a.reveal.still() || !a.slots[i].show.still() || a.slots[i].leaving || !a.in_sight(a.along(i), a.scroll.at) { if again { a.end_veil() }; return }
+    // Turned around, it goes on from where it is.
+    if again { a.veil.go.at = std.num.min(a.veil.go.at, a.bare()); a.veil.go.to = go.to } else { a.take_veil(i, Veil { cover: true, go }) }
     a.slots[i].held = bare
     if bare { a.slots[i].over_show.at = 1.0 - to }
 }
@@ -135,13 +135,15 @@ fn App.picture_card(mut a: App) needs { Sys } {
     // A secret goes under its cover, also one that was to read.
     let extra: Option<Extra> = if item.sensitive { .None } else { a.preview_of(item) }
     p.card(mut a.look, item, w, a.spot.card_h, if extra is .Some(x) { .Some(x) } else { .None })
-    if a.veil.marked && !item.placeholder {
-        let s = a.strip_for(item)
-        p.save()
-        p.move_by(w - 16.0 - s.w, 10.0)
-        p.strip(mut a.look.icons, s, 1.0, 1.0)
-        p.restore()
-        s.drop()
-    }
+    if a.veil.marked && !item.placeholder { a.mark_card(p, item) }
     a.veil.picture = .Some(p)
+}
+/// Draws the age and what Enter does on the card of `item`, where they stand on the chosen one.
+fn App.mark_card(mut a: App, p: Pen, item: yobu.base.Item) needs { Sys } {
+    let s = a.strip_for(item)
+    p.save()
+    p.move_by(a.spot.card_w - 16.0 - s.w, 10.0)
+    p.strip(mut a.look.icons, s, 1.0, 1.0)
+    p.restore()
+    s.drop()
 }

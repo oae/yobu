@@ -12,10 +12,10 @@ const LINGER: u64 = 60 * SECOND
 /// How long the panel waits for the first answer before it comes in without cards.
 const PATIENCE: u64 = 80000000
 /// The panel is in after `COMES`: it starts fast and comes to rest softly. It is out after `GOES`: from rest and ever
-/// faster, towards a place past the edge that it never reaches.
+/// faster, towards a place far past the edge that it never reaches.
 const COME: f64 = 60.0
-const LEAVE: f64 = 28.6
-const BEYOND: f64 = -0.3
+const LEAVE: f64 = 5.78
+const BEYOND: f64 = -8.0
 /// Fades of about 140 ms, and of 80.
 const FADE: f64 = 34.0
 const QUICK: f64 = 95.0
@@ -485,14 +485,18 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.step_glow(dt)
     a.report.show.step(dt)
     let going = false
-    let room: Room = .Clear
-    for x in a.slots {
-        if x.leaving { going = true }
-        if x.stays() { room = .Taken } else if room == .Clear && x.off.at.abs() >= 10.0 { room = .Free }
-    }
+    for x in a.slots { if x.leaving { going = true } }
     if !going { a.empty.step(dt) }
-    a.step_veil(dt, room)
-    for x in mut a.slots { x.step(dt, room) }
+    a.step_veil(dt)
+    // A card that goes to the front shows its star first.
+    let star = if a.grows(a.pin.id) && a.pin.go.at < LIFT { a.pin.id.clone() } else { "" }
+    for i in 0..a.slots.len() { if a.slots[i].late && a.is_clear(i) { a.slots[i].late = false } }
+    for x in mut a.slots {
+        if !x.hop || x.id != star { x.step(dt) }
+        // It is there, or is not the chosen one any more: what Enter does stands beside it again.
+        if x.marked && (x.show.still() || x.id != a.ring.id) { x.fresh = false }
+    }
+    a.move_up()
     a.step_rings(dt)
     a.step_pin(dt)
     // Not before the third: Hyprland gives a window that has only just come the wrong place of the pointer.
@@ -509,21 +513,19 @@ const EVERYWHERE: Rect = Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 2000
 /// Puts every part where it belongs now.
 fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     let p = a.spot
-    let open = a.reveal.at
-    let fade = std.num.clamp(open, 0.0, 1.0)
-    let (dx, dy) = p.away(open)
+    // It moves as a whole, and nothing shines through it on the way.
+    let (dx, dy) = p.away(a.reveal.at)
     let all = p.sheet()
     let panel = a.panel
-    let _ = a.put(mut panel, all.x + dx, all.y + dy, fade)
+    let _ = a.put(mut panel, all.x + dx, all.y + dy, 1.0)
     a.panel = panel
     a.lay_lip(dx, dy)?
     // Cards run on to the panel's own end.
     let row = if p.side { rect(EVERYWHERE.x, p.list.y + dy, EVERYWHERE.w, p.body.y + p.body.h - p.list.y - 2.0) } else { rect(p.body.x + dx, EVERYWHERE.y, p.body.w, EVERYWHERE.h) }
     // The row steps back while a sheet lies over it.
-    let part = fade
-    let fade = fade * (1.0 - 0.6 * a.report.show.at)
+    let fade = 1.0 - 0.6 * a.report.show.at
     // No key goes to a shelf that only says something: none of its cards is the chosen one.
-    let marked = if a.unasked { 0.0 } else { part * (1.0 - a.report.show.at) }
+    let marked = if a.unasked { 0.0 } else { 1.0 - a.report.show.at }
     for i in 0..a.slots.len() { a.lay_card(i, dx, dy, fade, row)? }
 
     a.lay_veil(dx, dy, fade, row)?
@@ -546,7 +548,7 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.parts.bar = bar
 
     a.lay_head(dx, dy, fade)?
-    a.lay_rest(dx, dy, part)?
+    a.lay_rest(dx, dy)?
 }
 /// Places a part that stands still on the panel. False: draw it again first, see `Stage.place`.
 pub fn App.put(mut a: App, mut n: Node, x: f64, y: f64, alpha: f64) -> bool { a.s.place(mut n, x, y, 1.0, alpha, EVERYWHERE) }

@@ -1,14 +1,14 @@
 namespace yobu.shelf
 
+fn Pen.shows(p: Pen, x: u64, y: u64) -> u32 needs { Cairo, std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(Cairo.pixels(p.s) + (y * Cairo.width(p.s).to_u64() + x) * 4).read() >> 24 }
 /// The least and the most of a drawing's own strength, over the points between two columns.
 fn Pen.strength(p: Pen, from: u64, to: u64) -> (u32, u32) needs { Cairo, std.Unsafe } {
     Cairo.surface_flush(p.s)
-    let wide = Cairo.width(p.s).to_u64()
     let least: u32 = 255
     let most: u32 = 0
     for y in 0..Cairo.height(p.s).to_u64() {
         for x in from..to {
-            let a = std.ffi.MutPtr.from_raw<u32>(Cairo.pixels(p.s) + (y * wide + x) * 4).read() >> 24
+            let a = p.shows(x, y)
             least = std.num.min(least, a)
             most = std.num.max(most, a)
         }
@@ -76,10 +76,16 @@ test "the light on the lip of the shelf dies away towards both of its ends, and 
         for m in yobu.base.MOTIONS {
             for step in 0..21 {
                 let p = Pen.plate(fonts, 400.0, LIP_H, 1.0)
-                p.lip(yobu.base.Motion.of(m), t, t.panel(), 400.0, step.to_f64() / 20.0)
-                assert p.strength(0, 3).1 < 12 && p.strength(397, 400).1 < 12
+                p.lip(yobu.base.Motion.of(m), t, t.canvas, 400.0, step.to_f64() / 20.0)
+                // Less than a quarter of a point of the shelf stands above its edge there.
+                assert p.strength(0, 1).1 < 64 && p.strength(399, 400).1 < 64
                 if step == 10 { assert p.strength(180, 220).1 > 200 }
                 if step == 0 || step == 20 { assert p.strength(0, 400).1 < 3 }
+                // What bulges is a part of the shelf: nothing behind it shines through, but along its own edge.
+                let far = LIP_OUT.to_u64()
+                for x in 0..400 {
+                    for y in 2..far { if p.shows(x, y - 2) > 25 { assert p.shows(x, y) > 250 } }
+                }
                 p.done()
             }
         }
