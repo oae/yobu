@@ -253,13 +253,16 @@ scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caele
   goes through `yobu-plug` (`App.send` with `Errand.Card`); as long as its bytes are the same its answer is kept, and so is what was said
   of a list (`flaw_once`). `plugins` and `plugin_look` always read anew.
 - **Names that look like Yobu's** (`alike.blood`): a letter counts as every Latin one that it looks like, a letter without such a row as any
-  but only a few of them, and a whole word has to read as the other. An honest name in another script stays free.
+  but only a few of them, and a whole word has to read as the other. An honest name in another script stays free. A letter of
+  Greek, Cyrillic or East Asia that is in no row, or a picture, counts as any letter only where no other such one is beside it. In
+  the names of groups (`Alike.loose`) an l is no i, a word without Latin letters is none of ours, a number of two digits or more
+  is a number, and "yobu" has to be a word of its own. All groups are judged, each by its first 36 characters (`SHORT`).
 - **`App.send(ask, errand)`** runs one plugin at a time, in the order they were asked for. The answer comes to `App.arrived`, never before
   `send` has returned. Timer slot 8 and token 7 are its own.
 - `plugin_look {"name":"folder/ID"}`: `yobu.base.PluginLook`, then the bytes of a list. `look` is a random number that is good for one
   `plugin_allow`; 0 when there is nothing to allow: a `flaw`, or these files are allowed already. With "" the page was closed. `warns` says
   what is another than in the plugin that was allowed: its name, its author, its folder, an older version, or a name like that of a
-  plugin that is there.
+  plugin that is there; and before the first yes, that a second folder has the same id (`Seen.twin`).
 - `plugin_allow {"look":N,"digest":"..."}`: stores the bytes that were read for the look, not what lies there now. First the images go to
   `allowed_dir()/DIGEST` (`lay_out`: written beside, synced, read back, renamed), then the row is written in one step. When either
   fails the old install goes on as it was.
@@ -735,6 +738,10 @@ the new ones, after "Until now", and what the daemon `warns` of comes first. The
 - since that nothing changed: a new look (the folder changed, the daemon refused, the page was left) starts all of it anew.
   While its answer is on the way nothing can be allowed. The same files again are as good as seen, and are allowed with the
   number of the new look: a program that writes into the folder all the time cannot keep the button from coming.
+
+A button that leads back leaves its place to a row with a switch. For half a second (`Installed.calm`) a press within 6 px of the
+last one is the second half of that click and does nothing, and neither does the Enter key. A key that is held down counts once, on
+every page of the settings. The time is only compared when a press comes, so nothing wakes the window for it.
 
 A line gets its surface when it first comes into view, and a part of a list gives it back when it is far away.
 

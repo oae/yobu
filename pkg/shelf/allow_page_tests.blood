@@ -135,8 +135,51 @@ fn no_key_allows_by_accident(dir: str) needs { Sys, std.sys.Clock.TestControl } 
     o.rest()?
     assert o.allowed() == 0 && o.a.prefs.page == ONE_PAGE && o.a.prefs.focus == ALLOW_AT
     o.press(Key { sym: RETURN })?
+    // The keyboard is on the row again as soon as the list is there. The key is still down, and then pressed once more.
+    for _ in 0..100 { o.frame()?; o.serve()?; o.press(Key { sym: RETURN, again: true })? }
+    assert o.allowed() == 1 && o.state_of(CLEAN) == "on" && o.a.prefs.page == PLUGINS_PAGE && o.a.prefs.focus == Place { piece: o.line(CLEAN), cell: 1 }
+    o.press(Key { sym: RETURN })?
     o.rest()?
-    assert o.allowed() == 1 && o.state_of(CLEAN) == "on"
+    assert o.a.prefs.page == ONE_PAGE
+    // The same with "Not now", and with a key that comes twice.
+    o.a.focus_on(Place { piece: VERDICT, cell: LATER })?
+    o.press(Key { sym: RETURN })?
+    o.pass(0.2)?
+    o.press(Key { sym: RETURN })?
+    o.pass(0.4)?
+    assert o.a.prefs.page == PLUGINS_PAGE
+}
+
+/// The button is gone, and where it was there is a row now: the second half of a double click means the button.
+fn a_double_click_presses_once(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    let json = "folder/dev.sample.json"
+    for how in ["allow", "not now", "remove"] { for then in ["at once", "moved", "later"] {
+        for x in mut o.there.plugins { if x.name == CLEAN { x.state = "new"; x.plugin = 0; x.turn = 0 } }
+        o.a.open_plugins()?
+        o.rest()?
+        if how == "remove" { o.visit(json)?; o.rest()?; o.a.show_line(o.line("remove")); o.rest()?; o.click(Place { piece: o.line("remove") })?; o.rest()? } else { o.ready_for()? }
+        let _ = o.asked("")
+        let (x, y) = o.middle(if how == "remove" { Place { piece: LINES + o.a.prefs.lines.len() + 1, cell: 1 } } else { Place { piece: VERDICT, cell: if how == "allow" { ALLOW } else { LATER } } })
+        o.down(x, y)?
+        o.up(x, y)?
+        o.pass(0.1)?
+        assert o.a.prefs.page == PLUGINS_PAGE && o.a.prefs.built == .Some(PLUGINS_PAGE)
+        // A row that opens stands under the pointer.
+        let i = o.line(json)
+        let (r, _, _) = o.a.prefs.spot(i)
+        o.a.prefs.roll.way.jump(std.num.max(o.a.prefs.roll.way.at + r.y + r.h / 2.0 - y, 0.0))
+        o.pass(0.1)?
+        let (x, y) = if then == "moved" { (x - 9.0, y) } else { (x, y) }
+        if then == "later" { o.pass(0.5)? }
+        o.down(x, y)?
+        assert (o.a.prefs.down != NOWHERE) == (then != "at once") && o.a.prefs.at.piece == i
+        o.up(x, y)?
+        o.rest()?
+        // "Allow" was over the switch.
+        let did = if how == "allow" { o.asked("plugin_switch").len() == 1 } else { o.a.prefs.page == ONE_PAGE }
+        assert did == (then != "at once")
+    } }
 }
 
 fn a_change_makes_it_void(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
@@ -208,12 +251,13 @@ fn a_change_shows_what_is_odd(dir: str) needs { Sys, std.sys.Clock.TestControl }
     o.visit("folder/dev.sample.sort")?
     assert !o.words().contains("Until now")
     o.looks[2].warns = ["It names another author than the plugin you allowed."]
+    o.looks[2].title = "Sorted"
     o.looks[2].by = "Another"
     o.looks[2].version = "0.9.0"
     o.a.prefs.plugins.look_at = .Some(std.sys.Clock.now())
     o.rest()?
     let w = o.words()
-    assert w.contains("|It names another author than the plugin you allowed.|") && w.contains("Made by|Another|not checked|\nUntil now|Sample|not checked|\nVersion|0.9.0||\nUntil now|1.0.0||")
+    assert w.contains("|It names another author than the plugin you allowed.|") && w.contains("Name|Sorted||\nUntil now|Sort||\nMade by|Another|not checked|\nUntil now|Sample|not checked|\nVersion|0.9.0||\nUntil now|1.0.0||")
 }
 
 /// Any program can open the shelf over the page.
@@ -661,7 +705,7 @@ fn all_of_it_has_room(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     }
 }
 
-enum Way { Shown, Question, Cover, Back, Seen, Keys, Change, Same, Refused, Left, Which, List, Themes, Room, Middle, Busy, Odd }
+enum Way { Twice, Shown, Question, Cover, Back, Seen, Keys, Change, Same, Refused, Left, Which, List, Themes, Room, Middle, Busy, Odd }
 fn at_the_door(which: Way) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -669,6 +713,7 @@ fn at_the_door(which: Way) needs { Sys } fails { std.sys.IoError, std.os.Errno, 
     let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
     provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
         match which {
+            .Twice => a_double_click_presses_once(dir)?
             .Cover => what_the_shelf_may_cover_does_not_count(dir)?
             .Back => what_comes_back_waits_again(dir)?
             .Shown => only_what_was_shown_counts(dir)?
@@ -694,6 +739,9 @@ test "Allow counts only after every line was on the screen, and a moment later" 
 }
 test "no held key, no space bar and no key that comes too early allows a plugin" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_the_door(.Keys)? }
+}
+test "a double click on a button of the page presses nothing on the list behind it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_the_door(.Twice)? }
 }
 test "a plugin that changes under the press is not allowed by it, and has to be seen again" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_the_door(.Change)? }

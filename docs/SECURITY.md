@@ -216,16 +216,23 @@ plugins are all plausible.
   What is allowed belongs to one install, which has a number that is never used again, and a turn that goes up with
   each change, so a late answer or click for something that was replaced or removed does nothing.
   "Allow" can be pressed only after every line of the page stood on the screen whole, with the shelf closed, which could lie over
-  it. A held key, a key that comes too early and the second half of a double click do nothing.
+  it. A held key, a key that comes too early and the second half of a double click do nothing. The page closes with the press; for
+  half a second more, a press in the same place and the Enter key do nothing on the list behind it.
 - What does not come with Yobu may not look as if it did: ids under `app.yobu`, names like those of Yobu's own plugins and pages,
   and authors, names and buttons that sound like "Yobu", "Checked", "Verified", "Trusted", "Secret" or "Password" are refused, with
   look-alike letters too. Yobu knows the letters of the usual scripts that look like Latin ones; nobody knows all of them. So who
   made a plugin is always what its author wrote, and Yobu says "not checked" before it. The files of what
   comes with Yobu have to be the ones that this Yobu was built with.
+  The groups of a list are words of every language, so they are judged less strictly, but all of them: none may read as a tab or a
+  source of Yobu, or have "Yobu" as a word. What is refused is named by its line, never by its own words, which could speak
+  inside of a sentence of Yobu's. The names and texts of the entries are not judged: on a card, whatever stands there is the
+  plugin's own words.
 - The name of a folder is no name of a plugin: Yobu writes `Folder “NAME”` for one without a usable `plugin.json`. Another folder
-  cannot take the place of a plugin that was allowed by using its id: the folder it was allowed from comes first. When the files of
-  an allowed plugin change, its page says what else is new: its name, its author, its folder, or that it is an older version.
-- Nobody can read the code in an image. Yobu says where it comes from and what the wall lets it do, and nothing more: a
+  cannot take the place of a plugin that was allowed by using its id: the folder it was allowed from comes first. Before the first
+  yes nobody knows which of two folders with one id is meant: only the first can be allowed, and its page says that there is
+  another. When the files of an allowed plugin change, its page says what else is new: its name, its author, its folder, or that
+  it is an older version.
+- Nobody can see from an image what its code does. Yobu says where it comes from and what the wall lets it do, and nothing more: a
   plugin that was allowed can still give back a wrong text.
 - Logs include operational IDs and sizes only. Payloads, queries, URIs, titles,
   clipboard hashes, and keys are not logged.
