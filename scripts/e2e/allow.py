@@ -149,7 +149,7 @@ def folders(t, daemon):
     took = time.monotonic() - began
     t.ok("nothing in a folder holds the daemon up", took < 1, took)
     said = {called(r): r["why"] for r in page if r["state"] == "broken"}
-    want = {"a": "items.tsv is not a file of a plugin.", "b": "items.tsv is not a file of a plugin.", "c": "plugin.json is not a file of a plugin.", "d": "items.tsv cannot be read, or is too long.",
+    want = {"a": "items.tsv is only a link. The file itself has to be here.", "b": "items.tsv is not a file.", "c": "plugin.json is not a file.", "d": "items.tsv cannot be read, or is too long.",
             "e": "items.tsv cannot be read, or is too long.", "f": "plugin.json cannot be read, or is too long.", "g": "setup.sh is not a file of a plugin.", "h": "It has more files than a plugin has.",
             "i": "This is only a link to a folder. The folder itself has to be here."}
     for name, why in want.items():
@@ -209,6 +209,7 @@ def names(t, daemon):
     r = rows(shelf)
     t.ok("of two with one id the first counts", r["First"]["state"] == "new" and r["m2"]["state"] == "broken" and r["m2"]["name"] == "", r)
     page = look(shelf, LIST)
+    t.ok("and each names the other", r["m2"]["why"] == "The folder “m1” holds the same plugin. Only one of them can be used." and page[0]["warns"] == ["The folder “m2” holds the same plugin. If you mean that one, take this folder away first."], (r, page[0]))
     one = allow(shelf, page[0])
     os.rename(MINE + "/m2", MINE + "/m0")
     r = rows(shelf)

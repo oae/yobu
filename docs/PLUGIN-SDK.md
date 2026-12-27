@@ -28,7 +28,7 @@ never on the command line. A Yobu that cannot use the plugin says "Needs a newer
 
 Change the code, build it and put the new files into the folder: the page says "changed", and the old plugin goes on until the new
 one is allowed too. `yobu plugin list` says of every plugin whether it is on and what is wrong with it. `yobu plugin digest build`
-prints 64 letters and digits that stand for exactly these files.
+prints 64 letters and digits that stand for exactly these files: the fingerprint that the page in Settings shows.
 
 ## plugin.json
 
