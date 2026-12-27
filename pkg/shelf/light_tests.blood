@@ -1,0 +1,93 @@
+namespace yobu.shelf
+
+fn Pen.shows(p: Pen, x: u64, y: u64) -> u32 needs { Cairo, std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(Cairo.pixels(p.s) + (y * Cairo.width(p.s).to_u64() + x) * 4).read() >> 24 }
+/// The least and the most of a drawing's own strength, over the points between two columns.
+fn Pen.strength(p: Pen, from: u64, to: u64) -> (u32, u32) needs { Cairo, std.Unsafe } {
+    Cairo.surface_flush(p.s)
+    let least: u32 = 255
+    let most: u32 = 0
+    for y in 0..Cairo.height(p.s).to_u64() {
+        for x in from..to {
+            let a = p.shows(x, y)
+            least = std.num.min(least, a)
+            most = std.num.max(most, a)
+        }
+    }
+    (least, most)
+}
+
+test "the lock, the words and the dots of a covered secret can be read with every motion, in every theme and on odd colours" {
+    provide { std.sys.Host, std.Unsafe, Cairo } {
+        let p = Pen.plate(Fonts.open(), 1.0, 1.0, 1.0)
+        let worn: Vec<yobu.base.Colors> = [yobu.base.Colors {}]
+        for id in yobu.base.BUILT_IN {
+            let .Some(t) = yobu.base.built_in(id) else { continue }
+            for dark in [true, false] { if t.side(dark) is .Some(s) { worn.push(s.colors()) } }
+        }
+        // Black on black, white on white, one grey for all, and an accent that is brighter than every word.
+        assert worn.len() > 7
+        let odd: [(u32, u32); 6] = [(0x000000ff, 0x000000ff), (0xffffffff, 0xffffffff), (0x777777ff, 0x777777ff), (0x101010ff, 0xffff00ff), (0xfafafaff, 0xffff00ff), (0x7a7a20ff, 0x2020ffff)]
+        for (ground, accent) in odd { worn.push(yobu.base.Side { canvas: ground, accent, own: [0; 17] }.colors()) }
+        for m in yobu.base.MOTIONS {
+            for t in worn {
+                let look = Look { theme: t, motion: yobu.base.Motion.of(m), icons: Icons.open(1.0) }
+                let r = inset_of(338.0, 368.0)
+                let c = p.cover_for(mut look, t, r.w, r.h)
+                // Where each of them stands, from the middle down.
+                let x = r.w / 2.0
+                let y = r.h / 2.0 - 60.0
+                let parts: [(u32, Rect); 3] = [(c.lock, rect(x - 18.0, y, 36.0, 44.0)), (c.words, rect(x - 85.0, y + 52.0, 170.0, 30.0)), (c.dots, rect(x - 62.0, y + 90.0, 124.0, 16.0))]
+                for (ink, part) in parts {
+                    let (dark, bright) = c.plate.brightness(part)
+                    let light = yobu.base.luminance(ink)
+                    assert (light + 0.05) / (bright + 0.05) >= 4.5 || (dark + 0.05) / (light + 0.05) >= 4.5
+                }
+                look.uncover()
+            }
+        }
+        p.done()
+    }
+}
+
+test "nothing shows through a cover that moves, and nothing is left of a card that has gone" {
+    provide { std.sys.Host, std.Unsafe, Cairo } {
+        let fonts = Fonts.open()
+        for m in yobu.base.MOTIONS {
+            for step in 0..21 {
+                let at = step.to_f64() / 20.0
+                let p = Pen.plate(fonts, 318.0, 268.0, 1.0)
+                p.front(yobu.base.Motion.of(m), yobu.base.Colors {}, 318.0, 268.0, at, .None, 1.0, true)
+                assert p.strength(0, 318) == (255, 255)
+                p.done()
+                p = Pen.plate(fonts, 338.0, 368.0, 1.0)
+                p.front(yobu.base.Motion.of(m), yobu.base.Colors {}, 338.0, 368.0, at, .None, 1.0, false)
+                if step == 0 { assert p.strength(0, 338).1 == 255 }
+                if step == 20 { assert p.strength(0, 338) == (0, 0) }
+                p.done()
+            }
+        }
+    }
+}
+
+test "the light on the lip of the shelf dies away towards both of its ends, and is gone when the shelf stands" {
+    provide { std.sys.Host, std.Unsafe, Cairo } {
+        let fonts = Fonts.open()
+        let t = yobu.base.Colors {}
+        for m in yobu.base.MOTIONS {
+            for step in 0..21 {
+                let p = Pen.plate(fonts, 400.0, LIP_H, 1.0)
+                p.lip(yobu.base.Motion.of(m), t, t.canvas, 400.0, step.to_f64() / 20.0)
+                // Less than a quarter of a point of the shelf stands above its edge there.
+                assert p.strength(0, 1).1 < 64 && p.strength(399, 400).1 < 64
+                if step == 10 { assert p.strength(180, 220).1 > 200 }
+                if step == 0 || step == 20 { assert p.strength(0, 400).1 < 3 }
+                // What bulges is a part of the shelf: nothing behind it shines through, but along its own edge.
+                let far = LIP_OUT.to_u64()
+                for x in 0..400 {
+                    for y in 2..far { if p.shows(x, y - 2) > 25 { assert p.shows(x, y) > 250 } }
+                }
+                p.done()
+            }
+        }
+    }
+}

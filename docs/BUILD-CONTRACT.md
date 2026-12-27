@@ -190,7 +190,7 @@ Themes.called(t, name) -> Option<u64>, theme_called(dir, name) -> Option<Listed>
 Themes.side_of(t, config, dark) -> str                // the id of what a side wears, Yobu's own standing in
 slug_of(name) -> str, same_name(a, b) -> bool         // the id of a name; two names with one id are the same
 add_theme(dir, t, how) -> Added { id, name, result }, remove_theme(dir, id)
-Config.wear(c, desktop: Option<bool>, scheme_text(), themes_dir()) -> Worn { colors, dark }
+Config.wear(c, desktop: Option<bool>, scheme_text(), themes_dir()) -> Worn { colors, motion, dark }
 Config.choose(mut c, id, theme, only: Option<bool>)   // both sides it has, or one: .Some(true) is dark
 scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caelestia's file: the wallpaper's colours
 ```
@@ -460,6 +460,33 @@ picture without a result stays covered.
 The daemon runs in a sandbox, so it never starts a browser. `action open` copies the item and answers
 `{"activated":12,"action":"open","url":"https://.."}`; the client (shelf or CLI) runs `xdg-open` with that URL as one argument.
 As a systemd unit (`SYSTEMD_EXEC_PID` is its own id) the shelf puts `systemd-run --user --scope` before it (`open_link`).
+
+## How the shelf moves
+
+A command acts at once and the motion follows: nothing waits for a movement, and one that is turned around goes on from where
+it is. Places, sizes and strengths are the compositor's work, moved by a `Spring`, which keeps its speed, or by a `Clock`,
+which goes evenly from one end to the other in the time that the theme's motion gives it (`motion.blood`, `pace_of`).
+
+What a theme's motion draws itself is in `light.blood` and `cover.blood`, and only this is painted for every frame:
+
+- the light on the lip of the shelf while it comes or goes (`App.lay_lip`);
+- the line around the chosen card while the light runs along it (`Ring`). The one of the card before only fades;
+- the one `Veil`: a card that is deleted or comes back with Undo, or the cover of a secret. If a second one needs it, one that
+  goes is gone at once, and one that comes back fades in. More than one card that goes with one change only fades.
+
+`Look.cover`, what lies over a secret at rest, is drawn once for a theme, a size and a scale. The lock, the words and the
+dots on it get the nearest colour that has a contrast of 4.75 with all that is behind them. The motion `yobu` has none.
+
+- The words of a secret are never on a surface that is seen while its cover moves: `turn_cover` takes them away before the
+  first frame of the cover, and `step_veil` lets them come when it has gone.
+- The shelf comes and goes as a whole: nothing on it is faint on the way, and nothing shines through it. A sheet over the
+  row (the one about a picture, the full view) goes along; `forget` takes it away, or `show` when the shelf is called back.
+- First goes what leaves, then the others move up (`App.move_up`), then comes what is new, when no other card is where it
+  stands (`App.is_clear`). Another command on the way sends them on from where they are: no card ever jumps. One that would
+  have to pass over others goes out where it is and comes in where it belongs (`part_ways`). Search results are there at once.
+- The surface of a veil that is turned around stays: taken off and put on again it is missing for one frame.
+- Questions, warnings and what says why something is off never have an effect of a theme.
+- At rest there is no clock that runs, and the drawings of the lip and of the veil are given back (`Stage.bare`).
 
 ## Settings window
 

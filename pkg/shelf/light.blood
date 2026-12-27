@@ -1,0 +1,295 @@
+/// The light on an edge that changes, painted anew for every frame: on the lip of the shelf, on the line around the
+/// chosen card, and on a card or a cover that goes along the path of its motion. All of it is mixed from the accent, the
+/// ground below it and white. At rest there is only the cover of a secret.
+namespace yobu.shelf
+
+const WHITE: u32 = 0xffffffff
+/// The part of a card that a cover hides, and how round it is.
+fn inset_of(w: f64, h: f64) -> Rect { rect(10.0, HEAD, std.num.max(w - 20.0, 1.0), std.num.max(h - HEAD - FOOT - 10.0, 1.0)) }
+const INSET_ROUND: f64 = 14.0
+/// The light on the lip: how far it reaches over the edge of the shelf, how tall it is, and where it begins on it.
+const LIP_OUT: f64 = 18.0
+const LIP_H: f64 = 31.0
+const LIP_IN: f64 = 28.0
+
+/// Strokes `path` with what is the colour now.
+fn Pen.trace(p: Pen, path: u64, width: f64) needs { Cairo } {
+    Cairo.append_path(p.c, path)
+    Cairo.set_line_width(p.c, width)
+    Cairo.stroke(p.c)
+}
+fn Pen.trace_in(p: Pen, path: u64, width: f64, color: u32) needs { Cairo } { p.color(color); p.trace(path, width) }
+fn Pen.flood(p: Pen, share: f64) needs { Cairo } { Cairo.paint(p.c, share) }
+/// A soft round light, brightest in the middle.
+fn Pen.glow(p: Pen, x: f64, y: f64, rx: f64, ry: f64, color: u32, share: f64) needs { Cairo } {
+    p.save()
+    p.move_by(x, y)
+    Cairo.scale(p.c, rx, ry)
+    p.round_blend((0.0, 0.0), 1.0, [(0.0, alpha(color, share)), (0.35, alpha(color, share * 0.65)), (0.65, alpha(color, share * 0.19)), (1.0, alpha(color, 0.0))])
+    Cairo.rectangle(p.c, -1.0, -1.0, 2.0, 2.0)
+    Cairo.fill(p.c)
+    p.restore()
+}
+/// A path of curves, each given by its two handles and its end.
+fn Pen.bend(p: Pen, x: f64, y: f64, curves: [(f64, f64, f64, f64, f64, f64)]) needs { Cairo } {
+    Cairo.new_path(p.c)
+    Cairo.move_to(p.c, x, y)
+    for (ax, ay, bx, by, cx, cy) in curves { Cairo.curve_to(p.c, ax, ay, bx, by, cx, cy) }
+}
+fn Pen.straight(p: Pen, w: f64, y: f64) needs { Cairo } {
+    Cairo.new_path(p.c)
+    Cairo.move_to(p.c, -1.0, y)
+    Cairo.line_to(p.c, w + 1.0, y)
+}
+/// Closes the path by way of these points and fills it with what is the colour now.
+fn Pen.fill_by(p: Pen, points: [(f64, f64)]) needs { Cairo } {
+    for (x, y) in points { Cairo.line_to(p.c, x, y) }
+    Cairo.close_path(p.c)
+    Cairo.fill(p.c)
+}
+
+/// Two smooth swells. The curve travels along the edge while it empties.
+fn Pen.coast(p: Pen, w: f64, at: f64, high: f64) needs { Cairo } {
+    let x = (0.18 + 0.54 * at) * w
+    let d = high * (0.65 + 0.35 * (at * PI).sin())
+    p.bend(-1.0, d * 0.25, [
+        (0.43 * x, d * 0.35, 0.57 * x, -0.78 * d, x, -0.78 * d)
+        (x + 0.42 * (w - x), -0.78 * d, x + 0.56 * (w - x), d * 0.62, w + 1.0, 0.05 * d)
+    ])
+}
+/// The light below such a coast: colour that dies away, a bright crest, and a thin reflection behind it.
+fn Pen.glint(p: Pen, path: u64, a: u32, w: f64, at: f64, high: f64, k: f64, width: f64) needs { Cairo } {
+    let b = mix(a, WHITE, 0.69)
+    p.blend((0.0, -high * 0.65), (0.0, 32.0), [(0.0, alpha(a, 0.77 * k)), (0.21, alpha(a, 0.52 * k)), (0.52, alpha(a, 0.18 * k)), (1.0, alpha(a, 0.0))])
+    p.flood(1.0)
+    let x = (0.18 + at * 0.54) * w
+    p.blend((x - w * 0.48, 0.0), (x + w * 0.48, 0.0), [(0.0, alpha(a, 0.38 * k)), (0.26, alpha(a, 0.88 * k)), (0.46, alpha(b, k)), (0.54, alpha(b, k)), (0.72, alpha(a, 0.84 * k)), (1.0, alpha(a, 0.26 * k))])
+    p.trace(path, width)
+    p.move_by(0.0, 3.3)
+    p.bend(-1.0, high * 0.7, [(w * 0.45, -high * 0.95, w * 0.66, high * 0.76, w + 1.0, high * 0.12)])
+    p.blend((0.0, 0.0), (w, 0.0), [(0.0, alpha(a, 0.0)), (0.33, alpha(b, 0.42 * k)), (0.55, alpha(b, 0.07 * k)), (0.8, alpha(b, 0.38 * k)), (1.0, alpha(a, 0.0))])
+    Cairo.set_line_width(p.c, 1.0)
+    Cairo.stroke(p.c)
+}
+
+/// The light on the lip of the shelf, `u` of the way in, where the edge runs from left to right with the shelf below it.
+/// `ground` is what the shelf is drawn with.
+fn Pen.lip(p: Pen, m: yobu.base.Motion, t: yobu.base.Colors, ground: u32, w: f64, u: f64) needs { Cairo } {
+    let k = (u * PI).sin().max(0.0).pow(0.75)
+    let lit = k * k
+    let a = t.accent
+    // Every path comes down to the edge of the shelf at both of its ends.
+    let edge = k * if m == .Ocean { 0.8 } else { 6.0 }
+    p.save()
+    p.move_by(0.0, LIP_OUT - edge)
+    match m {
+        .Ocean => p.coast(w, u, 16.0 * k)
+        .Yobu => p.straight(w, 6.0 * k)
+        .Blood => p.bend(-1.0, 6.0 * k, [(0.2 * w, 6.0 * k, 0.12 * w, -7.0 * k, 0.29 * w, -5.0 * k), (0.46 * w, -3.0 * k, 0.53 * w, 3.0 * k, 0.73 * w, -5.0 * k), (0.86 * w, -10.0 * k, 0.84 * w, 6.0 * k, w + 1.0, 6.0 * k)])
+        .Grove => p.bend(-1.0, 9.0 * k, [(0.18 * w, 8.0 * k, 0.48 * w, -23.0 * k, w + 1.0, 6.0 * k)])
+        .Iris => p.bend(-1.0, 7.0 * k, [(0.33 * w, -13.0 * k, 0.66 * w, -13.0 * k, w + 1.0, 7.0 * k)])
+        .Ember => p.bend(-1.0, 6.0 * k, [(0.5 * w, 5.0 * k, 0.42 * w, -10.0 * k, 0.64 * w, -10.0 * k), (0.78 * w, -10.0 * k, 0.86 * w, 6.0 * k, w + 1.0, 6.0 * k)])
+        .T3Chat => p.bend(-1.0, 7.0 * k, [(0.4 * w, 6.0 * k, 0.31 * w, -9.0 * k, 0.56 * w, -9.0 * k), (0.81 * w, -9.0 * k, 0.6 * w, 7.0 * k, w + 1.0, 7.0 * k)])
+    }
+    let path = Cairo.copy_path(p.c)
+    p.close_below(w, 32.0)
+    p.save()
+    if m == .Ocean { p.glint(path, a, w, u, 10.0 * k, lit, 3.3) } else {
+        let x = w * match m { .Ember => 0.66, .Iris => 0.53, _ => 0.28 + 0.38 * u }
+        p.glow(x, -8.0, w * 0.47, 27.0, a, (if m == .Ember || m == .Blood { 0.93 } else { 0.5 }) * lit)
+        p.blend((x - w * 0.31, 0.0), (x + w * 0.31, 0.0), [(0.0, alpha(a, 0.18 * lit)), (0.47, alpha(mix(a, WHITE, 0.64), lit)), (1.0, alpha(a, 0.21 * lit))])
+        p.trace(path, 3.3)
+    }
+    Cairo.path_free(path)
+    p.restore()
+    // The light has no end to see.
+    Cairo.set_operator(p.c, 8)
+    p.blend((0.0, 0.0), (w, 0.0), [(0.0, alpha(WHITE, 0.0)), (0.23, WHITE), (0.79, WHITE), (1.0, alpha(WHITE, 0.0))])
+    p.flood(1.0)
+    p.blend((0.0, edge + 2.0), (0.0, edge + LIP_H - LIP_OUT), [(0.0, WHITE), (1.0, alpha(WHITE, 0.0))])
+    p.flood(1.0)
+    // The shelf that bulges lies below it, as solid as the rest of the shelf whatever is behind.
+    Cairo.set_operator(p.c, 7)
+    p.color(ground)
+    Cairo.rectangle(p.c, -1.0, -LIP_OUT, w + 2.0, LIP_OUT + edge)
+    Cairo.fill(p.c)
+    Cairo.set_operator(p.c, 2)
+    p.restore()
+}
+/// Only what lies below the path, down to `low`, is drawn from here on.
+fn Pen.close_below(p: Pen, w: f64, low: f64) needs { Cairo } {
+    Cairo.line_to(p.c, w + 2.0, low)
+    Cairo.line_to(p.c, -1.0, low)
+    Cairo.close_path(p.c)
+    Cairo.clip(p.c)
+}
+
+/// The colour of the line around a card `w` by `h` when the light has gone `at` of its way along it; `back`: from right
+/// to left.
+fn Pen.ring_light(p: Pen, pace: Pace, a: u32, w: f64, h: f64, at: f64, back: bool) needs { Cairo } {
+    let (dx, dy) = pace.along
+    let long = (dx * dx + dy * dy).sqrt()
+    let x = dx / long * if back { -1.0 } else { 1.0 }
+    let y = dy / long
+    let go = ((w * x.abs() + h * y.abs()) * 0.5 + 105.0) * (2.0 * at - 1.0)
+    let cx = w / 2.0 + x * go
+    let cy = h / 2.0 + y * go
+    p.blend((cx - x * 102.0, cy - y * 102.0), (cx + x * 102.0, cy + y * 102.0), [(0.0, a), (0.35, a), (0.52, mix(a, WHITE, 0.55)), (0.74, alpha(a, 0.62)), (1.0, alpha(a, 0.32))])
+}
+
+/// Two drops that hang on: broad shoulders, a narrow throat, a heavy end. Without `drops` it is one thread that thins out.
+fn Pen.blood_edge(p: Pen, w: f64, k: f64, at: f64, drops: bool) needs { Cairo } {
+    let c = p.c
+    Cairo.new_path(c)
+    Cairo.move_to(c, -1.0, -5.0 * k)
+    let z = k * (1.0 - ramp(0.36, 0.87, at))
+    if drops {
+        // They are short while the edge is near one of the ends, or they would be seen there without it.
+        let near = std.num.min(at, 1.0 - at)
+        Cairo.curve_to(c, 0.07 * w, -5.0 * k, 0.14 * w, 0.0, 0.19 * w, 0.0)
+        p.hang(0.28 * w, 7.0 + 2.0 * z, std.num.min(28.0 * k, 230.0 * near))
+        Cairo.curve_to(c, 0.49 * w, 0.0, 0.51 * w, 4.0 * k, 0.59 * w, 0.0)
+        p.hang(0.704 * w, 8.0 + 3.0 * z, std.num.min(53.0 * k, 262.0 * near))
+        Cairo.curve_to(c, 0.86 * w, 0.0, 0.93 * w, -8.0 * k, w + 1.0, -3.0 * k)
+        return
+    }
+    let x = 0.26 * w
+    let r = 2.0 + 12.0 * (1.0 - z)
+    let h = std.num.min(49.0 * z, 315.0 * at)
+    Cairo.curve_to(c, 0.058 * w, -4.0 * k, 0.138 * w, 0.0, 0.183 * w, 0.0)
+    Cairo.curve_to(c, x - 4.0, 0.0, x - 4.0, -h, x, -h)
+    Cairo.curve_to(c, x + 4.0, -h, x + 2.0, 0.0, x + r * 4.0, 0.0)
+    Cairo.curve_to(c, 0.49 * w, 0.0, 0.61 * w, 12.0 * k, 0.76 * w, 3.0 * k)
+    Cairo.curve_to(c, 0.86 * w, -3.0 * k, 0.92 * w, -10.0 * k, w + 1.0, -5.0 * k)
+}
+fn Pen.hang(p: Pen, x: f64, r: f64, h: f64) needs { Cairo } {
+    let c = p.c
+    let neck = 0.67 * r
+    Cairo.curve_to(c, x - 2.0 * r, 0.0, x - neck, 1.0, x - neck, -h * 0.42)
+    Cairo.curve_to(c, x - neck, -h * 0.67, x - r, -h * 0.7, x - r, -h * 0.79)
+    Cairo.curve_to(c, x - r, -h * 1.07, x + r, -h * 1.07, x + r, -h * 0.79)
+    Cairo.curve_to(c, x + r, -h * 0.7, x + neck, -h * 0.67, x + neck, -h * 0.42)
+    Cairo.curve_to(c, x + neck, 1.0, x + 2.0 * r, 0.0, x + r * 3.0, 0.0)
+}
+
+/// Lets only what is still there be drawn when the movement is `at` of its way, and moves to its edge. Answers the edge.
+fn Pen.opening(p: Pen, m: yobu.base.Motion, w: f64, h: f64, at: f64, k: f64, cover: bool) -> u64 needs { Cairo } {
+    match m {
+        .Iris => {
+            Cairo.new_path(p.c)
+            Cairo.arc(p.c, w / 2.0, h / 2.0, at * ((w * w + h * h).sqrt() / 2.0 + 7.0), 0.0, PI * 2.0)
+            Cairo.close_path(p.c)
+            let path = Cairo.copy_path(p.c)
+            Cairo.rectangle(p.c, -4.0, -4.0, w + 8.0, h + 8.0)
+            Cairo.set_fill_rule(p.c, 1)
+            Cairo.clip(p.c)
+            return path
+        }
+        .T3Chat => {
+            let wide = (1.0 - at).pow(0.76)
+            let tall = (1.0 - at).pow(0.92)
+            let r = rect(0.145 * (1.0 - wide) * w, 0.84 * (1.0 - tall) * h, w * wide, h * tall)
+            Cairo.new_path(p.c)
+            p.path(r, round(std.num.min((if cover { INSET_ROUND } else { ROUND }) + 44.0 * k, std.num.min(r.w, r.h) / 2.0)))
+            let path = Cairo.copy_path(p.c)
+            Cairo.clip(p.c)
+            return path
+        }
+        .Yobu => { p.move_by(0.0, (h + 4.0) * at - 2.0); p.straight(w, 0.0) }
+        .Blood => {
+            if cover { p.move_by(0.0, (h + 6.0) * (1.0 - at) - 3.0); Cairo.scale(p.c, 1.0, -1.0) } else { p.move_by(0.0, (h + 14.0) * at - 7.0) }
+            p.blood_edge(w, k, at, cover)
+        }
+        .Grove => {
+            p.move_by(0.0, (h + 24.0) * at - 12.0)
+            let d = (0.76 - 0.24 * at) * h * k
+            p.bend(-1.0, d * 0.51, [(w * 0.19, d * 0.39, w * 0.35, -d * 0.4, w + 1.0, -d * 0.43)])
+        }
+        .Ember => {
+            p.move_by(0.0, (h + 18.0) * (1.0 - at) - 9.0)
+            Cairo.scale(p.c, 1.0, -1.0)
+            let x = (0.34 + 0.18 * at) * w
+            p.bend(-1.0, 4.0 * k, [(w * 0.2, 0.0, x - 48.0, -32.0 * k, x, -32.0 * k), (x + 66.0, -32.0 * k, 0.82 * w, 16.0 * k, w + 1.0, 0.0)])
+        }
+        .Ocean => { p.move_by(0.0, (h + 10.0) * at - 5.0); p.coast(w, at, 19.0 * k) }
+    }
+    let path = Cairo.copy_path(p.c)
+    p.close_below(w, h + 84.0)
+    path
+}
+/// The light on that edge, as strong as `k`.
+fn Pen.sheen(p: Pen, m: yobu.base.Motion, a: u32, w: f64, h: f64, at: f64, k: f64, path: u64) needs { Cairo } {
+    let hi = mix(a, WHITE, 0.73)
+    match m {
+        .Yobu => {
+            p.blend((0.0, 0.0), (0.0, 23.0), [(0.0, alpha(a, 0.145 * k)), (1.0, alpha(a, 0.0))])
+            p.flood(1.0)
+            p.trace_in(path, 2.0, alpha(a, 0.44 * k))
+        }
+        .Ocean => p.glint(path, a, w, at, 19.0 * k, k, 4.1)
+        .Blood => {
+            p.blend((0.0, -13.0), (0.0, 53.0), [(0.0, alpha(a, 0.96 * k)), (0.42, alpha(a, 0.78 * k)), (0.78, alpha(a, 0.1 * k)), (1.0, alpha(a, 0.0))])
+            p.flood(1.0)
+            p.trace_in(path, 12.0, alpha(a, 0.31 * k))
+            p.trace_in(path, 5.0, alpha(mix(a, WHITE, 0.21), 0.82 * k))
+            p.trace_in(path, 2.1, alpha(hi, k))
+            let x = (0.38 + 0.05 * at) * w
+            p.bend(x, 6.0, [(x + 17.0, 3.0, x + 49.0, 6.0, x + 60.0, 9.0), (x + 32.0, 7.0, x + 24.0, 8.0, x, 6.0)])
+            p.color(alpha(WHITE, 0.65 * k))
+            Cairo.fill(p.c)
+        }
+        .Ember => {
+            let x = (0.34 + 0.18 * at) * w
+            p.glow(x, 15.0 - 30.0 * k, 177.0, 104.0, a, 0.85 * k)
+            p.glow(x, -30.0 * k, 79.0, 49.0, mix(a, WHITE, 0.62), k)
+            p.trace_in(path, 16.0, alpha(a, 0.14 * k))
+            p.trace_in(path, 6.0, alpha(a, 0.57 * k))
+            p.blend((x - 162.0, 0.0), (x + 152.0, 0.0), [(0.0, alpha(a, 0.35 * k)), (0.46, alpha(WHITE, k)), (0.54, alpha(WHITE, k)), (1.0, alpha(a, 0.23 * k))])
+            p.trace(path, 3.4)
+        }
+        .Grove => {
+            p.blend((0.0, 0.0), (w, 0.0), [(0.0, alpha(a, 0.0)), (0.69, alpha(a, 0.33 * k)), (1.0, alpha(a, 0.04 * k))])
+            p.trace(path, 45.0 * k)
+            let x = w * (1.0 - at)
+            p.blend((x - 120.0, 0.0), (x + 122.0, 0.0), [(0.0, alpha(a, 0.22 * k)), (0.52, alpha(hi, k)), (1.0, alpha(a, 0.35 * k))])
+            p.trace(path, 3.0)
+        }
+        .Iris => {
+            let turn = -1.65 + 3.5 * at
+            let dx = turn.cos()
+            let dy = turn.sin()
+            let x = w / 2.0
+            let y = h / 2.0
+            p.blend((x - dx * w * 0.45, y - dy * h * 0.45), (x + dx * w * 0.45, y + dy * h * 0.45), [(0.0, alpha(a, 0.53 * k)), (0.32, alpha(a, 0.15 * k)), (0.66, alpha(a, 0.26 * k)), (1.0, alpha(hi, k))])
+            p.trace(path, 3.5)
+            let r = at * ((w * w + h * h).sqrt() / 2.0 + 7.0)
+            p.glow(x + dx * r, y + dy * r, 103.0, 104.0, a, 0.66 * k)
+        }
+        .T3Chat => {
+            p.trace_in(path, 13.0, alpha(a, 0.22 * k))
+            p.blend((0.0, h), (w, 0.0), [(0.0, alpha(a, 0.23 * k)), (0.63, alpha(a, 0.97 * k)), (1.0, alpha(hi, k))])
+            p.trace(path, 4.6)
+        }
+    }
+}
+/// A card `at` of its way out, or with `cover` the cover of a secret, over the bare card. `picture` is what is drawn on
+/// it, and `share` how much of that is left.
+fn Pen.front(p: Pen, m: yobu.base.Motion, t: yobu.base.Colors, w: f64, h: f64, at: f64, picture: Option<Pen>, share: f64, cover: bool) needs { Cairo } {
+    if cover { p.fill(rect(0.0, 0.0, w, h), round(0.0), t.card) }
+    if at >= 1.0 { return }
+    p.save()
+    p.clip(rect(0.0, 0.0, w, h), round(if cover { INSET_ROUND } else { ROUND }))
+    let k = (4.0 * at * (1.0 - at)).sqrt()
+    let path: u64 = if at > 0.0 { p.opening(m, w, h, at, k, cover) } else { 0 }
+    p.save()
+    p.unmoved()
+    p.color(t.card)
+    p.flood(1.0)
+    if picture is .Some(x) { p.lay_plate(x, 0.0, 0.0, share) }
+    p.restore()
+    if path != 0 {
+        p.sheen(m, t.accent, w, h, at, k, path)
+        Cairo.path_free(path)
+    }
+    p.restore()
+}
