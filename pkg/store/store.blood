@@ -773,24 +773,34 @@ fn Store.put(s: Store, sql: str, digest: str, c: yobu.base.Capture, payload: [u8
 
 /// Keeps a capture, then makes room if it was new. Only the first piece of its text is judged by then: one that is longer is
 /// covered until `harmless` or `cover` says what the rest of it is, if it is new or had lost its content.
-pub fn Store.insert(mut s: Store, c: yobu.base.Capture, config: yobu.base.Config, now: i64) -> Inserted needs { Sqlite } fails { yobu.base.Fault } {
+pub fn Store.insert(mut s: Store, c: yobu.base.Capture, config: yobu.base.Config, now: i64) -> Inserted needs { Sqlite } fails { yobu.base.Fault } { s.take_in(c, config, now, .None)? }
+
+/// The same for all: `by` is the name of the plugin that made it.
+fn Store.take_in(mut s: Store, c: yobu.base.Capture, config: yobu.base.Config, now: i64, by: Option<str>) -> Inserted needs { Sqlite } fails { yobu.base.Fault } {
     match c.payload {
-        .Some(bytes) => s.keep(c, bytes, std.hash.blake3(bytes), config, now)?
-        .None => s.keep(c, [], std.hash.blake3(std.bytes.of_str("${c.mime}:$now:${c.size}")), config, now)?
+        .Some(bytes) => s.keep(c, bytes, std.hash.blake3(bytes), config, now, by)?
+        .None => s.keep(c, [], std.hash.blake3(std.bytes.of_str("${c.mime}:$now:${c.size}")), config, now, by)?
     }
 }
 
-fn Store.keep(mut s: Store, c: yobu.base.Capture, payload: [u8], digest: [u8; 32], config: yobu.base.Config, now: i64) -> Inserted needs { Sqlite } fails { yobu.base.Fault } {
+fn Store.keep(mut s: Store, c: yobu.base.Capture, payload: [u8], digest: [u8; 32], config: yobu.base.Config, now: i64, by: Option<str>) -> Inserted needs { Sqlite } fails { yobu.base.Fault } {
     let name = yobu.base.hex(digest)
     let expires = now + config.oversize_expiry_hours.to_i64() * 3600
     let first = yobu.base.piece_at(0)
     let rest = if c.sensitive || c.placeholder || c.kind == "image" || c.kind == "file" || payload.len() <= first { 0u64 } else { yobu.base.next_piece(payload[0..first]) }
     if rest > 0 && s.whole(name)? { rest = 0 }
-    let (id, fresh) = if rest == 0 { s.place(name, c, payload, expires, now)? } else {
-        // Both or none: a daemon that ends in between must not leave a text that looks as if it had been judged.
+    let (id, fresh) = if rest == 0 && by is .None { s.place(name, c, payload, expires, now)? } else {
+        // All or none: a daemon that ends in between must not leave a text that looks as if it had been judged, or as if a
+        // person had copied it.
         s.db.whole<(i64, bool)>() {
             let got = s.place(name, c, payload, expires, now)?
-            let _ = s.db.run("INSERT OR IGNORE INTO clip_covered VALUES(?1,0)", [got.0])?
+            if rest > 0 { let _ = s.db.run("INSERT OR IGNORE INTO clip_covered VALUES(?1,0)", [got.0])? }
+            if by is .Some(plugin) {
+                let mark = s.db.with("INSERT OR REPLACE INTO clip_made(clip_id,name) VALUES(?1,?2)", [got.0])?
+                defer Stmt.close(move mark)
+                mark.text(2, plugin)
+                let _ = mark.done(s.db)?
+            }
             got
         }?
     }

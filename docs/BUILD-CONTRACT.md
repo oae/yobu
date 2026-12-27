@@ -375,7 +375,9 @@ Store.memory(why: str) -> Store                     // no key: in-memory, `why` 
 Store.close(move s)
 Store.memory_only(s) -> bool, Store.warning(s) -> Option<str>
 Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fresh: bool, rest: u64 }   // dedupe, then retention if fresh; a text is judged up to `rest`, 0 is all that is needed; c.theme comes back as metadata.theme
-Store.query(s, query: str, kind: str, limit: u64, now: i64) -> Vec<Item>   // complete items: actions, icons, prettified code preview
+Store.look(s, query: str, kind: str, limit: u64, now: i64, images: bool) -> Vec<Item>   // complete items: actions, icons, prettified code preview; without `images` nothing that was read in pictures
+Store.query(..)                                     // the same with `images`
+Store.kinds(s) -> Vec<str>                          // the kinds that there are clips of, and `favorite`
 Store.payload(s, id: i64) -> Option<Stored { mime: str, kind: str, bytes: Vec<u8>, created: i64, sensitive: bool }>
 Store.touch(s, id, now)                             // copied again from history: created_at and updated_at = now
 Store.set_favorite(s, id, on, now), Store.rename(s, id, title, now)
@@ -397,21 +399,25 @@ Store.mend(mut s, sure: bool) -> Loss               // `sure`: also when the dis
 Store.aside(s) -> Option<i64>, Store.age(s, now), Store.drop_aside(s)    // `yobu.db-damaged`: since when, its end, away with it
 damaged(why: str) -> bool                           // whether a Fault with this sentence is the fault of the file
 
-// Plugins (`plugins.blood`). The tables are there; these answer "Not built yet" so far, and so do those below
+// Plugins (`plugins.blood`)
 Plugin { plugin, turn, origin, id, number, enabled, allowed: Option<str>, card, digest, allowed_at, told, failed, failed_at }
 Store.plugins(s) -> Vec<Plugin>                     // the rows, no files
 Store.plugin_files(s, plugin) -> Option<(Vec<u8>, Option<Vec<u8>>)>, Store.plugin_images(s, plugin) -> Vec<FileLine>
-Store.allow(mut s, p, manifest, body, images, now) -> (i64, i64)     // all of it in one change: its number and its turn
-Store.come(mut s, id, enabled, allowed) -> i64      // the row of one that comes with Yobu
-Store.switch(mut s, plugin, on), Store.told(s, plugin), Store.remove_plugin(mut s, plugin), Store.failed(mut s, plugin, turn, now) -> u32
+Store.allow(mut s, p, manifest, body, images, now) -> (i64, i64)     // all of it in one change: its number and its turn.
+                                                    // `p.number` is 0, or anything else for a source, which gets a place
+Store.come(mut s, id, enabled, allowed) -> i64      // the row of one that comes with Yobu; `allowed` "": a list, so a source
+Store.switch(mut s, plugin, on)                     // on: its failures are forgotten; as it is already: nothing changes
+Store.told(s, plugin), Store.remove_plugin(mut s, plugin), Store.failed(mut s, plugin, turn, now) -> u32     // 0 for an old turn
 Store.option(s, plugin, name) -> Option<str>, Store.set_option(s, plugin, name, value)
 Store.entry_used(s, plugin, entry: [u8], now), Store.uses(s, plugin) -> Vec<([u8; 16], u32)>, Store.forget_uses(s, plugin)
 
 // What plugins made (`marks.blood`)
 Store.marked(s) -> bool                             // false until a plugin made anything: then nobody has to ask the rest
 Store.insert_made(mut s, c, config, now, by: str) -> Inserted        // the clip and its mark in one change
-Store.remember(mut s, addresses: Vec<([u8; 16], str)>), Store.remember_hosts(mut s, hosts, name, now)
-Store.quiet(s, address, host) -> bool, Store.hosts(s) -> Vec<Host>, Store.forget_host(s, host)
+Store.remember(mut s, addresses: Vec<([u8; 16], str)>), Store.remember_hosts(mut s, hosts, name, now)     // `yobu.base.link_key` of each, and its host
+Store.quiet(s, address, host) -> bool, Store.hosts(s) -> Vec<Host>, Store.forget_host(s, host)            // with the host go its addresses
+Store.silent(s, id, url) -> bool                    // whether the link of this clip is a plugin's: ask before it is looked up or opened
+Store.learn(mut s, from: Store)                     // the hosts and addresses of another history too
 ```
 
 The number of a plugin is never given out twice: the highest one stands in `sqlite_sequence`, which `Store.fill` copies too,

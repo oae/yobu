@@ -5,18 +5,104 @@
 namespace yobu.store
 
 /// Whether a plugin has ever made anything. Until then no question about a clip has to look into these tables.
-pub fn Store.marked(_s: Store) -> bool needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+pub fn Store.marked(s: Store) -> bool needs { Sqlite } fails { yobu.base.Fault } {
+    // An older file that could not get its new tables: the last of these is not there, so nothing was ever written into them.
+    if s.db.lacks && s.db.older_than("plugin_addresses") { return false }
+    s.db.numbers("SELECT EXISTS(SELECT 1 FROM clip_made) OR EXISTS(SELECT 1 FROM plugin_hosts) OR EXISTS(SELECT 1 FROM plugin_addresses)")? != [0]
+}
 
-/// `insert` for a text that the plugin called `by` made, clip and mark in one change.
-pub fn Store.insert_made(mut _s: Store, _c: yobu.base.Capture, _config: yobu.base.Config, _now: i64, _by: str) -> Inserted needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+/// `insert` for a text that the plugin called `by` made, clip and mark in one change. A clip that is there already with the same
+/// text gets the mark too.
+pub fn Store.insert_made(mut s: Store, c: yobu.base.Capture, config: yobu.base.Config, now: i64, by: str) -> Inserted needs { Sqlite } fails { yobu.base.Fault } { s.take_in(c, config, now, .Some(by.clone()))? }
 
-/// Keeps addresses that a plugin wrote: the first 16 bytes of the BLAKE3 of each, and its site.
-pub fn Store.remember(mut _s: Store, _addresses: Vec<([u8; 16], str)>) needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+/// Keeps addresses that a plugin wrote, of each what `yobu.base.link_key` makes of it, and its site.
+pub fn Store.remember(mut s: Store, addresses: Vec<([u8; 16], str)>) needs { Sqlite } fails { yobu.base.Fault } {
+    s.db.whole<()>() {
+        let st = s.db.prepare("INSERT OR IGNORE INTO plugin_addresses(address,host) VALUES(?1,?2)")?
+        defer Stmt.close(move st)
+        for a in addresses {
+            let _ = Sqlite.reset(st.h)
+            st.key(1, a.0)
+            st.text(2, a.1)
+            let _ = st.done(s.db)?
+        }
+    }?
+}
 
-/// Keeps sites that the original did not have.
-pub fn Store.remember_hosts(mut _s: Store, _hosts: Vec<str>, _name: str, _now: i64) needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+/// Keeps sites that the original did not have. The first plugin that wrote one is the one that is named.
+pub fn Store.remember_hosts(mut s: Store, hosts: Vec<str>, name: str, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
+    s.db.whole<()>() {
+        let st = s.db.with("INSERT OR IGNORE INTO plugin_hosts(since,host,name) VALUES(?1,?2,?3)", [now])?
+        defer Stmt.close(move st)
+        st.text(3, name)
+        for host in hosts {
+            let _ = Sqlite.reset(st.h)
+            st.text(2, host)
+            let _ = st.done(s.db)?
+        }
+    }?
+}
 
 /// Whether this address, or anything at this site, is not to be looked up or opened by itself.
-pub fn Store.quiet(_s: Store, _address: str, _host: str) -> bool needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-pub fn Store.hosts(_s: Store) -> Vec<yobu.base.Host> needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-pub fn Store.forget_host(_s: Store, _host: str) needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+pub fn Store.quiet(s: Store, address: str, host: str) -> bool needs { Sqlite } fails { yobu.base.Fault } {
+    let asked = s.quiet_asked()?
+    defer Stmt.close(move asked)
+    let out = asked.quiet(address, host)?
+    s.sure()?
+    out
+}
+fn Store.quiet_asked(s: Store) -> Stmt needs { Sqlite } fails { yobu.base.Fault } {
+    s.db.prepare("SELECT EXISTS(SELECT 1 FROM plugin_hosts WHERE host=?1) OR EXISTS(SELECT 1 FROM plugin_addresses WHERE address=?2)")?
+}
+fn Stmt.quiet(st: Stmt, address: str, host: str) -> bool needs { Sqlite } fails { yobu.base.Fault } {
+    let _ = Sqlite.reset(st.h)
+    st.text(1, host)
+    st.key(2, yobu.base.link_key(address))
+    st.step()? && st.int_at(0) != 0
+}
+
+/// Whether the link `url` that the clip `id` holds is a plugin's, so that it is neither looked up nor opened.
+pub fn Store.silent(s: Store, id: i64, url: str) -> bool needs { Sqlite } fails { yobu.base.Fault } {
+    if !s.marked()? { return false }
+    if !s.db.numbers("SELECT clip_id FROM clip_made WHERE clip_id=$id")?.is_empty() { return true }
+    s.quiet(url, yobu.base.url_host(url.trim()) ?? "")?
+}
+
+/// The sites that are not looked up, the last one first.
+pub fn Store.hosts(s: Store) -> Vec<yobu.base.Host> needs { Sqlite } fails { yobu.base.Fault } {
+    let out: Vec<yobu.base.Host> = []
+    let st = s.db.prepare("SELECT host,name,since FROM plugin_hosts ORDER BY since DESC,host")?
+    defer Stmt.close(move st)
+    while st.step()? { out.push(yobu.base.Host { host: st.text_at(0), name: st.text_at(1), since: st.int_at(2) * 1000 }) }
+    s.sure()?
+    out
+}
+
+/// The person wants this site looked up again, and with it all that plugins wrote there. The clips of a plugin stay its own.
+pub fn Store.forget_host(s: Store, host: str) needs { Sqlite } fails { yobu.base.Fault } {
+    s.db.whole<()>() {
+        for table in ["plugin_hosts", "plugin_addresses"] {
+            let st = s.db.prepare("DELETE FROM $table WHERE host=?1")?
+            defer Stmt.close(move st)
+            st.text(1, host)
+            let _ = st.done(s.db)?
+        }
+    }?
+}
+
+/// Puts the sites and addresses that `from` knows into this history.
+pub fn Store.learn(mut s: Store, from: Store) needs { Sqlite } fails { yobu.base.Fault } {
+    s.db.whole<()>() {
+        for (table, row) in [("plugin_hosts", "?1,?2,?3"), ("plugin_addresses", "?1,?2")] {
+            let known = from.db.prepare("SELECT * FROM $table")?
+            defer Stmt.close(move known)
+            let into = s.db.prepare("INSERT OR IGNORE INTO $table VALUES($row)")?
+            defer Stmt.close(move into)
+            while known.step()? {
+                let _ = Sqlite.reset(into.h)
+                for i in 0..Sqlite.columns(known.h) { check(Sqlite.bind_value(into.h, i + 1, Sqlite.value(known.h, i)))? }
+                let _ = into.done(s.db)?
+            }
+        }
+    }?
+}

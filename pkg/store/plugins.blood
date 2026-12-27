@@ -29,33 +29,180 @@ pub struct Plugin {
     pub failed_at: i64 = 0
 }
 
-pub fn Store.plugins(_s: Store) -> Vec<Plugin> needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+/// All of them, the oldest install first.
+pub fn Store.plugins(s: Store) -> Vec<Plugin> needs { Sqlite } fails { yobu.base.Fault } {
+    let out: Vec<Plugin> = []
+    let st = s.db.prepare("SELECT plugin,turn,origin,id,number,enabled,allowed,card,digest,allowed_at,told,failed,failed_at FROM plugins ORDER BY plugin")?
+    defer Stmt.close(move st)
+    while st.step()? {
+        out.push(Plugin {
+            plugin: st.int_at(0), turn: st.int_at(1), origin: st.text_at(2), id: st.text_at(3), number: st.int_at(4), enabled: st.int_at(5) != 0
+            allowed: st.maybe_text(6), card: st.text_at(7), digest: st.text_at(8), allowed_at: if st.is_null(9) { .None } else { .Some(st.int_at(9)) }
+            told: st.int_at(10) != 0, failed: st.int_at(11).to_u32(), failed_at: st.int_at(12)
+        })
+    }
+    s.sure()?
+    out
+}
 
 /// Its plugin.json, and its list if it is one.
-pub fn Store.plugin_files(_s: Store, _plugin: i64) -> Option<(Vec<u8>, Option<Vec<u8>>)> needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-pub fn Store.plugin_images(_s: Store, _plugin: i64) -> Vec<yobu.base.FileLine> needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+pub fn Store.plugin_files(s: Store, plugin: i64) -> Option<(Vec<u8>, Option<Vec<u8>>)> needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("SELECT manifest,body FROM plugin_files WHERE plugin=?1", [plugin])?
+    defer Stmt.close(move st)
+    if !st.step()? { return .None }
+    let out: (Vec<u8>, Option<Vec<u8>>) = (st.bytes_at(0), if st.is_null(1) { .None } else { .Some(st.bytes_at(1)) })
+    s.sure()?
+    .Some(out)
+}
+
+/// Its images, in the order of their names.
+pub fn Store.plugin_images(s: Store, plugin: i64) -> Vec<yobu.base.FileLine> needs { Sqlite } fails { yobu.base.Fault } {
+    let out: Vec<yobu.base.FileLine> = []
+    let st = s.db.with("SELECT name,size,digest FROM plugin_images WHERE plugin=?1 ORDER BY name", [plugin])?
+    defer Stmt.close(move st)
+    while st.step()? { out.push(yobu.base.FileLine { name: st.text_at(0), size: st.int_at(1).to_u64(), digest: yobu.base.hex(st.bytes_at(2)) }) }
+    s.sure()?
+    out
+}
 
 /// Writes down what the person allowed, all of it or nothing: a new plugin, or new files for the one with this origin and id.
 /// Answers its number and its turn.
-pub fn Store.allow(mut _s: Store, _p: Plugin, _manifest: [u8], _body: Option<Vec<u8>>, _images: Vec<yobu.base.FileLine>, _now: i64) -> (i64, i64) needs { Sqlite } fails { yobu.base.Fault } {
-    fail yobu.base.not_built()
+///
+/// Of `p` it takes `origin`, `id`, `enabled`, `allowed`, `card`, `digest` and whether `number` is 0. If it is not, the plugin is a
+/// source: it keeps the place that it has, and a new one gets the first that is free. Its options and counts stay, its failures
+/// are forgotten, and the shelf has something to tell.
+pub fn Store.allow(mut s: Store, p: Plugin, manifest: [u8], body: Option<Vec<u8>>, images: Vec<yobu.base.FileLine>, now: i64) -> (i64, i64) needs { Sqlite } fails { yobu.base.Fault } {
+    let digests = [digest_bytes(f.digest)? for f in images]
+    s.db.whole<(i64, i64)>() {
+        let place = if p.number == 0 { 0 } else { s.free_place()? }
+        let st = s.db.with("""
+            INSERT INTO plugins(origin,id,number,enabled,allowed,card,digest,allowed_at) VALUES(?4,?5,?1,?2,?6,?7,?8,?3)
+            ON CONFLICT(origin,id) DO UPDATE SET turn=turn+1,number=iif(number>0 AND excluded.number>0,number,excluded.number),enabled=excluded.enabled,
+              allowed=excluded.allowed,card=excluded.card,digest=excluded.digest,allowed_at=excluded.allowed_at,told=0,failed=0,failed_at=0
+            RETURNING plugin,turn
+            """, [place, if p.enabled { 1 } else { 0 }, now])?
+        defer Stmt.close(move st)
+        st.text(4, p.origin)
+        st.text(5, p.id)
+        if p.allowed is .Some(says) { st.text(6, says) }
+        st.text(7, p.card)
+        st.text(8, p.digest)
+        let _ = st.step()?
+        let (plugin, turn) = (st.int_at(0), st.int_at(1))
+        let _ = st.step()?
+
+        let files = s.db.with("INSERT OR REPLACE INTO plugin_files(plugin,manifest,body) VALUES(?1,?2,?3)", [plugin])?
+        defer Stmt.close(move files)
+        files.blob(2, manifest)
+        if body is .Some(bytes) { files.blob(3, bytes) }
+        let _ = files.done(s.db)?
+
+        let _ = s.db.run("DELETE FROM plugin_images WHERE plugin=?1", [plugin])?
+        for i in 0..images.len() {
+            let image = s.db.with("INSERT INTO plugin_images(plugin,size,name,digest) VALUES(?1,?2,?3,?4)", [plugin, images[i].size.to_i64()])?
+            defer Stmt.close(move image)
+            image.text(3, images[i].name)
+            image.key(4, digests[i])
+            let _ = image.done(s.db)?
+        }
+        (plugin, turn)
+    }?
 }
 
-/// The row of one that comes with Yobu, made when it is not there. `allowed` is "" for one that needs no word on it.
-pub fn Store.come(mut _s: Store, _id: str, _enabled: bool, _allowed: str) -> i64 needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-pub fn Store.switch(mut _s: Store, _plugin: i64, _on: bool) needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-pub fn Store.told(_s: Store, _plugin: i64) needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+/// The first place at the left that no plugin has, not even one that is switched off.
+fn Store.free_place(s: Store) -> i64 needs { Sqlite } fails { yobu.base.Fault } {
+    let free: i64 = 2
+    for taken in s.db.numbers("SELECT number FROM plugins WHERE number>0 ORDER BY number")? { if taken == free { free += 1 } }
+    free
+}
+
+/// The 32 bytes of a digest that is written as 64 letters and digits.
+fn digest_bytes(text: str) -> Vec<u8> fails { yobu.base.Fault } {
+    let out = std.enc.hex_decode_vec(text) catch { std.Malformed { .. } => [] }
+    if out.len() != 32 { fail yobu.base.Fault { why: "a digest is not whole" } }
+    out
+}
+
+/// The row of one that comes with Yobu, made when it is not there; what the person has chosen about it stays. `allowed` is ""
+/// for one that needs no word on it, which is a list and so a source.
+pub fn Store.come(mut s: Store, id: str, enabled: bool, allowed: str) -> i64 needs { Sqlite } fails { yobu.base.Fault } {
+    s.db.whole<i64>() {
+        // Nobody was asked, so there is nothing to tell.
+        let st = s.db.with("INSERT INTO plugins(origin,id,number,enabled,allowed,told) VALUES('yobu',?3,?1,?2,?4,1) ON CONFLICT(origin,id) DO NOTHING", [if allowed == "" { s.free_place()? } else { 0 }, if enabled { 1 } else { 0 }])?
+        defer Stmt.close(move st)
+        st.text(3, id)
+        if allowed != "" { st.text(4, allowed) }
+        let _ = st.done(s.db)?
+        let row = s.db.prepare("SELECT plugin FROM plugins WHERE origin='yobu' AND id=?1")?
+        defer Stmt.close(move row)
+        row.text(1, id)
+        let _ = row.step()?
+        row.int_at(0)
+    }?
+}
+
+/// Whoever switches it on gives it another chance: its failures are forgotten. One that is switched off keeps them, because
+/// they may be why.
+pub fn Store.switch(mut s: Store, plugin: i64, on: bool) needs { Sqlite } fails { yobu.base.Fault } {
+    let _ = s.db.run("UPDATE plugins SET enabled=?2,turn=turn+1,failed=iif(?2,0,failed),failed_at=iif(?2,0,failed_at) WHERE plugin=?1 AND enabled<>?2", [plugin, if on { 1 } else { 0 }])?
+}
+
+pub fn Store.told(s: Store, plugin: i64) needs { Sqlite } fails { yobu.base.Fault } { let _ = s.db.run("UPDATE plugins SET told=1 WHERE plugin=?1", [plugin])? }
 
 /// Takes away its row, files, options and counts. What it made stays marked.
-pub fn Store.remove_plugin(mut _s: Store, _plugin: i64) needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+pub fn Store.remove_plugin(mut s: Store, plugin: i64) needs { Sqlite } fails { yobu.base.Fault } { let _ = s.db.run("DELETE FROM plugins WHERE plugin=?1", [plugin])? }
 
 /// Counts a failure of this turn, and answers how many there were that day. One of an earlier turn counts for nothing.
-pub fn Store.failed(mut _s: Store, _plugin: i64, _turn: i64, _now: i64) -> u32 needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+pub fn Store.failed(mut s: Store, plugin: i64, turn: i64, now: i64) -> u32 needs { Sqlite } fails { yobu.base.Fault } {
+    // A day that has not begun is over, too: the clock was set back.
+    let st = s.db.with("""
+        UPDATE plugins SET failed=iif(?3>=failed_at AND ?3<failed_at+86400,failed+1,1),failed_at=iif(?3>=failed_at AND ?3<failed_at+86400,failed_at,?3)
+        WHERE plugin=?1 AND turn=?2 RETURNING failed
+        """, [plugin, turn, now])?
+    defer Stmt.close(move st)
+    if !st.step()? { return 0 }
+    let n = st.int_at(0).to_u32()
+    let _ = st.step()?
+    n
+}
 
-pub fn Store.option(_s: Store, _plugin: i64, _name: str) -> Option<str> needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-pub fn Store.set_option(_s: Store, _plugin: i64, _name: str, _value: str) needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+pub fn Store.option(s: Store, plugin: i64, name: str) -> Option<str> needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("SELECT value FROM plugin_options WHERE plugin=?1 AND name=?2", [plugin])?
+    defer Stmt.close(move st)
+    st.text(2, name)
+    let out: Option<str> = if st.step()? { .Some(st.text_at(0)) } else { .None }
+    s.sure()?
+    out
+}
+pub fn Store.set_option(s: Store, plugin: i64, name: str, value: str) needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("INSERT OR REPLACE INTO plugin_options(plugin,name,value) VALUES(?1,?2,?3)", [plugin])?
+    defer Stmt.close(move st)
+    st.text(2, name)
+    st.text(3, value)
+    let _ = st.done(s.db)?
+}
 
 /// `entry` is the first 16 bytes of the BLAKE3 of the text of an entry.
-pub fn Store.entry_used(_s: Store, _plugin: i64, _entry: [u8], _now: i64) needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-pub fn Store.uses(_s: Store, _plugin: i64) -> Vec<([u8; 16], u32)> needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-pub fn Store.forget_uses(_s: Store, _plugin: i64) needs { Sqlite } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+pub fn Store.entry_used(s: Store, plugin: i64, entry: [u8], now: i64) needs { Sqlite } fails { yobu.base.Fault } {
+    if entry.len() != 16 { fail yobu.base.Fault { why: "a digest is not whole" } }
+    let st = s.db.with("INSERT INTO plugin_uses(plugin,used_at,entry,times) VALUES(?1,?2,?3,1) ON CONFLICT(plugin,entry) DO UPDATE SET times=times+1,used_at=excluded.used_at", [plugin, now])?
+    defer Stmt.close(move st)
+    st.key(3, entry)
+    let _ = st.done(s.db)?
+}
+/// So many of them, the most used first and then the last used. The rest hardly ever comes again.
+const USES: str = "1000"
+pub fn Store.uses(s: Store, plugin: i64) -> Vec<([u8; 16], u32)> needs { Sqlite } fails { yobu.base.Fault } {
+    let out: Vec<([u8; 16], u32)> = []
+    let st = s.db.with("SELECT entry,min(times,4294967295) FROM plugin_uses WHERE plugin=?1 AND length(entry)=16 ORDER BY times DESC,used_at DESC,entry LIMIT $USES", [plugin])?
+    defer Stmt.close(move st)
+    while st.step()? { out.push((sixteen(st.bytes_at(0)), st.int_at(1).to_u32())) }
+    s.sure()?
+    out
+}
+fn sixteen(b: [u8]) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16u64 { out[i] = b[i] }
+    out
+}
+pub fn Store.forget_uses(s: Store, plugin: i64) needs { Sqlite } fails { yobu.base.Fault } { let _ = s.db.run("DELETE FROM plugin_uses WHERE plugin=?1", [plugin])? }
