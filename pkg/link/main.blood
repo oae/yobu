@@ -48,13 +48,28 @@ fn seek(url: str, early: bool) -> yobu.base.UrlPreview needs { std.sys.Env, std.
     let more = c.providers.x_pictures.enabled && c.providers.x_pictures.network
     let there = false
     let k = match cached("$base.json") { .Some(x) => { there = true; x }, .None => look(page, "$base.bgra")? }
-    if more && k.post != "" {
-        if early { std.sys.Stdio.write_out("${std.json.encode(k.page)}\n") catch { std.sys.IoError { .. } => fail yobu.base.Fault { why: "nobody_listens" } } }
-        // Without an answer it is asked again the next time.
-        if (try x_picture(k.post)) is .Ok(at) { k = Kept { page: finish(k.page.title, k.page.description, k.page.host, page, at, "$base.bgra") } }
-    } else if there { return k.page.clone() }
-    yobu.base.write_private("$base.json", std.json.encode(k)) catch { _ => fail yobu.base.Fault { why: "cache_failed" } }
+    // What anybody may see is kept first: with the clip the daemon deletes what is there.
+    if !there { k.keep(base)? }
+    if !more || k.post == "" { return k.page.clone() }
+    if early { std.sys.Stdio.write_out("${std.json.encode(k.page)}\n") catch { std.sys.IoError { .. } => fail yobu.base.Fault { why: "nobody_listens" } } }
+    // Without an answer, or without its picture, it is asked for again the next time.
+    let at = x_picture(k.post) catch { yobu.base.Fault { .. } => return k.page.clone() }
+    let words = k.page.clone()
+    if at != "" {
+        let (w, h) = save_picture(page, at, "$base.bgra", 0) catch { yobu.base.Fault { .. } => return words }
+        k.page.image_path = "$base.bgra"
+        k.page.w = w
+        k.page.h = h
+    }
+    k.post = ""
+    // The clip was deleted meanwhile, and the words with it.
+    if !(std.sys.Fs.exists("$base.json") ?? false) { std.sys.Fs.remove("$base.bgra") ?? (); return words }
+    k.keep(base)?
     k.page.clone()
+}
+
+fn Kept.keep(k: Kept, base: str) needs { std.sys.Fs, std.sys.Random } fails { yobu.base.Fault } {
+    yobu.base.write_private("$base.json", std.json.encode(k)) catch { _ => fail yobu.base.Fault { why: "cache_failed" } }
 }
 
 fn cached(path: str) -> Option<Kept> needs { std.sys.Fs } {
@@ -151,7 +166,8 @@ fn x_picture(n: str) -> str needs { std.sys.Dns, Curl } fails { yobu.base.Fault 
 fn embedded(page: std.url.Url, ask: str, picture_path: str) -> Kept needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } fails { yobu.base.Fault } {
     let got = fetch(ask, 131072, "application/json", 1)?
     let o = std.json.decode_bytes<OEmbed>(got.body) catch { _ => fail yobu.base.Fault { why: "not_a_page" } }
-    let (title, about, host) = if ask.starts_with("https://publish.x.com/") { (o.author_name.clone(), post_words(o.html), "x.com") }
+    let (words, pictured) = read_post(o.html)
+    let (title, about, host) = if ask.starts_with("https://publish.x.com/") { (o.author_name.clone(), words.clone(), "x.com") }
         else if ask.starts_with("https://www.reddit.com/") { (o.title.clone(), "${place_of(page.path)}u/${o.author_name}", "reddit.com") }
         else { (o.title.clone(), "Video by ${o.author_name}", "youtube.com") }
     if title.trim() == "" { fail yobu.base.Fault { why: "not_a_page" } }
@@ -160,8 +176,7 @@ fn embedded(page: std.url.Url, ask: str, picture_path: str) -> Kept needs { std.
     let p = finish(title, about, host, got.url, wide, picture_path)
     if p.image_path == "" && wide != o.thumbnail_url { p = finish(title, about, host, got.url, o.thumbnail_url, picture_path) }
     // X says itself whether a post has a picture: nobody else is asked about one without.
-    let pictured = host == "x.com" && (o.html.contains(">pic.twitter.com/") || o.html.contains(">pic.x.com/"))
-    Kept { page: p, post: if pictured { ask[(ask.find("%2Fstatus%2F") ?? 0) + 12..ask.len()].clone() } else { "" } }
+    Kept { page: p, post: if pictured && host == "x.com" { ask[(ask.find("%2Fstatus%2F") ?? 0) + 12..ask.len()].clone() } else { "" } }
 }
 /// "r/name · " of a post in a community.
 fn place_of(path: str) -> str {
@@ -180,6 +195,7 @@ pub fn look(page: std.url.Url, picture_path: str) -> Kept needs { std.sys.Fs, st
     // A shortened address led to one of them.
     let then = embed_of(got.url).0
     if then != "" && then != ask { if (try embedded(got.url, then, picture_path)) is .Ok(p) { return p } }
+    if yobu.base.one_of(X_HOSTS, site(got.url.host)) { fail yobu.base.Fault { why: "not_a_page" } }
     // Some forget to say what it is.
     if !yobu.base.one_of(["text/html", "application/xhtml+xml", ""], got.kind) { fail yobu.base.Fault { why: "not_a_page" } }
     let h = Head.of(got.body)
@@ -196,7 +212,7 @@ fn site(host: str) -> str { if host.starts_with("www.") { host[4..host.len()].cl
 fn finish(title: str, description: str, host: str, base: std.url.Url, picture: str, path: str) -> yobu.base.UrlPreview needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } {
     let p = yobu.base.UrlPreview { title: tidy(title, 180), description: tidy(description, 360), host: host.clone(), image_path: "" }
     if picture.trim() == "" { return p }
-    if (try save_picture(base, picture, path)) is .Ok(size) {
+    if (try save_picture(base, picture, path, 1)) is .Ok(size) {
         p.image_path = path.clone()
         p.w = size.0
         p.h = size.1
@@ -204,9 +220,9 @@ fn finish(title: str, description: str, host: str, base: std.url.Url, picture: s
     p
 }
 
-fn save_picture(base: std.url.Url, src: str, path: str) -> (u32, u32) needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } fails { yobu.base.Fault } {
+fn save_picture(base: std.url.Url, src: str, path: str, redirects: u64) -> (u32, u32) needs { std.sys.Fs, std.sys.Random, std.sys.Dns, Curl } fails { yobu.base.Fault } {
     let u = base.resolve(src) catch { _ => fail yobu.base.Fault { why: "bad_url" } }
-    let got = fetch(u.text, PICTURE_LIMIT, "image/webp,image/png,image/jpeg", 1)?
+    let got = fetch(u.text, PICTURE_LIMIT, "image/webp,image/png,image/jpeg", redirects)?
     if !got.kind.starts_with("image/") { fail yobu.base.Fault { why: "bad_picture" } }
     let small = shrink(got.body) catch { _ => fail yobu.base.Fault { why: "bad_picture" } }
     yobu.base.write_private(path, small.pixels)?

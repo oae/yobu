@@ -185,6 +185,8 @@ def page():
                 shown = "<a href='https://t.co/a'>pic.twitter.com/a</a>" if int(self.path.split("%2F")[-1]) % 2 == 0 else ""
                 body, kind = json.dumps({"author_name": "Some One", "html": f"<blockquote><p>Made up {shown}</p></blockquote>"}).encode(), "application/json"
             elif host == "api.fxtwitter.com":
+                if self.path.endswith("/40"):
+                    time.sleep(1)
                 body, kind = json.dumps({"code": 200, "status": {"media": {"all": [{"type": "photo", "url": "https://pbs.twimg.com/p.png?name=orig"}]}}}).encode(), "application/json"
             else:
                 body, kind = (picture, "image/png") if self.path.startswith("/p.png") else (b"<title>x</title><meta property='og:title' content=\"Made up, isn't it\"><meta property='og:image' content='/p.png'>", "text/html")
@@ -799,6 +801,14 @@ def test():
     ok("nobody else hears of a post without a picture", len(got) == 1 and got[0]["imagePath"] == "" and asked_of == ["publish.x.com"], (got, asked_of))
     for name in os.listdir(pages):
         os.remove(f"{pages}/{name}")
+    copy("https://x.com/some_one/status/40")
+    slow = shelf.newest(lambda i: i["preview"].endswith("/40"), "a post is a link", kind="url")
+    asked = subprocess.Popen([BIN + "/yobu-link", "early"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    print("https://x.com/some_one/status/40", file=asked.stdin, flush=True)
+    ok("the words of a post wait for nothing", json.loads(asked.stdout.readline())["description"] == "Made up" and len(os.listdir(pages)) == 1)
+    shelf.act(slow["id"], "delete")
+    asked.communicate(timeout=9)
+    ok("a picture that comes after its link was deleted stays away", os.listdir(pages) == [], os.listdir(pages))
 
     # Plugins see no network and no home, and do not run for ever.
     open(HOME + "/private.txt", "w").write("made up")

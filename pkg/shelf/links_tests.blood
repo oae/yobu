@@ -1,0 +1,252 @@
+/// The page of a link comes in one answer or in two: the words of an X post first, its picture later.
+namespace yobu.shelf
+
+const POSTED: yobu.base.UrlPreview = yobu.base.UrlPreview { title: "Some One", description: "password=harbour-otter and more words of it", host: "x.com", image_path: "" }
+
+/// The same with a picture, whose file is there.
+fn with_picture(dir: str) -> yobu.base.UrlPreview needs { std.sys.Fs } {
+    let full = POSTED.clone()
+    full.image_path = "$dir/yobu/a.bgra"
+    full.w = 320
+    full.h = 180
+    std.sys.Fs.make_dir_all("$dir/yobu") ?? ()
+    let px: Vec<u8> = []
+    for i in 0u64..320 * 180 * 4 { px.push((i % 251).to_u8()) }
+    std.sys.Fs.write_atomic(full.image_path, px.view_of()) ?? ()
+    full
+}
+/// Clip 10 is a link.
+fn linked() -> Vec<yobu.base.Item> {
+    let row = dozen()
+    row[2].kind = "url"
+    row[2].preview = "https://x.com/some_one/status/20"
+    row
+}
+/// Has lookup `n` be about clip `id`; the pipe says what its program would.
+fn Desk.lookup(mut d: Desk, id: str, n: u64) -> Pipe needs { Sys } {
+    let ends: [i32; 2] = [-1, -1]
+    let _ = Posix.pair(1, 1 | 0o2000000, 0, mut ends)
+    d.a.talk.links.clear()
+    d.a.talk.lookups[n] = Lookup { pipe: Pipe { fd: ends[0] }, id: id.clone(), end: .Some(std.sys.Clock.now() + 20 * SECOND) }
+    Pipe { fd: ends[1] }
+}
+fn Desk.tell(mut d: Desk, far: Pipe, n: u64, line: str) needs { Sys } { assert far.say(line); d.a.hear_link(n) }
+fn Desk.stand(d: Desk) -> str {
+    let .Some(s) = d.a.talk.seen.get_view("10") else { return "none" }
+    match s.stand { .Asked => "asked", .Ready => "ready", .Failed => "failed" }
+}
+/// A shelf that has just asked for the page of clip 10.
+fn Desk.asking(dir: str) -> Desk needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.providers.url_preview.network = true
+    d.a.talk.seen.insert("10", Seen { created: 0 })
+    d.say(linked())?
+    d.pass(0.3)?
+    d
+}
+
+fn words_then_picture(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.asking(dir)?
+    let i = d.a.slot_of("10") ?? 99
+    let full = with_picture(dir)
+    for n in 0u64..3 {
+        d.a.talk.seen.insert("10", Seen { created: 0 })
+        d.a.redraw()?
+        d.pass(0.3)?
+        let far = d.lookup("10", 0)
+        assert !d.a.slots[i].whole
+        let says: Vec<yobu.base.UrlPreview> = if n == 0 { [POSTED.clone(), full.clone()] } else if n == 1 { [POSTED.clone()] } else { [] }
+        for x in says {
+            d.tell(far, 0, std.json.encode(x))
+            // It is drawn anew for every answer, and the lookup goes on.
+            assert !d.a.slots[i].whole && d.a.talk.looking("10")
+            d.pass(0.6)?
+            assert d.a.slots[i].whole && d.a.slots[i].over_show.still() && d.a.slots[i].pictured == (x.w > 0)
+        }
+        if says.len() == 0 { d.tell(far, 0, "{\"error\":\"fetch_failed\"}") }
+        far.close(false)
+        for _ in 0..3 { if d.a.talk.lookups[0].pipe.open() { d.a.hear_link(0) } }
+        d.pass(0.6)?
+        assert !d.a.talk.looking("10") && d.a.slots[i].whole && d.stand() == (if n == 2 { "failed" } else { "ready" })
+    }
+}
+
+/// Copied again out of sight while its picture was on the way; then the time of the lookup is over.
+fn copied_again(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.asking(dir)?
+    let far = d.lookup("10", 0)
+    d.tell(far, 0, std.json.encode(POSTED))
+    d.pass(0.6)?
+    d.a.wheel(500.0, 200.0, 30.0)
+    d.pass(1.0)?
+    let row = linked()
+    row[2].created_at = 100
+    let one = row.remove(2) ?? row[0].clone()
+    row.insert(0, one) ?? ()
+    d.say(row)?
+    d.pass(0.3)?
+    d.a.wheel(500.0, 200.0, -30.0)
+    d.pass(1.0)?
+    assert d.stand() == "asked"
+    d.wait(21)
+    let none: Option<u64> = .None
+    let _ = d.a.due(mut none, std.sys.Clock.now())?
+    assert d.stand() == "failed" && !d.a.talk.looking("10")
+}
+
+/// The program of a clip that is deleted for good goes with it: what it wrote then would stay.
+fn deleted_meanwhile(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.providers.url_preview.network = true
+    let row = dozen()
+    row[0].kind = "url"
+    row[0].sensitive = false
+    row[0].favorite = false
+    row[0].preview = "https://x.com/some_one/status/20"
+    d.a.talk.seen.insert("12", Seen { created: 0 })
+    d.say(row)?
+    d.pass(0.3)?
+    let far = d.lookup("12", 0)
+    d.tell(far, 0, std.json.encode(POSTED))
+    d.pass(0.6)?
+    d.press(Key { sym: DELETE })?
+    d.pass(1.0)?
+    assert d.a.talk.undo.len() == 1 && d.a.talk.lookups[0].pipe.open()
+    d.pass(4.5)?
+    assert d.a.talk.undo.len() == 0 && !d.a.talk.lookups[0].pipe.open()
+}
+
+/// The daemon starts again while a card shows a post with its picture: it stays as it is until there is more to show.
+fn daemon_again(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let full = with_picture(dir)
+    for says in ["words", "nothing"] {
+        let d = Desk.asking(dir)?
+        d.a.settle_preview("10", .Ready, yobu.base.Preview {}, .Some(full.clone()))
+        d.pass(0.6)?
+        let i = d.a.slot_of("10") ?? 99
+        assert d.a.slots[i].whole && d.a.slots[i].pictured
+        d.a.talk.drop_previews()
+        d.say(linked())?
+        d.pass(0.3)?
+        assert d.stand() == "asked"
+        let was = d.a.slots[i].covered
+        let far = d.lookup("10", 0)
+        d.tell(far, 0, if says == "words" { std.json.encode(POSTED) } else { "{\"error\":\"fetch_failed\"}" })
+        if says == "nothing" { d.a.late_link(0) }
+        d.pass(0.6)?
+        assert d.a.slots[i].covered == was && d.a.slots[i].pictured
+        std.sys.Fs.remove("$dir/door") ?? ()
+    }
+}
+
+/// A slow picture holds up nobody else's words.
+fn the_fourth(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.providers.url_preview.network = true
+    let row = dozen()
+    for i in 1..5 { row[i].kind = "url"; row[i].preview = "https://x.com/some_one/status/$i" }
+    d.say(row)?
+    d.pass(0.3)?
+    let far: Vec<Pipe> = []
+    for i in 0u64..3 { d.a.talk.seen.insert("${11 - i}", Seen { created: 0 }); far.push(d.lookup("${11 - i}", i)) }
+    d.a.talk.seen.insert("8", Seen { created: 0 })
+    d.a.talk.links.push("8")
+    // Three at a time are asked for their words.
+    d.a.next_links()
+    assert d.a.talk.links.len() == 1
+    d.tell(far[1], 1, std.json.encode(POSTED))
+    d.pass(0.6)?
+    d.a.next_links()
+    assert d.a.talk.links.len() == 0
+    d.a.hide()
+    d.pass(0.5)?
+    for x in d.a.talk.lookups { assert !x.pipe.open() && x.end is .None }
+}
+
+/// The pictures are allowed while the shelf is open.
+fn allowed_now(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.asking(dir)?
+    d.a.talk.links.clear()
+    d.a.settle_preview("10", .Ready, yobu.base.Preview {}, .Some(POSTED))
+    d.pass(0.6)?
+    for _ in 0..2 { d.say(linked())?; d.pass(0.3)?; assert d.stand() == "ready" && d.a.talk.links.len() == 0 }
+    d.a.cfg.providers.x_pictures.network = true
+    d.say(linked())?
+    d.pass(0.3)?
+    assert d.stand() == "asked" && d.a.talk.links.len() == 1
+    // Once is enough.
+    d.a.talk.links.clear()
+    d.a.settle_preview("10", .Ready, yobu.base.Preview {}, .Some(POSTED))
+    d.pass(0.6)?
+    d.say(linked())?
+    d.pass(0.3)?
+    assert d.stand() == "ready"
+}
+
+/// Marked as a secret while its answers come: neither its words nor its picture show any more.
+fn a_secret_link(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.asking(dir)?
+    let full = with_picture(dir)
+    for name in ["yobu", "blood"] { for first in [0u64, 5, 40] { for second in [0u64, 1, 4, 9, 15, 22, 40] {
+        d.a.look.motion = yobu.base.Motion.of(name)
+        d.a.look.pace = pace_of(d.a.look.motion)
+        d.a.talk.seen.insert("10", Seen { created: 0 })
+        d.say(linked())?
+        d.a.redraw()?
+        d.pass(0.3)?
+        let far = d.lookup("10", 0)
+        d.tell(far, 0, std.json.encode(POSTED))
+        for _ in 0..first { d.frame()? }
+        if first == 40 { assert d.reads("10") }
+        let row = linked()
+        row[2].sensitive = true
+        d.say(row)?
+        for n in 0u64..60 {
+            if n == second { d.tell(far, 0, std.json.encode(full)) }
+            d.frame()?
+            assert !d.reads("10")
+        }
+        far.close(false)
+        d.a.late_link(0)
+    } } }
+}
+
+enum Way { Two, Copied, Deleted, Daemon, Fourth, Allowed, Secret }
+fn on_the_way(which: Way) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which {
+            .Two => words_then_picture(dir)?
+            .Copied => copied_again(dir)?
+            .Deleted => deleted_meanwhile(dir)?
+            .Daemon => daemon_again(dir)?
+            .Fourth => the_fourth(dir)?
+            .Allowed => allowed_now(dir)?
+            .Secret => a_secret_link(dir)?
+        }
+    }
+}
+test "the words of a link come first and its picture later" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_way(.Two)? }
+}
+test "a link copied again while its picture is on the way does not wait for ever" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_way(.Copied)? }
+}
+test "nothing looks up a link that is deleted for good" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_way(.Deleted)? }
+}
+test "a card with a picture keeps it until there is another" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_way(.Daemon)? }
+}
+test "a slow picture holds up no other link" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_way(.Fourth)? }
+}
+test "pictures allowed now are asked for now" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_way(.Allowed)? }
+}
+test "a link that becomes a secret shows nothing that comes later" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_way(.Secret)? }
+}

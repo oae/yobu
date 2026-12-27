@@ -36,8 +36,9 @@ fn run() needs { Sys } fails { std.os.Errno } {
         let wait = a.sleep(files_at, std.sys.Clock.now())
         let fds = std.os.poll_batch(a.s.c.sock, std.os.POLLIN)
         let at: u64 = 1
-        for fd in [a.talk.daemon.fd, a.talk.lens.fd, files.fd, a.s.clips.inflow, a.talk.lookups[0].pipe.fd, a.talk.lookups[1].pipe.fd, a.talk.lookups[2].pipe.fd] { fds.items[at] = std.os.PollFd { fd, events: std.os.POLLIN, revents: 0 }; at += 1 }
-        let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(8), wait) catch { std.os.Errno { code } => { if code == std.os.EINTR { continue }; fail std.os.Errno { code } } }
+        for fd in [a.talk.daemon.fd, a.talk.lens.fd, files.fd, a.s.clips.inflow] { fds.items[at] = std.os.PollFd { fd, events: std.os.POLLIN, revents: 0 }; at += 1 }
+        for x in a.talk.lookups { fds.items[at] = std.os.PollFd { fd: x.pipe.fd, events: std.os.POLLIN, revents: 0 }; at += 1 }
+        let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(at), wait) catch { std.os.Errno { code } => { if code == std.os.EINTR { continue }; fail std.os.Errno { code } } }
         if fds.items[0].revents != 0 { a.s.pump(mut got)? }
         if fds.items[1].revents != 0 {
             // Nothing to show and nobody to ask: the next daemon starts us again.
@@ -95,9 +96,10 @@ fn App.due(mut a: App, mut files_at: Option<u64>, now: u64) -> bool needs { Sys 
 /// Milliseconds until the next thing is due; -1 when nothing is.
 fn App.sleep(a: App, files_at: Option<u64>, now: u64) -> i32 needs { Cairo } {
     let next: u64 = 0xffffffffffffffff
-    for t in [files_at, a.talk.beat_at, a.talk.ask_at, a.talk.dial_at, a.talk.lens_end, a.talk.lookups[0].end, a.talk.lookups[1].end, a.talk.lookups[2].end, a.talk.undo_at(), a.note_until, a.blink_at, a.hot_at, a.peek_until, a.leave_at, a.s.repeat_at, a.prefs.wake_at()] {
+    for t in [files_at, a.talk.beat_at, a.talk.ask_at, a.talk.dial_at, a.talk.lens_end, a.talk.undo_at(), a.note_until, a.blink_at, a.hot_at, a.peek_until, a.leave_at, a.s.repeat_at, a.prefs.wake_at()] {
         if t is .Some(at) { next = std.num.min(next, at) }
     }
+    for x in a.talk.lookups { if x.end is .Some(at) { next = std.num.min(next, at) } }
     if a.root != 0 && a.ready && a.frames == 0 { next = std.num.min(next, a.hold_until) }
     if a.s.sheet(a.root) is .Some(w) && w.waiting && a.swap is .None && a.lacks() is .Some(_) { return 0 }
     if a.s.fonts.loader != 0 { next = std.num.min(next, now + 2000000) }

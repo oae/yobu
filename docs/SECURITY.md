@@ -23,8 +23,9 @@ plugins are all plausible.
   default (`providers.x_pictures.network`), FxTwitter is asked for the picture:
   it is not part of X, and learns the number of the post and the address the
   question comes from. It is asked only about posts that X says have a picture.
-  From its answer only an address on X's own picture host is followed, and none
-  of a post marked as sensitive.
+  From its answer only an address on X's own picture host is asked, without
+  following a redirect, and none of a post marked as sensitive. The settings
+  window asks before it gives this permission.
 - SQLCipher is mandatory for persistent mode. Secret Service failure, or a
   history file that its key does not open or that is too damaged, triggers
   memory-only mode and a visible warning. The file is left as it is, but for

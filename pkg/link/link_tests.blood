@@ -151,8 +151,10 @@ test "posts: the address to ask is the site's own, only for a post or a video, a
 }
 
 test "posts: the words of one, without its markup and its shortened links" {
-    assert post_words("<blockquote class=\"twitter-tweet\"><p lang=\"en\" dir=\"ltr\">Idea -&gt; done &amp;amp; <a href=\"https://x.com/b\">@b</a><br><br>It&#39;s <b>up</b> to you <a href=\"https://t.co/Xy\">https://t.co/Xy</a> <a href=\"https://t.co/Zz\">pic.x.com/Zz</a></p>&mdash; Someone (@some_one) <a href=\"x\">May 1, 2026</a></blockquote>") == "Idea -> done &amp; @b  It's up to you  "
-    for odd in ["", "<p", "<p>", "<p>a", "<p>a<", "<p>a<a href=x", "<p>a</p", "no markup at all", "<pre>a</pre>", "<p>a<a>b"] { assert post_words(odd).len() < 3 }
+    assert read_post("<blockquote class=\"twitter-tweet\"><p lang=\"en\" dir=\"ltr\">Idea -&gt; done &amp;amp; <a href=\"https://x.com/b\">@b</a><br><br>It&#39;s <b>up</b> to you <a href=\"https://t.co/Xy\">https://t.co/Xy</a> <a href=\"https://t.co/Zz\">pic.x.com/Zz</a></p>&mdash; Someone (@some_one) <a href=\"x\">May 1, 2026</a></blockquote>") == ("Idea -> done &amp; @b  It's up to you  ", true)
+    for odd in ["", "<p", "<p>", "<p>a", "<p>a<", "<p>a<a href=x", "<p>a</p", "no markup at all", "<pre>a</pre>", "<p>a<a>b"] { assert read_post(odd).0.len() < 3 && !read_post(odd).1 }
+    // Only a link stands for a picture, not words that look like one.
+    for no in ["pic.x.com/a", "a<br>pic.twitter.com/a", "<a href='https://x.com/b'>@b</a>pic.x.com/a", "&gt;pic.x.com/a", "<a href='https://t.co/a'>https://t.co/a</a>"] { assert !read_post("<p dir=ltr>$no</p>").1 }
 }
 
 test "references: names, numbers and what is neither" {
@@ -226,7 +228,8 @@ test "a preview is private, is read back without the network, and a planted link
         Answer { url: "https://publish.x.com/oembed?omit_script=1&dnt=1&url=https%3A%2F%2Fx.com%2Fi%2Fstatus%2F20", pin: "1.1.1.1", meta: "200\napplication/json; charset=utf-8\n\n"
             body: html_page(r#"{"url":"https:\/\/x.com\/some_one\/status\/20","author_name":"Some One","html":"\u003Cblockquote\u003E\u003Cp dir=\"ltr\"\u003EJust setting &amp; up\u003Cbr\u003Ehere \u003C\/p\u003E&mdash; Some One\u003C\/blockquote\u003E","height":null}"#) }
         Answer { url: "https://short.test/a", pin: "1.1.1.1", meta: "301\n\nhttps://x.com/some_one/status/20\n" }
-        Answer { url: "https://x.com/some_one/status/20", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>X</title>") }
+        Answer { url: "https://short.test/b", pin: "1.1.1.1", meta: "301\n\nhttps://x.com/some_one?t=token\n" }
+        Answer { url: "https://x.com/some_one?t=token", pin: "1.1.1.1", meta: "200\ntext/html\n\n", body: html_page("<title>Never asked for</title>") }
         Answer { url: "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dold", pin: "1.1.1.1", meta: "200\napplication/json\n\n"
             body: html_page(r#"{"title":"Old","author_name":"Someone","thumbnail_url":"https://www.a.test/old/hqdefault.jpg"}"#) }
         Answer { url: "https://www.a.test/old/hq720.jpg", pin: "1.1.1.1", meta: "404\nimage/jpeg\n\n", done: false }
@@ -279,7 +282,7 @@ test "a preview is private, is read back without the network, and a planted link
             // The page of a post says nothing without scripts, so it is not asked at all.
             assert (try preview("https://x.com/some_one/status/21?s=46&t=token")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
             assert preview("https://www.reddit.com/r/a/comments/b2/?share_id=token&utm_source=share")?.title == "From the page"
-            assert (try preview("https://x.com/some_one?s=21")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
+            for u in ["https://x.com/some_one?s=21", "https://short.test/b"] { assert (try preview(u)).err() == .Some(yobu.base.Fault { why: "not_a_page" }) }
             assert preview("https://old.reddit.com/r/made_up/comments/b1/c_d/")? == yobu.base.UrlPreview { title: "A made-up post", description: "r/made_up · u/someone", host: "reddit.com", image_path: "" }
         }
         let none: Vec<Answer> = []
@@ -333,6 +336,9 @@ test "the picture of an X post: only when allowed, only when it has one, only fr
         post(7, "Else $pic"), told(7, "null")
         post(8, "Else $pic")
         post(9, "Else $pic"), told(9, "{\"media\":{\"all\":[{\"url\":\"https://pbs.twimg.com.a.test/i.png\"}]}}")
+        // X's picture host sends to another one, and does not answer.
+        post(10, "Else $pic"), told(10, "{\"media\":{\"all\":[{\"url\":\"https://pbs.twimg.com/away.png\"}]}}")
+        Answer { url: "https://pbs.twimg.com/away.png?name=small", pin: "1.1.1.1", meta: "302\n\nhttps://www.a.test/i.png\n" }
         Answer { url: "https://pbs.twimg.com/media/a.jpg?name=small", pin: "1.1.1.1", meta: "200\nimage/png\n\n", body: png.clone() }
         Answer { url: "https://www.a.test/i.png", pin: "1.1.1.1", meta: "200\nimage/png\n\n", body: png.clone() }
     ]
@@ -358,10 +364,10 @@ test "the picture of an X post: only when allowed, only when it has one, only fr
                     assert p.title == "Some One" && p.description == words && p.w == wide && (p.image_path != "") == (wide == 1)
                 }
                 assert early("https://x.com/some_one/status/3")?.1 == ""
-                for n in 4u64..10 {
+                for n in 4u64..11 {
                     let p = preview("https://x.com/some_one/status/$n?s=46")?
                     // Only where nobody answered is the picture asked for again.
-                    assert p.description == "Else" && p.image_path == "" && still_asked("https://x.com/some_one/status/$n?s=46") == (wide == 0 || n == 8)
+                    assert p.description == "Else" && p.image_path == "" && still_asked("https://x.com/some_one/status/$n?s=46") == (wide == 0 || n == 8 || n == 10)
                 }
             }
             // The switch counts for the links that were looked up before it, and X is not asked again.
