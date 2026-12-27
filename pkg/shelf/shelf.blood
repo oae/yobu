@@ -120,9 +120,11 @@ pub struct App {
     /// The key those words speak of.
     pub note_key: str = ""
     pub note_until: Option<u64> = .None
-    pub note_show: Spring = Spring { pull: FADE, near: 0.004 }
-    /// The middle was taken, so it stands at the end.
-    pub note_aside: bool = false
+    pub note_show: Clock = Clock {}
+    /// Where it stands, from how many pixels away it comes, and what the words about a deletion take in the bar.
+    pub note_x: f64 = 0.0
+    pub note_from: f64 = 0.0
+    pub undo_w: f64 = 0.0
     pub empty: Empty = Empty {}
 
     pub slots: Vec<Slot> = []
@@ -131,7 +133,10 @@ pub struct App {
     /// Other cards take the place of those shown. The next frame waits for them, so that the row is never empty.
     /// There were as many places as this says.
     priv swap: Option<u64> = .None
+    /// Those that come belong to another tab or source.
+    priv turned: bool = false
     pub veil: Veil = Veil {}
+    pub edits: Edits = Edits {}
     pub pin: Pin = Pin {}
     pub scroll: Spring = Spring { near: 0.5 }
     /// How fast the fingers move the row, and when they or a step last did.
@@ -273,6 +278,7 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     a.stale = Stale {}
     a.hold_until = if a.quick { now } else { now + PATIENCE }
     a.talk.many = PAGE
+    a.talk.turned = false
     a.look.now = std.sys.Clock.wall().ns / 1000000000
     if a.root == 0 { a.filled = false; a.build()? } else {
         a.s.take_clicks(a.root)
@@ -517,8 +523,8 @@ fn App.forget(mut a: App) needs { Sys } {
 }
 
 fn App.still(a: App) -> bool {
-    for s in [a.reveal, a.scroll, a.hot_show, a.note_show, a.report.show, a.tip.show] { if !s.still() { return false } }
-    if !a.lip.still() || !a.glow.still() || !a.src_glow.still() || !a.tabs_in.still() || !a.ring.still() || !a.ring_was.still() || a.veil.id != "" || a.pin.id != "" { return false }
+    for s in [a.reveal, a.scroll, a.hot_show, a.report.show, a.tip.show] { if !s.still() { return false } }
+    if !a.lip.still() || !a.note_show.still() || !a.glow.still() || !a.src_glow.still() || !a.tabs_in.still() || !a.ring.still() || !a.ring_was.still() || a.veil.id != "" || a.pin.id != "" { return false }
     for s in a.slots { if !s.still() { return false } }
     a.empty.still() && a.full.still() && a.made.still()
 }
@@ -584,7 +590,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.step_veil(dt)
     // A card that goes to the front shows its star first.
     let star = if a.grows(a.pin.id) && a.pin.go.at < LIFT { a.pin.id.clone() } else { "" }
-    for i in 0..a.slots.len() { if a.slots[i].late && a.is_clear(i) { a.slots[i].late = false } }
+    for i in 0..a.slots.len() { let s = a.slots[i]; if s.late && (s.drawn || s.held) && a.is_clear(i) { a.slots[i].late = false } }
     for x in mut a.slots {
         if !x.hop || x.id != star { x.step(dt) }
         // It is there, or is not the chosen one any more: what Enter does stands beside it again.
