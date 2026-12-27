@@ -56,8 +56,7 @@ test "themes: those that come with Yobu are tidy, complete and readable" {
             assert s.is_dark() == dark && s.weak().is_empty()
         }
     }
-    assert built_in("") is .None && built_in("wallpaper") is .None && MOTIONS.len() == BUILT_IN.len()
-    for name in MOTIONS { assert some(Motion.of(name))?.name() == name }
+    assert built_in("") is .None && built_in("wallpaper") is .None
 }
 
 test "themes: all that is worked out can be read, whatever the two colours are" {
@@ -66,7 +65,7 @@ test "themes: all that is worked out can be read, whatever the two colours are" 
         seed = random(seed)
         let s = Side { canvas: (seed >> 20 & 0xffffffff).to_u32() | 255, accent: (seed >> 32).to_u32() | 255 }
         let c = s.colors()
-        assert contrast(c.text, c.card) >= 4.5 && contrast(c.muted, c.card) >= 4.5 && contrast(c.on_accent, c.accent) >= 4.5 && contrast(c.on_cover, c.cover) >= 4.5 && contrast(c.on_cover, c.cover_deep) >= 4.5
+        assert contrast(c.text, c.card) >= 4.5 && contrast(c.muted, c.card) >= 4.5 && contrast(c.on_accent, c.accent) >= 4.5
         // The light of a middle ground is too close to both ends for its mixtures, and only for those.
         for w in s.weak() { assert w.name == "accent" || w.name == "danger" || w.name == "accentText" || w.name == "star" && w.on == "card with accent" }
         assert contrast(c.on_accent, c.accent_lit()) >= 4.5
@@ -110,7 +109,7 @@ test "themes: none can hide a warning, a question or the way to another theme" {
     } }
     // Everything in one colour: Yobu's own colours, for all of it.
     for color in [BLACK, WHITE, 0x2050c0ff, 0x808080ff] {
-        let flat = Side { canvas: color, accent: color, own: [color; 18] }
+        let flat = Side { canvas: color, accent: color, own: [color; 17] }
         assert flat.silent().len() == TELLINGS.len() && all_told(flat.colors())
         assert luminance(flat.colors().telling(.Question).pane) < MIDDLE == flat.is_dark()
     }
@@ -160,18 +159,17 @@ test "themes: what a side sets itself stays, and the rest goes around it" {
     let weak = [w.name.clone() for w in s.weak()]
     assert weak.contains("text") && weak.contains("comment") && !weak.contains("soft")
     // A card set to white in a dark theme: words are worked out for the canvas and the card, and end at white.
-    assert Side { canvas: 0x000000ff, accent: 0xff0000ff, own: { let own: [u32; 18] = [0; 18]; own[CARD] = 0xffffffff; own } }.colors().text == 0xffffffff
+    assert Side { canvas: 0x000000ff, accent: 0xff0000ff, own: { let own: [u32; 17] = [0; 17]; own[CARD] = 0xffffffff; own } }.colors().text == 0xffffffff
 }
 
 test "themes: comments, commas and a byte order mark are allowed, and a name may be written with escapes" {
     let r = Theme.read("\u{feff}// mine\n{ \"yobu\": 1, /* a\nb */ \"n\\u0061me\": \" Caf\u{e9} \", \"dark\": { \"canvas\": \"#000\", \"accent\": \"#fff\", }, \"later\": [1, 2,], }\n// end")?
-    assert r.theme.name == "Caf\u{e9}" && r.theme.by == "" && r.theme.motion == .Plain && r.theme.light is .None && r.strays == ["later"]
+    assert r.theme.name == "Caf\u{e9}" && r.theme.by == "" && r.theme.light is .None && r.strays == ["later"]
     assert Theme.read("{\"yobu\":1,\"name\":\"a // b\",\"dark\":{\"canvas\":\"#000\",\"accent\":\"#fff\"}}")?.theme.name == "a // b"
 }
 
 /// Texts that are no theme, and what is said of them. The line is left out where it is the first.
 fn mistakes() -> Vec<(str, str)> {
-    let side = "{ \"canvas\": \"#000\", \"accent\": \"#fff\" }"
     let all: Vec<(str, str)> = [
         ("", "The file ends too early.")
         ("[]", "A theme starts with { and ends with }.")
@@ -191,7 +189,6 @@ fn mistakes() -> Vec<(str, str)> {
         ("{ \"yobu\": 1, \"name\": \"${"m".repeat(49)}\" }", "\"name\" is longer than 48 characters.")
         ("{ \"yobu\": 1, \"name\": \"a\" }", "The theme has neither \"dark\" nor \"light\".")
         ("{ \"yobu\": 1, \"name\": \"a\", \"name\": \"b\" }", "\"name\" is there twice.")
-        ("{ \"yobu\": 1, \"name\": \"a\", \"motion\": \"lava\", \"dark\": $side }", "There is no motion \"lava\". There are: plain, blood, water, fire, leaves, ink, bubbles.")
         ("{ \"yobu\": 1, \"name\": \"a\",\n \"dark\": 3 }", "Line 2: \"dark\" has to start with { and end with }.")
         ("{ \"yobu\": 1, \"name\": \"a\",\n \"dark\": { \"accent\": \"#fff\" } }", "Line 2: \"dark\" needs a \"canvas\".")
         ("{ \"yobu\": 1, \"name\": \"a\", \"light\": { \"canvas\": \"#fff\" } }", "\"light\" needs an \"accent\".")
@@ -396,17 +393,15 @@ test "themes: which one is worn" {
         assert c.wear(.None, "", dir) == Worn {} && c.wear(.Some(false), "", dir) == Worn {}
         // The wallpaper goes first while the source says so.
         let got = c.wear(.None, scheme, dir)
-        assert got.colors.accent == 0xabcdefff && got.colors.canvas == 0x101010ff && got.colors.card == Colors {}.card && got.colors.keyword == 0xabcdefff && got.dark && got.motion == .Plain
+        assert got.colors.accent == 0xabcdefff && got.colors.canvas == 0x101010ff && got.colors.card == Colors {}.card && got.colors.keyword == 0xabcdefff && got.dark
         c.theme.mode = "desktop"
         c.theme_source = "theme"
         let no: Option<bool> = .None
         for (desktop, file, dark) in [(Option<bool>.Some(false), "", false), (Option<bool>.Some(true), scheme.clone(), true), (no, scheme.clone(), false), (no, "", true), (no, "{", true)] { assert c.wear(desktop, file, dir).dark == dark }
         c.theme.dark = "blood"
-        assert c.wear(.Some(true), "", dir) == Worn { colors: some(some(built_in("blood"))?.dark)?.colors(), motion: .Blood, dark: true }
-        c.theme.motion = "ink"
-        assert c.wear(.Some(true), "", dir).motion == .Ink
+        assert c.wear(.Some(true), "", dir) == Worn { colors: some(some(built_in("blood"))?.dark)?.colors(), dark: true }
         c.theme_source = "builtin"
-        assert c.wear(.Some(false), "", dir) == Worn { colors: light, motion: .Ink, dark: false }
+        assert c.wear(.Some(false), "", dir) == Worn { colors: light, dark: false }
         // A theme that is gone, or has not this side.
         c.theme_source = "theme"
         add_theme(dir, dark_one("Night", 0x000000ff), "")?
@@ -431,7 +426,7 @@ test "themes: which one is worn" {
         // What was not worn is not brought up by a choice for the other side.
         c.theme_source = "builtin"
         c.choose("blood", some(built_in("blood"))?, .Some(true))
-        assert c.theme.dark == "blood" && c.theme.light == "yobu" && c.theme.motion == "ink"
+        assert c.theme.dark == "blood" && c.theme.light == "yobu"
     }
 }
 
@@ -478,7 +473,7 @@ test "themes: broken and hostile text is refused, never more" {
         "[".repeat(deep), "{\"yobu\":".repeat(deep / 4), "{\"yobu\":1,\"name\":\"a\",\"dark\":${"[".repeat(deep)}", "/*".repeat(deep), "\"\\".repeat(deep), "{\"${"a".repeat(deep)}\":1}"
         "{\"yobu\":1,\"name\":\"${"\\u0061".repeat(deep / 4)}\"}", "{\"yobu\":1${",\"a\":1".repeat(deep / 4)}}", "{\"yobu\":${"9".repeat(deep)}}"
         "{\"tokenColors\":[${"{\"scope\":[],\"settings\":{}},".repeat(deep / 20)}]}", "{\"yobu\":1,\"name\":\"a\",\"dark\":{\"canvas\":\"${"#".repeat(deep)}\",\"accent\":\"#fff\"}}"
-        "{\"yobu\":1,\"name\":\"\\ud800\"}", "{\"yobu\":1,\"name\":\"\\u0000\"}", "{\"yobu\":1,\"name\":\"a\",\"motion\":\"${"\u{1f9b8}".repeat(9999)}\"}"
+        "{\"yobu\":1,\"name\":\"\\ud800\"}", "{\"yobu\":1,\"name\":\"\\u0000\"}", "{\"yobu\":1,\"name\":\"a\",\"by\":\"${"\u{1f9b8}".repeat(9999)}\"}"
     ] {
         // What is said about it stays short, too.
         let said = wrong(text)
@@ -504,7 +499,6 @@ test "themes: the specification, the schema and the code name the same things" {
         let spec = std.sys.Fs.read_text("docs/THEME-SPEC.md")?
         let schema = std.bytes.of_str(std.sys.Fs.read_text("docs/theme.schema.json")?)
         let names = [n.clone() for n in COLOR_NAMES]
-        let motions = [n.clone() for n in MOTIONS]
         let top = [r[1].clone() for r in rows(spec, "### 1.1", "### 1.2")?]
         assert top == keys_at(schema.view_of(), ["properties"])? && top.len() == TOP.len()
         for name in top { assert one_of(TOP, name) }
@@ -515,7 +509,6 @@ test "themes: the specification, the schema and the code name the same things" {
         for i in 0..COLOR_NAMES.len() { assert table[i + 2][2] == if i < KEYWORD { "colors" } else { "code" } }
         assert keys_at(schema.view_of(), ["definitions", "side", "properties", "colors", "properties"])? == names[0..KEYWORD].to_vec()
         assert keys_at(schema.view_of(), ["definitions", "side", "properties", "code", "properties"])? == names[KEYWORD..].to_vec()
-        assert [r[1].clone() for r in rows(spec, "## 5.", "## 6.")?] == motions && keys_at(schema.view_of(), ["properties", "motion", "enum"])? == motions
         let steps = rows(spec, "**1. Surfaces.**", "**2. Words.**")?
         assert steps.len() == DARK.len()
         for i in 0..DARK.len() {
@@ -549,7 +542,7 @@ test "themes: the examples of the guide are themes, and it answers every message
     provide { std.sys.SystemFs } {
         let guide = std.sys.Fs.read_text("docs/THEMES.md")?
         let all = examples(guide)
-        assert all.len() == 16
+        assert all.len() == 15
         for text in all {
             let r = Theme.read(text)?
             assert r.strays.is_empty()
@@ -595,11 +588,11 @@ test "themes: the test vectors of the specification" {
                 continue
             }
             for part in line.split_whitespace() { if part.starts_with("#") { got.push(some(parse_color(part))?) } }
-            if got.len() < 21 { continue }
+            if got.len() < 17 { continue }
             let c = side.colors()
             assert got == [
                 c.card, c.well, c.pane, c.raised, c.hover, c.line, c.text, c.soft, c.muted, c.on_accent, c.accent_text, c.star, c.danger
-                c.cover, c.cover_edge, c.cover_deep, c.on_cover, c.keyword, c.string, c.number, c.comment
+                c.keyword, c.string, c.number, c.comment
             ]
             sides += 1
         }

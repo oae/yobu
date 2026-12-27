@@ -151,7 +151,7 @@ Themes.called(t, name) -> Option<u64>, theme_called(dir, name) -> Option<Listed>
 Themes.side_of(t, config, dark) -> str                // the id of what a side wears, Yobu's own standing in
 slug_of(name) -> str, same_name(a, b) -> bool         // the id of a name; two names with one id are the same
 add_theme(dir, t, how) -> Added { id, name, result }, remove_theme(dir, id)
-Config.wear(c, desktop: Option<bool>, scheme_text(), themes_dir()) -> Worn { colors, motion, dark }
+Config.wear(c, desktop: Option<bool>, scheme_text(), themes_dir()) -> Worn { colors, dark }
 Config.choose(mut c, id, theme, only: Option<bool>)   // both sides it has, or one: .Some(true) is dark
 scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caelestia's file: the wallpaper's colours
 ```

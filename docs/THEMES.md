@@ -12,7 +12,6 @@ You do not have to know anything about programming. A theme is a small text file
 - [Change single colours](#change-single-colours)
 - [Light and dark](#light-and-dark)
 - [The colours of code](#the-colours-of-code)
-- [Motion](#motion)
 - [Can everything be read?](#can-everything-be-read)
 - [Give a theme to somebody else](#give-a-theme-to-somebody-else)
 - [Bring one over from T3 Code or VS Code](#bring-one-over-from-t3-code-or-vs-code)
@@ -87,7 +86,7 @@ What the lines mean:
 | `"canvas"` | The ground: the colour of the shelf behind the cards. |
 | `"accent"` | The colour of what is chosen: the tab, the ring around a card, switches, buttons. |
 
-You may also say who made it, with `"by": "Your name"`, and choose a [motion](#motion).
+You may also say who made it, with `"by": "Your name"`.
 
 ### Change it and watch
 
@@ -157,7 +156,7 @@ If your editor can help with JSON files, add this line and it suggests every nam
 
 ## Change single colours
 
-Yobu works out 18 more colours from your two. If you do not like one of them, set it yourself. Put it into `"colors"`:
+Yobu works out 17 more colours from your two. If you do not like one of them, set it yourself. Put it into `"colors"`:
 
 ```json
 {
@@ -183,8 +182,6 @@ This is what each name paints:
 
 ![The settings, with the names of the colours that are seen best there](../assets/theme-colors-settings.webp)
 
-`cover` is in neither of them: it is seen only while something moves.
-
 | Name | What it paints |
 |---|---|
 | `card` | cards, the search field, the settings window |
@@ -200,7 +197,6 @@ This is what each name paints:
 | `accentText` | the accent where it is a word or an icon: links, found words, the kind of a card |
 | `star` | favourites |
 | `danger` | deleting, errors, what was too large to keep |
-| `cover` | what covers a secret, and what the [motions](#motion) are made of |
 
 `canvas` and `accent` stand beside `"colors"`, not in it.
 
@@ -271,43 +267,6 @@ Copied code has four colours of its own. They go into `"code"`:
 | `comment` | notes in the code | like `muted` |
 
 Everything else in the code has the colour `text`. The [picture above](#change-single-colours) is this theme.
-
-## Motion
-
-A theme can also say how things move. When you delete a card, bring it back or uncover a secret, something happens. What
-it is made of is the motion of the theme:
-
-| Motion | What you see | Ours with it |
-|---|---|---|
-| `plain` | things fade and slide, nothing more | Yobu |
-| `blood` | thick and heavy: it runs down and hangs on | Blood |
-| `water` | a tide with small waves, foam and drops | Ocean |
-| `fire` | a glowing edge that eats its way, sparks and ash | Ember |
-| `leaves` | leaves that unfold, turn and drift down | Grove |
-| `ink` | ink that blooms in water and thins out | Iris |
-| `bubbles` | bubbles that rise, meet and pop | T3 Chat |
-
-One line says it, beside the name:
-
-```json
-{
-  "yobu": 1,
-  "name": "Rust and Rain",
-  "motion": "water",
-  "dark": {
-    "canvas": "#1a1614",
-    "accent": "#e07a4f",
-    "colors": { "cover": "#2f6f8f" }
-  }
-}
-```
-
-- Without the line a theme is `plain`.
-- The colour of the motion is `cover`. If you leave it out, it is a darker accent. Here it is blue, so the rain is blue
-  while the rest is the colour of rust.
-- Every motion goes with every theme.
-- If you like another motion better, or none, choose it on the page Themes under **Motion**. **Theme's own** is what
-  the theme says, **Plain** is quiet for every theme.
 
 ## Can everything be read?
 
@@ -488,7 +447,6 @@ theme_source = "theme"
 light = "ocean"      # the first word of a line in the list, or the name of the theme
 dark = "night-harbor"
 mode = "desktop"     # or "light", "dark"
-motion = "theme"     # or "plain", "blood", "water", "fire", "leaves", "ink", "bubbles"
 ```
 
 A shelf that is open changes when you save this file, so a script can change the theme too.
@@ -530,7 +488,6 @@ You want brown ink on old paper, and the same by candlelight for the evening.
      "yobu": 1,
      "name": "Old Paper",
      "by": "Mira",
-     "motion": "ink",
      "light": {
        "canvas": "#f4ecd8",
        "accent": "#8a3b12",
@@ -577,7 +534,6 @@ You want brown ink on old paper, and the same by candlelight for the evening.
      "yobu": 1,
      "name": "Old Paper",
      "by": "Mira",
-     "motion": "ink",
      "light": {
        "canvas": "#f4ecd8",
        "accent": "#8a3b12",
@@ -705,13 +661,12 @@ rainy forest at dawn".
 Answer with one JSON object in a code block and nothing else. The rules:
 
 - "yobu": 1 and "name" (1 to 48 characters) are needed. "by" is optional.
-- "motion" is optional. It is one of: plain, blood, water, fire, leaves, ink, bubbles.
 - There is a "dark" side, a "light" side, or both. Make both unless I say otherwise.
 - Every side needs "canvas", the ground, and "accent", the colour of what is chosen. All
   other colours are worked out from these two, so leave out what does not need to be
   special.
 - A side may have "colors" with any of these names, and no others: card, well, pane, raised,
-  hover, line, text, soft, muted, onAccent, accentText, star, danger, cover.
+  hover, line, text, soft, muted, onAccent, accentText, star, danger.
 - A side may have "code" with any of these names, and no others: keyword, string, number,
   comment.
 - Every colour is a string like "#1a2b3c". No transparency, no names of colours, no rgb().
@@ -728,7 +683,6 @@ An example:
 {
   "yobu": 1,
   "name": "Rainy Forest",
-  "motion": "leaves",
   "dark": {
     "canvas": "#111a17",
     "accent": "#6fc3a0",
@@ -771,11 +725,10 @@ After you mend it there may be another one.
 | `This theme needs a newer Yobu.` | The theme uses something that your Yobu does not know. Update Yobu. |
 | `The theme has no "name".` | Add `"name": "My Theme",`. |
 | `"name" is empty.` | Write a name with at least one letter, digit or sign. |
-| `"name" has to be text in quotes.` | Write `"name": "My Theme"`, with the quotes. The same goes for `"by"` and `"motion"`. |
+| `"name" has to be text in quotes.` | Write `"name": "My Theme"`, with the quotes. The same goes for `"by"`. |
 | `"name" is longer than 48 characters.` | Make it shorter. |
 | `"name" has a character that cannot be seen.` | Such characters sneak in when you copy from web pages. Delete the name and type it. |
 | `"name" is there twice.` | Delete one of the two lines. Any name can be there only once. |
-| `There is no motion "lava". There are: plain, blood, water, fire, leaves, ink, bubbles.` | Take one of the names from [Motion](#motion). |
 | `The theme has neither "dark" nor "light".` | Add at least one side. |
 | `"dark" has to start with { and end with }.` | A side, `"colors"` and `"code"` are lists of names in `{ }`. |
 | `"dark" needs a "canvas".` | Add the ground of this side. |
