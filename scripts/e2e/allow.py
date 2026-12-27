@@ -1,7 +1,7 @@
 """Who may ask for what about plugins, and what a yes is good for, with the real programs. `t` is e2e.py with its helpers.
 
 Whoever writes a plugin, puts folders where Yobu looks for them, or runs a program as the person is hostile here."""
-import json, os, platform, shutil, socket, struct, threading, time
+import json, os, platform, re, shutil, socket, struct, threading, time
 import image
 
 # What `own_request` in own.blood has. For all of it a person has clicked or pressed a key on what Yobu drew.
