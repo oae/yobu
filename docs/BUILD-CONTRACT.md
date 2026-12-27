@@ -604,6 +604,7 @@ open a new one comes in at the end and none goes. `sources` is asked before `que
   (`App.was_read`), and only when it was pressed anew. Whatever draws an entry keeps to these two.
 - **While the settings are open the keyboard is theirs**, and the shelf only shows. But when it is called while another program has the
   keyboard, it is as if they were not there: it takes the keys and pastes (`App.hears`), until their window gets the keyboard back.
+  Where there is room it stands beside them all the time, and is called there just the same (`App.step_in`).
 - When the screen is locked Hyprland ends the shelf's grab, which is `Input.Outside`: it hides, and its field is empty.
 - `news` in the answer to `sources` are plugins that were allowed a moment ago. The shelf says so once no other words show,
   and sends `plugin_told` when a frame with the whole words was on the screen.

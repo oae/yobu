@@ -744,6 +744,36 @@ fn called_beside_the_settings(dir: str) needs { Sys, std.sys.Clock.TestControl }
     }
 }
 
+/// On a side edge the shelf stands beside the settings all the time, without the keyboard. Called from another program it gets it.
+fn called_where_it_stands(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.s.grabs = 1
+    for how in ["show", "toggle"] {
+        d.a.cfg.edge = "left"
+        d.a.show("made-up", std.sys.Clock.now())?
+        d.size()?
+        let _ = d.rest()?
+        d.a.open_prefs()?
+        let _ = d.rest()?
+        assert d.a.open && !d.keys && !d.a.s.holding()
+        d.a.s.focus = 0
+        d.a.obey(yobu.base.Event { event: how.clone(), monitor: "made-up" })?
+        let _ = d.rest()?
+        assert d.a.open && d.keys && d.a.s.holding()
+        d.a.obey(yobu.base.Event { event: "toggle", monitor: "made-up" })?
+        assert !d.a.open
+        // Called from the settings it goes, as it does without them.
+        let _ = d.rest()?
+        d.a.s.focus = d.a.prefs.root
+        for on in [true, false] {
+            d.a.obey(yobu.base.Event { event: "toggle", monitor: "made-up" })?
+            let _ = d.rest()?
+            assert d.a.open == on && !d.a.hears() && !d.a.s.holding()
+        }
+        d.a.close_prefs()?
+    }
+}
+
 /// A plugin that was allowed is told of once, when the words were to see as a whole.
 fn news_once(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.open(dir)?
@@ -852,7 +882,7 @@ fn on_its_own(which: Case) needs { Sys } fails { std.sys.IoError, std.os.Errno, 
             .News => news_once(dir)?
             .Off => what_is_off_is_off(dir)?
             .Back => the_clipboard_comes_back(dir)?
-            .Apart => called_beside_the_settings(dir)?
+            .Apart => { called_beside_the_settings(dir)?; std.sys.Fs.remove("$dir/door") ?? (); called_where_it_stands(dir)? }
         }
     }
 }
