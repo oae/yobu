@@ -84,6 +84,34 @@ test "fonts: an emoji the font cannot draw as one picture is not offered" {
     }
 }
 
+/// So much of the files that this process uses is in its memory, in KB.
+fn of_files() -> i64 needs { std.sys.Fs } {
+    let all: i64 = 0
+    let own: i64 = 0
+    for l in (std.sys.Fs.read_text("/proc/self/smaps_rollup") ?? "").lines() {
+        let words = [w.clone() for w in l.split(" ") if w != ""]
+        if words[0] == "Rss:" { all = std.num.parse_i64(words[1]) ?? 0 }
+        if words[0] == "Anonymous:" { own = std.num.parse_i64(words[1]) ?? 0 }
+    }
+    all - own
+}
+test "fonts: the look for emoji that the font lacks reads none of its pictures" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Cairo, Posix, std.Unsafe } {
+        let t = std.r#test.TempDir.with_prefix("yobu-look")?
+        defer t.close_quiet()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", t.path().clone())])?) } {
+            let f = Fonts.open()
+            let all = yobu.base.List.open("assets/plugins/emoji/items.tsv")?
+            lay(f, "😀", Type {}, []).drop()
+            let was = of_files()
+            assert was > 0
+            f.hide_undrawn(mut all)
+            // The pictures of Noto Color Emoji are 10 MB.
+            assert of_files() - was < 3000
+        }
+    }
+}
+
 /// A sheet of its own in memory with one emoji on it, 160 by 130.
 fn drawn_emoji(f: Fonts, s: str, scale: f64, once: bool) -> (Pen, bool) needs { Cairo, std.Unsafe } {
     let p = Pen.plate(f, 160.0, 130.0, scale)

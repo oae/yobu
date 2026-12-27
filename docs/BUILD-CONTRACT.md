@@ -302,7 +302,8 @@ What a plugin without code offers. `docs/LISTS.md` has the format for authors, `
   of its own text, also when what was taken is a tone of it. `was_used` counts one more.
 - Only for the emoji: `Fonts.hide_undrawn(list)` in the shelf takes out what the installed font has no picture for, and
   the tones of an emoji when only they are too new. It takes about 2 ms, once, after the fonts are there (`await`) and
-  before the tab is drawn.
+  before the tab is drawn. It asks HarfBuzz, not pango: pango looks at the picture of each glyph that it places, and for
+  the whole list that kept the font in memory, 11 MB, as long as the shelf lived.
 - `pkg/base/built.blood` has every emoji that Unicode builds with characters that cannot be seen. `scripts/make-emoji.py`
   writes it together with the list, so both are of the same Unicode version.
 
