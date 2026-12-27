@@ -1,0 +1,73 @@
+/// The bar while other sources, tabs and words come into it: how many of each have room, and that nothing of it moves.
+namespace yobu.shelf
+
+const KINDS: [str; 7] = ["favorite", "url", "image", "code", "color", "emoji", "file"]
+/// The daemon has clips of the first `n` kinds from now on.
+fn Desk.has_kinds(mut d: Desk, n: u64) { d.has = [KINDS[k].clone() for k in 0..n] }
+fn Desk.wide_as(mut d: Desk, wide: f64) needs { Sys } fails { std.os.Errno } {
+    let got: Vec<Input> = []
+    d.a.s.sized(d.a.root, wide, 936.0, mut got)
+    for e in got { d.a.take(e)? }
+}
+/// Opens it anew on a screen of this width, with the sources that are there already.
+fn Desk.opened(mut d: Desk, wide: f64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    if d.a.open { d.a.hide(); d.a.tear_down(); d.a.forget() }
+    d.a.show("made-up", std.sys.Clock.now())?
+    d.wide_as(wide)?
+    d.say(dozen())?
+    let _ = d.rest()?
+}
+/// The daemon answers a query, and warns.
+fn Desk.say_warned(mut d: Desk, words: str) needs { Sys } fails { std.os.Errno } {
+    let data = std.json.encode(yobu.base.QueryResponse { elapsed_micros: 1, has: d.has.clone(), items: dozen(), memory_only: false, query: "", warning: if words == "" { .None } else { .Some(words.clone()) } })
+    d.a.answer(.Query, yobu.base.Reply { ok: true, data })?
+}
+/// The right end of the last tab, and how much of the bar there is after it.
+fn Desk.after_tabs(d: Desk) -> f64 { d.a.tabs_at().0 + d.a.tabs_wide() }
+fn Desk.has_words_place(d: Desk) -> bool { d.after_tabs() + APART * 2.0 + d.a.undo_w <= d.a.buttons_at().0 + 0.51 }
+/// A pixel of something that stands on the shelf.
+fn Desk.dot(d: Desk, n: Node, x: f64, y: f64) -> u32 needs { std.Unsafe } {
+    let .Some(i) = d.a.s.slab_of(n.buffer) else { return 0 }
+    std.ffi.MutPtr.from_raw<u32>(d.a.s.mem.at + d.a.s.slabs[i].at + (y.to_u64() * n.pixels_w.to_u64() + x.to_u64()) * 4).read()
+}
+
+
+/// What stands in the bar for a moment, and a warning there, are fitted again to what comes in before them.
+fn words_give_way(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_titled(dir, 9)?
+    for wide in [1024.0f64, 1152.0, 1200.0, 2400.0] { for how in ["tabs", "source", "sources"] {
+        d.offer(titled(if how == "sources" { 2 } else { 9 }), [])?
+        d.has_kinds(4)
+        d.opened(wide)?
+        let bad = if wide > 2200.0 { "A made-up warning that has a lot to say about something in the settings that is not as it was meant, and it goes on for longer than there is room" } else { "" }
+        d.say_warned(bad)?
+        d.a.tell("Calculator can be used now")?
+        d.pass(0.3)?
+        assert d.a.parts.note.at_x.to_f64() >= d.after_tabs() + APART - 0.51
+        d.has_kinds(7)
+        match how { "tabs" => d.say_warned(bad)?, "sources" => { d.offer(titled(9), [])?; d.say_warned(bad)? }, _ => { d.alt_digit(2)?; d.hand_over(LIST)? } }
+        d.pass(0.3)?
+        let (note, banner) = (d.a.parts.note, d.a.parts.banner)
+        assert note.strength() == OPAQUE && note.at_x.to_f64() + note.w <= d.a.buttons_at().0 - APART + 0.51
+        assert (if wide > 2200.0 { banner.at_x.to_f64() } else { note.at_x.to_f64() }) >= d.after_tabs() + APART - 0.51
+        if wide > 2200.0 { assert banner.strength() == OPAQUE && note.at_x.to_f64() >= banner.at_x.to_f64() + banner.w + 9.0 }
+        d.a.end_note()
+        d.a.go_source(0)?
+    } }
+}
+
+enum Row { Words }
+fn bar_alone(which: Row) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which {
+            .Words => words_give_way(dir)?
+        }
+    }
+}
+test "a message and a warning in the bar give way to what comes in before them" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { bar_alone(.Words)? }
+}

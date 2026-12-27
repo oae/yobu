@@ -574,6 +574,7 @@ open a new one comes in at the end and none goes. `sources` is asked before `que
   On a narrow screen the marks of the tabs stand closer together for it, and `icons_fit` leaves some icons to "…", three places at
   least, so that eight tabs have 32 px each. Only below some 900 px do the words lie on the last marks.
   Longer ones take two lines, and what does not fit then lies over the end of the tabs, never over a card or a warning.
+  `App.lay_bar` fits them and a warning again when the bar gets other icons or tabs.
 - Hyprland shows the last row of pixels twice when a surface is no whole number of pixels high, as with a scale of 1.6.
   So a part of the bar is drawn with `sketch_part` and `finish_part`: it has a row more then, with nothing in it, and what
   has a ground of its own ends at a whole pixel (`App.whole`).
