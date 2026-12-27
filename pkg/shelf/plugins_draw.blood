@@ -40,7 +40,7 @@ fn App.draw_plugin_line(mut a: App, p: Pen, i: u64, line: Line, r: Rect) -> Vec<
             p.show(l, IN, r.h - l.h - 9.0)
             if line.unit != "" {
                 let right = p.lay(line.unit, NOTE.in_color(t.muted), [])
-                p.show(right, r.w - IN - right.w, r.h - right.h - 9.0)
+                p.show(right, r.w - IN - right.w, r.h - l.h - 9.0 + l.base() - right.base())
                 right.drop()
             }
             l.drop()
@@ -54,7 +54,7 @@ fn App.draw_plugin_line(mut a: App, p: Pen, i: u64, line: Line, r: Rect) -> Vec<
             let _ = p.text(line.about, IN + x, 8.0, words_type(line.key).in_color(color).within(wide - x, MANY))
             []
         }
-        .Own => { a.draw_own(p, line, r, t); [] }
+        .Own => { p.fact(line, r, t); [] }
         .Chips => {
             let x = IN
             for name in line.names { x += a.draw_chip(p, name, line.key, x, (r.h - 32.0) / 2.0, t) + 8.0 }
@@ -101,16 +101,18 @@ fn App.draw_entry(mut a: App, p: Pen, i: u64, line: Line, r: Rect, t: yobu.base.
     p.fill(rect(IN + x, 0.0, r.w - IN * 2.0 - x, 1.0), round(0.0), alpha(t.line, 0.5))
     let ground = rect(x, 4.0, r.w - x, r.h - 7.0)
     if opens { p.fill(ground, round(16.0), mix(t.card, t.raised, 0.6 * a.prefs.lit(i, 1))) }
-    let tile = rect(IN + x, ((r.h - 40.0) / 2.0).round(), 40.0, 40.0)
+    // The middle below the line above the row, for all that is not text.
+    let y = ((r.h + 1.0) / 2.0).round()
+    let tile = rect(IN + x, y - 20.0, 40.0, 40.0)
     p.fill(tile, round(12.0), t.raised)
     let (icon, asks) = if row is .Some(w) { (w.icon.clone(), note_of(w).1) } else { ("", line.has_plugin() || line.key == "") }
     p.mark(mut a.look.icons, mark_of(line.key, icon), tile.inset(10.0), t.soft)
     let words = rect(ENTRY_X + x, 1.0, r.w - ENTRY_X - x - SWITCH_W, r.h - 1.0)
     let note = NOTE.in_color(if !asks { t.muted } else if row is .Some(w) && (w.state == "new" || w.state == "ask" || w.changed) { t.accent_text } else { t.danger })
     p.pair_of(t, if line.has_plugin() || line.key == "" { theirs(line.label) } else { line.label }, line.about, note.within(0.0, 2), words)
-    if opens { p.chevron(r.w - IN - 8.0, r.h / 2.0, 0.0, t.soft) }
+    if opens { p.chevron(r.w - IN - 8.0, y, 0.0, t.soft) }
     if !a.has_switch(line) { return [NO_CELL, if opens { ground } else { NO_CELL }] }
-    let track = rect(r.w - IN - 32.0 - 48.0, ((r.h - 27.0) / 2.0).round(), 48.0, 28.0)
+    let track = rect(r.w - IN - 32.0 - 48.0, y - 14.0, 48.0, 28.0)
     let cell = rect(track.x - 8.0, track.y - 8.0, 64.0, 44.0)
     let lit = a.prefs.lit(i, 0)
     if lit > 0.0 { p.outline(rect(track.x - 3.0, track.y - 3.0, 54.0, 34.0), 17.0, alpha(t.muted, lit), 1.0) }
@@ -118,34 +120,48 @@ fn App.draw_entry(mut a: App, p: Pen, i: u64, line: Line, r: Rect, t: yobu.base.
     [if is_idle(a.prefs.conf, line.key) { NO_CELL } else { cell }, ground]
 }
 
-/// What a plugin says: in a box, in the typeface of code, so that no word of it can pass for one of Yobu's.
-fn Pen.boxed(p: Pen, t: yobu.base.Colors, words: str, box: Rect) needs { Cairo, std.Unsafe } {
+/// What a plugin says: in a box, in the typeface of code, so that no word of it can pass for one of Yobu's. Answers where
+/// its first line stands.
+fn Pen.boxed(p: Pen, t: yobu.base.Colors, words: str, box: Rect) -> f64 needs { Cairo, std.Unsafe } {
     p.fill(box, round(10.0), t.well)
     p.outline(box, 10.0, t.line, 1.0)
     p.save()
     // Signs piled up on a letter stay in their box too.
     p.clip(box.inset(1.0), round(9.0))
     let l = p.lay(theirs(words), OWN.in_color(t.text).within(box.w - 24.0, MANY), [])
-    p.show(l, box.x + 12.0, box.y + (box.h - l.h) / 2.0)
+    let y = box.y + (box.h - l.h) / 2.0
+    p.show(l, box.x + 12.0, y)
+    let stands = y + l.base()
     l.drop()
     p.restore()
+    stands
+}
+/// Words whose first line stands at `y`, with others beside them in another size.
+fn Pen.standing(p: Pen, words: str, x: f64, y: f64, t: Type) needs { Cairo, std.Unsafe } {
+    let l = p.lay(words, t, [])
+    p.show(l, x, y - l.base())
+    l.drop()
 }
 /// Whether a line of facts is Yobu's own: which files there are, and their digest.
 fn Line.is_ours(l: Line) -> bool { l.key == "files" || l.key == "digest" }
-fn App.draw_own(a: App, p: Pen, line: Line, r: Rect, t: yobu.base.Colors) needs { Sys } {
-    let _ = p.text(line.label, IN, 12.0, Type { px: 14.0, color: t.soft, width: OWN_X - 12.0 })
+/// What it is, what the plugin says of it, and what Yobu says of that: all on one line, whatever the sizes are.
+fn Pen.fact(p: Pen, line: Line, r: Rect, t: yobu.base.Colors) needs { Cairo, std.Unsafe } {
+    let name = Type { px: 14.0, color: t.soft, width: OWN_X - 12.0 }
     let most = r.w - IN * 2.0 - OWN_X - if line.unit == "" { 0.0 } else { RIGHT_W }
+    let l = p.lay(if line.is_ours() { line.about.clone() } else { theirs(line.about) }, OWN.in_color(t.text).within(most - 24.0, MANY), [])
     if line.is_ours() {
         // Below each other with the words in the boxes, but in none: Yobu counted this itself.
-        let _ = p.text(line.about, IN + OWN_X + 12.0, 12.0, OWN.in_color(t.text).within(most - 24.0, MANY))
+        p.show(l, IN + OWN_X + 12.0, 12.0)
+        p.standing(line.label, IN, 12.0 + l.base(), name)
+        l.drop()
         return
     }
-    let l = p.lay(theirs(line.about), OWN.within(most - 24.0, MANY), [])
     // One more pixel: a box as wide as its words could break them.
     let box = rect(IN + OWN_X, 5.0, std.num.min(l.w.ceil() + 25.0, most), r.h - 10.0)
     l.drop()
-    p.boxed(t, line.about, box)
-    if line.unit != "" { let _ = p.text(line.unit, box.x + box.w + 12.0, 12.0, NOTE.in_color(t.muted)) }
+    let y = p.boxed(t, line.about, box)
+    p.standing(line.label, IN, y, name)
+    if line.unit != "" { p.standing(line.unit, box.x + box.w + 12.0, y, NOTE.in_color(t.muted)) }
 }
 /// How wide a short name is with what is around it. The names for cards are Yobu's own, but for the plugin's `own`.
 fn App.chip_w(a: App, name: str, what: str) -> f64 needs { Cairo, std.Unsafe } {
@@ -156,10 +172,10 @@ fn App.chip_w(a: App, name: str, what: str) -> f64 needs { Cairo, std.Unsafe } {
 fn App.chip_words(a: App, name: str, what: str) -> str { if what == "names" && a.prefs.one.look is .Some(l) { l.title.clone() } else { name.clone() } }
 fn App.draw_chip(mut a: App, p: Pen, name: str, what: str, x: f64, y: f64, t: yobu.base.Colors) -> f64 needs { Sys } {
     let box = rect(x, y, a.chip_w(name, what), 32.0)
-    if what != "names" { p.boxed(t, name, box); return box.w }
+    if what != "names" { let _ = p.boxed(t, name, box); return box.w }
     let ours = name != "own"
     let icon = if a.row_named(a.prefs.one.name) is .Some(w) { w.icon.clone() } else { "" }
-    if ours { p.fill(box, round(16.0), t.raised); p.beside(yobu.base.kind_name(name), box, 38.0, NAME.in_color(t.text)) } else { p.boxed(t, "", box); p.beside(theirs(a.chip_words(name, what)), box, 38.0, OWN.in_color(t.text)) }
+    if ours { p.fill(box, round(16.0), t.raised); p.beside(yobu.base.kind_name(name), box, 38.0, NAME.in_color(t.text)) } else { let _ = p.boxed(t, "", box); p.beside(theirs(a.chip_words(name, what)), box, 38.0, OWN.in_color(t.text)) }
     p.mark(mut a.look.icons, if ours { yobu.base.kind_mark(name) } else { mark_of("", icon) }, rect(box.x + 12.0, box.y + 7.0, 18.0, 18.0), t.text)
     box.w
 }

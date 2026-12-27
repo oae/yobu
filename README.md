@@ -162,7 +162,7 @@ blood lint pkg
 blood lint kit
 scripts/build.sh              # the five programs, in build/
 scripts/build-test-plugins.sh # the plugins that the tests start
-blood test --timeout=20
+blood test --timeout=20       # needs a font with emoji in colour
 scripts/e2e.sh                # runs the built programs together in a sandbox
 ```
 

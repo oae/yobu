@@ -451,6 +451,54 @@ fn Office.drawn(mut o: Office) -> Vec<u64> needs { Sys } {
     }
     out
 }
+fn dot_at(p: Pen, x: u64, y: u64) -> u32 needs { Cairo, std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(Cairo.pixels(p.s) + (y * Cairo.width(p.s).to_u64() + x) * 4).read() }
+/// The first and the last row of pixels between `from` and `to` that have another colour than the ground at `x`, added: twice
+/// the middle of what is drawn there.
+fn middle_of(p: Pen, x: f64, from: f64, to: f64) -> u64 needs { Cairo, std.Unsafe } {
+    let h = Cairo.height(p.s).to_u64()
+    let ground = dot_at(p, (x * p.scale).to_u64(), h / 2)
+    let first: Option<u64> = .None
+    let last: u64 = 0
+    // Above and below there is only the edge of the ground.
+    let edge = (6.0 * p.scale).to_u64()
+    for y in edge..h - edge {
+        for x in (from * p.scale).to_u64()..(to * p.scale).to_u64() {
+            if dot_at(p, x, y) == ground { continue }
+            if first is .None { first = .Some(y) }
+            last = y
+        }
+    }
+    (first ?? 0) + last
+}
+/// The mark, the switch and the arrow of a row have one middle.
+fn a_row_has_one_middle(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 1100.0)?
+    o.a.open_plugins()?
+    o.rest()?
+    let rows: u64 = 0
+    for i in 0..o.a.prefs.lines.len() {
+        let line = o.a.prefs.lines[i].clone()
+        if line.kind != .Entry || !o.a.has_switch(line) || !o.a.opens(line) { continue }
+        let (r, _, _) = o.a.prefs.spot(LINES + i)
+        for scale in [1.0f64, 1.6, 2.0] {
+            let p = Pen.plate(o.a.s.fonts, r.w, r.h, scale)
+            let _ = o.a.draw_line(p, LINES + i, r)
+            Cairo.surface_flush(p.s)
+            let x = IN + if is_below(line.key) { UNDER_ROW } else { 0.0 }
+            let left = x - 6.0
+            let mark = middle_of(p, left, x + 8.0, x + 32.0)
+            assert mark > 0
+            // Half a pixel is an edge between two of them.
+            for (from, to) in [(66.0f64, 46.0f64), (14.0, 2.0)] {
+                let other = middle_of(p, left, r.w - IN - from, r.w - IN - to)
+                assert other + 1 >= mark && other <= mark + 1
+            }
+            p.done()
+        }
+        rows += 1
+    }
+    assert rows > 3
+}
 fn no_theme_hides_a_word(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let o = Office.open(dir, 900.0, 1100.0)?
     o.there.hosts = [yobu.base.Host { host: "example.org", name: "folder/dev.sample.json", since: 1 }]
@@ -505,15 +553,49 @@ fn sign_by_sign() needs { Sys } {
     } }
 }
 
+/// The row of pixels on which the first line of a text stands, between `from` and `to`. Its letters have to be capitals.
+fn stands_at(p: Pen, from: f64, to: f64) -> u64 needs { Cairo, std.Unsafe } {
+    let w = Cairo.width(p.s).to_u64()
+    let seen = false
+    for y in 0..Cairo.height(p.s).to_u64() {
+        let inked = false
+        for x in (from * p.scale).to_u64()..std.num.min((to * p.scale).to_u64(), w) {
+            if std.ffi.MutPtr.from_raw<u8>(Cairo.pixels(p.s) + (y * w + x) * 4 + 3).read() > 100u8 { inked = true }
+        }
+        if seen && !inked { return y }
+        seen = seen || inked
+    }
+    0
+}
+/// What it is, what the plugin says and what Yobu says of it are of three sizes, and stand on one line.
+fn all_on_one_line() needs { Sys } {
+    let t = yobu.base.Colors {}
+    // Without the box only the letters are there.
+    t.well = 0
+    t.line = 0
+    for scale in [1.0f64, 1.25, 1.6, 2.0] {
+        for (key, about, unit) in [("title", "HHH", ""), ("by", "HHH", "HHH"), ("says", "HHH ".repeat(30), ""), ("files", "HHH", ""), ("digest", "HHH ".repeat(30), "")] {
+            let p = Pen.plate(Fonts.open(), 560.0, 140.0, scale)
+            let h: f64 = if about.len() > 3 { 90.0 } else { 42.0 }
+            p.fact(own(key, "HHH", about, unit), rect(0.0, 0.0, 560.0, h), t)
+            Cairo.surface_flush(p.s)
+            let y = stands_at(p, IN, IN + 60.0)
+            assert y > 0 && stands_at(p, IN + OWN_X + 12.0, IN + OWN_X + 34.0) == y
+            if unit != "" { assert stands_at(p, IN + OWN_X + 52.0, 560.0) == y }
+        }
+    }
+}
+
 /// In the narrowest window, with the longest words of every script: each line is as tall as its words, and none is wider.
 fn all_of_it_has_room(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let o = Office.open(dir, 760.0, 608.0)?
-    let names = ["W".repeat(48), "أدوات تنسيق النصوص والأوامر الطويلة جدا في الحافظة", "整形工具和命令清理以及更多很长很长的名字在这里显示出来看看会怎么样", "Ελληνικά εργαλεία για πολύ μεγάλα ονόματα και λέξεις", "a b", "e\u{301}".repeat(24)]
+    let names = ["W".repeat(48), "أدوات تنسيق النصوص والأوامر الطويلة جدا في الحافظة", "整形工具和命令清理以及更多很长很长的名字在这里显示出来看看会怎么样", "Ελληνικά εργαλεία για πολύ μεγάλα ονόματα και λέξεις", "a b", "e\u{301}".repeat(24), "\u{fdfd}".repeat(24)]
     for name in names {
         o.looks[0].title = name.clone()
         o.looks[0].by = name.clone()
         o.looks[0].version = "1.0.0-${"9".repeat(40)}"
-        o.looks[0].about = std.text.join([name.clone(), name.clone(), name.clone()], " ")
+        // One line of the page has to fit into the window: that of the widest letter there is would not, three times over.
+        o.looks[0].about = if name.starts_with("\u{fdfd}") { "Made up" } else { std.text.join([name.clone(), name.clone(), name.clone()], " ") }
         o.looks[0].buttons = [name.clone(), "Format JSON", name.clone(), "a", "b", "c", name.clone()]
         o.looks[0].names = ["code/json", "own"]
         o.looks[0].from = "~/.config/yobu/plugins/${"long-".repeat(40)}"
@@ -547,7 +629,7 @@ fn all_of_it_has_room(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     }
 }
 
-enum Way { Shown, Question, Cover, Back, Seen, Keys, Change, Same, Refused, Left, Which, List, Themes, Room }
+enum Way { Shown, Question, Cover, Back, Seen, Keys, Change, Same, Refused, Left, Which, List, Themes, Room, Middle }
 fn at_the_door(which: Way) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -569,6 +651,7 @@ fn at_the_door(which: Way) needs { Sys } fails { std.sys.IoError, std.os.Errno, 
             .List => a_list_is_shown_to_its_end(dir)?
             .Themes => no_theme_hides_a_word(dir)?
             .Room => all_of_it_has_room(dir)?
+            .Middle => a_row_has_one_middle(dir)?
         }
     }
 }
@@ -616,4 +699,10 @@ test "the button waits again after a question" {
 }
 test "what a plugin says stands sign by sign, without the arrows a font makes of it" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { sign_by_sign() }
+}
+test "the facts about a plugin stand on one line with their names" {
+    provide { std.sys.Host, std.Unsafe, Cairo, Xkb, Posix, yobu.wire.Sock, std.os.Libc, std.sys.ProcSys } { all_on_one_line() }
+}
+test "the mark, the switch and the arrow of a row have one middle" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_the_door(.Middle)? }
 }

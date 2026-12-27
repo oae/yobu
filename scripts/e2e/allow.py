@@ -322,14 +322,19 @@ def tools(t, daemon):
     """A plugin with code. None of it runs for a look or for a yes, and only what was allowed is there to run."""
     shelf = t.Shelf()
     of = lambda name: {f: open(f"/tmp/plugins/{name}/{f}", "rb").read() for f in os.listdir(f"/tmp/plugins/{name}") if f.endswith((".img", ".json"))}
-    t.ok("yobu plugin add takes what yobu plugin build makes", t.cli("plugin", "add", "/tmp/plugins/tool") == (0, f"Lines is in {MINE}/dev.sample.lines. Open Settings, Plugins, to look at it.", ""), t.cli("plugin", "list"))
+    code, said, why = t.cli("plugin", "add", "/tmp/plugins/tool")
+    if OLD in why:
+        # A release without text tools: they are refused, on the command line and here, and nothing else of this can be tried.
+        t.ok("nothing is added that needs a newer Yobu", code != 0 and not os.path.exists(f"{MINE}/dev.sample.lines"), (code, said, why))
+        put("dev.sample.lines", of("tool"))
+        page, _ = look(shelf, TOOL)
+        t.ok("a plugin with code needs a newer Yobu", rows(shelf)["Lines"]["state"] == "old" and page["look"] == 0 and page["flaw"] == OLD and shelf.refused("plugin_allow", look=0, digest=page["digest"]) == CHANGED, page)
+        shelf.close()
+        shutil.rmtree(f"{MINE}/dev.sample.lines")
+        return
+    t.ok("yobu plugin add takes what yobu plugin build makes", (code, said, why) == (0, f"Lines is in {MINE}/dev.sample.lines. Open Settings, Plugins, to look at it.", ""), (code, said, why))
     t.ok("but never over a folder", "is there already" in t.cli("plugin", "add", "/tmp/plugins/tool")[2] and os.listdir(MINE) == ["dev.sample.lines"], os.listdir(MINE))
     page, body = look(shelf, TOOL)
-    if rows(shelf)["Lines"]["state"] == "old":
-        # A release without text tools: they are refused, here and on the command line, and nothing else of this can be tried.
-        t.ok("a plugin with code needs a newer Yobu", page["look"] == 0 and page["flaw"] == OLD and shelf.refused("plugin_allow", look=0, digest=page["digest"]) == CHANGED, page)
-        shelf.close()
-        return
     files = of("tool")
     t.ok("its page has the buttons, the files and what it may do", page["buttons"] == ["Sort lines", "Remove repeated lines"] and page["digest"] == digest_of(files) and page["says"] == [
         "It sees the whole text of the clip you use it on, also what the card does not show.", "It cannot send anything or open anything itself."] and body == b"", page)
