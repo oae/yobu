@@ -10,7 +10,7 @@ struct Desk {
     worded: Map<u32, bool> = Map.new()
     /// Those whose drawing has a star.
     starred: Map<u32, bool> = Map.new()
-    /// The clips whose words stood on the screen with the last frame, if only faintly.
+    /// The clips whose words stood on the screen with the last frame, if only faintly or behind something.
     read: Vec<str> = []
     /// The compositor asks for the next frame before the shelf gets to draw a card.
     hasty: bool = false
@@ -93,7 +93,7 @@ fn Desk.frame(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.
     d.step(false)?
     d.look()
     d.read = []
-    for x in d.a.slots { if d.words_on(x.over) || x.over.strength() != OPAQUE && d.words_on(x.card) { d.read.push(x.id.clone()) } }
+    for x in d.a.slots { if d.words_on(x.over) || d.words_on(x.card) { d.read.push(x.id.clone()) } }
     if !d.hasty { d.step(true)?; d.look() }
 }
 /// Takes what the shelf said to the two off the line.
@@ -234,6 +234,45 @@ fn covered_again(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.
     assert d.reads(SECRET)
 }
 
+/// What takes a shown clip away. Its words are gone with the very next frame, and do not go along with their card.
+const LEAVES: [str; 8] = ["tab", "other words", "other words that leave it out", "words for nothing", "deleted", "two deleted by another program", "closing", "marked file"]
+fn covered_before_it_goes(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for how in LEAVES {
+        let all = dozen()
+        // A file keeps its name when it is covered, but not what is in it.
+        let id = if how == "marked file" { NOTES } else { SECRET }
+        if id == NOTES { all[3].sensitive = true }
+        d.say(all.clone())?
+        d.a.talk.seen.insert(NOTES.clone(), Seen { created: 0, stand: .Ready, preview: yobu.base.Preview { preview_kind: "text", excerpt: .Some("password=harbour-otter") } })
+        d.pass(0.3)?
+        d.a.pick(d.a.place_of(id), true)
+        d.pass(0.3)?
+        assert !d.reads(id)
+        d.show_or_hide()?
+        d.pass(0.3)?
+        assert d.reads(id)
+        let less = all.clone()
+        less.retain(|x| x.id != id && x.id != "10")
+        match how {
+            "tab" => d.a.choose_tab(5)
+            "other words" => { d.press(Key { sym: 0x6f, text: "o" })?; d.say(all)? }
+            "other words that leave it out" => { d.press(Key { sym: 0x6f, text: "o" })?; d.say(less)? }
+            "words for nothing" => { d.press(Key { sym: 0x6f, text: "o" })?; d.say([])? }
+            "deleted" => d.press(Key { sym: DELETE })?
+            "two deleted by another program" => d.say(less)?
+            "closing" => d.a.hide()
+            _ => d.press(Key { sym: 0x68, ctrl: true })?
+        }
+        if d.glimpse(id)? { std.sys.Stdio.eprintln("The words of a covered clip are seen: $how"); assert false }
+        d.a.talk.undo = []
+        d.a.choose_tab(0)
+        if how == "closing" { d.a.show("made-up", std.sys.Clock.now())?; d.size()? }
+        d.say(dozen())?
+        d.pass(0.3)?
+    }
+}
+
 fn marked_late(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.open(dir)?
     d.a.settle_preview(NOTES, .Ready, yobu.base.Preview { preview_kind: "text", excerpt: .Some("password=harbour-otter") }, .None)
@@ -301,7 +340,13 @@ fn Desk.rest(mut d: Desk) -> u64 needs { Sys, std.sys.Clock.TestControl } fails 
 /// The words of a secret are there only when its cover has gone, and go before it comes: with every motion, on every edge.
 fn nothing_behind_a_cover(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.open(dir)?
-    for name in yobu.base.MOTIONS {
+    // One was a secret from the start. The other one is marked later, and the two drawings of its card lie the other way round.
+    let items = dozen()
+    items[1].sensitive = true
+    d.say(items)?
+    d.pass(0.3)?
+    for name in yobu.base.MOTIONS { for id in [SECRET, PLAIN_ONE] {
+        d.a.pick(d.a.place_of(id), true)
         d.a.look.motion = yobu.base.Motion.of(name)
         d.a.look.pace = pace_of(d.a.look.motion)
         d.a.redraw()?
@@ -310,28 +355,28 @@ fn nothing_behind_a_cover(dir: str) needs { Sys, std.sys.Clock.TestControl } fai
         for wait in [40u64, 3, 9, 40] {
             d.press(Key { sym: 0x68, ctrl: true })?
             // Turned around, it is not off the screen for a moment: what is under it would flash.
-            if d.a.veil.id == SECRET { d.a.paint(d.a.slot_of(SECRET) ?? 99)?; d.look(); assert d.a.veil.node.pixels_w > 0 }
+            if d.a.veil.id == id { d.a.paint(d.a.slot_of(id) ?? 99)?; d.look(); assert d.a.veil.node.pixels_w > 0 }
             for _ in 0..wait {
                 d.frame()?
-                let v = d.a.veil.id == SECRET
+                let v = d.a.veil.id == id
                 if v { assert d.a.veil.cover && (d.a.veil.node.strength() == OPAQUE || d.a.veil.go.to == 1.0 && d.a.veil.go.at >= d.a.bare()) }
-                if d.a.look.peek == "" { assert !d.reads(SECRET) } else { assert d.reads(SECRET) == (!v || d.a.veil.go.at >= d.a.bare()) }
+                if d.a.look.peek == "" { assert !d.reads(id) } else { assert d.reads(id) == (!v || d.a.veil.go.at >= d.a.bare()) }
             }
         }
-        assert d.a.veil.id == "" && d.a.veil.node.strength() == 0 && !d.reads(SECRET) && d.a.still()
+        assert d.a.veil.id == "" && d.a.veil.node.strength() == 0 && !d.reads(id) && d.a.still()
         // One that is to read when it is deleted goes under its cover, and comes back under it.
         d.show_or_hide()?
-        assert d.reads(SECRET)
+        assert d.reads(id)
         d.press(Key { sym: DELETE })?
-        assert d.a.veil.id == SECRET
+        assert d.a.veil.id == id
         d.a.picture_card()
         let .Some(p) = d.a.veil.picture else { return assert false }
         Cairo.surface_flush(p.s)
         assert !worded(Cairo.pixels(p.s), Cairo.width(p.s).to_u64(), Cairo.height(p.s).to_u64(), d.ink())
-        for _ in 0..30 { d.frame()?; assert !d.reads(SECRET) }
+        for _ in 0..30 { d.frame()?; assert !d.reads(id) }
         d.press(Key { sym: 0x7a, ctrl: true })?
-        assert !d.glimpse(SECRET)? && d.a.shown.len() == 12
-    }
+        assert !d.glimpse(id)? && d.a.shown.len() == 12
+    } }
 }
 
 /// A card goes along its path, then the others move up. Undo goes the same way back, also from the middle of it.
@@ -1141,7 +1186,7 @@ fn heard(end: i32) -> str needs { Posix } {
     std.text.from_utf8_lossy(part[0..n])
 }
 
-enum Trial { Leaves, Bytes, Anew, Again, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked }
+enum Trial { Leaves, Bytes, Anew, Again, Goes, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     // The path of a socket has at most 107 bytes.
@@ -1155,6 +1200,7 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Bytes => bytes_come_behind(dir)?
             .Anew => covered_while_drawn_anew(dir)?
             .Again => covered_again(dir)?
+            .Goes => covered_before_it_goes(dir)?
             .Marked => marked_late(dir)?
             .Deleted => deleted_in_a_search(dir)?
             .Gone => gone_as_it_was(dir)?
@@ -1187,6 +1233,9 @@ test "a covered clip stays covered while the whole row is drawn anew" {
 }
 test "a shown clip is covered again when it is left" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Again)? }
+}
+test "a shown clip is covered before it goes, whatever takes it away" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Goes)? }
 }
 test "a mark that comes late covers a clip softly, and what was found out about it" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Marked)? }
