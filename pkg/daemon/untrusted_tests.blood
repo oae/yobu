@@ -125,6 +125,30 @@ test "windows: only a plain address reaches Hyprland" {
     assert match_entry(entry, "x", false) == .Some(("Real", "i")) && match_entry(entry, "y", false) is .None
 }
 
+/// A window as Hyprland tells of it, at `at` with this size.
+fn a_place(address: str, at: (i64, i64), size: (i64, i64), more: str) -> str {
+    "{\"address\":\"$address\",\"at\":[${at.0}, ${at.1}],\"size\":[${size.0}, ${size.1}],\"workspace\":{\"name\":\"2\"},$more}"
+}
+fn free_in(windows: Vec<str>) -> Option<(i64, i64)> { parse_free(std.bytes.of_str("[${std.text.join(windows, ",")}]").view_of(), "0xa1") ?? .None }
+
+fn settings(more: str) -> str { a_place("0xb2", (3480, 160), (900, 680), more) }
+
+test "pasting: the pointer goes where nothing lies over the window that gets the keyboard" {
+    let tiled = a_place("0xa1", (3000, 0), (1900, 1000), "\"floating\":false")
+    // The settings lie over its middle, and over the next place they would nearly touch.
+    assert free_in([tiled.clone(), settings("\"floating\":true")]) == .Some((4425, 500))
+    assert free_in([settings("\"floating\":true,\"pinned\":true"), a_place("0xa1", (3400, 100), (1100, 800), "\"floating\":true")]) == .Some((3422, 500))
+    // Nothing is over its middle: it stays where Hyprland puts it.
+    for w in [settings("\"floating\":false"), settings("\"floating\":true,\"hidden\":true"), settings("\"floating\":true").replace("\"2\"", "\"3\""), a_place("0xb2", (3010, 10), (900, 680), "\"floating\":true")] {
+        assert free_in([w.clone(), tiled.clone()]) is .None
+    }
+    // One that floats itself has come to the front.
+    assert free_in([a_place("0xa1", (3400, 100), (1100, 800), "\"floating\":true"), settings("\"floating\":true")]) is .None
+    // It is covered as a whole, is gone, or nobody tells.
+    assert free_in([tiled, a_place("0xb2", (2990, 0), (1920, 1010), "\"floating\":true")]) is .None
+    assert free_in([settings("\"floating\":true")]) is .None && free_in(["{"]) is .None
+}
+
 test "pasting: the keys the window's program takes for it" {
     for t in ["foot", "footclient", "kitty", "Alacritty", "com.mitchellh.ghostty", "org.wezfurlong.wezterm", "org.kde.konsole", "org.gnome.Ptyxis", "kgx", "St-256color"] {
         assert paste_mods(t, false) == "CTRL SHIFT" && paste_mods(t, true) == "CTRL"

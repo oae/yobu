@@ -369,7 +369,7 @@ def pasting(shelf, note, image, secret):
     hypr = socket.socket(socket.AF_UNIX)
     hypr.bind(RUN + "/hypr/made-up/.socket.sock")
     hypr.listen()
-    front, pressed, focused = [""], [], [0.0]
+    front, pressed, focused, windows, steps = [""], [], [0.0], [], []
 
     def answer():
         while True:
@@ -380,8 +380,11 @@ def pasting(shelf, note, image, secret):
             what, said = asked.recv(4096).decode(), "[]"
             if what == "j/activewindow":
                 said = json.dumps({"address": "0xa1", "class": front[0], "title": "made up"})
+            if what == "j/clients":
+                said = json.dumps(windows)
             if what.startswith("dispatch"):
                 said = "ok"
+                steps.append(what.split("dsp.")[1])
             if "dsp.focus" in what:
                 focused[0] = time.monotonic()
             if "send_shortcut" in what:
@@ -402,6 +405,20 @@ def pasting(shelf, note, image, secret):
     ok("nothing is pressed where no key pastes", into("XTerm", note) == [], pressed)
 
     ok("a covered clip is pasted like any other", into("some.app", secret) == ("CTRL", "code:60", True), pressed)
+
+    # Hyprland puts the pointer into the middle of the window with the keyboard, and the keyboard goes to what lies under the pointer.
+    emoji = next(x for x in shelf.ask("sources")["sources"] if x["name"] == "yobu/app.yobu.emoji")
+    for floating in (True, False):
+        windows[:] = [{"address": a, "at": at, "size": size, "workspace": {"id": 1, "name": "1"}, "floating": f} for a, at, size, f in
+                      [("0xa1", [0, 0], [1900, 1000], False), ("0xb2", [480, 160], [900, 680], floating)]]
+        for what, paste in [("a clip", lambda: shelf.act(note["id"], "paste")), ("an entry", lambda: shelf.ask("entry", plugin=emoji["plugin"], turn=emoji["turn"], value="\U0001f34e", action="paste"))]:
+            cli("show")
+            steps.clear()
+            paste()
+            moved = [x for x in steps if x.startswith("cursor.move")]
+            ok(f"{what}: the pointer goes where nothing lies over the window" if floating else f"{what}: it stays when nothing does", len(steps) == 2 + floating and
+               steps[0].startswith("focus") and moved == ["cursor.move({ x = 1425, y = 500 })"] * floating and steps[-1].startswith("send_shortcut"), steps)
+    windows.clear()
 
     def meanwhile(text, *how, item=note):
         """The answer to a paste, when another program copies `text` or clears the clipboard between Yobu's copy and its keys."""

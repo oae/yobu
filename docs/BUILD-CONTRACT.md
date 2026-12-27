@@ -117,14 +117,18 @@ reads it, and in any case before the next request, the next copy and the end of 
 A direct paste is Hyprland's `send_shortcut` with the code of a key. Hyprland presses it in the first layout of the keymap,
 whichever one is in use, so the daemon reads from the keymap where V is there (`key_of_v`). A V asked for by name can be
 another key: Hyprland looks it up in the layout in use and remembers the answer.
-The window has 35 ms to get its focus. Right before the keys the daemon looks once more whose the clipboard is: if another
-program took or emptied it, nothing is pressed and the request fails, which the shelf says. A program that only keeps the
-clipboard alive offers the same clip again, and that still counts as the chosen one (`held`): by its mark, or by its content
-where that has been read by then. A text that is no clip, an entry of a list, is -1 there (`App.give`): the same text from
-another program within five seconds is that one, and no clip either. It is not read while capture is paused, the clipboard is
-switched off, an excluded application is in front or it has only a password manager's mark, and a large picture may take
-longer than the 35 ms. Then it could be anything, and nothing is
-pressed. What still comes in from an offer that another one has replaced (`Pull.late`) says nothing about the clipboard.
+The window has 35 ms to get its focus. With the keyboard Hyprland puts the pointer into its middle, and when the shelf lets go of
+both, and once more when it is gone, the keyboard goes to the window under the pointer. If another one floats over that middle, as
+Yobu's settings often do, the daemon puts the pointer where nothing lies over the window (`clear_pointer`). A window that is
+covered wholly has no such place, and may lose the keys.
+Right before the keys the daemon looks once more whose the clipboard is: if another program took or emptied it, nothing is
+pressed and the request fails, which the shelf says. A program that only keeps the clipboard alive offers the same clip again,
+and that still counts as the chosen one (`held`): by its mark, or by its content where that has been read by then. A text that
+is no clip, an entry of a list, is -1 there (`App.give`): the same text from another program within five seconds is that one,
+and no clip either. It is not read while capture is paused, the clipboard is switched off, an excluded application is in front
+or it has only a password manager's mark, and a large picture may take longer than the 35 ms. Then it could be anything, and
+nothing is pressed. What still comes in from an offer that another one has replaced (`Pull.late`) says nothing about the
+clipboard.
 A shelf that comes back to say that something failed (`unasked`) leaves the keys to the window they are in: the person types on
 there, and an Enter meant for it must not paste what is first in the row now. It goes with its words, unless it is clicked or
 asked for before that.

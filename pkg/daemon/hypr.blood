@@ -110,6 +110,46 @@ pub fn focus_window(address: str) -> bool needs { std.os.Libc, std.os.FdAtSys, s
     plain_address(address) && said_ok(hypr("dispatch hl.dsp.focus({ window = \"address:$address\" })"))
 }
 
+struct Lies { place: str, floats: bool, pinned: bool, x: i64, y: i64, w: i64, h: i64 }
+
+/// Where in a window the pointer may go, in hundredths of its width and height: its middle, or the next place that is free.
+const PLACES: [i64; 5] = [50, 25, 75, 2, 98]
+/// Hyprland counts so much around a floating window as part of it, to resize it by.
+const AROUND: i64 = 20
+
+/// A place in the window at `address` that no other window lies over. Nothing when its middle is one, or when there is none.
+fn parse_free(raw: [u8], address: str) -> Option<(i64, i64)> fails { std.json.Bad } {
+    let mine: Option<Lies> = .None
+    let floating: Vec<Lies> = []
+    let list = std.json.Cursor.new(raw)
+    while list.next_elem()? is .Some(c) {
+        if c.bool_or("hidden", false)? { continue }
+        let at = c.field("at")?
+        let size = c.field("size")?
+        let w = Lies {
+            place: place_of(c)?, floats: c.bool_or("floating", false)?, pinned: c.bool_or("pinned", false)?
+            x: at.index(0)?.as_i64()?, y: at.index(1)?.as_i64()?, w: size.index(0)?.as_i64()?, h: size.index(1)?.as_i64()?
+        }
+        if c.str_or("address", "")? == address { mine = .Some(w) } else if w.floats { floating.push(w) }
+    }
+    let .Some(m) = mine else { return .None }
+    for down in PLACES { for across in PLACES {
+        let x = m.x + m.w * across / 100
+        let y = m.y + m.h * down / 100
+        // One that floats itself came to the front with the keyboard, and only what is pinned stays over it.
+        if floating.any(|o| (o.pinned || !m.floats && o.place == m.place) && x >= o.x - AROUND && x < o.x + o.w + AROUND && y >= o.y - AROUND && y < o.y + o.h + AROUND) { continue }
+        return if down == 50 && across == 50 { .None } else { .Some((x, y)) }
+    } }
+    .None
+}
+
+/// With the keyboard Hyprland has put the pointer into the middle of the window at `address`. Once the shelf lets go of both, and again
+/// when it is gone, the keyboard goes to the window under the pointer: one that floats over that middle, such as Yobu's settings,
+/// would get it. So the pointer goes to where nothing lies over the window.
+pub fn clear_pointer(address: str) needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+    if (parse_free(hypr("j/clients").view_of(), address) ?? .None) is .Some((x, y)) { let _ = hypr("dispatch hl.dsp.cursor.move({ x = $x, y = $y })") }
+}
+
 /// Window classes of terminals, in small letters. Ctrl+V is no paste there: a shell takes the key after it as it is.
 const TERMINALS: [str; 43] = [
     "foot", "footclient", "kitty", "alacritty", "ghostty", "com.mitchellh.ghostty", "wezterm", "org.wezfurlong.wezterm", "konsole", "org.kde.konsole"
