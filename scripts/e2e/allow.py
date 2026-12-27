@@ -282,7 +282,7 @@ def again_and_again(t, daemon):
     used = data_of(shelf, one)[0]
     t.ok("and is counted by its digest alone", used["uses"] == [{"entry": image.digest(b"marmalade")[:32], "times": 1}], used)
     shelf.ask("plugin_switch", plugin=one["plugin"], turn=one["turn"], active=False)
-    t.ok("switched off there is no source", [s["name"] for s in shelf.ask("sources")["sources"]] == ["clips", "yobu/app.yobu.emoji"] and t.cli("show", LIST)[2] == f"yobu: {LIST} is switched off.", t.cli("show", LIST))
+    t.ok("switched off there is no source", [s["name"] for s in shelf.ask("sources")["sources"]] == ["clips", "yobu/app.yobu.emoji"] and t.cli("show", LIST)[2] == "yobu: Words is switched off.", t.cli("show", LIST))
     late = [("entry", dict(value="marmalade", action="paste")), ("source_data", {}), ("plugin_switch", dict(active=True)), ("plugin_remove", {}), ("plugin_option", dict(action="tone", value="1")), ("plugin_forget", {})]
     for method, params in late:
         t.ok(f"{method} from before it was switched off is refused", shelf.refused(method, plugin=one["plugin"], turn=one["turn"], **params) == CHANGED)
@@ -340,7 +340,8 @@ def tools(t, daemon):
     t.ok("Yobu has a copy of its own, for nobody to change", same() and os.stat(kept).st_mode & 0o777 == 0o700 and {os.stat(f"{kept}/{f}").st_mode & 0o777 for f in os.listdir(kept)} == {0o400}, os.listdir(KEPT))
     got = shelf.ask("sources")["tools"]
     t.ok("its buttons are there", [(x["plugin"], x["turn"], x["action"]) for x in got] == [(one["plugin"], one["turn"], a) for a in ("sort", "unique")], got)
-    t.ok("and it is no source", t.cli("show", TOOL)[2] == f"yobu: {TOOL} cannot be opened: it is no source.", t.cli("show", TOOL))
+    t.ok("nobody is told that they can be used while they do nothing", "Lines" not in [x["title"] for x in shelf.ask("sources")["news"]], shelf.ask("sources")["news"])
+    t.ok("and it is no source", t.cli("show", TOOL)[2] == "yobu: Lines cannot be opened: it is no source.", t.cli("show", TOOL))
 
     # An update that cannot be kept: the old one goes on.
     folder = MINE + "/dev.sample.lines"
