@@ -1,27 +1,535 @@
 /// The Plugins page and the Allow page, seen from the daemon: which plugins there are, what the person is shown of one before
 /// it may run, and what is written down when they say yes.
+///
+/// A plugin folder is never trusted: it is read whole, by `read_files`, and its plugin.json by `yobu-plug`. What the person was shown is
+/// kept here until they answer, and only that is allowed, whatever lies in the folder by then.
 namespace yobu.daemon
 
-/// What the Allow page was given last: a random number that is good for one `plugin_allow`, 0 when there is none.
-struct Looking { look: u64 = 0 }
+/// So many folders are looked at, the first by name.
+const FOLDERS: u64 = 64
+const NO_CARD: str = "This system cannot seal the program that reads its plugin.json."
+const OLD_IMAGE: str = "Yobu's copy of its files is gone. Look at it again."
+
+/// One folder of `plugins_dir()`.
+struct Seen {
+    /// Its name as it can be shown.
+    folder: str
+    /// `folder/ID`, or "" when its plugin.json says nothing that holds: then nobody can ask for it.
+    name: str = ""
+    face: Option<Face> = .None
+    digest: str = ""
+    /// Why it cannot be allowed, or "", and whether only another Yobu or computer is needed.
+    why: str = ""
+    old: bool = false
+}
+
+/// What the wall can do on this system.
+@derive(Copy, Eq)
+enum Wall { Unknown, Asked, Holds, Weak, No }
+
+/// The folder with everybody's plugins, while it is read: one of them in each round of the loop, so that nobody else has to wait.
+struct Folder {
+    /// Who waits for the next reading, by the number of the connection, and the name of the one they want to look at, or "".
+    next: Vec<(u64, str)> = []
+    waits: Vec<(u64, str)> = []
+    on: bool = false
+    names: Vec<(str, bool)> = []
+    at: u64 = 0
+    found: Vec<Seen> = []
+    /// The files of the one whose plugin.json is being read, and its digest.
+    open: Vec<FileBytes> = []
+    asked: Option<str> = .None
+    /// The files of the one that is to be looked at.
+    kept: Vec<FileBytes> = []
+    /// Every plugin.json of the last reading by its digest, so that no process has to start for it again.
+    cards: Vec<(str, Card)> = []
+    seen: Vec<str> = []
+    wall: Wall = .Unknown
+}
+
+/// Whether there is something to do that waits for nobody.
+fn Folder.has_more(f: Folder) -> bool { (f.on || !f.next.is_empty()) && f.asked is .None && f.wall != .Asked }
+
+/// What the Allow page was given last. `look` is a random number that is good for one `plugin_allow`, 0 when there is none.
+struct Looking {
+    look: u64 = 0
+    /// The connection that got it.
+    who: u64 = 0
+    /// The install that was there, if there was one.
+    plugin: i64 = 0
+    turn: i64 = 0
+    id: str = ""
+    ability: Option<yobu.base.Ability> = .None
+    face: Option<Face> = .None
+    says: Vec<str> = []
+    digest: str = ""
+    files: Vec<FileBytes> = []
+}
 
 /// No look of before is good for anything any more.
 fn App.drop_looks(mut a: App) { a.looking = Looking {} }
 
 /// `yobu.base.Plugins`, the one of these that everybody may ask for. It reads the folder, so the answer comes later.
-fn App.plugins_page(mut _a: App, _i: u64) -> Answer needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+fn App.plugins_page(mut a: App, i: u64) -> Answer { a.read_for(i, "") }
 
-/// `yobu.base.PluginLook` and the bytes of a list.
-fn App.plugin_look(mut _a: App, _i: u64, _p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+/// `yobu.base.PluginLook` and the bytes of a list. Without a name the page was closed.
+fn App.plugin_look(mut a: App, i: u64, p: yobu.base.Params) -> Answer {
+    a.drop_looks()
+    if p.name == "" { return .Data("null") }
+    a.read_for(i, p.name)
+}
 
-/// A plugin.json was read behind the wall, for the request with this number.
-fn App.card_read(mut _a: App, _number: u64, _reply: Reply) needs { Sys } {}
+fn App.read_for(mut a: App, i: u64, name: str) -> Answer {
+    a.folder.next.push((a.peers[i].number, name.clone()))
+    a.plug_due()
+    .Later
+}
 
-fn App.plugin_allow(mut _a: App, _i: u64, _p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-fn App.plugin_switch(mut _a: App, _p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-fn App.plugin_remove(mut _a: App, _p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-fn App.plugin_told(mut _a: App, _p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-fn App.plugin_option(mut _a: App, _p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-fn App.plugin_forget(mut _a: App, _p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-fn App.plugin_failed(mut _a: App, _p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
-fn App.host_forget(mut _a: App, _p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+// Reading the folder.
+
+/// The next step, if none is waited for.
+fn App.read_on(mut a: App) needs { Sys } {
+    if !a.folder.has_more() { return }
+    if !a.folder.on { a.begin_reading() }
+    else if a.folder.at < a.folder.names.len() { a.read_next() }
+    else { a.end_reading() }
+}
+
+fn App.begin_reading(mut a: App) needs { Sys } {
+    a.folder.waits = std.mem.take(mut a.folder.next)
+    a.folder.on = true
+    a.folder.at = 0
+    a.folder.names = folders()
+    if a.folder.wall != .Holds { a.try_wall() }
+}
+
+/// The folders of all plugins, in the order of their names, each with whether it is a link. What is hidden or a file is none.
+fn folders() -> Vec<(str, bool)> needs { std.sys.Env, std.os.Libc, std.os.FdAtSys } {
+    let d = std.os.DirFd.open_dir(yobu.base.plugins_dir()) catch { std.os.Errno { .. } => return [] }
+    defer std.os.DirFd.close_quiet(move d)
+    let all: Vec<(str, bool)> = []
+    for (raw, kind) in (names_in(d.raw_fd(), NAMES) ?? .None) ?? [] {
+        if raw[0] == '.' || kind != 4 && kind != 10 && kind != 0 { continue }
+        all.push((std.text.from_utf8_lossy(raw), kind == 10))
+    }
+    all.sort_by_key(|n| n.0.clone())
+    all
+}
+
+/// A folder's name can hold anything but a slash.
+fn shown_name(name: str) -> str {
+    let count: u64 = 0
+    for c in name.chars() {
+        count += 1
+        if count > 64 || yobu.base.unseen(c) || yobu.base.turning(c) { return "A folder with an odd name" }
+    }
+    name.clone()
+}
+
+fn App.read_next(mut a: App) needs { Sys } {
+    let (name, link) = a.folder.names[a.folder.at].clone()
+    a.folder.at += 1
+    let one = Seen { folder: shown_name(name) }
+    if a.folder.at > FOLDERS {
+        // Said once, for all of them.
+        one.why = "Only the first $FOLDERS folders are looked at."
+        a.folder.found.push(one)
+        a.folder.at = a.folder.names.len()
+        return
+    }
+    if link { one.why = "It is a link. The folder itself has to be here." } else {
+        match try read_files("${yobu.base.plugins_dir()}/$name", true) {
+            .Ok(files) => a.folder.open = files
+            .Err(f) => one.why = f.why
+        }
+    }
+    if one.why != "" { a.folder.found.push(one); return }
+    one.digest = digest_of_all(a.folder.open)
+    for f in a.folder.open { a.moved += f.bytes.len() }
+    a.folder.found.push(one)
+    let json = bytes_in(a.folder.open, "plugin.json")
+    let digest = yobu.base.hex(std.hash.blake3(json))
+    a.folder.seen.push(digest.clone())
+    for i in 0..a.folder.cards.len() { if a.folder.cards[i].0 == digest { let card = a.folder.cards[i].1.clone(); a.judge(.Card(card)); return } }
+    match try Ask.card(json) {
+        .Ok(ask) => {
+            a.folder.asked = .Some(digest)
+            a.send(ask, .Card(a.folder.at))
+        }
+        .Err(f) => a.judge(.Failed(f.why))
+    }
+}
+
+/// A plugin.json was read behind the wall.
+fn App.card_read(mut a: App, _number: u64, reply: Reply) needs { Sys } {
+    let .Some(digest) = std.mem.take(mut a.folder.asked) else { return }
+    if reply is .Card(card) { a.folder.cards.push((digest, card.clone())) }
+    a.judge(reply)
+}
+
+/// Says of the folder that was read last what it is.
+fn App.judge(mut a: App, reply: Reply) needs { Sys } {
+    let files = std.mem.take(mut a.folder.open)
+    let at = a.folder.found.len() - 1
+    let card = match reply {
+        .Card(card) => card
+        .Failed(why) => {
+            // Nothing of the plugin has run yet: the program that reads its plugin.json gave up.
+            a.folder.found[at].why = if why == NO_START { NO_CARD.clone() } else if why == ENDED { "plugin.json cannot be read." } else { why.clone() }
+            a.folder.found[at].old = why == OLD_YOBU
+            return
+        }
+        .Text(_, _) => return
+    }
+    let why = a.foreign(card)
+    let name = "folder/${card.id}"
+    if why == "" { for f in a.folder.found { if f.name == name { why = "Another folder has a plugin with the same id: ${f.folder}" } } }
+    if why != "" { a.folder.found[at].why = why; return }
+    a.folder.found[at].name = name.clone()
+    let (why, old, face) = fit(card, files, a.folder.wall)
+    a.folder.found[at].why = why
+    a.folder.found[at].old = old
+    a.folder.found[at].face = .Some(face)
+    if a.folder.waits.any(|w| w.1 == name) { a.folder.kept = files }
+}
+
+/// Why a plugin that did not come with Yobu may not call itself so, or "".
+fn App.foreign(mut a: App, card: Card) -> str needs { Sys } {
+    if a.shown.ours.is_empty() { a.shown.ours = load_ours() }
+    foreign_to([o.face.name.clone() for o in a.shown.ours], card)
+}
+fn foreign_to(names: Vec<str>, card: Card) -> str {
+    if card.id == "app.yobu" || card.id.starts_with("app.yobu.") { return "Its id is kept for what comes with Yobu." }
+    if sounds_like_yobu(card.by) { return "Its author has a name that only Yobu may use." }
+    for ours in names { if looks_like(card.name, std.text.ascii_lower_str(ours)) { return "Its name is that of a plugin that comes with Yobu." } }
+    ""
+}
+
+/// Why these files cannot be allowed for such a plugin, or "", whether only another Yobu or computer is needed, and what is shown.
+fn fit(card: Card, files: Vec<FileBytes>, wall: Wall) -> (str, bool, Face) {
+    let .Some(ability) = ability_in(card) else {
+        let face = face_of(card.clone(), .List)
+        face.ability = ""
+        return (OLD_YOBU, true, face)
+    }
+    let face = face_of(card.clone(), ability)
+    let may = files_of(ability)
+    if ability == .List && !yobu.base.one_of(may, card.list) { return ("Its list has to be in ${may[0]}.", false, face) }
+    let code = has_code(ability)
+    let count: u64 = 0
+    for f in files {
+        if f.name == "plugin.json" { continue }
+        if !yobu.base.one_of(may, f.name) { return ("${f.name} is not a file of such a plugin.", false, face) }
+        let why = flaw_of(ability, f.name, f.bytes)
+        if why != "" { return (why, false, face) }
+        count += 1
+    }
+    if count == 0 { return ("It has no ${std.text.join(may, " and no ")}.", false, face) }
+    if code && (wall == .Weak || !files.any(|f| f.name == own_image())) { return (OLD_CPU, true, face) }
+    ("", false, face)
+}
+
+fn App.end_reading(mut a: App) needs { Sys } {
+    a.folder.on = false
+    let page: Option<Result<str, yobu.base.Fault>> = .None
+    for (number, name) in std.mem.take(mut a.folder.waits) {
+        if name != "" { a.look_at(number, name); continue }
+        if page is .None { page = .Some(try a.tried<str> { x => try x.page() }) }
+        match page { .Some(.Ok(json)) => a.answer_later(number, json, ""), .Some(.Err(f)) => a.answer_later(number, "", f.why), .None => {} }
+    }
+    let seen = std.mem.take(mut a.folder.seen)
+    a.folder.cards.retain(|c| yobu.base.one_of(seen, c.0))
+    a.folder.found = []
+    a.folder.names = []
+    a.folder.kept = []
+    a.sweep()
+}
+
+// Whether plugins with code can be shut in.
+
+/// Runs the least plugin there can be. Its image lies in the runtime folder, the one place besides its own data where the
+/// daemon may write.
+fn App.try_wall(mut a: App) needs { Sys } {
+    let image = least_image()
+    let path = wall_path()
+    let ask = try {
+        yobu.base.write_private(path, image)?
+        Ask.run(path, yobu.base.hex(std.hash.blake3(image)), "echo", "made up")?
+    }
+    match ask {
+        .Ok(q) => { a.folder.wall = .Asked; a.send(q, .Sealed) }
+        .Err(_) => a.folder.wall = .No
+    }
+}
+fn wall_path() -> str needs { std.sys.Env } { "${yobu.base.runtime_dir()}/least.img" }
+
+fn App.sealed_known(mut a: App, reply: Reply) needs { Sys } {
+    std.sys.Fs.remove(wall_path()) ?? ()
+    a.folder.wall = if reply is .Text("made up", _) { .Holds } else if reply == .Failed(OLD_CPU.clone()) { .Weak } else { .No }
+}
+
+// What the page gets.
+
+/// Whether Yobu's own copy of its images is there. Only a plugin with code has images, and what is run is checked by its digest.
+fn App.copies_there(a: App, p: yobu.store.Plugin) -> bool needs { Sys } {
+    for f in a.store.plugin_images(p.plugin) ?? [] {
+        let size: u64 = match try std.sys.Fs.lstat("${yobu.base.allowed_dir()}/${p.digest}/${f.name}") { .Ok(st) => if st.kind is .File { st.len } else { 0 }, .Err(_) => 0 }
+        if size != f.size { return false }
+    }
+    true
+}
+
+/// The state of an install, and why.
+fn App.state_of(a: App, p: yobu.store.Plugin, face: Option<Face>) -> (str, str) needs { Sys } {
+    let .Some(f) = face else { return ("broken", OLD_IMAGE) }
+    if usable_ability(f.ability) is .None { return ("old", OLD_YOBU) }
+    if !a.copies_there(p) { return ("broken", OLD_IMAGE) }
+    if p.enabled { ("on", "") } else { ("off", if p.failed >= FAILURES { "Switched off: it failed three times today." } else { "" }) }
+}
+
+fn row_of(name: str, move face: Face, state: str, why: str) -> yobu.base.PluginRow {
+    yobu.base.PluginRow {
+        plugin: 0, turn: 0, name: name.clone(), title: face.name, by: face.by, version: face.version, about: face.about, ability: face.ability, icon: face.icon
+        state: state.clone(), changed: false, why: why.clone(), number: 0
+    }
+}
+
+fn App.page(mut a: App) -> str needs { Sys } fails { yobu.base.Fault } {
+    a.known()?
+    let rows: Vec<yobu.base.PluginRow> = []
+    let blank = Face { name: "", by: "", version: "", about: "", ability: "" }
+    for o in a.shown.ours { if o.flaw != "" { rows.push(row_of("", o.face.clone(), "broken", o.flaw)) } }
+    for own in [true, false] {
+        for p in a.shown.plugins {
+            // One that came with another Yobu is not there any more.
+            if (p.origin == "yobu") != own || own && a.ours(p) is .None { continue }
+            let face = a.face(p)
+            let (state, why) = a.state_of(p, face)
+            let unnamed = blank.clone()
+            unnamed.name = p.id.clone()
+            let row = row_of(name_of(p), face ?? unnamed, state, why)
+            row.plugin = p.plugin
+            row.turn = p.turn
+            row.number = p.number
+            row.tone = a.tone_of(p)?
+            for f in a.folder.found { if f.name == row.name && f.digest != p.digest { row.changed = true } }
+            rows.push(row)
+        }
+    }
+    for broken in [false, true] {
+        for f in a.folder.found {
+            if (f.face is .None) != broken || f.name != "" && a.shown.plugins.any(|p| name_of(p) == f.name) { continue }
+            let unnamed = blank.clone()
+            unnamed.name = f.folder.clone()
+            rows.push(row_of(f.name, f.face.clone() ?? unnamed, if f.old { "old" } else if f.why != "" { "broken" } else { "new" }, f.why))
+        }
+    }
+    std.json.encode(yobu.base.Plugins { plugins: rows, sealed: a.folder.wall == .Holds || a.folder.wall == .Weak, hosts: a.store.hosts()? })
+}
+
+/// Answers `plugin_look` with what lies in the folder, or with what is installed when nothing lies there.
+fn App.look_at(mut a: App, number: u64, name: str) needs { Sys } {
+    // Whoever asked may be gone, and nobody else gets to allow it.
+    if !a.peers.any(|q| q.number == number && q.own && !q.ended) { return }
+    let got = try a.tried<(yobu.base.PluginLook, Vec<u8>)> { x => try x.look_for(number, name) }
+    match got {
+        .Ok((look, list)) => a.answer_raw(number, std.json.encode(look), list, "")
+        .Err(f) => a.answer_later(number, "", f.why)
+    }
+}
+
+fn App.look_for(mut a: App, number: u64, name: str) -> (yobu.base.PluginLook, Vec<u8>) needs { Sys } fails { yobu.base.Fault } {
+    a.known()?
+    let there: Option<yobu.store.Plugin> = .None
+    for p in a.shown.plugins { if name_of(p) == name { there = .Some(p.clone()) } }
+    let at: u64 = 0
+    while at < a.folder.found.len() && a.folder.found[at].name != name { at += 1 }
+    if at == a.folder.found.len() {
+        let .Some(p) = there else { fail fault("This plugin is not there any more.") }
+        return a.look_inside(p)?
+    }
+    let found = a.folder.found[at].clone()
+    let .Some(face) = found.face else { fail fault("This plugin is not there any more.") }
+    let ability = usable_ability(face.ability)
+    let says = if ability is .Some(x) { says(x) } else { [] }
+    let (plugin, turn) = turn_of(there)
+    // Allowed already, just as it is.
+    let done = there is .Some(p) && p.digest == found.digest && p.allowed == .Some(std.text.join(says, "\n")) && a.copies_there(p)
+    let look: u64 = 0
+    if found.why == "" && !done { while look == 0 { look = std.bytes.load_u64_le(yobu.base.random_bytes(8)?, 0) >> 1 } }
+    let files = a.folder.kept.clone()
+    let list = if found.why == "" && ability == .Some(.List) { bytes_in(files, "items.tsv") } else { [] }
+    let out = look_of(name, face.clone(), place_of_plugin(found.folder), says.clone(), lines_of(files), found.digest)
+    out.look = look
+    out.plugin = plugin
+    out.turn = turn
+    out.flaw = found.why.clone()
+    out.size = list.len()
+    if look != 0 { a.looking = Looking { look, who: number, plugin, turn, id: name[7..].clone(), ability, face: .Some(face), says, digest: found.digest, files } }
+    (out, list)
+}
+
+/// Where a plugin lies, as a person would write it.
+fn place_of_plugin(folder: str) -> str needs { std.sys.Env } {
+    let all = yobu.base.plugins_dir()
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let short = if home != "" && all.starts_with("$home/") { "~${all[home.len()..].clone()}" } else { all }
+    "$short/$folder"
+}
+
+/// Its number and turn, 0 and 0 for one that is not installed.
+fn turn_of(p: Option<yobu.store.Plugin>) -> (i64, i64) { if p is .Some(x) { (x.plugin, x.turn) } else { (0, 0) } }
+
+fn look_of(name: str, move face: Face, from: str, move says: Vec<str>, move files: Vec<yobu.base.FileLine>, digest: str) -> yobu.base.PluginLook {
+    yobu.base.PluginLook {
+        look: 0, plugin: 0, turn: 0, name: name.clone(), title: face.name, by: face.by, version: face.version, about: face.about, from: from.clone(), says
+        buttons: [b.label.clone() for b in face.actions], names: [], files, digest: digest.clone(), flaw: "", size: 0
+    }
+}
+
+/// One that is installed, as it was allowed. There is nothing to allow about it.
+fn App.look_inside(mut a: App, p: yobu.store.Plugin) -> (yobu.base.PluginLook, Vec<u8>) needs { Sys } fails { yobu.base.Fault } {
+    let .Some(face) = a.face(p) else { fail fault(OLD_IMAGE) }
+    let list = if usable_ability(face.ability) == .Some(.List) { a.list_of(p)? } else { [] }
+    let ours = a.ours(p)
+    let says = match usable_ability(face.ability) { .Some(x) => says(x), .None => [] }
+    let files = match ours { .Some(o) => o.files, .None => a.kept_lines(p)? }
+    let out = look_of(name_of(p), face, "", says, files, a.digest_now(p))
+    out.plugin = p.plugin
+    out.turn = p.turn
+    out.size = list.len()
+    (out, list)
+}
+
+/// The files of an install, as they were allowed.
+fn App.kept_lines(a: App, p: yobu.store.Plugin) -> Vec<yobu.base.FileLine> needs { Sys } fails { yobu.base.Fault } {
+    let out = a.store.plugin_images(p.plugin)?
+    if a.store.plugin_files(p.plugin)? is .Some((json, list)) {
+        if list is .Some(b) { out.push(yobu.base.FileLine { name: "items.tsv", size: b.len(), digest: yobu.base.hex(std.hash.blake3(b)) }) }
+        out.push(yobu.base.FileLine { name: "plugin.json", size: json.len(), digest: yobu.base.hex(std.hash.blake3(json)) })
+    }
+    out.sort_by_key(|f| f.name.clone())
+    out
+}
+
+// What the person says.
+
+/// Allows what was looked at: exactly those bytes, once, and only for the one who was shown them.
+fn App.plugin_allow(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } {
+    // Good for one try, whatever comes of it.
+    let l = std.mem.replace(mut a.looking, Looking {})
+    let asked = p.look ?? 0
+    if asked == 0 || l.look != asked || l.who != a.peers[i].number || l.digest != p.digest || digest_of_all(l.files) != p.digest { fail fault(CHANGED_PLUGIN) }
+    let (.Some(ability), .Some(face)) = (l.ability, l.face) else { fail fault(CHANGED_PLUGIN) }
+    a.known()?
+    let there: Option<yobu.store.Plugin> = .None
+    for one in a.shown.plugins { if one.origin == "folder" && one.id == l.id { there = .Some(one.clone()) } }
+    if turn_of(there) != (l.plugin, l.turn) { fail fault(CHANGED_PLUGIN) }
+    let images = [f.clone() for f in l.files if f.name.ends_with(".img")]
+    if !images.is_empty() { keep_images(images, l.digest)? }
+    let row = yobu.store.Plugin {
+        origin: "folder", id: l.id, number: if ability == .List { 1 } else { 0 }, enabled: true, allowed: .Some(std.text.join(l.says, "\n")), card: std.json.encode(face), digest: l.digest
+    }
+    let list: Option<Vec<u8>> = if ability == .List { .Some(bytes_in(l.files, "items.tsv")) } else { .None }
+    // Only now: until the row is written the old files run.
+    let (plugin, turn) = a.store.allow(row, bytes_in(l.files, "plugin.json"), list, lines_of(images), wall_seconds())?
+    a.plugins_moved()
+    // What still runs of the old one has the old turn.
+    a.stop_ability(ability, plugin)
+    if there is .Some(old) { a.stop_old(old); a.sweep() }
+    .Data(std.json.encode(yobu.base.Install { plugin, turn }))
+}
+
+/// Yobu's own copy of what may run. The folder has the digest of the plugin as its name.
+fn keep_images(images: Vec<FileBytes>, digest: str) needs { Sys } fails { yobu.base.Fault } {
+    let all = yobu.base.allowed_dir()
+    yobu.base.secure_dir(yobu.base.data_dir())?
+    yobu.base.secure_dir(all)?
+    let dir = "$all/$digest"
+    if holds(dir, images) { return }
+    clear_away(dir)
+    lay_out(images, "$dir.new", dir, 0o400)?
+}
+
+fn App.stop_old(mut a: App, p: yobu.store.Plugin) needs { Sys } { if a.face(p) is .Some(f) && yobu.base.ability_of(f.ability) is .Some(x) { a.stop_ability(x, p.plugin) } }
+
+/// Takes away the copies that no plugin has any more. Only when the history file says which there are: one that waits for its key may
+/// have others. Whatever else lies there is not Yobu's.
+fn App.sweep(mut a: App) needs { Sys } {
+    if a.store.memory_only() || (try a.known()) is .Err(_) || !a.shown.read { return }
+    let all = yobu.base.allowed_dir()
+    for f in std.sys.Fs.list(all) ?? [] {
+        let digest = after_last(f.name, ".new")
+        let used = digest == f.name && a.shown.plugins.any(|p| p.digest == digest)
+        if used || digest.len() != 64 { continue }
+        let odd = false
+        for k in 0..64u64 { let c = digest.byte(k); if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { odd = true } }
+        if !odd { clear_away("$all/${f.name}") }
+    }
+}
+/// `s` without `end`.
+fn after_last(s: str, end: str) -> str { if s.ends_with(end) { s[0..s.len() - end.len()].clone() } else { s.clone() } }
+
+/// Switches one off, or on again. What was never allowed, or cannot be used here, is not switched on.
+fn App.plugin_switch(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } {
+    let one = a.install(p)?
+    let .Some(on) = p.active else { fail fault("invalid request") }
+    let (state, why) = a.state_of(one, a.face(one))
+    if on && state != "on" && state != "off" { fail fault(why) }
+    a.store.switch(one.plugin, on)?
+    a.plugins_moved()
+    if !on { a.stop_old(one) }
+}
+
+/// Takes away the row and Yobu's copy. The person's folder stays, so the plugin is new again.
+fn App.plugin_remove(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } {
+    let one = a.install(p)?
+    if one.origin == "yobu" { fail fault("What comes with Yobu can be switched off, but not removed.") }
+    a.store.remove_plugin(one.plugin)?
+    a.plugins_moved()
+    a.stop_old(one)
+    a.sweep()
+}
+
+/// The shelf has said that it can be used now.
+fn App.plugin_told(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } {
+    a.store.told(p.plugin ?? 0)?
+    a.shown.read = false
+}
+
+/// The skin tone of a list, from 0 for none to 5. It is no other plugin for that: what was looked at still holds.
+fn App.plugin_option(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } {
+    let one = a.list_meant(p)?
+    let value = p.value ?? ""
+    if p.action != "tone" || !yobu.base.one_of(["0", "1", "2", "3", "4", "5"], value) { fail fault("invalid request") }
+    a.store.set_option(one.plugin, "tone", value)?
+    let _ = a.tell(yobu.base.Event { event: "sources" })
+}
+
+/// Forgets how often each entry was used.
+fn App.plugin_forget(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } {
+    a.store.forget_uses(a.install(p)?.plugin)?
+    let _ = a.tell(yobu.base.Event { event: "sources" })
+}
+
+/// So often in a day, and a plugin is switched off.
+const FAILURES: u32 = 3
+/// It was ended, or gave an answer that is refused. One of an earlier turn counts for nothing.
+fn App.plugin_failed(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } {
+    let plugin = p.plugin ?? 0
+    if a.store.failed(plugin, p.turn ?? -1, wall_seconds())? < FAILURES { return }
+    a.known()?
+    for one in a.shown.plugins {
+        if one.plugin != plugin || !one.enabled { continue }
+        a.store.switch(plugin, false)?
+        a.plugins_moved()
+        a.stop_old(one)
+        return
+    }
+}
+
+/// Links to this site may be looked up again.
+fn App.host_forget(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } {
+    a.store.forget_host(p.value ?? "")?
+    a.changed = true
+}

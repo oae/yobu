@@ -5,14 +5,55 @@ namespace yobu.daemon
 /// The abilities that can be used in this build. A plugin with another one needs a newer Yobu.
 pub const READY: [yobu.base.Ability; 2] = [.List, .Actions]
 
-/// The files that such a plugin has to have, and may not have more of.
-pub fn files_of(_a: yobu.base.Ability) -> Vec<str> fails { yobu.base.Fault } { fail yobu.base.not_built() }
+/// The one ability of a plugin, none for one that this build does not have.
+pub fn ability_in(card: Card) -> Option<yobu.base.Ability> {
+    let a: yobu.base.Ability = if card.list != "" { .List } else if !card.actions.is_empty() { .Actions } else { return .None }
+    usable_ability(yobu.base.ability_id(a))
+}
 
-/// Why a file of it cannot be allowed, as a sentence, or "".
-pub fn flaw_of(_a: yobu.base.Ability, _name: str, _bytes: [u8]) -> str fails { yobu.base.Fault } { fail yobu.base.not_built() }
+/// The ability with this name, if it can be used in this build.
+pub fn usable_ability(id: str) -> Option<yobu.base.Ability> {
+    let .Some(a) = yobu.base.ability_of(id) else { return .None }
+    for ready in READY { if ready == a { return .Some(a) } }
+    .None
+}
 
-/// What the person says yes to, a sentence each.
-pub fn says(_a: yobu.base.Ability, _card: Card, _origin: str) -> Vec<str> fails { yobu.base.Fault } { fail yobu.base.not_built() }
+/// The files that such a plugin has beside its plugin.json: one of them at least, and no other.
+pub fn files_of(a: yobu.base.Ability) -> Vec<str> { match a { .List => ["items.tsv"], .Actions => ["arm64.img", "x64.img"] } }
+
+/// Whether code of the plugin runs, so that there have to be images of it.
+pub fn has_code(a: yobu.base.Ability) -> bool { match a { .List => false, .Actions => true } }
+
+/// Why a file of it cannot be allowed, as a sentence, or "". An image says no more here than what it is: what its code does
+/// nobody can see, and nothing but the wall decides what it can do.
+pub fn flaw_of(a: yobu.base.Ability, name: str, bytes: [u8]) -> str {
+    match a {
+        .List => {
+            let why = match try yobu.base.List.read(bytes) { .Ok(_) => return "", .Err(f) => f.why }
+            // "line 12: a character that cannot be seen"
+            let (first, rest) = (why[0..1].clone(), why[1..].clone())
+            "${std.text.ascii_upper_str(first)}$rest."
+        }
+        .Actions => {
+            for cpu in CPUS {
+                if name == "${cpu.name}.img" && bytes.len() >= 2 * PAGE && bytes[0..4] == b"YPI2" && std.bytes.load_u32_le(bytes, 4) == cpu.elf { return "" }
+            }
+            "$name is not what `yobu plugin build` makes."
+        }
+    }
+}
+
+/// What the person says yes to, a sentence each. The limits of the wall that no sentence here has room for are in docs/SECURITY.md.
+pub fn says(a: yobu.base.Ability) -> Vec<str> {
+    match a {
+        .List => ["It is a list. Nothing in it runs. Yobu pastes the text you choose."]
+        .Actions => [
+            "It sees the whole text of the clip you use it on, also what the card does not show."
+            "It cannot send anything or open anything itself."
+            "Nobody can read the code in the file itself."
+        ]
+    }
+}
 
 /// Ends what runs of a plugin that is switched off, removed or replaced. Its turn has gone up before that.
 fn App.stop_ability(mut a: App, ability: yobu.base.Ability, _plugin: i64) needs { Sys } {

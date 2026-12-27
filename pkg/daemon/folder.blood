@@ -1,0 +1,141 @@
+/// The folder of a plugin as somebody has put it there. Names, links, kinds and lengths are all theirs, and may change at any
+/// moment. So every file is read once: these bytes are what is judged, shown, hashed and kept, whatever lies there by then.
+namespace yobu.daemon
+
+/// All that a plugin may consist of, and how long each file may be.
+const PLUGIN_FILES: [(str, u64); 4] = [("arm64.img", IMAGE), ("items.tsv", yobu.base.LIST_BYTES), ("plugin.json", PLUG_JSON), ("x64.img", IMAGE)]
+/// More than so many names in the folder of all plugins are not looked at.
+const NAMES: u64 = 4096
+const NO_FOLDER: str = "It cannot be read."
+
+struct FileBytes { name: str, bytes: Vec<u8>, digest: [u8; 32] }
+
+/// The digest of the plugin that these files are.
+fn digest_of_all(files: Vec<FileBytes>) -> str { yobu.base.digest_of([(f.name.clone(), f.bytes.len(), f.digest) for f in files]) }
+fn lines_of(files: Vec<FileBytes>) -> Vec<yobu.base.FileLine> { [yobu.base.FileLine { name: f.name.clone(), size: f.bytes.len(), digest: yobu.base.hex(f.digest) } for f in files] }
+/// The content of the file with this name, empty when there is none.
+fn bytes_in(files: Vec<FileBytes>, name: str) -> Vec<u8> {
+    for f in files { if f.name == name { return f.bytes.clone() } }
+    []
+}
+
+/// What an opened file is: its kind and rights, its length, and whether it is the person's own.
+fn seen_at(fd: i32) -> (u16, u64, bool) needs { std.os.Libc } {
+    let d = std.os.DirFd.from_raw(fd)
+    let st = std.os.zero_statx()
+    let ok = try d.statx_self(0x7ff, mut st)
+    let _ = std.os.DirFd.into_raw(move d)
+    if ok is .Err(_) { return (0, 0, false) }
+    (st.mode, st.size, st.uid == (std.os.current_euid() ?? 0xffffffff))
+}
+
+/// The names in an opened folder, each with its kind: 4 a folder, 8 a file, 10 a link, 0 when the file system does not say.
+/// None when there are more than `most`: a folder may have millions, and nobody waits for that.
+fn names_in(fd: i32, most: u64) -> Option<Vec<(Vec<u8>, u8)>> needs { std.os.FdAtSys } fails { std.os.Errno } {
+    let all: Vec<(Vec<u8>, u8)> = []
+    let piece = std.bytes.Bytes.new()
+    piece.resize(8192, 0)
+    loop {
+        let n = std.os.getdents64(fd, mut piece.slice_mut(0, 8192))?.to_u64()
+        if n == 0 { return .Some(all) }
+        let at: u64 = 0
+        while at + 19 < n {
+            let len = std.bytes.load_u16_le(piece.view_of(), at + 16).to_u64()
+            if len < 20 || len > n - at { break }
+            let end = std.bytes.find_byte(piece.view_of(), at + 19, at + len, 0)
+            let name = piece.view_range(at + 19, end).to_vec()
+            if name.view_of() != b"." && name.view_of() != b".." { all.push((name, piece.view_of()[at + 18])) }
+            at += len
+        }
+        if all.len() > most { return .None }
+    }
+}
+
+/// The files of one plugin, in the order of their names, or a sentence. `mine`: nothing but a plain folder and plain files of the
+/// person's own will do, and no link leads there.
+fn read_files(dir: str, mine: bool) -> Vec<FileBytes> needs { std.os.Libc, std.os.FdAtSys } fails { yobu.base.Fault } {
+    let opened = if mine { try std.os.DirFd.open_dir_nofollow(dir) } else { try std.os.DirFd.open_dir(dir) }
+    let .Ok(d) = move opened else { fail fault(NO_FOLDER) }
+    defer std.os.DirFd.close_quiet(move d)
+    if mine && !seen_at(d.raw_fd()).2 { fail fault("It belongs to somebody else.") }
+    let .Some(names) = names_in(d.raw_fd(), 64) catch { std.os.Errno { .. } => fail fault(NO_FOLDER) } else { fail fault("It has more files than a plugin has.") }
+    names.sort_by_key(|n| n.0.clone())
+    let all: Vec<FileBytes> = []
+    for (raw, _) in names {
+        let name = std.text.from_utf8_lossy(raw)
+        // It stands in sentences on a page and on a terminal.
+        if !is_file(name) { fail fault("A file in it has a name with something else in it than a to z, digits, `.`, `-` and `_`.") }
+        let most: u64 = 0
+        for (known, size) in PLUGIN_FILES { if known == name { most = size } }
+        let no = fault("$name is not a file of a plugin. It has a plugin.json, and items.tsv or images.")
+        if most == 0 { fail no }
+        let read = fault("$name cannot be read, or is too long.")
+        let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
+        let fd = std.os.DirFd.open_at_bytes(d, raw, flags, 0) catch { std.os.Errno { code } => fail if code == std.os.ELOOP { no } else { read } }
+        let fd = std.os.into_raw(move fd)
+        defer yobu.wire.shut(fd)
+        let (mode, size, own) = seen_at(fd)
+        if mode & 0o170000 != 0o100000 { fail no }
+        if mine && !own { fail fault("$name belongs to somebody else.") }
+        if size > most { fail read }
+        let .Some(bytes) = read_all(fd, most) else { fail read }
+        let digest = std.hash.blake3(bytes)
+        all.push(FileBytes { name, bytes, digest })
+    }
+    if !all.any(|f| f.name == "plugin.json") { fail fault("It has no plugin.json.") }
+    all
+}
+
+/// All that can be read, none when it is more than `most`: a file can grow while it is read.
+fn read_all(fd: i32, most: u64) -> Option<Vec<u8>> needs { std.os.FdAtSys } {
+    let out = std.bytes.Bytes.new()
+    loop {
+        let old = out.len()
+        // One byte more than there may be, or the end would not be seen.
+        let step = std.num.min(most + 1 - old, 262144)
+        out.resize(old + step, 0)
+        let n = std.os.FdAtSys.read(fd, mut out.slice_mut(old, old + step)) catch { std.os.Errno { code } => if code == std.os.EINTR { 0i64 - 1 } else { return .None } }
+        if n < 0 { out.truncate(old); continue }
+        out.truncate(old + n.to_u64())
+        if n == 0 { return .Some(out.into_vec()) }
+        if out.len() > most { return .None }
+    }
+}
+
+/// Writes files into a new folder `beside`, reads them back, and moves it to `dir`, where nothing may be.
+fn lay_out(files: Vec<FileBytes>, beside: str, dir: str, mode: u32) needs { Sys } fails { yobu.base.Fault } {
+    let bad = fault("The plugin's files cannot be written.")
+    clear_away(beside)
+    std.sys.Fs.create_dir_mode(beside, 0o700) catch { _ => fail bad }
+    let done = try {
+        for f in files {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$beside/${f.name}"), .CreateNew, mode)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, f.bytes)?
+            std.sys.Fs.sync(fd, .Stable)?
+        }
+    }
+    // What is there now counts, not what was written.
+    if done is .Err(_) || !holds(beside, files) { clear_away(beside); fail bad }
+    std.sys.Fs.rename(beside, dir) catch { _ => { clear_away(beside); fail bad } }
+}
+
+/// Whether exactly these bytes lie in `dir`.
+fn holds(dir: str, files: Vec<FileBytes>) -> bool needs { std.sys.Fs } {
+    for f in files {
+        let there = std.sys.Fs.read_regular_bounded_nofollow("$dir/${f.name}", f.bytes.len()) catch { std.sys.IoError { .. } => return false }
+        if std.hash.blake3(there.view_of()) != f.digest { return false }
+    }
+    true
+}
+
+/// Takes away what has this name, and never what a link leads to.
+fn clear_away(path: str) needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(st) => if st.kind is .Dir { std.sys.Fs.remove_tree(path) ?? () } else { std.sys.Fs.remove(path) ?? () }
+        .Err(_) => {}
+    }
+}
+
+/// The digest of the plugin in `dir`, as it was built. A file that is not of a plugin has no place in it, and a link is no file.
+fn plugin_digest(dir: str) -> str needs { std.os.Libc, std.os.FdAtSys } fails { yobu.base.Fault } { digest_of_all(read_files(dir, false)?) }

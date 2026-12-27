@@ -3,7 +3,35 @@
 namespace yobu.daemon
 
 /// `yobu plugin list`: one line for each.
-fn plugin_list() -> u8 needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+fn plugin_list() -> u8 needs { Sys } fails { yobu.base.Fault } {
+    let said = yobu.base.ask("plugins", .None)?
+    let all = std.json.decode<yobu.base.Plugins>(said) catch { std.json.Bad { .. } => fail fault("invalid answer from the Yobu daemon") }
+    for p in all.plugins {
+        let name = if p.name == "" { "-" } else { p.name.clone() }
+        let says = p.title.clone()
+        if p.version != "" { says.push(" ${p.version}") }
+        if p.changed { says.push(" (changed: look again)") }
+        print("${padded(p.state, 7)} ${padded(name, 32)} $says${if p.why != "" { ": ${p.why}" } else { "" }}")
+    }
+    if !all.sealed { print("Plugins with code are off: this system cannot seal them.") }
+    0
+}
+fn padded(s: str, to: u64) -> str { "$s${" ".repeat(to - std.num.min(s.len(), to))}" }
 
 /// `yobu plugin add DIR`: copies a plugin to where the Plugins page finds it. It is allowed only there.
-fn plugin_add(_dir: str) -> u8 needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+fn plugin_add(dir: str) -> u8 needs { Sys } fails { yobu.base.Fault } {
+    let files = read_files(dir, false)?
+    let card = read_card(bytes_in(files, "plugin.json"))?
+    // The page would say the same, only later.
+    let why = foreign_to([o.face.name.clone() for o in load_ours()], card)
+    if why == "" { why = fit(card, files, .Holds).0 }
+    if why != "" { fail fault(why) }
+    let all = yobu.base.plugins_dir()
+    let to = "$all/${card.id}"
+    if (try std.sys.Fs.lstat(to)) is .Ok(_) { fail fault("$to is there already. Take that folder away first.") }
+    yobu.base.secure_dir(all)?
+    // What begins with a dot is no plugin yet.
+    lay_out(files, "$all/.${card.id}.new", to, 0o600)?
+    print("${card.name} is in $to. Open Settings, Plugins, to look at it.")
+    0
+}
