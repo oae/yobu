@@ -258,7 +258,7 @@ scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caele
 - `plugin_look {"name":"folder/ID"}`: `yobu.base.PluginLook`, then the bytes of a list. `look` is a random number that is good for one
   `plugin_allow`; 0 when there is nothing to allow: a `flaw`, or these files are allowed already. With "" the page was closed. `warns` says
   what is another than in the plugin that was allowed: its name, its author, its folder, an older version, or a name like that of a
-  plugin that is there.
+  plugin that is there; and before the first yes, that a second folder has the same id (`Seen.twin`).
 - `plugin_allow {"look":N,"digest":"..."}`: stores the bytes that were read for the look, not what lies there now. First the images go to
   `allowed_dir()/DIGEST` (`lay_out`: written beside, synced, read back, renamed), then the row is written in one step. When either
   fails the old install goes on as it was.

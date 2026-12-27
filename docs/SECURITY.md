@@ -226,8 +226,10 @@ plugins are all plausible.
   inside of a sentence of Yobu's. The names and texts of the entries are not judged: on a card, whatever stands there is the
   plugin's own words.
 - The name of a folder is no name of a plugin: Yobu writes `Folder “NAME”` for one without a usable `plugin.json`. Another folder
-  cannot take the place of a plugin that was allowed by using its id: the folder it was allowed from comes first. When the files of
-  an allowed plugin change, its page says what else is new: its name, its author, its folder, or that it is an older version.
+  cannot take the place of a plugin that was allowed by using its id: the folder it was allowed from comes first. Before the first
+  yes nobody knows which of two folders with one id is meant: only the first can be allowed, and its page says that there is
+  another. When the files of an allowed plugin change, its page says what else is new: its name, its author, its folder, or that
+  it is an older version.
 - Nobody can read the code in an image. Yobu says where it comes from and what the wall lets it do, and nothing more: a
   plugin that was allowed can still give back a wrong text.
 - Logs include operational IDs and sizes only. Payloads, queries, URIs, titles,
