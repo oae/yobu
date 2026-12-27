@@ -1,4 +1,4 @@
-/// `yobu plugin new` and `yobu plugin build`: the kit for people who write plugins. It turns a folder with Blood code
+/// `yobu plugin new`, `build` and `digest`: the kit for people who write plugins. It turns a folder with Blood code
 /// into plugin.json and an image for each processor. An image has no system call in it and needs no library; what it is
 /// allowed to do is not decided here, but by the wall of `yobu-plug`, whoever has built it.
 /// Only text in Blood is taken, so that everybody can build it again and see that it is the same.
@@ -263,4 +263,23 @@ fn build_plugin(dir: str, out: str) needs { Sys, Kit } fails { yobu.base.Fault }
         std.sys.Fs.write_atomic("$out/$file", bytes) catch { _ => fail fault("$out cannot be written.") }
         print("$out/$file  ${bytes.len()} bytes")
     }
+}
+
+/// All that a plugin may consist of, and how long each file may be.
+const PLUGIN_FILES: [(str, u64); 4] = [("arm64.img", IMAGE), ("items.tsv", yobu.base.LIST_BYTES), ("plugin.json", PLUG_JSON), ("x64.img", IMAGE)]
+
+/// The digest of the plugin in `dir`, as it was built. A file that is not of a plugin has no place in it, and a link is
+/// no file.
+fn plugin_digest(dir: str) -> str needs { std.sys.Fs } fails { yobu.base.Fault } {
+    let list = std.sys.Fs.list(dir) catch { _ => fail fault("$dir cannot be read.") }
+    let files: Vec<(str, u64, [u8; 32])> = []
+    for f in list {
+        let most: u64 = 0
+        for (name, size) in PLUGIN_FILES { if name == f.name { most = size } }
+        if most == 0 || f.kind != .File { fail fault("${f.name} is not a file of a plugin. It has a plugin.json, and items.tsv or images.") }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/${f.name}", most) catch { _ => fail fault("${f.name} cannot be read, or is too long.") }
+        files.push((f.name.clone(), bytes.len(), std.hash.blake3(bytes.view_of())))
+    }
+    if !files.any(|f| f.0 == "plugin.json") { fail fault("$dir has no plugin.json.") }
+    yobu.base.digest_of(files)
 }

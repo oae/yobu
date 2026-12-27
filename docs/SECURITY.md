@@ -129,7 +129,7 @@ plugins are all plausible.
   recognised: an excluded window on another monitor, or one that closed before
   the copy. What is on the clipboard when the daemon starts is never captured,
   because nobody can tell where it came from. Secret-looking entries are marked sensitive and never
-  exposed to plugins without an explicit capability. An update that recognises
+  handed to a plugin. An update that recognises
   more of them goes once through every text in the history, and the text found
   in pictures, in the background: a history of 230 MB took half a minute. Of a
   clip that lost its content its preview is looked at. If a damaged file cannot
@@ -183,7 +183,11 @@ plugins are all plausible.
   still do: draw random numbers, see the model of the processor and on which of its cores it runs, and leave a line in the
   system's log with a few bytes of its own choice, by asking the kernel for something that it may not. It shares the
   processor's core with other programs, as every program does. A plugin for cards answers with numbers only, so it cannot
-  change what a card says; it may remember the cards it saw until the shelf closes, and has nobody to tell.
+  change what a card says; it may remember the cards it saw until the shelf closes, and has nobody to tell. Between a
+  hostile plugin and you stand the kernel and the processor alone.
+  No plugin gets a clip yet. Only Yobu's tests, `yobu doctor` and `yobu plugin build` start `yobu-plug`.
+- What others wrote about their plugin, its `plugin.json`, is read behind the same wall, never by the daemon itself. A
+  plugin without code is a list: nothing of it runs, but it can hold a harmful command to paste.
 - Logs include operational IDs and sizes only. Payloads, queries, URIs, titles,
   clipboard hashes, and keys are not logged.
 - Image cards request thumbnails lazily. Image dimensions are validated before

@@ -142,10 +142,12 @@ words, not its pictures.
 
 ```bash
 export BLOOD_QUERY_V2_COLD=1 BLOOD_TOOLCHAIN_AUTO=0
-scripts/build.sh              # the five programs, in build/
-scripts/build-test-plugins.sh # the plugins that the tests start
+scripts/build-plugins.sh      # which plugins come with Yobu; nothing compiles without that list
 blood check
 blood lint pkg
+blood lint kit
+scripts/build.sh              # the five programs, in build/
+scripts/build-test-plugins.sh # the plugins that the tests start
 blood test --timeout=20
 scripts/e2e.sh                # runs the built programs together in a sandbox
 ```

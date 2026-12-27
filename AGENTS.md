@@ -2,10 +2,10 @@
 
 Yobu is a standalone, provider-driven desktop command surface. It deliberately
 does not modify or fork Caelestia Shell. It is five Blood programs: the daemon
-`yobu` owns capture, encrypted storage, search, provider actions, and plugin
-isolation; `yobu-shelf` owns only the presentation layer; `yobu-lens` decodes
-images and runs the models; `yobu-link` is the only one that uses the network;
-`yobu-plug` runs the code of one plugin, with nothing within reach.
+`yobu` owns capture, encrypted storage, search, provider actions, and what
+plugins are allowed; `yobu-shelf` owns only the presentation layer; `yobu-lens`
+decodes images and runs the models; `yobu-link` is the only one that uses the
+network; `yobu-plug` runs the code of one plugin behind a wall.
 
 Read `docs/BUILD-CONTRACT.md` before changing code: packages, socket protocol,
 rules for the code, and the compiler bugs to write around. Blood is pre-alpha
@@ -23,13 +23,11 @@ Use only what Yobu needs: Blood's own `std` and `pkg/*`, no community packages.
   keep derived data in the private session cache.
 - Clipboard MIME labels and file URIs are untrusted. Keep bounded streaming,
   `O_NOFOLLOW`, local-filesystem checks, and metadata-only oversize entries.
+  A copy that a password manager marks is not read.
 - Never log clipboard payloads, search text, file paths, window titles,
-  credentials, database keys, or plugin messages containing user data.
+  credentials, database keys, or the text, answer or addresses of a plugin.
 - Keep SQLCipher enabled by default. If Secret Service is unavailable, use the
   explicit memory-only degraded mode; never silently create a plaintext DB.
-- What runs before the first instruction of a plugin's image, and in which order,
-  is part of its wall: `docs/BUILD-CONTRACT.md`, "Plugins". Each rule of it has a
-  test in `scripts/e2e/plug.py` that fails without it.
 - The core data model is provider-neutral. Do not add provider-specific fields
   to the shared item schema; use typed metadata and declared actions.
 - Favorites, colored collections, and tags are many-to-many and must survive
@@ -45,17 +43,63 @@ Use only what Yobu needs: Blood's own `std` and `pkg/*`, no community packages.
 - Live desktop integration and the tracked Archer snapshot must remain
   identical after deliberate Hyprland changes.
 
+## Plugins
+
+They are built in steps. There today: the wall and what starts it (`yobu-plug`,
+`Run`, `Awake`), the reader of `plugin.json`, the kit, the way in for a text
+(`Door`), lists, and the digests of what comes with Yobu. Only the tests,
+`yobu doctor` and `yobu plugin build` start `yobu-plug`. Still to come:
+installs, Allow, the channel between the daemon and the shelf, sources, tools,
+looks of cards, marks and `abilities.blood`. These rules hold for whoever builds
+them:
+
+- Only the clipboard is built in, and with it, until they can be plugins, code
+  and colours, link previews, picture search and the look into copied files.
+  Everything else is a plugin with the same `plugin.json`, wall and Allow, also
+  what comes with Yobu. A plugin gets no right that another one could not ask
+  for.
+- The code of a plugin is a Blood image that runs only in `yobu-plug`: a new
+  process for each question, or one awake beside the open shelf for looks of
+  cards. Seccomp leaves it read on 0, write on 1 and the end. Nothing of the
+  image runs before the wall is up, and its digest is taken of a sealed copy. If
+  the wall cannot be raised, no plugin runs. Do not add a system call, a second
+  way to run code, or text to an answer for cards.
+- What happens before the first instruction of an image, and in which order, is
+  part of its wall: `docs/BUILD-CONTRACT.md`, "Plugins". Each step has a test in
+  `scripts/e2e/plug.py` that fails without it; do not change one without the
+  other.
+- A text tool gets the text of one clip after a click; what another ability hands
+  over stands in one sentence on Allow. Every piece is checked for secrets
+  itself, over its whole length, before it is handed over. Never hand over a
+  covered clip, a title, an application or what is typed in the search. No code
+  of a plugin runs while the shelf is closed.
+- The daemon parses nothing that a plugin wrote: `plugin.json` is read behind the
+  wall as well. `Door` is the only way in for a text.
+- Only the files whose digest was allowed run. Permissions, sign-ins and answers
+  are taken only over the channel that the daemon gives the shelf at its start,
+  after a key or click on what was completely drawn; never by the command line, a
+  setting, `show` or an event. The channel goes to no child program.
+- Whatever is allowed belongs to one install (number and turn), never to an id
+  alone. The turn goes up before its processes are ended. What a late answer,
+  key, timer or paste was meant for is checked when it comes, not assumed.
+- What a plugin made is marked for good. An address or a new host from it is
+  never looked up or opened by itself.
+- Abilities are listed in `pkg/daemon/abilities.blood`; a new one touches no
+  other. Yobu's own code does the powerful part.
+- Do not let a plugin draw. Yobu lays out and draws, all cards have one size.
+
 ## Validation
 
 Run before committing:
 
 ```bash
 export BLOOD_QUERY_V2_COLD=1 BLOOD_TOOLCHAIN_AUTO=0
-rtk proxy scripts/build.sh
-rtk proxy scripts/build-test-plugins.sh
+rtk proxy scripts/build-plugins.sh
 rtk proxy blood check
 rtk proxy blood lint pkg
 rtk proxy blood lint kit
+rtk proxy scripts/build.sh
+rtk proxy scripts/build-test-plugins.sh
 rtk proxy blood test --timeout=20
 rtk proxy scripts/e2e.sh
 rtk bash -n install.sh uninstall.sh scripts/*.sh
@@ -63,9 +107,11 @@ rtk git diff --check
 ```
 
 Keep `BLOOD_QUERY_V2_COLD=1`: without it 0.0.22 can link stale objects. `blood`
-is in `~/.blood/bin`. The tests start the real `build/yobu-plug` with the plugins in
-`build/test-plugins`. `scripts/e2e.sh` runs the built programs together in a sandbox of
-their own; `scripts/e2e.sh measure` prints memory, wake-ups and times.
+is in `~/.blood/bin`. `scripts/build-plugins.sh` writes
+`pkg/base/shipped.blood`, without which nothing compiles. The tests start the
+real `build/yobu-plug` with the plugins in `build/test-plugins`, so both are
+built before them. `scripts/e2e.sh` runs the built programs together in a
+sandbox of their own; `scripts/e2e.sh measure` prints memory, wake-ups and times.
 Tests use made-up data, private sockets and their own runtime folder, never the
 live clipboard, database, keyring or session.
 

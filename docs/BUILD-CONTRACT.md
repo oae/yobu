@@ -20,7 +20,11 @@ Libraries: `yobu.base` (types, config, protocol, safe files), `yobu.wire` (Wayla
 
 Plugins that come with Yobu are in `assets/plugins/<name>/`. `scripts/build.sh` puts them into `build/plugins`, and from
 there they get installed to `plugins/<name>/` beside the siblings, so `yobu.base.sibling("plugins/emoji/items.tsv")` finds
-them in both places. What the tests start is in `build/test-plugins`, hostile images too, and is never installed.
+them in both places. `scripts/build-plugins.sh` writes the digest of each into `pkg/base/shipped.blood` (`SHIPPED`), which
+git ignores and `yobu` holds. Only `yobu` can tell a digest, so the script builds another one first, `build/stage/yobu`,
+with the list as it was, and again only when something in it changed. Nothing compiles without that file: the script comes
+before `blood check`, and `scripts/build.sh` calls it. What the tests start is in `build/test-plugins`, hostile images
+too, and is never installed.
 
 ## Control socket: `$XDG_RUNTIME_DIR/yobu/control.sock` (0600, directory 0700, peer uid checked)
 
@@ -288,12 +292,17 @@ system; each other system will need its own wall first.
 The files of the kit are inside `yobu`. `door.blood` is written anew from `plugin.json` each time. `kit/clang` stands
 between Blood and clang and takes three things out of what Blood wrote; it says which.
 
+**The digest of a plugin** (`yobu.base.digest_of`, `yobu plugin digest DIR`) stands for all its files: `plugin.json`, and
+`items.tsv` or `x64.img` and `arm64.img`. It is the BLAKE3 over, for each file in the order of the names, its name, a zero
+byte, its length (8 bytes, LE) and the BLAKE3 of its content, as 64 small hex digits. Not to be confused with `DIGEST`
+above, which is that of one image. A folder with any other file, or a link in it, has none.
+
 `scripts/e2e/plug.py` tries all this with `scripts/e2e/hostile.c`, an image that knows how the program is built.
 
 ## Rules for the code
 
 - Toolchain is pinned to 0.0.22. Every gate uses `BLOOD_QUERY_V2_COLD=1` (stale-object bug #2519) and
-  `BLOOD_TOOLCHAIN_AUTO=0`: `blood check`, `blood lint`, `blood test`, `blood build`, all four. The tests of the
+  `BLOOD_TOOLCHAIN_AUTO=0`: `blood check`, `blood lint` of `pkg` and of `kit`, `blood test`, `blood build`. The tests of the
   daemon and of `yobu.looks` start the real `build/yobu-plug` with the plugins in `build/test-plugins`: `scripts/build.sh` and
   `scripts/build-test-plugins.sh` come first.
 - `main` has no `fails`: handle every failure. An uncaught failure prints its contents to the journal.

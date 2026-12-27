@@ -71,3 +71,34 @@ test "the kit: an image is what a second packer makes of the same file, and noth
         }
     }
 }
+
+test "the kit: the digest of a plugin is that of all its files, and a folder with anything else has none" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let at = dir.path()
+        assert (try plugin_digest("$at/none")) is .Err(yobu.base.Fault { why }) && why.ends_with("cannot be read.")
+        std.sys.Fs.write("$at/items.tsv", b"a\tb\n".to_vec())?
+        assert (try plugin_digest(at)) is .Err(yobu.base.Fault { why }) && why.ends_with("has no plugin.json.")
+        std.sys.Fs.write("$at/plugin.json", b"{\"api\":1}".to_vec())?
+        // The same as in the test of `digest_of`.
+        assert plugin_digest(at)? == "8034c195d9f11c4985c047e1bbc550d7437db75a7f256f5b0624cc8d2a455738"
+        std.sys.Fs.write("$at/notes.txt", b"a".to_vec())?
+        assert (try plugin_digest(at)) is .Err(yobu.base.Fault { why }) && why.starts_with("notes.txt is not a file of a plugin.")
+        std.sys.Fs.remove("$at/notes.txt")?
+        std.sys.Fs.symlink("$at/items.tsv", "$at/x64.img")?
+        assert (try plugin_digest(at)) is .Err(yobu.base.Fault { why }) && why.starts_with("x64.img is not a file of a plugin.")
+        std.sys.Fs.remove("$at/x64.img")?
+        std.sys.Fs.write("$at/plugin.json", Vec.filled(PLUG_JSON + 1, 32))?
+        assert (try plugin_digest(at)) is .Err(yobu.base.Fault { why }) && why == "plugin.json cannot be read, or is too long."
+    }
+}
+
+test "the plugins that come with Yobu are those it was built for" {
+    provide { std.sys.Host } {
+        let folders = std.sys.Fs.list("build/plugins")?.map(|f| f.name.clone())
+        folders.sort()
+        assert folders == yobu.base.SHIPPED.to_vec().map(|p| p.0.clone())
+        for (name, digest) in yobu.base.SHIPPED { assert plugin_digest("build/plugins/$name")? == digest }
+    }
+}

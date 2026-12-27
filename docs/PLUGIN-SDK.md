@@ -7,6 +7,7 @@ yobu plugin new sorter          # actions for texts; `yobu plugin new sorter loo
 cd sorter
 blood test
 yobu plugin build               # build/plugin.json, build/x64.img, build/arm64.img
+yobu plugin digest build        # 64 letters and digits that stand for these three files
 ```
 
 It needs Blood 0.0.22, clang and lld, on Linux. `main.blood` has the code: for each action a function with the name that
