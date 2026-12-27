@@ -35,7 +35,8 @@ pub struct Viewed {
     priv meant: bool = false
     /// The shelf is open and may lie over the page: whatever is drawn now, nobody knows whether it can be seen.
     priv covered: bool = false
-    /// Its files changed while it was on its way here; the permission is on its way.
+    /// It was asked for, and changed since then; the permission is on its way. With each question the last answer is void.
+    priv asked: bool = false
     priv stale: bool = false
     priv sent: bool = false
 }
@@ -59,9 +60,11 @@ fn App.open_one(mut a: App, name: str) needs { Sys } {
     a.ask_look()
 }
 /// Every look that was given before is void from now on.
+/// What was seen stays seen until another answer comes: whatever happens in the folder, nothing here has changed yet.
 fn App.ask_look(mut a: App) needs { Sys } {
     a.prefs.one.stale = a.talk.wants.contains(.Look)
-    a.not_ready()
+    a.prefs.one.asked = true
+    a.prefs.dirty = true
     if a.prefs.one.stale { return }
     if !a.send("plugin_look", yobu.base.Params { name: a.prefs.one.name.clone() }, .Look) { a.blame(NO_DAEMON) }
 }
@@ -82,6 +85,7 @@ fn App.not_ready(mut a: App) {
 pub fn App.look_came(mut a: App, r: yobu.base.Reply, list: std.bytes.Bytes) needs { Sys } fails { std.os.Errno } {
     if a.prefs.root == 0 || a.prefs.one.name == "" { return }
     if a.prefs.one.stale { a.ask_look(); return }
+    a.prefs.one.asked = false
     let got: Option<yobu.base.PluginLook> = if r.ok { (try std.json.decode<yobu.base.PluginLook>(r.data)).ok() } else { .None }
     if got is .Some(x) { if x.name != a.prefs.one.name { return } }
     let text = list.to_str() ?? ""
@@ -99,6 +103,7 @@ pub fn App.look_came(mut a: App, r: yobu.base.Reply, list: std.bytes.Bytes) need
     let say = if a.prefs.one.say != "" || !again { a.prefs.one.say.clone() } else { LOOK_AGAIN.clone() }
     let why = if got is .Some(_) { "" } else { yobu.base.capital(r.error ?? "Invalid response from the Yobu daemon") }
     a.prefs.one = Viewed { name: a.prefs.one.name.clone(), look: got, text, say: if why == "" { say } else { "" }, why }
+    a.not_ready()
     if list.len() > 0 && a.prefs.one.text == "" { a.prefs.one.why = "This list cannot be shown." }
     if a.prefs.page == ONE_PAGE { a.prefs.built = .None } else { a.turn_to(ONE_PAGE)? }
     // Nothing should lie over what is to be read.
@@ -134,7 +139,7 @@ fn Prefs.unseen(p: Prefs) -> Option<u64> {
     .None
 }
 /// Whether the button can be pressed.
-fn Prefs.can_allow(p: Prefs) -> bool { p.page == ONE_PAGE && p.built == .Some(ONE_PAGE) && p.one.asks() && p.one.ready && !p.one.sent && !p.one.stale && !p.one.covered && p.unseen() is .None }
+fn Prefs.can_allow(p: Prefs) -> bool { p.page == ONE_PAGE && p.built == .Some(ONE_PAGE) && p.one.asks() && p.one.ready && !p.one.sent && !p.one.asked && !p.one.covered && p.unseen() is .None }
 
 /// The shelf lies above every window, and any program can open it: where the settings are, nobody knows.
 fn App.mind_cover(mut a: App) {
@@ -280,9 +285,15 @@ fn App.one_lines(a: App, wide: f64) -> Vec<Line> needs { Sys } {
     if flaw != "" { out.push(words("bad", flaw)) }
     if v.say != "" { out.push(words("bad", v.say)) }
     let (title, by, version, about) = if v.look is .Some(l) { (l.title.clone(), l.by.clone(), l.version.clone(), l.about.clone()) } else { (row.title.clone(), row.by.clone(), row.version.clone(), row.about.clone()) }
+    if v.look is .Some(l) { for x in l.warns { out.push(words("bad", x)) } }
+    // Of a change also what stood there until now.
+    let old = row.plugin != 0 && !v.name.starts_with("yobu/")
     out.push(own("name", "Name", title, ""))
+    if old && row.title != title { out.push(own("name", "Until now", row.title, "")) }
     if by != "" { out.push(own("by", "Made by", by, "not checked")) }
+    if old && row.by != by && row.by != "" { out.push(own("by", "Until now", row.by, "not checked")) }
     if version != "" { out.push(own("version", "Version", version, "")) }
+    if old && row.version != version && row.version != "" { out.push(own("version", "Until now", row.version, "")) }
     if about != "" { out.push(own("about", "It says", about, "")) }
     if v.look is .Some(l) {
         if l.says.len() > 0 { out.push(group("What it can do", "Yobu enforces this")) }

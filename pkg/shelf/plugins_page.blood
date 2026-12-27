@@ -58,12 +58,10 @@ fn App.look_into_folder(mut a: App, now: u64) needs { Sys } {
 /// Watches the folder and those in it. Without one the folder that it would lie in.
 fn App.watch_folder(mut a: App) needs { Sys } {
     let dir = yobu.base.plugins_dir()
-    let dirs: Vec<str> = [dir.clone()]
-    if (try std.sys.Fs.list(dir)) is .Ok(list) {
-        for x in list { if dirs.len() < 65 { dirs.push("$dir/${x.name}") } }
-    } else { dirs = [yobu.base.config_dir()] }
+    let list = try std.sys.Fs.list(dir)
     a.prefs.plugins.folder.close(false)
-    a.prefs.plugins.folder = Pipe.watch(dirs)
+    a.prefs.plugins.folder = Pipe.watch([if list is .Ok(_) { dir.clone() } else { yobu.base.config_dir() }])
+    if list is .Ok(all) { for i in 0..std.num.min(all.len(), 64) { a.prefs.plugins.folder.watch_in("$dir/${all[i].name}") } }
 }
 fn is_about_plugins(page: u64) -> bool { page == PLUGINS_PAGE || page == WROTE_PAGE || page == ONE_PAGE }
 
@@ -247,7 +245,7 @@ fn note_of(x: yobu.base.PluginRow) -> (str, bool) {
     if x.why != "" { return (x.why.clone(), true) }
     if x.changed { return ("Changed: look again", true) }
     if x.name.starts_with("yobu/") { return (if x.name == EMOJI { PAGES[EMOJI_PAGE].about.clone() } else { x.about.clone() }, false) }
-    let by = if x.by == "" { "" } else { "${DOT}by ${theirs(x.by)} (not checked)" }
+    let by = if x.by == "" { "" } else { "${DOT}not checked, by ${theirs(x.by)}" }
     ("${origin_of(x.name)}$by${if x.version == "" { "" } else { "$DOT${theirs(x.version)}" }}", false)
 }
 /// Somebody else's program: it runs behind the wall, and can do to a text what it likes.
@@ -315,7 +313,8 @@ fn App.lines_now(a: App, page: u64) -> Vec<Line> needs { Sys } {
             .Entry => {
                 let room = wide - ENTRY_X - SWITCH_W - if is_below(line.key) { UNDER_ROW } else { 0.0 }
                 if a.row_named(line.key) is .Some(w) { line.about = a.short_note(w, line.about, room) }
-                row = std.num.max(row, 54.0 + a.tall(line.about, NOTE, room))
+                // Two lines of it are drawn, whatever letters somebody finds.
+                row = std.num.max(row, 54.0 + std.num.min(a.tall(line.about, NOTE, room), 2.0 * a.tall("A", NOTE, room)))
             }
             .Deed => {
                 if line.key == "clear" && a.prefs.clips is .Some(c) { line.about = "${count_of(c.0, "clip is", "clips are")} kept now. Favorites and collections stay." }
