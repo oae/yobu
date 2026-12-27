@@ -1,8 +1,12 @@
 # Plugin SDK
 
-A plugin adds one thing to Yobu. Today there are two kinds: a **list** of things to choose from, which has no code and is
-described in [LISTS.md](LISTS.md), and **text tools**, which are this page: a text goes in, a text comes out. A third one, looks
-for cards, can be built with the kit already, but Yobu does not take it yet.
+A plugin adds one thing to Yobu. What Yobu uses today is a **list** of things to choose from, which has no code and is
+described in [LISTS.md](LISTS.md). This page is about plugins with code: **text tools**, a text goes in and a text comes out, and
+looks for cards.
+
+**Yobu does not use plugins with code yet.** The kit builds and tests them, and the wall that they will run behind is there, but no
+card has a button of a tool so far, and no plugin gets a clip. What stands here in the present tense about buttons, answers and
+results is what a tool can count on once they are there.
 
 A tool is written in Blood. It runs as fast as Yobu's own code, and behind a wall: it has no files, no network, no clock and
 no memory of the text before. Yobu does the rest: it draws the button, checks the answer, shows what changed and pastes.
@@ -20,7 +24,7 @@ yobu plugin add build           # copies these three to ~/.config/yobu/plugins/d
 ```
 
 Then open Settings, Plugins. The page shows what the plugin can do and where it comes from, and **Allow** is there: only there,
-never on the command line. After that a text card has the button.
+never on the command line. A Yobu that cannot use the plugin says "Needs a newer Yobu." instead.
 
 Change the code, build it and put the new files into the folder: the page says "changed", and the old plugin goes on until the new
 one is allowed too. `yobu plugin list` says of every plugin whether it is on and what is wrong with it. `yobu plugin digest build`

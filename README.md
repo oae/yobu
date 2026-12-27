@@ -24,6 +24,9 @@ These are screenshots of the program itself in Hyprland, with made-up clips.
 - Skips password managers, and whatever a program marks as not to be stored, as KeePassXC, 1Password and Bitwarden do
   with passwords, and Firefox and Chromium with those and with every copy from a private window.
 - Turns anything too large into a placeholder that expires after 24 hours.
+- Has every emoji beside the clipboard, found by name in English and Turkish, and takes [lists of your own](docs/LISTS.md):
+  signs, snippets, whatever you paste often. Yobu asks before it uses one, and nothing in a list runs.
+- Lets you switch each part off: the clipboard, the emoji, reading pictures, looking links up.
 - Without a key from the Secret Service it keeps history in memory only and says so. It never writes a plain database.
 
 ## Five small programs

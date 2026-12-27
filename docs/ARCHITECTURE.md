@@ -26,9 +26,10 @@ actions. `provider` is `clipboard`, or the name of the plugin that an entry come
 
 ## Sources and plugins
 
-A **source** fills the row of cards. The clipboard is the first one and part of Yobu; a plugin can be another, as a list, or
-bring tools: a text in, a text out. Sources of all kinds use the same tabs, cards, keys and search field. The shelf searches a list
-itself; the daemon hands it over once and counts what was used. Entries of a list never enter the history.
+A **source** fills the row of cards. The clipboard is the first one and part of Yobu; a plugin can be another, as a list. Plugins
+that bring tools, a text in and a text out, are still to come. Sources of all kinds use the same tabs, cards, keys and search
+field. The shelf searches a list itself; the daemon hands it over once and counts what was used. Entries of a list never enter
+the history.
 
 What comes with Yobu is a plugin like any other, with the same `plugin.json` and the same wall. The one difference is that nobody has
 to allow it: its digest is built into `yobu`. Everything else lies in `~/.config/yobu/plugins` and is off until somebody has looked
@@ -55,7 +56,7 @@ Whether a text holds a secret is judged from all of it. The first 16 KiB are jud
 covered while the rest is judged in steps, some 25 ms for 2 MiB, and an open shelf hears of it when that is done.
 
 Capture limits are 2 MiB for text and HTML, 25 MiB for compressed images, 1 MiB for URI lists, and never more than
-32 MiB. Unknown binary capture is disabled. Exceeding a limit creates a metadata-only entry without a paste action; it
+32 MiB. Data of any other type is not read. Exceeding a limit creates a metadata-only entry without a paste action; it
 expires after 24 hours.
 
 A change to the history sends one content-free `changed` event to an open shelf, which queries again. Clipboard
