@@ -48,14 +48,20 @@ fn search_sql(matches: str, only: str) -> str {
 
 /// The history, or what matches `query`: up to 12 words that all have to occur, each as the start of a word.
 /// `ocr:` and `object:` search only the text or the things found in images. `kind` is an item kind, `favorite` or "".
-pub fn Store.query(s: Store, query: str, kind: str, limit: u64, now: i64) -> Vec<yobu.base.Item> needs { Sqlite } fails { yobu.base.Fault } {
+pub fn Store.query(s: Store, query: str, kind: str, limit: u64, now: i64) -> Vec<yobu.base.Item> needs { Sqlite } fails { yobu.base.Fault } { s.look(query, kind, limit, now, true)? }
+
+/// The same. Without `images` nothing that was read in a picture is searched or told.
+pub fn Store.look(s: Store, query: str, kind: str, limit: u64, now: i64, images: bool) -> Vec<yobu.base.Item> needs { Sqlite } fails { yobu.base.Fault } {
     // A card holds 1200 characters: longer search text finds nothing more, but would cost much.
     let words = words_of(query[..query.floor_char_boundary(std.num.min(query.len(), 1024))])
     let only = only_sql(kind)
     let sql = if words.is_empty() { list_sql(only) } else {
-        let source = if take_scope(mut words[0], "ocr:") { "$IN_IMAGES('ocr_text : (' || ?1 || ')')" }
-            else if take_scope(mut words[0], "object:") { "$IN_IMAGES('object_terms : (' || ?1 || ')')" }
-            else { "$IN_CLIPS UNION ALL $IN_IMAGES?1" }
+        let (ocr, object) = (take_scope(mut words[0], "ocr:"), take_scope(mut words[0], "object:"))
+        if (ocr || object) && !images { return [] }
+        let source = if ocr { "$IN_IMAGES('ocr_text : (' || ?1 || ')')" }
+            else if object { "$IN_IMAGES('object_terms : (' || ?1 || ')')" }
+            else if images { "$IN_CLIPS UNION ALL $IN_IMAGES?1" }
+            else { IN_CLIPS }
         search_sql(source, only)
     }
     let terms = std.bytes.Bytes.new()
@@ -78,9 +84,25 @@ pub fn Store.query(s: Store, query: str, kind: str, limit: u64, now: i64) -> Vec
     st.int(3, std.num.clamp(limit, 1, MOST).to_i64())
     st.text(4, kind)
     while st.step()? { items.push(card(st)) }
-    s.add_relations(mut items)?
+    s.add_relations(mut items, images)?
+    s.add_marks(mut items)?
     s.sure()?
     items
+}
+
+/// The kinds that there are clips of, and `favorite` when there is one.
+pub fn Store.kinds(s: Store) -> Vec<str> needs { Sqlite } fails { yobu.base.Fault } {
+    let all = "('favorite')"
+    for (id, _, _, _) in yobu.base.KINDS { all.push(",('$id')") }
+    let out: Vec<str> = []
+    let st = s.db.prepare("""
+        SELECT column1 FROM (VALUES $all) WHERE iif(column1='favorite',EXISTS(SELECT 1 FROM clips INDEXED BY clips_list_idx WHERE favorite=1),
+          EXISTS(SELECT 1 FROM clips INDEXED BY clips_kind_idx WHERE kind=column1))
+        """)?
+    defer Stmt.close(move st)
+    while st.step()? { out.push(st.text_at(0)) }
+    s.sure()?
+    out
 }
 
 /// Removes `scope` from the start of `word`, in any case. False when it is not there.
@@ -177,8 +199,34 @@ fn icon_of(kind: str) -> str {
     }
 }
 
+/// Which plugin made a clip, and which links are not to be looked up. Those cannot be opened either.
+fn Store.add_marks(s: Store, mut items: Vec<yobu.base.Item>) needs { Sqlite } fails { yobu.base.Fault } {
+    if items.is_empty() || !s.marked()? { return }
+    let made = s.related(items, "SELECT clip_id,name FROM clip_made WHERE clip_id", "clip_id")?
+    defer Stmt.close(move made)
+    while made.step()? { items[place(items, made)].metadata.made = .Some(made.text_at(1)) }
+    let asked = s.quiet_asked()?
+    defer Stmt.close(move asked)
+    for it in mut items {
+        if it.kind != "url" { continue }
+        if it.metadata.made is .Some(_) { it.hush(); continue }
+        // A card has the first 1200 letters: enough for the site of a longer one, not for its address. The longest that is
+        // ever looked up or opened has 16 KB.
+        let host = yobu.base.url_host(it.preview.trim()) ?? ""
+        let cut = it.preview.ends_with("…") || it.size != it.preview.len().to_i64()
+        let url = if cut && it.size <= 16384 { s.whole_link(std.num.parse_i64(it.id) ?? 0)? } else { it.preview.clone() }
+        if asked.quiet(url, host)? { it.hush() }
+    }
+}
+/// A link that is longer than its card. One that lost its content has only that.
+fn Store.whole_link(s: Store, id: i64) -> str needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("SELECT coalesce(payload,preview) FROM clips WHERE id=?1", [id])?
+    defer Stmt.close(move st)
+    if st.step()? { st.text_at(0) } else { "" }
+}
+
 /// Tags by name, collections by their order, and the three surest things seen in the image.
-fn Store.add_relations(s: Store, mut items: Vec<yobu.base.Item>) needs { Sqlite } fails { yobu.base.Fault } {
+fn Store.add_relations(s: Store, mut items: Vec<yobu.base.Item>, images: bool) needs { Sqlite } fails { yobu.base.Fault } {
     if items.is_empty() { return }
     let tags = s.related(items, "SELECT ct.clip_id,t.name FROM clip_tags ct JOIN tags t ON t.id=ct.tag_id WHERE ct.clip_id", "t.name")?
     defer Stmt.close(move tags)
@@ -186,6 +234,7 @@ fn Store.add_relations(s: Store, mut items: Vec<yobu.base.Item>) needs { Sqlite 
     let groups = s.related(items, "SELECT cc.clip_id,c.name FROM clip_collections cc JOIN collections c ON c.id=cc.collection_id WHERE cc.clip_id", "cc.position,c.name")?
     defer Stmt.close(move groups)
     while groups.step()? { items[place(items, groups)].collections.push(groups.text_at(1)) }
+    if !images { for it in mut items { it.metadata.vision = .None }; return }
     let labels = s.related(items, LABELS, LABEL_ORDER)?
     defer Stmt.close(move labels)
     while labels.step()? {
