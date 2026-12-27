@@ -217,7 +217,8 @@ plugins are all plausible.
   each change, so a late answer or click for something that was replaced or removed does nothing.
   "Allow" can be pressed only after every line of the page stood on the screen whole, with the shelf closed, which could lie over
   it. A held key, a key that comes too early and the second half of a double click do nothing. The page closes with the press; for
-  half a second more, a press in the same place and the Enter key do nothing on the list behind it.
+  half a second more, a press in the same place and the Enter key do nothing on the list behind it, unless an arrow key or Tab
+  has led to another row.
 - What does not come with Yobu may not look as if it did: ids under `app.yobu`, names like those of Yobu's own plugins and pages,
   and authors, names and buttons that sound like "Yobu", "Checked", "Verified", "Trusted", "Secret" or "Password" are refused, with
   look-alike letters too. Yobu knows the letters of the usual scripts that look like Latin ones; nobody knows all of them. So who

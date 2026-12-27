@@ -743,8 +743,8 @@ the new ones, after "Until now", and what the daemon `warns` of comes first. The
   number of the new look: a program that writes into the folder all the time cannot keep the button from coming.
 
 A button that leads back leaves its place to a row with a switch. For half a second (`Installed.calm`) a press within 6 px of the
-last one is the second half of that click and does nothing, and neither does the Enter key. A key that is held down counts once, on
-every page of the settings. The time is only compared when a press comes, so nothing wakes the window for it.
+last one is the second half of that click and does nothing, and neither does the Enter key, unless an arrow key or Tab has led to
+another place since. A key that is held down counts once, on every page of the settings. The time is only compared when a press comes, so nothing wakes the window for it.
 
 A line gets its surface when it first comes into view, and a part of a list gives it back when it is far away.
 
