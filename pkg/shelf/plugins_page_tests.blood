@@ -323,6 +323,40 @@ fn more_folds(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.
     assert o.a.prefs.page == CLIPS_PAGE && o.line("hard") != 0 && o.a.prefs.found[CLIPS_PAGE] && !o.a.prefs.found[PLUGINS_PAGE]
 }
 
+/// The page that shows is one that was found, not one that opened from it. Without words, or when none is found, it stays.
+fn the_search_shows_what_it_found(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    o.press(Key { sym: TAB })?
+    assert o.a.prefs.typing.piece == SEARCH
+    for (words, page) in [("history", CLIPS_PAGE), ("", CLIPS_PAGE), ("word lists", PLUGINS_PAGE), ("zzz", PLUGINS_PAGE), ("skin", EMOJI_PAGE), ("json tools", PLUGINS_PAGE)] {
+        o.a.prefs.field.set(words)
+        o.a.typed()?
+        o.rest()?
+        assert o.a.prefs.query == words && o.a.prefs.page == page
+    }
+}
+
+/// With a scale like 1.6 the compositor shows the last row of a drawing twice: there is nothing in it, and what stands above ends
+/// at a whole pixel.
+fn the_ends_are_sharp(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    let .Some(k) = o.a.s.sheet_at(o.a.prefs.root) else { return assert false }
+    o.a.s.sheets[k].scale = 1.6
+    for x in mut o.a.prefs.pieces { x.stale = true }
+    o.a.prefs.dirty = true
+    o.rest()?
+    for piece in [SEARCH, GLOW] {
+        let n = o.a.prefs.pieces[piece].node
+        let .Some(i) = o.a.s.slab_of(n.buffer) else { return assert false }
+        let (at, wide, high) = (o.a.s.mem.at + o.a.s.slabs[i].at, n.pixels_w.to_u64(), n.pixels_h.to_u64())
+        assert high == 72 && n.h == 45.0
+        for y in 0..high {
+            let c = std.ffi.MutPtr.from_raw<u32>(at + (y * wide + wide / 2) * 4).read() >> 24
+            assert (c == 255) == (y < 70) && (c == 0) == (y >= 70)
+        }
+    }
+}
+
 /// In a small window most rows are not drawn yet: the keys lead to them all the same, and past what opens nothing.
 fn keys_lead_to_every_row(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let o = Office.open(dir, 760.0, 608.0)?
@@ -362,7 +396,7 @@ fn keys_lead_to_every_row(dir: str) needs { Sys, std.sys.Clock.TestControl } fai
     assert o.a.prefs.focus.piece == RESET && seen == 8
 }
 
-enum Scene { Keys, States, Switch, Below, Clear, More }
+enum Scene { Finds, Sharp, Keys, States, Switch, Below, Clear, More }
 fn at_home(which: Scene) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -370,6 +404,8 @@ fn at_home(which: Scene) needs { Sys } fails { std.sys.IoError, std.os.Errno, st
     let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
     provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
         match which {
+            .Finds => the_search_shows_what_it_found(dir)?
+            .Sharp => the_ends_are_sharp(dir)?
             .Keys => keys_lead_to_every_row(dir)?
             .States => every_state_has_its_words(dir)?
             .Switch => a_switch_is_turned_with_the_right_turn(dir)?
@@ -396,4 +432,10 @@ test "the limits stand below More, and the search opens it" {
 }
 test "the keys lead to every row of the page Plugins, also to one that is not in view" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.Keys)? }
+}
+test "the page that shows is one that the search found" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.Finds)? }
+}
+test "buttons and fields of the settings end sharply on a screen with a scale like 1.6" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.Sharp)? }
 }

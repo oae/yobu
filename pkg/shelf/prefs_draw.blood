@@ -125,7 +125,7 @@ fn App.lay_piece(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
         a.prefs.pieces[i].node = Node {}
         return
     }
-    if alpha > 0.0 && r.meets(within) && (a.prefs.pieces[i].stale || n.w != r.w || n.h != r.h) { a.draw_piece(i, r)?; n = a.prefs.pieces[i].node }
+    if alpha > 0.0 && r.meets(within) && (a.prefs.pieces[i].stale || n.w != r.w + a.prefs.spare(i, r) || n.h != r.h + a.prefs.spare(i, r)) { a.draw_piece(i, r)?; n = a.prefs.pieces[i].node }
     if !a.s.place(mut n, r.x, r.y, 1.0, alpha, within) {
         a.draw_piece(i, r)?
         n = a.prefs.pieces[i].node
@@ -133,14 +133,19 @@ fn App.lay_piece(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
     }
     a.prefs.pieces[i].node = n
 }
+/// Where a scale like 1.6 leaves a part of a pixel over, Hyprland shows the last row of a drawing twice. What has a ground up to
+/// its end gets a row more with nothing in it, but where the window ends too.
+fn Prefs.spare(p: Prefs, i: u64, r: Rect) -> f64 { if p.scale == p.scale.round() || i >= LINES || r.x + r.w >= p.w || r.y + r.h >= p.h { 0.0 } else { 1.0 } }
 fn App.draw_piece(mut a: App, i: u64, r: Rect) needs { Sys } fails { std.os.Errno } {
     a.prefs.pieces[i].stale = false
     let end = LINES + a.prefs.lines.len()
+    let more = a.prefs.spare(i, r)
+    let one = a.prefs.scale
     // The shade is one colour over everything: a few pixels do.
-    let k = if i == end { a.s.sketch(8.0, 8.0, 1.0)? } else { a.s.sketch(r.w, r.h, a.prefs.scale)? }
+    let k = if i == end { a.s.sketch(8.0, 8.0, 1.0)? } else { a.s.sketch(r.w + more, r.h + more, a.prefs.scale)? }
     let p = k.pen
     let t = a.look.theme
-    let all = rect(0.0, 0.0, r.w, r.h)
+    let all = if more > 0.0 { rect(0.0, 0.0, (r.w * one).round() / one, (r.h * one).round() / one) } else { rect(0.0, 0.0, r.w, r.h) }
     let cells: Vec<Rect> = []
     if i > end { cells = a.draw_question(p, all) }
     else if i == end { p.fill(all, round(0.0), 0x00000085); cells.push(all) }
@@ -158,7 +163,7 @@ fn App.draw_piece(mut a: App, i: u64, r: Rect) needs { Sys } fails { std.os.Errn
                 p.mark(mut a.look.icons, "do-close", all.inset(12.0), mix(t.soft, t.text, lit))
                 cells.push(all)
             }
-            SEARCH => { a.draw_find(p, r); cells.push(all) }
+            SEARCH => { a.draw_find(p, rect(r.x, r.y, all.w, all.h)); cells.push(all) }
             BANNER => {
                 let bad = a.prefs.error != ""
                 let told = t.telling(.Warning)
@@ -182,7 +187,7 @@ fn App.draw_piece(mut a: App, i: u64, r: Rect) needs { Sys } fails { std.os.Errn
         p.outline(on, std.num.min(on.h / 2.0, if k == .Deed || i == VERDICT { 20.0 } else { 16.0 }), if tiles || k.is_choice() || i == VERDICT { a.page_colors().text } else { a.page_colors().accent }, 2.0)
     }
     let n = a.prefs.pieces[i].node
-    a.s.finish(k, mut n, r.w, r.h)
+    a.s.finish(k, mut n, r.w + more, r.h + more)
     a.prefs.pieces[i].node = n
     a.prefs.pieces[i].cells = cells
 }
