@@ -106,6 +106,8 @@ fn App.moved(mut a: App, x: f64, y: f64) needs { std.sys.Clock } {
     a.look_under()
 }
 
+/// Something is written, or a key pressed: until it moves again the pointer only lies there.
+fn App.quiet_hand(mut a: App) needs { std.sys.Clock } { if !a.hand.quiet { a.hand.quiet = true; a.look_under() } }
 /// Finds what is under the pointer again: it moved, or the cards did.
 pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     if a.hand.dragging { return }
@@ -339,7 +341,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     if !a.open { return }
     a.alt_alone = (k.sym == ALT_L || k.sym == ALT_R) && !k.ctrl && !k.logo && !k.shift
     a.caret_on = true
-    if !a.hand.quiet { a.hand.quiet = true; a.look_under() }
+    a.quiet_hand()
     if a.report.open {
         match k.sym {
             ESCAPE => a.close_report()
@@ -367,7 +369,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     if k.alt && !k.ctrl && !k.logo && digit != 0 { if !k.again { a.go_number(digit.to_i64())? }; return }
     if k.ctrl && !k.alt && !k.logo {
         if k.sym == 0x66 { a.type_on(true); return }
-        if k.sym == 0x7a && a.talk.undo.len() > 0 && a.asks_history() { a.undo(); return }
+        if a.press_undo(k) { return }
         // Of the text in the field only what is picked there.
         if k.sym == 0x63 && !(a.typing && a.query.at != a.query.from) { if !k.again { a.deed(a.place_of(a.chosen_seen()), "copy")? }; return }
         if k.sym == 0x73 { a.deed(a.sel, "star")?; return }
@@ -414,6 +416,13 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     a.query.insert(k.text)
     a.typing = true
     a.asked_other()
+}
+
+/// Ctrl+Z brings back what was deleted last, as long as that can be.
+fn App.press_undo(mut a: App, k: Key) -> bool needs { Sys } {
+    if k.sym != 0x7a || !k.ctrl || k.alt || k.logo || a.talk.undo.is_empty() || !a.asks_history() { return false }
+    a.undo()
+    true
 }
 
 /// How many whole cards show.

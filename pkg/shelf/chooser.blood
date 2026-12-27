@@ -81,6 +81,7 @@ pub fn App.close_chooser(mut a: App) needs { Sys } {
 /// Something else is typed: the first of the sources that have it is the chosen one, and the one that the shelf shows when
 /// nothing is typed.
 fn App.seek(mut a: App) needs { Sys } {
+    a.quiet_hand()
     a.chooser.rows = a.found()
     let first = if a.chooser.rows.is_empty() { AWAY } else { a.chooser.rows[0] }
     if a.chooser.field.text.trim() == "" { first = a.src }
@@ -99,9 +100,12 @@ fn App.found(a: App) -> Vec<u64> {
 fn App.renew_chooser(mut a: App) needs { Sys } {
     if !a.chooser.open { return }
     if a.sources.len() < 2 { a.close_chooser(); return }
+    a.quiet_hand()
     a.chooser.rows = a.found()
     if a.chosen_row() is .None { a.chooser.on = NOBODY }
     a.show_choice(true)
+    // The source below it may have gone, and the search with its caret.
+    a.chooser_blink()
 }
 /// Which of the rows is the chosen one.
 fn App.chosen_row(a: App) -> Option<u64> {
@@ -116,13 +120,15 @@ fn App.show_choice(mut a: App, now: bool) {
         let y = n.to_f64() * ROW
         a.chooser.glow.to = y
         let high = a.chooser_box().h - ROWS_AT
-        top = std.num.min(std.num.max(top, y + ROW + PEEK - high), y - CHOOSER_IN)
+        top = std.num.min(std.num.max(top, y + ROW + PEEK - high), y - air(high))
     }
     a.roll_chooser_to(top)
     if now { a.chooser.glow.jump(a.chooser.glow.to); a.chooser.roll.jump(a.chooser.roll.to) }
     a.chooser.stale = true
     a.dirty = true
 }
+/// How much of the row above the chosen one shows, where the rows have `high`.
+fn air(high: f64) -> f64 { std.num.clamp(high - ROW - PEEK, CHOOSER_IN, PEEK) }
 fn App.roll_chooser_to(mut a: App, to: f64) {
     a.chooser.roll.to = std.num.clamp(to, 0.0, std.num.max(a.chooser.rows.len().to_f64() * ROW + CHOOSER_IN - (a.chooser_box().h - ROWS_AT), 0.0))
     a.dirty = true
@@ -135,11 +141,14 @@ fn App.chooser_blink(mut a: App) needs { std.sys.Clock } {
     a.dirty = true
 }
 
-/// It stands below the icons, over the cards, and ends where they do: as high as its rows, or as there is room.
+/// It stands below the icons, over the cards, and ends where they do: as high as its rows, or as there is room. A warning is
+/// there to be read: it stands below that, unless two rows have no room there.
 fn App.chooser_box(a: App) -> Rect {
     let s = a.spot
     let y = s.head.y + BAR + 8.0
-    let room = s.body.y + s.body.h - 20.0 - y - ROWS_AT
+    let end = s.body.y + s.body.h - 20.0 - ROWS_AT
+    if a.warning != "" && s.lined && end - s.list.y - CLEAR >= ROW * 2.0 { y = s.list.y + CLEAR }
+    let room = end - y
     let all = std.num.max(a.chooser.rows.len(), 1).to_f64() * ROW + CHOOSER_IN
     let part = std.num.max(((room - PEEK) / ROW).floor() * ROW + PEEK, ROW + CHOOSER_IN)
     rect(s.head.x, y, std.num.min(CHOOSER, s.head.w), ROWS_AT + if all <= room { all } else { std.num.min(all, part) })
@@ -166,6 +175,7 @@ fn App.point_at(mut a: App, plugin: i64) {
 
 /// A key while it is open. All of them are for it.
 fn App.press_chooser(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
+    if a.press_undo(k) { return }
     let bare = !k.ctrl && !k.logo
     if k.alt && bare && k.sym >= 0x30 && k.sym <= 0x39 {
         if k.again { return }
@@ -280,7 +290,8 @@ fn App.draw_chooser(mut a: App) needs { Sys } fails { std.os.Errno } {
     p.clip(rect(0.0, a.whole(ROWS_AT), b.w, b.h), round(0.0))
     a.draw_choices(p, b)
     let more = a.chooser.rows.len().to_f64() * ROW + CHOOSER_IN - a.chooser.roll.at - (b.h - ROWS_AT)
-    if a.chooser.roll.at > 0.5 { p.fade_down(rect(0.0, ROWS_AT, b.w, CHOOSER_IN), [(0.0, t.raised), (1.0, t.raised & 0xffffff00)]) }
+    let over = air(b.h - ROWS_AT)
+    if a.chooser.roll.at > 0.5 { p.fade_down(rect(0.0, ROWS_AT, b.w, over), [(0.0, alpha(t.raised, 0.8)), (0.6, t.raised & 0xffffff00), (1.0, t.raised & 0xffffff00)]) }
     let part = std.num.min(b.h - ROWS_AT - CHOOSER_IN - ROW, PEEK)
     if more > 0.5 { p.fade_down(rect(0.0, b.h - part, b.w, part), [(0.0, t.raised & 0xffffff00), (0.4, t.raised & 0xffffff00), (1.0, alpha(t.raised, 0.8))]) }
     p.restore()
@@ -312,13 +323,18 @@ fn App.draw_choices(mut a: App, p: Pen, b: Rect) needs { Sys } {
         let i = a.chooser.rows[n]
         let card = a.sources[i].card.clone()
         let on = chosen == .Some(n)
+        // Signs piled up on a letter stay in their row.
+        p.save()
+        p.clip(rect(CHOOSER_IN, y, b.w - CHOOSER_IN * 2.0, ROW), round(0.0))
         a.draw_icon(p, i, rect(CHOOSER_IN + 15.0, y + (ROW - 20.0) / 2.0, 20.0, 20.0), if i == a.src { t.accent_text } else { t.soft })
         let key = p.lay(if on { "Enter" } else if card.number <= 9 { "Alt+${card.number}" } else { "" }, Type { px: 13.0, color: if on { t.soft } else { t.muted } }, [])
         p.show(key, b.w - CHOOSER_IN - 15.0 - key.w, y + (ROW - key.h) / 2.0)
         let name = row_name(card.title)
-        let l = p.lay(name, WORDS.in_color(t.text).within(b.w - CHOOSER_IN - 15.0 - text - if key.w > 0.0 { key.w + 12.0 } else { 0.0 }, 1), words.marks(name, t.accent_text, mix(t.raised, t.accent, 0.17)).view_of())
+        let mark = mark_colors(t, t.text, if on { t.hover } else { t.raised })
+        let l = p.lay(name, WORDS.in_color(t.text).within(b.w - CHOOSER_IN - 15.0 - text - if key.w > 0.0 { key.w + 12.0 } else { 0.0 }, 1), words.marks(name, mark.0, mark.1).view_of())
         // Letters of other scripts are higher. The line stays where it is in the other rows.
         p.show(l, text, y + (ROW - high) / 2.0 + base - l.base())
+        p.restore()
         l.drop()
         key.drop()
     }
