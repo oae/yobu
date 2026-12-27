@@ -16,7 +16,7 @@ esac
 sudo apt-get update -qq
 sudo apt-get install -y -qq --no-install-recommends \
   clang-19 lld-19 cmake ninja-build g++ git curl ca-certificates \
-  libssl-dev libcairo2-dev libpango1.0-dev libxkbcommon-dev bubblewrap dbus
+  libssl-dev libcairo2-dev libpango1.0-dev libxkbcommon-dev bubblewrap dbus fonts-dejavu-core fonts-noto-color-emoji
 
 archive="$RUNNER_TEMP/blood.tar.gz"
 curl --fail --silent --show-error --location --proto '=https' --output "$archive" \
