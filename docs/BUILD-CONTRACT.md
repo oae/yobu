@@ -547,9 +547,9 @@ open a new one comes in at the end and none goes. `sources` is asked before `que
   close: it ends a paste on its way into the field, a half written character and a question that waits. From the input
   method only what follows the last `Stage.type_anew` counts.
 - `App.enter_source` takes the cards away before anything new is drawn: no frame has something of two sources. That frame
-  waits up to 12 ms for the new cards (`TURN`), and the shelf goes on without them when they take longer. Cards that come after that
-  are drawn one by one (`App.bare`), so that no frame has to wait for all of them. The light goes on to its icon meanwhile, and the
-  field keeps its width (`App.settled`).
+  waits up to 12 ms for the new cards (`TURN`), and the shelf goes on without them when they take longer. A frame takes as many of them
+  as there is time for (`App.one_by_one`, `SHARE`), the others come with the next. The light goes on to its icon meanwhile, and
+  the field keeps its width (`App.settled`).
 - An entry of a list is an `Item` with the id `e:PLUGIN:TURN:LINE` (`entries.blood`): the row, the ring, scrolling and what
   was seen know only one kind, and a key for an entry of an older list finds nothing. There are only as many as are near;
   `App.hits` has the numbers of all that were found.
