@@ -110,6 +110,10 @@ the application used last on the tool's workspace as its source, and the title `
 there, or the one used last anywhere, is of an excluded application. The selection that a compositor announces right after
 the daemon binds the clipboard is dropped.
 
+A clip that is taken out moves to the top (`App.used`), and SQLite goes through all of its bytes for that. Whoever reads a clip
+of more than 1 MiB from the clipboard gets it first: its row is written (`App.rise`) once they have it, 0.1 s later if nobody
+reads it, and in any case before the next request, the next copy and the end of the daemon.
+
 A direct paste is Hyprland's `send_shortcut` with the code of a key. Hyprland presses it in the first layout of the keymap,
 whichever one is in use, so the daemon reads from the keymap where V is there (`key_of_v`). A V asked for by name can be
 another key: Hyprland looks it up in the layout in use and remembers the answer.

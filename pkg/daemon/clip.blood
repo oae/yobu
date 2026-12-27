@@ -40,6 +40,9 @@ pub struct Clip {
     pub pressed: bool = false
     priv offers: Vec<Offer> = []
     priv owned: Vec<Owned> = []
+    /// Which of them is the last, and what stands for its bytes when they are gone.
+    priv last: u32 = 0
+    priv none: Vec<u8> = []
     pub pulls: Vec<Pull> = []
     priv pushes: Vec<Push> = []
     /// Pipes that opened during the last `turn`, for the loop to watch for room to write.
@@ -197,11 +200,15 @@ pub fn Clip.own(mut c: Clip, mime: str, move bytes: Vec<u8>, secret: bool) needs
     for i in 1..c.owned.len() { if c.owned[i - 1].live { c.owned[i - 1].live = false; c.conn.plain(c.owned[i - 1].id, 1) } }
     c.sweep()
     c.owned.push(Owned { id, bytes, live: true })
+    c.last = id
     c.conn.flush() catch { _ => fail yobu.base.Fault { why: "the compositor hung up" } }
 }
 
-/// The bytes the last `own` took.
-pub fn Clip.held(c: Clip) -> view Vec<u8> { c.owned[c.owned.len() - 1].bytes }
+/// The bytes the last `own` took, none once they are let go.
+pub fn Clip.held(c: Clip) -> view Vec<u8> {
+    for i in 0..c.owned.len() { if c.owned[i].id == c.last { return c.owned[i].bytes } }
+    c.none
+}
 
 fn Clip.name(mut c: Clip, source: u32, mime: str) {
     c.conn.begin(source, 0)
