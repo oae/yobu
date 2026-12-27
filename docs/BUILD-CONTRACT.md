@@ -552,7 +552,8 @@ As a systemd unit (`SYSTEMD_EXEC_PID` is its own id) the shelf puts `systemd-run
 What fills the row is a source: the clipboard, or a list of a plugin (`sources.blood`). `App.sources` has them as the daemon
 gives them, `App.src` is the chosen one, and `App.tabs` are the tabs of that one alone. A tab of the clipboard is there when
 the history has clips of its kind (`has` of the answer to `query`), and All and the chosen one always are; while the shelf is
-open a new one comes in at the end and none goes. `sources` is asked before `query`, so the bar is right in the first frame.
+open a new one comes in at the end where there is room for it, else with the next opening; none goes, and none moves.
+`sources` is asked before `query`, so the bar is right in the first frame.
 
 - With one source the mark of Yobu stands before the field, with two to six their icons do. When there are more, the first five
   have one and "…" has the place of the sixth; on a narrow screen it comes sooner. On a side edge the icons, or that mark, have a line of their own above the field,
@@ -564,7 +565,8 @@ open a new one comes in at the end and none goes. `sources` is asked before `que
   While it is open every key but Ctrl+Z, the wheel and what is under the pointer are its own: whoever adds a key to `App.press` or
   a part to `App.spotted` puts it behind that. Its surface is there only while it shows. Parts that get a surface after it would lie
   over it: call `App.lift_chooser` when they are made.
-- The chosen row is kept by the number of its plugin (`Chooser.on`), never by its place: sources come and go while it is open.
+- Its rows and the chosen one are kept by the numbers of their plugins (`Chooser.rows`, `Chooser.on`), never by a place in
+  `App.sources`: those come and go while it is open. `App.source_of` has the place of a plugin, `AWAY` when it is not there.
   When the chosen one goes no other is chosen for it, and Enter does nothing. A pointer that only lies on a row chooses it no more
   once something is written, by a key, an input method or a paste (`App.quiet_hand`), until it moves.
 - As long as the panel is more than half there, also on its way out, no card is seen (`App.note_sight`): a second Enter is not for
@@ -577,6 +579,7 @@ open a new one comes in at the end and none goes. `sources` is asked before `que
   On a narrow screen the marks of the tabs stand closer together for it, and `icons_fit` leaves some icons to "…", three places at
   least, so that eight tabs have 32 px each. Only below some 900 px do the words lie on the last marks.
   Longer ones take two lines, and what does not fit then lies over the end of the tabs, never over a card or a warning.
+  `App.lay_bar` fits them and a warning again when the bar gets other icons or tabs.
 - Hyprland shows the last row of pixels twice when a surface is no whole number of pixels high, as with a scale of 1.6.
   So a part of the bar is drawn with `sketch_part` and `finish_part`: it has a row more then, with nothing in it, and what
   has a ground of its own ends at a whole pixel (`App.whole`).
@@ -586,7 +589,8 @@ open a new one comes in at the end and none goes. `sources` is asked before `que
   close: it ends a paste on its way into the field, a half written character and a question that waits. From the input
   method only what follows the last `Stage.type_anew` counts. There are three fields (`Into`): the search, that of the settings
   and that of the panel. Each opening of the panel is a place of its own, and `App.leave_text` ends what was on its way whenever
-  the keyboard goes from one of them to another.
+  the keyboard goes from one of them to another; a key that is still down then repeats no more. While the shelf closes no field
+  takes anything.
 - `App.enter_source` takes the cards away before anything new is drawn: no frame has something of two sources. That frame
   waits up to 12 ms for the new cards (`TURN`), and the shelf goes on without them when they take longer. A frame takes as many of them
   as there is time for (`App.one_by_one`, `SHARE`), the others come with the next. The light goes on to its icon meanwhile, and

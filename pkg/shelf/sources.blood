@@ -142,6 +142,11 @@ fn App.source_named(a: App, name: str) -> Option<u64> {
     for i in 0..a.sources.len() { if a.sources[i].card.name == name { return .Some(i) } }
     .None
 }
+/// Where the source of this plugin stands; `AWAY` when it is not switched on.
+fn App.source_of(a: App, plugin: i64) -> u64 {
+    for i in 0..a.sources.len() { if a.sources[i].card.plugin == plugin { return i } }
+    AWAY
+}
 /// The words in the empty search field.
 fn App.field_says(a: App) -> str {
     if a.at_clips() { "Search clipboard" } else if a.src < a.sources.len() { "Search ${a.sources[a.src].card.title}" } else { "Search" }
@@ -276,10 +281,19 @@ fn App.set_tabs(mut a: App) {
     for i in 0..a.tabs.len() { if a.tabs[i].kind == kind && a.tabs[i].group == group { a.tab = i } }
 }
 /// There may be other tabs now. Nothing jumps away under the pointer: once the shelf shows its tabs, a new one comes in at the
-/// end, and one that is empty goes with the next opening. Those of a list come in when it is here.
+/// end if it has room there, else with the next opening, and one that is empty goes with that. Those of a list come in when it is here.
 fn App.renew_tabs(mut a: App) needs { Sys } {
     let was = a.tabs.clone()
-    if a.settling || was.is_empty() { a.set_tabs() } else { for t in a.usual_tabs("", "") { if !has_tab(a.tabs, t) { a.tabs.push(t.clone()) } } }
+    if a.settling || was.is_empty() { a.set_tabs() } else {
+        // Marks alone, and the tabs of a side edge, always have it.
+        let free = if a.spot.side || a.pack == 3 { 9999.0 } else { a.beside().w - a.undo_w }
+        for t in a.usual_tabs("", "") {
+            if has_tab(a.tabs, t) { continue }
+            a.tabs.push(t.clone())
+            if free < 9999.0 { free -= a.tab_wide(a.tabs.len() - 1) + 4.0 }
+            if free < 0.0 { a.tabs.truncate(a.tabs.len() - 1); break }
+        }
+    }
     let same = was.len() == a.tabs.len()
     if same { for i in 0..was.len() { if was[i].kind != a.tabs[i].kind || was[i].group != a.tabs[i].group { same = false } } }
     if same { return }
@@ -341,6 +355,9 @@ fn App.lay_bar(mut a: App, keep: bool) needs { Sys } {
     a.stale.search = true
     a.stale.tabs = true
     a.stale.icons = true
+    // The words in it are fitted to what stands beside them.
+    a.draw_banner() ?? ()
+    if a.note_show.to > 0.0 { a.draw_note() ?? () }
 }
 /// The bright ground goes to the icon of the chosen source.
 fn App.light_to(mut a: App, now: bool) {
@@ -350,10 +367,8 @@ fn App.light_to(mut a: App, now: bool) {
 /// The sources with an icon now. The chosen one always has one: it stays there after another one was chosen, until a third needs
 /// the place or the shelf opens anew.
 fn App.icons_now(mut a: App) -> Vec<u64> {
-    let guest = AWAY
-    for i in 0..a.sources.len() { if a.sources[i].card.plugin == a.guest { guest = i } }
-    let most = if a.spot.side || a.undo_w == 0.0 { ICONS_MOST } else { icons_fit(a.spot.head.w, a.undo_w) }
-    let icons = with_icon(a.sources.len(), guest, most)
+    let most = if a.spot.side { ICONS_MOST } else { icons_fit(a.spot.head.w, a.undo_w) }
+    let icons = with_icon(a.sources.len(), a.source_of(a.guest), most)
     if a.src >= a.sources.len() || icons.is_empty() || icons.contains(a.src) { return icons }
     a.guest = a.sources[a.src].card.plugin
     with_icon(a.sources.len(), a.src, most)
@@ -401,6 +416,7 @@ fn App.enter_source(mut a: App, src: u64, words: str) needs { Sys } fails { std.
     a.set_tabs()
     a.query.set(words)
     a.settling = true
+    a.pack = 0
     a.await_row()
     a.tabs_fade_in()
     // The one that is chosen now may have no icon yet, and takes the last place then: they all stand where they did.

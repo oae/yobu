@@ -1,0 +1,202 @@
+/// A person, the daemon and the compositor in any order: over the shelf with its panel, and over the settings window. The seeds are
+/// fixed, so the same happens each time, and these found something once. To look for more, take others and more turns: what went
+/// before is printed.
+namespace yobu.shelf
+
+struct Dice { n: u64 }
+fn Dice.roll(mut d: Dice, most: u64) -> u64 {
+    d.n = d.n ^ (d.n << 13)
+    d.n = d.n ^ (d.n >> 7)
+    d.n = d.n ^ (d.n << 17)
+    (d.n >> 11) % most
+}
+fn note(words: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(words) }
+
+/// Any of the titled ones, now and then in another order or without the clipboard.
+fn any_sources(mut r: Dice) -> Vec<yobu.base.SourceCard> {
+    let all = titled(r.roll(13))
+    if r.roll(3) == 0 && all.len() > 1 { let _ = all.remove(r.roll(all.len())) ?? all[0].clone() }
+    if r.roll(4) == 0 && all.len() > 2 { let x = all.remove(1) ?? all[0].clone(); all.push(x) }
+    if r.roll(3) == 0 && all.len() > 1 { all[1].name = EMOJI.clone() }
+    all
+}
+/// What is not as it has to be when nothing moves any more, or "".
+fn wrong_on_the_shelf(d: Desk) -> str needs { Sys } {
+    let a = d.a
+    if !a.open {
+        if a.root != 0 { return "" }
+        return if a.blink_at is .Some(_) { "it wakes while it is closed" } else if a.chooser.open || a.chooser.node.surface != 0 || a.chooser.field.text != "" || a.query.text != "" { "something of the panel is left" } else { "" }
+    }
+    if !a.ready { return "" }
+    if a.sources.len() > 1 && !a.icons.contains(a.src) { return "the chosen source has no icon" }
+    if a.icon_at.len() != a.places() || a.tab_at.len() != a.tabs.len() { return "other places than icons and tabs" }
+    if a.sources.len() > 1 && a.src_glow.x.at != a.icon_at[a.lit_icon()].x { return "the light is not on its icon" }
+    if a.tab < a.tab_at.len() && a.glow.x.at != a.tab_at[a.tab].x { return "the bright ground is not on its tab" }
+    if a.sources.len() > a.icons.len() && a.icons.len() > 0 && a.more_at() is .None { return "no way to the other sources" }
+    if !a.spot.side {
+        if a.icon_at.len() > 0 && a.spot.head.x + a.icon_at[a.icon_at.len() - 1].x + BAR > a.field_at().x - 3.9 { return "icons on the field" }
+        if a.tabs.len() > 0 && d.after_tabs() > a.buttons_at().0 + 0.01 { return "tabs on the buttons" }
+        if a.spot.head.w >= 920.0 && a.tabs.len() > 0 && a.tabs.len() <= 8 && !d.has_words_place() { return "no place for the words about a deletion" }
+    }
+    if !a.chooser.open {
+        if a.chooser.node.surface != 0 || a.chooser.field.text != "" { return "something of the panel is left" }
+        return if a.typing != (a.blink_at is .Some(_)) { "a caret that does not blink, or one that is not there" } else { "" }
+    }
+    if a.typing || a.hears() && a.blink_at is .None { return "the caret is not in the panel" }
+    if a.sources.len() < 2 || a.chooser.node.strength() != OPAQUE { return "the panel is open and not there" }
+    if a.chooser.rows.any(|x| a.source_of(x) == AWAY) { return "a row of nothing" }
+    let b = a.chooser_box()
+    if (a.chooser.node.w - b.w).abs() > 1.01 || (a.chooser.node.h - b.h).abs() > 1.01 { return "the panel has another size" }
+    if a.chooser.roll.at < 0.0 || a.chooser.roll.at > std.num.max(a.chooser.rows.len().to_f64() * ROW + CHOOSER_IN - (b.h - ROWS_AT), 0.0) + 0.01 { return "the panel is rolled too far" }
+    ""
+}
+fn the_shelf_in_any_order(dir: str, seed: u64, turns: u64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_titled(dir, 9)?
+    d.a.s.screens[0].w = 1920.0
+    d.a.s.screens[0].h = 1080.0
+    let r = Dice { n: seed * 7919 + 12345 }
+    for turn in 0..turns {
+        d.a.s.focus = if d.a.prefs.root != 0 && !d.a.apart { d.a.prefs.root } else { d.a.root }
+        let live = d.a.root != 0 && d.a.ready
+        let what = r.roll(if live { 24 } else { 6 })
+        note("$seed, turn $turn: $what")
+        match what {
+            0 | 1 => { let all = any_sources(mut r); d.offer(all, [])? }
+            2 => if d.a.open { d.a.hide() } else { d.a.show("made-up", std.sys.Clock.now())? }
+            3 => { d.a.s.screens[0].w = [800.0f64, 960.0, 1024.0, 1152.0, 1200.0, 1920.0][r.roll(6)]; if d.a.root != 0 { d.a.ready = false } }
+            4 => { d.has_kinds(r.roll(8)); d.a.obey(yobu.base.Event { event: "changed" })? }
+            5 => if d.a.open { d.a.warn(if d.a.warning == "" { "Made-up warning about something" } else { "" }) }
+            6 | 7 => d.alt_digit(0)?
+            8 => d.alt_digit(r.roll(10).to_u32())?
+            9 | 10 | 11 => { let all: [u32; 12] = [DOWN, DOWN, DOWN, UP, ENTER, ESCAPE, TAB, BACK_TAB, BACKSPACE, PAGE_DOWN, HOME, DELETE]; d.press(Key { sym: all[r.roll(12)] })? }
+            12 | 13 => d.types(["c", "a", "l", "s", "x", " ", ":"][r.roll(7)])?
+            14 => { let (x, y) = d.dots(); if x > 0.0 { let _ = d.click(x, y)? } }
+            15 => if d.a.chooser.open { let (x, y) = d.row_at(r.roll(8)); let _ = d.click(x, y)? }
+            16 => { let (x, y) = (r.roll(1900).to_f64(), r.roll(460).to_f64()); d.a.take(.Move { root: d.a.root, x, y })?; if r.roll(2) == 0 { d.tap((x, y))? } }
+            17 => { d.a.take(.Preedit { text: "ha" })?; if r.roll(2) == 0 { d.a.take(.Preedit { text: "" })?; d.a.take(.Commit { text: "ca" })? } }
+            18 => { d.a.fetched_for = d.a.here(if r.roll(2) == 0 { .Chooser } else { .Search }); d.a.pasted("cal")? }
+            19 => { d.a.cfg.edge = ["bottom", "top", "left", "right"][r.roll(4)].clone(); d.a.dress()? }
+            20 => if d.a.prefs.root == 0 { d.a.open_prefs()? } else { d.a.close_prefs()? }
+            21 => d.a.wheel(300.0, 200.0, [1.0f64, -1.0, 3.0][r.roll(3)])
+            22 => d.a.take(.Closed { root: d.a.root })?
+            _ => if d.a.sources.len() > 2 { let card = d.a.sources[2].card.clone(); let all = [x.card.clone() for x in d.a.sources]; d.offer(all, [yobu.base.News { plugin: card.plugin, turn: r.roll(3).to_i64() + 1, title: card.title }])? }
+        }
+        if d.a.root != 0 && !d.a.ready { d.fit()? }
+        let _ = d.did()
+        d.turn()
+        for _ in 0..[0u64, 1, 3][r.roll(3)] { d.frame()? }
+        if r.roll(6) != 0 { continue }
+        if d.a.talk.asking && d.a.open { d.say(dozen())? }
+        while !d.a.talk.lists.is_empty() { d.hand_over(LIST)? }
+        let _ = d.rest()?
+        let _ = d.rest()?
+        let bad = wrong_on_the_shelf(d)
+        if bad != "" { note("seed $seed, turn $turn: $bad") }
+        assert bad == ""
+    }
+}
+
+/// Any plugins, in any state.
+fn any_plugins(mut r: Dice) -> Vec<yobu.base.PluginRow> {
+    let out: Vec<yobu.base.PluginRow> = []
+    if r.roll(5) != 0 { out.push(row_of(EMOJI, "Emoji", "on", 2)) }
+    let titles = ["JSON tools", "Word lists", "Clean command", "Sort", "From tomorrow", "أدوات النص", "An apple", "Zebra 漢字"]
+    let most = [0u64, 2, 5, 9][r.roll(4)]
+    for k in 0..titles.len() {
+        if r.roll(10) >= most { continue }
+        let state = ["on", "off", "new", "ask", "broken", "old"][r.roll(6)].clone()
+        let x = row_of(if state == "broken" && r.roll(2) == 0 { "" } else { "folder/dev.sample.x$k" }, titles[k], state, 10 + k.to_i64())
+        if state == "broken" || state == "old" { x.why = "Made up: it did not answer, and this sentence may take two lines of the page or even more of them." }
+        x.changed = state == "on" && r.roll(3) == 0
+        out.push(x)
+    }
+    if r.roll(6) == 0 { for k in 0..12u64 { out.push(row_of("folder/dev.many.x$k", "Many $k", "off", 40 + k.to_i64())) } }
+    out
+}
+fn wrong_in_the_settings(mut o: Office) -> str needs { Sys } {
+    let p = o.a.prefs
+    if p.root == 0 {
+        if p.blink_at is .Some(_) || p.plugins.look_at is .Some(_) || p.tally_at is .Some(_) || p.hold_at is .Some(_) { return "it wakes while it is closed" }
+        return if !p.gone.is_empty() || !p.pieces.is_empty() || p.query != "" || p.plugins.kept.len() > 0 || p.plugins.folder.open() { "something of it is left" } else { "" }
+    }
+    let end = LINES + p.lines.len()
+    if p.built != .Some(p.page) || p.pieces.len() != end + (if p.asking { 2 } else { 0 }) || !p.gone.is_empty() { return "other pieces than lines" }
+    if p.focus != NOWHERE {
+        if p.typing != NOWHERE { return "a caret and a line around something else" }
+        let kind = p.kind(p.focus.piece)
+        if p.focus.piece >= p.pieces.len() || kind == .Entry && !o.a.leads(p.focus.piece, p.focus.cell) || kind == .Picks && !p.plugins.counts[p.focus.cell].is_there(PICKS[o.a.picked()].1) { return "the line is around nothing" }
+    }
+    if p.typing != NOWHERE && p.typing.piece >= p.pieces.len() || p.at != NOWHERE && p.at.piece >= p.pieces.len() { return "the caret or the pointer is on nothing" }
+    if (p.typing != NOWHERE && o.a.s.focus == p.root) != (p.blink_at is .Some(_)) { return "a caret that does not blink, or one that is not there" }
+    if p.typing.piece == SEARCH && p.field.text != p.query { return "the field has other words than the page" }
+    if p.roll.way.at < -0.01 || p.roll.way.at > p.most() + 0.01 { return "rolled too far" }
+    let y: f64 = 0.0
+    for l in p.lines { if l.y != y { return "lines apart" }; y += l.h }
+    if p.page != PLUGINS_PAGE { return "" }
+    let c = p.plugins.counts
+    if (o.line("picks") != 0) != (c[0].of >= MANY_ROWS) { return "the buttons are there for few rows, or not for many" }
+    let shown: u64 = 0
+    for l in p.lines { if l.kind == .Entry { shown += 1 } }
+    if p.plugins.kept.is_empty() && shown != c[o.a.picked()].left { return "the button says another number than there are rows" }
+    if p.plugins.there is .Some(x) && (!x.sealed || x.why != "") && o.line("bad") == 0 { return "no warning" }
+    ""
+}
+fn the_settings_in_any_order(dir: str, seed: u64, turns: u64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    let r = Dice { n: seed * 7919 + 12345 }
+    for turn in 0..turns {
+        if o.a.prefs.root == 0 { o.a.open_prefs()?; o.size(900.0, 680.0)?; if r.roll(3) != 0 { o.a.open_plugins()? } }
+        let root = o.a.prefs.root
+        o.a.s.focus = root
+        let what = r.roll(20)
+        note("$seed, turn $turn: $what")
+        match what {
+            0 | 1 => { o.there.plugins = any_plugins(mut r); o.there.sealed = r.roll(4) != 0; o.there.why = if r.roll(4) == 0 { "Made up: some are left out." } else { "" }; o.a.obey(yobu.base.Event { event: "sources" })? }
+            2 => { o.shut = if o.shut == "" && r.roll(2) == 0 { "made up: nobody can read the folder" } else { "" }; o.a.obey(yobu.base.Event { event: "sources" })? }
+            3 | 4 | 5 | 6 | 7 => {
+                let all: [u32; 16] = [DOWN, UP, RETURN, ESCAPE, TAB, BACK_TAB, BACKSPACE, PAGE_DOWN, PAGE_UP, LEFT, RIGHT, HOME, END, DOWN, TAB, 0x20]
+                let sym = all[r.roll(16)]
+                o.press(Key { sym, text: if sym == 0x20 { " " } else { "" } })?
+            }
+            8 | 9 => o.press(Key { sym: 0x100, text: ["j", "o", "s", "a", "l", "c", "i", "p"][r.roll(8)].clone() })?
+            10 => { if o.a.prefs.typing.piece != SEARCH { o.a.focus_on(Place { piece: SEARCH })? }; o.a.prefs.field.set(["json", "plugins", "image", "skin", "retention", "zzz", "clip", "many"][r.roll(8)]); o.a.typed()? }
+            11 | 12 | 13 | 14 => {
+                // Any cell of any line, and at times other plugins come while the button is down.
+                let piece = LINES + r.roll(std.num.max(o.a.prefs.lines.len(), 1))
+                if piece < o.a.prefs.pieces.len() && o.a.prefs.pieces[piece].cells.len() > 0 {
+                    let (x, y) = o.middle(Place { piece, cell: r.roll(o.a.prefs.pieces[piece].cells.len()) })
+                    o.down(x, y)?
+                    if r.roll(4) == 0 { o.there.plugins = any_plugins(mut r); o.a.obey(yobu.base.Event { event: "sources" })?; o.serve()?; o.frame()? }
+                    o.up(x, y)?
+                }
+            }
+            15 => { let (x, y) = (r.roll(900).to_f64(), r.roll(680).to_f64()); o.down(x, y)?; o.up(x, y)? }
+            16 => o.a.take_prefs(.Wheel { root, x: 0.0, y: 0.0, steps: [1.0f64, -1.0, 12.0][r.roll(3)] })?
+            17 => o.size([760.0f64, 900.0, 1200.0][r.roll(3)], [608.0f64, 680.0, 1000.0][r.roll(3)])?
+            18 => { o.a.take_prefs(.Preedit { text: "ha" })?; o.a.take_prefs(.Preedit { text: "" })?; o.a.take_prefs(.Commit { text: "a" })? }
+            _ => if r.roll(2) == 0 { o.refuse = "made up: no" } else { o.a.close_prefs()? }
+        }
+        if o.a.prefs.root != 0 {
+            for _ in 0..[0u64, 0, 1, 3][r.roll(4)] { o.frame()?; if r.roll(2) == 0 { o.serve()? } }
+            if r.roll(8) != 0 { continue }
+            o.pass(0.6)?
+        }
+        let bad = wrong_in_the_settings(mut o)
+        if bad != "" { note("seed $seed, turn $turn: $bad") }
+        assert bad == ""
+    }
+}
+
+fn any_order(shelf: bool, seed: u64, turns: u64) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { if shelf { the_shelf_in_any_order(dir, seed, turns)? } else { the_settings_in_any_order(dir, seed, turns)? } }
+}
+test "the shelf and its panel hold whatever comes in whatever order" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { for (seed, turns) in [(58u64, 12u64), (31, 20)] { any_order(true, seed, turns)? } }
+}
+test "the settings hold whatever comes in whatever order" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { for (seed, turns) in [(90u64, 25u64), (39, 40)] { any_order(false, seed, turns)? } }
+}

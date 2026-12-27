@@ -164,6 +164,10 @@ def folders(t, daemon):
     # `yobu plugin add` takes no more than the page does.
     for name in want.keys() - {"i"}:
         t.ok(f"yobu plugin add refuses {name}", t.cli("plugin", "add", f"{MINE}/{name}")[0] == 1, name)
+    for n in range(80):
+        os.makedirs(f"{MINE}/z{n}")
+    why, out = shelf.ask("plugins")["why"], t.cli("plugin", "list")[1]
+    t.ok("the command line says too that folders are left out", why.startswith("Only ") and out.endswith("\n" + why), (why, out[-200:]))
     door.close()
     shelf.close()
 
