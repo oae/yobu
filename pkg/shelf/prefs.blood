@@ -3,16 +3,20 @@ namespace yobu.shelf
 
 // The pieces every page has, each above the ones before it. The lines of the page follow, then the two of a question.
 const TITLE: u64 = 0
-const GLOW: u64 = 1
-const NAV: u64 = 2
-const CLOSE: u64 = 8
-const SEARCH: u64 = 9
-const BANNER: u64 = 10
-const RESET: u64 = 11
-const THUMB: u64 = 12
+/// Behind a page that has to be read whatever the theme is.
+const PANEL: u64 = 1
+const GLOW: u64 = 2
+const NAV: u64 = 3
+const CLOSE: u64 = 11
+const SEARCH: u64 = 12
+const BANNER: u64 = 13
+const RESET: u64 = 14
+const THUMB: u64 = 15
 /// In the place of the pages when the search shows none.
-const BARE: u64 = 13
-const LINES: u64 = 14
+const BARE: u64 = 16
+/// Below the page of a plugin that can be allowed: the buttons.
+const VERDICT: u64 = 17
+const LINES: u64 = 18
 
 /// One drawing in the window, and the cells of it that can be clicked.
 struct Piece {
@@ -30,7 +34,7 @@ struct Place { piece: u64, cell: u64 = 0 }
 const NOWHERE: Place = Place { piece: 0xffffffffffffffff }
 
 @derive(Copy, Eq)
-enum Ask { Network, Wipe, Less, Defaults, Taken }
+enum Ask { Network, Wipe, Less, Defaults, Taken, Clear, Remove }
 
 const A_MOMENT: u64 = 400000000
 
@@ -78,6 +82,8 @@ pub struct Prefs {
     priv h: f64 = 0.0
     priv scale: f64 = 1.0
     priv theme: yobu.base.Colors = yobu.base.Colors {}
+    /// The page has to be read, and in the theme's colours it could not.
+    priv told: bool = false
     priv beat: Beat = Beat.new()
     /// Something changed that the next frame has to show.
     priv dirty: bool = false
@@ -102,14 +108,16 @@ pub struct Prefs {
     priv error_h: f64 = 0.0
     priv tally: Option<yobu.base.VisionStatus> = .None
     priv tally_at: Option<u64> = .None
+    /// How many clips there are, and whether they are in memory only.
+    priv clips: Option<(u64, bool)> = .None
 
     priv page: u64 = 0
     priv built: Option<u64> = .None
     priv pieces: Vec<Piece> = []
     priv lines: Vec<Line> = []
     priv query: str = ""
-    /// The pages the search shows.
-    priv found: Vec<bool> = every_page()
+    /// The pages that stand in the list: the first few, or those that the search finds.
+    priv found: Vec<bool> = usual_pages()
     /// What to try when none has it.
     priv advice: str = ""
     priv roll: Roll = Roll {}
@@ -118,6 +126,11 @@ pub struct Prefs {
 
     pub gallery: Gallery = Gallery {}
     pub plugins: Installed = Installed {}
+    pub one: Viewed = Viewed {}
+    /// What stands below "More" shows.
+    priv more: bool = false
+    /// How the page Plugins was left for one of its rows: how far it was moved, the row, and whether by the keyboard.
+    priv left: Option<(f64, str, bool)> = .None
 
     /// A question waits for its answer.
     priv asking: bool = false
@@ -144,6 +157,8 @@ pub struct Prefs {
     priv text_x: f64 = 0.0
     priv text_y: f64 = 0.0
     priv choosing: bool = false
+    /// The field that asked for the text on the clipboard.
+    priv pasting: Place = NOWHERE
     /// Where the input method was told that the caret is.
     priv caret: Rect = NO_CARET
     priv caret_on: bool = false
@@ -187,6 +202,8 @@ pub fn App.open_prefs(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.prefs.root = root
     for _ in 0..LINES { let node = a.s.node(root); a.prefs.pieces.push(Piece { node }) }
     if !late { a.load_prefs() }
+    a.ask_plugins()
+    a.ask_status()
     if !a.has_room() { a.hide() }
     a.s.c.flush()?
 }
@@ -198,6 +215,7 @@ fn App.close_prefs(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.talk.ask_at = later
     a.leave_field()?
     a.really_drop()
+    a.leave_plugins(a.prefs.page)
     // What is being saved was agreed to when it keeps less.
     if a.prefs.loaded && !a.prefs.agreed { keep_more(mut a.prefs.conf, if a.prefs.saving { a.prefs.sent.clone() } else { a.prefs.saved.clone() }) }
     for x in a.prefs.pieces { a.s.drop_node(x.node) }
@@ -231,6 +249,7 @@ fn App.wear(mut a: App, move draft: Option<yobu.base.Config>) needs { Sys } fail
 fn App.try_on(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.prefs.dirty = true
     a.themes_changed()
+    a.words_changed()
     a.prefs.save_at = .Some(std.sys.Clock.now() + if keeps_less(a.prefs.conf, a.prefs.saved) { A_MOMENT * 2 } else { A_MOMENT })
     a.wear(.Some(a.prefs.conf.clone()))?
 }
@@ -317,6 +336,7 @@ pub fn App.answer_prefs(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys 
             a.prefs.conf = got.config.clone()
             a.prefs.tally = got.vision.clone()
             a.keep_wanted()
+            a.words_changed()
             a.prefs.dirty = true
             a.wear(.Some(a.prefs.conf.clone()))?
             a.prefs.save_at = .None
@@ -333,14 +353,22 @@ pub fn App.answer_prefs(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys 
         }
         .Added => a.added(r)?
         .Removed => a.removed(r)
+        .Status => if r.ok && (try std.json.decode<yobu.base.Status>(r.data)) is .Ok(s) {
+            a.prefs.clips = .Some((s.items, s.memory_only))
+            a.words_changed()
+        }
+        .Cleared => { a.blame(if r.ok { "" } else { yobu.base.capital(why) }); a.ask_status() }
         _ => {}
     }
 }
 
+/// Asks how many clips there are.
+fn App.ask_status(mut a: App) needs { Sys } { if a.prefs.root != 0 && !a.talk.wants.contains(.Status) { let _ = a.send("status", yobu.base.Params {}, .Status) } }
+
 /// The next moment the window has something to do by itself.
 pub fn Prefs.wake_at(p: Prefs) -> Option<u64> {
     let next: Option<u64> = .None
-    for t in [p.blink_at, p.tally_at, if p.saving || p.loading { .None } else { p.save_at }, p.hold_at, p.gallery.copied_until, p.gallery.dropped_until()] {
+    for t in [p.blink_at, p.tally_at, if p.saving || p.loading { .None } else { p.save_at }, p.hold_at, p.gallery.copied_until, p.gallery.dropped_until(), p.plugins.look_at, p.one.wake_at()] {
         if t is .Some(at) { next = .Some(std.num.min(at, next ?? at)) }
     }
     next
@@ -358,10 +386,11 @@ fn App.tend_prefs(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     }
     if past(a.prefs.tally_at, now) {
         a.prefs.tally_at = .Some(now + SECOND)
-        if !a.talk.wants.contains(.Tally) { let _ = a.send("vision_command", yobu.base.Params { action: "status" }, .Tally) }
+        if a.prefs.conf.clipboard.enabled && !a.talk.wants.contains(.Tally) { let _ = a.send("vision_command", yobu.base.Params { action: "status" }, .Tally) }
     }
     if past(a.prefs.gallery.copied_until, now) { a.prefs.gallery.copied_until = .None; a.prefs.gallery.copied = ""; a.prefs.dirty = true }
     if past(a.prefs.gallery.dropped_until(), now) { a.really_drop() }
+    if past(a.prefs.plugins.look_at, now) { a.look_into_folder(now) }
     // A daemon that went away answers nothing any more.
     if a.prefs.gallery.text != "" && !a.prefs.asking && !a.talk.wants.contains(.Added) { a.prefs.gallery.text = ""; a.blame(NO_DAEMON) }
     let lost = a.prefs.loading && !a.talk.wants.contains(.Settings) || a.prefs.saving && !a.talk.wants.contains(.Save) || a.prefs.busy && !a.talk.wants.contains(.Count)
@@ -385,12 +414,15 @@ pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno }
             for i in LINES..a.prefs.pieces.len() { a.prefs.pieces[i].stale = true }
             a.prefs.dirty = true
         }
-        .Focus { root, on } => if root == own && a.prefs.typing != NOWHERE {
+        .Focus { root, on } => if root == own {
+            if on { a.back_from_elsewhere() }
+            if a.prefs.typing == NOWHERE { return }
             // The input method leaves with the keyboard, and has to be told of the field again.
             a.prefs.caret = NO_CARET
             a.blink()
             if !on { a.s.typing(false, NO_CARET); a.prefs.caret_on = false; a.prefs.blink_at = .None }
         }
+        .Frame { root } => if root == own { a.page_was_shown(std.sys.Clock.now()) }
         .Press { key } => if a.s.focus == own { a.press_prefs(key)? }
         .Commit { text } => if a.s.focus == own { a.type_prefs(text)? }
         .Preedit { text } => if a.s.focus == own && a.prefs.typing != NOWHERE { a.prefs.field.half = text.clone(); a.blink() }
@@ -420,11 +452,13 @@ pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno }
 }
 
 fn App.press_prefs(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
-    if k.sym == ESCAPE { if a.prefs.asking { a.reply(0)? } else { a.close_prefs()? }; return }
+    if k.sym == ESCAPE { if a.prefs.asking { a.reply(0)? } else if a.prefs.page >= LISTED && a.prefs.query == "" { a.go_back()? } else { a.close_prefs()? }; return }
     if k.alt || k.logo || a.press_theme(k)? { return }
     if k.sym == TAB || k.sym == BACK_TAB { a.next_stop(k.shift || k.sym == BACK_TAB)?; return }
     let ok = k.sym == RETURN || k.sym == ENTER
     let on = a.prefs.focus
+    // Only a new press of the Enter key allows a plugin, once the line around the button was there to see.
+    if on == ALLOW_AT { if ok && !k.again && a.prefs.one.ring == .Shown { a.prefs.one.meant = true; a.click(on)? }; if ok || k.sym == 0x20 { return } }
     if on != NOWHERE && (ok || k.sym == 0x20) { a.click(on)?; return }
     if a.prefs.asking {
         if k.sym == LEFT || k.sym == RIGHT { a.next_stop(k.sym == LEFT)? }
@@ -443,13 +477,19 @@ fn App.press_prefs(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         }
         return
     }
+    if step != 0 && a.prefs.kind(on.piece) == .Entry { a.next_row(on, step)?; return }
+    if a.prefs.typing == NOWHERE && (k.sym == HOME || k.sym == END) {
+        a.prefs.roll.way.to = if k.sym == HOME { 0.0 } else { a.prefs.most() }
+        a.prefs.dirty = true
+        return
+    }
     if a.prefs.typing == NOWHERE || a.prefs.typing.piece == SEARCH {
         if k.sym == PAGE_UP || k.sym == PAGE_DOWN {
             a.prefs.roll.way.to += (a.prefs.view().h - 60.0) * if k.sym == PAGE_UP { -1.0 } else { 1.0 }
             a.prefs.dirty = true
             return
         }
-        let page = a.prefs.page.to_i64() + step
+        let page = a.prefs.home().to_i64() + step
         while step != 0 && page >= 0 && page < PAGES.len().to_i64() {
             if a.prefs.found[page.to_u64()] { a.turn_to(page.to_u64())?; return }
             page += step
@@ -473,9 +513,15 @@ fn App.press_prefs(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         .Moved => a.blink()
         .Copy => a.s.give(a.prefs.field.picked())
         .Cut => { a.s.give(a.prefs.field.picked()); a.type_prefs("")? }
-        .Paste => a.fetch_for(.Settings)?
+        .Paste => { a.prefs.pasting = a.prefs.typing; a.fetch_for(.Settings)? }
         .No => {}
     }
+}
+/// The clipboard's text for the field that asked for it. When another one has the caret by now it is of no use.
+pub fn App.paste_prefs(mut a: App, text: str) needs { Sys } fails { std.os.Errno } {
+    let into = a.prefs.pasting
+    a.prefs.pasting = NOWHERE
+    if into != NOWHERE && into == a.prefs.typing { a.type_prefs(text)? }
 }
 /// Text for the field with the caret, from the input method or the clipboard.
 pub fn App.type_prefs(mut a: App, text: str) needs { Sys } fails { std.os.Errno } {
@@ -488,7 +534,7 @@ fn App.typed(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.blink()
     if a.prefs.typing.piece == SEARCH {
         a.find(a.prefs.field.text.clone())
-        if a.prefs.found[a.prefs.page] { return }
+        if a.prefs.found[a.prefs.home()] { return }
         for i in 0..PAGES.len() { if a.prefs.found[i] { a.turn_to(i)?; return } }
     } else if a.prefs.kind(a.prefs.typing.piece) == .Apps {
         a.prefs.conf.capture.excluded_apps = apps_in(a.prefs.field.text)
@@ -502,7 +548,7 @@ fn advice_for(words: str) -> str {
 }
 fn App.find(mut a: App, words: str) {
     a.prefs.query = words.clone()
-    a.prefs.found = [page_has(i, words) for i in 0..PAGES.len()]
+    a.prefs.found = if words.trim() == "" { usual_pages() } else { [page_has(i, words) && a.has_page(i) || i == PLUGINS_PAGE && a.has_plugin(words) for i in 0..PAGES.len()] }
     if !a.prefs.found.contains(true) { a.prefs.advice = advice_for(words.trim()) }
     a.prefs.pieces[SEARCH].stale = true
     a.prefs.pieces[BARE].stale = true
@@ -539,6 +585,7 @@ fn App.show_line(mut a: App, piece: u64) {
 }
 /// Takes the caret away and keeps what was typed.
 fn App.leave_field(mut a: App) needs { Sys } fails { std.os.Errno } {
+    a.prefs.pasting = NOWHERE
     a.keep_number()?
     a.drop_field()
 }
@@ -571,14 +618,17 @@ fn App.stops(a: App) -> Vec<Place> {
     for piece in LINES..end {
         if a.prefs.is_off(piece) { continue }
         match a.prefs.kind(piece) {
-            .Switch | .Apps | .Add => all.push(Place { piece })
+            .Switch | .Apps | .Add | .Deed | .More => all.push(Place { piece })
+            // The row itself comes before its switch.
+            .Entry | .Gate => for cell in [1u64, 0] { if a.leads(piece, cell) { all.push(Place { piece, cell }) } }
             .Tiles => for x in a.tile_stops(piece) { all.push(x) }
             .Number => all.push(Place { piece, cell: 1 })
             .Edges | .Choice => all.push(Place { piece, cell: a.choices(a.prefs.lines[piece - LINES].key).index_of(a.prefs.pieces[piece].says) ?? 0 })
-            .Deeds => for cell in 0..a.prefs.pieces[piece].cells.len() { if a.prefs.pieces[piece].cells[cell].w > 0.0 { all.push(Place { piece, cell }) } }
+            .Deeds => for cell in 0..a.prefs.pieces[piece].cells.len() { if a.prefs.has_cell(piece, cell) { all.push(Place { piece, cell }) } }
             _ => {}
         }
     }
+    if a.prefs.verdict_h() > 0.0 { for cell in [REST, LATER, ALLOW] { if a.prefs.has_cell(VERDICT, cell) { all.push(Place { piece: VERDICT, cell }) } } }
     all.push(Place { piece: RESET })
     all
 }
@@ -607,17 +657,24 @@ fn App.no_focus(mut a: App) {
     if at.piece < a.prefs.pieces.len() { a.prefs.pieces[at.piece].stale = true; a.prefs.dirty = true }
 }
 
-fn every_page() -> Vec<bool> { [true for _ in 0..PAGES.len()] }
+fn usual_pages() -> Vec<bool> { [i < LISTED for i in 0..PAGES.len()] }
+/// The page in the list that is lit: the one that shows, or the one it opened from.
+fn Prefs.home(p: Prefs) -> u64 { if p.page < PAGES.len() && (p.page < LISTED || p.found[p.page]) { p.page } else { PLUGINS_PAGE } }
+fn Prefs.has_cell(p: Prefs, piece: u64, cell: u64) -> bool { cell < p.pieces[piece].cells.len() && p.pieces[piece].cells[cell].w > 0.0 }
 fn Kind.is_choice(k: Kind) -> bool { k == .Edges || k == .Choice }
 /// What kind of line a piece is; `Heading`, which does nothing, for the ones that are none.
 fn Prefs.kind(p: Prefs, piece: u64) -> Kind { if piece >= LINES && piece - LINES < p.lines.len() { p.lines[piece - LINES].kind } else { .Heading } }
 fn Prefs.is_field(p: Prefs, at: Place) -> bool { at.piece == SEARCH || p.kind(at.piece) == .Apps || p.kind(at.piece) == .Number && at.cell == 1 }
 /// A line that changes nothing as things are. Light and dark and the motion count only while a theme is worn.
 fn Prefs.is_off(p: Prefs, piece: u64) -> bool {
-    if p.kind(piece) == .Heading { return false }
+    // The row of a page opens it, and its heading has the way back, whatever their switch does.
+    let kind = p.kind(piece)
+    if kind == .Heading || kind == .Entry || kind == .Gate { return false }
     let key = p.lines[piece - LINES].key.clone()
     is_idle(p.conf, key) || (key == "mode" || key == "motion") && p.gallery.on_paper(p.conf)
 }
+/// How much of a line shows: one that changes nothing is grey, and so is the row of a page that waits for another one.
+fn Prefs.shade(p: Prefs, piece: u64) -> f64 { if p.is_off(piece) || p.kind(piece) == .Entry && is_idle(p.conf, p.lines[piece - LINES].key) { 0.45 } else { 1.0 } }
 
 /// The cell under the pointer. The topmost piece there decides.
 fn Prefs.under(p: Prefs) -> Place {
@@ -669,6 +726,8 @@ fn App.down_prefs(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.prefs.down_at = now
     a.prefs.down_x = a.prefs.x
     a.prefs.down_y = a.prefs.y
+    // The button counts only for who saw it as one that can be pressed.
+    a.prefs.one.meant = at == ALLOW_AT && a.prefs.one.button == .Shown
     a.no_focus()
     if a.prefs.kind(at.piece) == .Number && at.cell != 1 {
         a.leave_field()?
@@ -694,8 +753,10 @@ fn App.click(mut a: App, at: Place) needs { Sys } fails { std.os.Errno } {
         a.reply(if at.piece == end + 1 { at.cell } else { 0 })?
     } else if at.piece >= LINES { a.click_line(at.piece - LINES, at.cell)? }
     else if at.piece == CLOSE { a.close_prefs()? }
+    else if at.piece == VERDICT { a.click_verdict(at.cell)? }
     else if at.piece >= NAV && at.piece < CLOSE {
         if a.prefs.typing.piece == SEARCH { a.drop_field() }
+        a.prefs.more = a.prefs.more || at.piece == NAV + CLIPS_PAGE && more_has(a.prefs.query)
         a.find("")
         a.turn_to(at.piece - NAV)?
     } else if at.piece == RESET && a.prefs.loaded { a.ask_about(.Defaults) }
@@ -703,17 +764,26 @@ fn App.click(mut a: App, at: Place) needs { Sys } fails { std.os.Errno } {
 fn App.click_line(mut a: App, i: u64, cell: u64) needs { Sys } fails { std.os.Errno } {
     let line = a.prefs.lines[i].clone()
     match line.kind {
-        .Switch => {
-            let on = !flag(mut a.prefs.conf, line.key, .None)
-            if on && line.key == "network" { a.ask_about(.Network); return }
-            let _ = flag(mut a.prefs.conf, line.key, .Some(on))
+        .Switch => { a.toggle(line.key)?; return }
+        .Gate | .Entry => {
+            if cell == 0 && line.has_plugin() { a.switch_plugin(line) }
+            else if cell == 0 { a.toggle(line.key)? }
+            else if line.kind == .Gate { a.go_back()? }
+            else { a.open_row(line, a.prefs.focus.piece == i + LINES)? }
+            return
         }
+        .More => { a.prefs.more = !a.prefs.more; a.words_changed(); return }
+        .Deed => { a.do_deed(line)?; return }
         .Number => {
             let n = line.number(mut a.prefs.conf)
             if cell == 1 { return }
             line.set_number(mut a.prefs.conf, line.next(n, cell == 2))
         }
-        .Edges | .Choice => { let _ = word(mut a.prefs.conf, line.key, .Some(a.choices(line.key).get_cloned(cell) ?? "")) }
+        .Choice => {
+            if line.key == "tone" { a.choose_tone(cell); return }
+            let _ = word(mut a.prefs.conf, line.key, .Some(a.choices(line.key).get_cloned(cell) ?? ""))
+        }
+        .Edges => { let _ = word(mut a.prefs.conf, line.key, .Some(a.choices(line.key).get_cloned(cell) ?? "")) }
         .Deeds => { if cell == 2 { a.ask_about(.Wipe) } else { a.vision(if cell == 0 { "reindex" } else { "cancel" }) }; return }
         .Tiles => { a.click_tile(line.first + cell / PARTS, cell % PARTS)?; return }
         .Add => { a.paste_theme()?; return }
@@ -721,8 +791,16 @@ fn App.click_line(mut a: App, i: u64, cell: u64) needs { Sys } fails { std.os.Er
     }
     a.try_on()?
 }
+/// Turns a switch that stands in the settings. One that lets Yobu use the network is asked about.
+fn App.toggle(mut a: App, key: str) needs { Sys } fails { std.os.Errno } {
+    let on = !flag(mut a.prefs.conf, key, .None)
+    if on && key == "network" { a.ask_about(.Network); return }
+    let _ = flag(mut a.prefs.conf, key, .Some(on))
+    a.try_on()?
+}
 fn App.choices(a: App, key: str) -> Vec<str> {
     match key {
+        "tone" => ["0", "1", "2", "3", "4", "5"]
         "edge" => ["top", "right", "bottom", "left"]
         "mode" => ["desktop", "light", "dark"]
         "motion" => ["theme", "yobu"]
@@ -758,6 +836,8 @@ fn App.reply(mut a: App, answer: u64) needs { Sys } fails { std.os.Errno } {
             let text = std.mem.take(mut a.prefs.gallery.text)
             if yes { a.add_theme(text, if answer == 1 { "replace" } else { "both" }) }
         }
+        .Clear => if yes && !a.send("action", yobu.base.Params { id: .Some("0"), action: "clear" }, .Cleared) { a.blame(NO_DAEMON) }
+        .Remove => if yes { a.remove_plugin()? }
     }
 }
 fn App.end_question(mut a: App) {
@@ -772,9 +852,16 @@ fn App.cut_pieces(mut a: App, n: u64) {
 
 fn App.turn_to(mut a: App, page: u64) needs { Sys } fails { std.os.Errno } {
     if a.prefs.typing.piece != SEARCH { a.leave_field()? }
+    let was = a.prefs.page
+    if page != was { a.leave_plugins(was) }
     a.prefs.page = page
     a.prefs.dirty = true
-    a.s.retitle(a.prefs.root, "Yobu Settings — ${PAGES[page].label}")
+    a.s.retitle(a.prefs.root, "Yobu Settings — ${if page == ONE_PAGE { "Plugin" } else { PAGES[page].label }}")
+}
+/// Back to the page Plugins, as it was.
+fn App.go_back(mut a: App) needs { Sys } fails { std.os.Errno } {
+    if a.prefs.query != "" { if a.prefs.typing.piece == SEARCH { a.drop_field() }; a.find("") }
+    a.turn_to(PLUGINS_PAGE)?
 }
 /// Puts the pieces of the chosen page in the window, in the same frame that takes the old ones out.
 fn App.build_page(mut a: App, now: u64) needs { Sys } {
@@ -786,8 +873,11 @@ fn App.build_page(mut a: App, now: u64) needs { Sys } {
     a.really_drop()
     a.prefs.gallery = Gallery {}
     if page == THEMES { let _ = a.prefs.gallery.look() }
-    a.prefs.lines = if page == THEMES { a.theme_lines() } else { lines_of(page) }
-    for _ in a.prefs.lines { let node = a.s.node(a.prefs.root); a.prefs.pieces.push(Piece { node }) }
+    if page == CLIPS_PAGE && more_has(a.prefs.query) { a.prefs.more = true }
+    if page == ONE_PAGE { a.cut_list() }
+    a.prefs.lines = a.lines_now(page)
+    // A line gets its node when it first shows.
+    for _ in a.prefs.lines { a.prefs.pieces.push(Piece { node: Node {} }) }
     a.prefs.built = .Some(page)
     a.prefs.roll = Roll {}
     a.prefs.turn.jump(0.0)
@@ -796,22 +886,27 @@ fn App.build_page(mut a: App, now: u64) needs { Sys } {
     a.prefs.down = NOWHERE
     a.prefs.hold_at = .None
     a.prefs.focus = NOWHERE
-    a.prefs.tally_at = if page == IMAGES { .Some(now) } else { .None }
+    a.come_to_plugins(page)
+    a.prefs.tally_at = if page == IMAGES_PAGE { .Some(now) } else { .None }
     a.prefs.swept = false
 }
 
 /// What a piece has to say now.
 fn App.says(mut a: App, piece: u64) -> str {
-    if piece >= NAV && piece < CLOSE { return "${piece - NAV == a.prefs.page}" }
+    if piece >= NAV && piece < CLOSE { return "${piece - NAV == a.prefs.home()}" }
     if piece == BANNER { return a.prefs.error.clone() }
+    if piece == VERDICT { return a.verdict_says() }
     if piece == BARE { return "${!a.prefs.found.contains(true)}" }
     let kind = a.prefs.kind(piece)
     if kind == .Heading { return "" }
     let line = a.prefs.lines[piece - LINES].clone()
     match kind {
         .Switch => "${flag(mut a.prefs.conf, line.key, .None)}"
+        .Gate | .Entry => if !a.has_switch(line) { "-" } else if line.has_plugin() { "${a.plugin_on(line)}" } else { "${flag(mut a.prefs.conf, line.key, .None)}" }
+        .More => "${a.prefs.more}"
         .Number => "${line.number(mut a.prefs.conf)} ${line.unit}".trim()
         .Edges | .Choice => {
+            if line.key == "tone" { return "${if a.row_named(EMOJI) is .Some(x) { x.tone } else { 0 }}" }
             let now = word(mut a.prefs.conf, line.key, .None)
             if now == "" { a.choices(line.key).get_cloned(0) ?? "" } else { now }
         }
@@ -836,12 +931,15 @@ fn App.catch_up(mut a: App) {
             a.prefs.pieces[i].on.to = 1.0
         } else if a.prefs.kind(i) == .Tally && a.prefs.tally is .Some(t) {
             a.prefs.pieces[i].on.to = if t.eligible == 0 { 0.0 } else { std.num.min(t.complete.to_f64() / t.eligible.to_f64(), 1.0) }
+        } else if i == VERDICT {
+            // The button lights up when it can be pressed, and is dark at once when it cannot.
+            if says.starts_with("1") { a.prefs.pieces[i].on.to = 1.0 } else { a.prefs.pieces[i].on.jump(0.0) }
         }
         if was == "" { a.prefs.pieces[i].on.jump(a.prefs.pieces[i].on.to) }
         a.prefs.pieces[i].was = was
     }
     // The mark glides between the entries that show; after none did, it is simply there.
-    let shown = a.prefs.nav_place(a.prefs.page)
+    let shown = a.prefs.nav_place(a.prefs.home())
     if shown is .Some(n) { a.prefs.glide.to = n.to_f64() * NAV_STEP } else { a.prefs.glide.jump(0.0) }
 }
 
@@ -882,11 +980,15 @@ pub fn App.step_prefs(mut a: App, now: u64) needs { Sys } fails { std.os.Errno }
     a.prefs.dirty = false
     let other = w.w != a.prefs.w
     if !same { a.ground(w)? }
-    if other { a.relay() }
-    if a.prefs.loaded && a.prefs.built != .Some(a.prefs.page) { a.build_page(now) }
+    if other { a.relay(); a.prefs.one.seen = []; a.words_changed() }
+    if a.prefs.loaded && a.prefs.built != .Some(a.prefs.page) && a.fonts_there() { a.build_page(now) }
+    a.keep_list()
+    a.prefs.told = a.page_colors() != a.look.theme
     a.catch_up()
     a.move_prefs(a.prefs.beat.tick(w.asked, now, w.hz))
     for i in 0..a.prefs.pieces.len() { a.lay_piece(i)? }
+    // Only a frame that the compositor will answer tells when it was shown.
+    a.note_page(!w.waiting)
     a.light_up()
     a.s.present(a.prefs.root)
     a.s.c.flush()?

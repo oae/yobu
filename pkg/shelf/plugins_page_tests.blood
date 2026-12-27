@@ -1,0 +1,399 @@
+/// The settings window as a whole: a test is its compositor and its daemon, with made-up plugins of every state.
+namespace yobu.shelf
+
+struct Office {
+    a: App
+    ends: Vec<i32> = []
+    inbox: Vec<u8> = []
+    /// What the window asked for since the last look, as it came.
+    said: Vec<yobu.base.Request> = []
+    conf: yobu.base.Config = yobu.base.Config {}
+    there: yobu.base.Plugins = yobu.base.Plugins { plugins: [], sealed: true, hosts: [] }
+    looks: Vec<yobu.base.PluginLook> = []
+    list: str = ""
+    /// The look that is good for one Allow.
+    look: u64 = 0
+    clips: u64 = 412
+    refuse: str = ""
+}
+
+fn row_of(name: str, title: str, state: str, number: i64) -> yobu.base.PluginRow {
+    yobu.base.PluginRow { plugin: if state == "new" || state == "old" { 0 } else { number }, turn: number * 10, name: name.clone(), title: title.clone(), by: "Sample", version: "1.0.0", about: "Made up for a test.", ability: "actions", icon: "", state: state.clone(), changed: false, why: "", number }
+}
+/// One of every state.
+fn every_state() -> Vec<yobu.base.PluginRow> {
+    let out = [
+        row_of(EMOJI, "Emoji", "on", 2), row_of("folder/dev.sample.json", "JSON tools", "on", 3), row_of("folder/dev.sample.words", "Word lists", "off", 4)
+        row_of("folder/dev.sample.clean", "Clean command", "new", 0), row_of("folder/dev.sample.sort", "Sort", "on", 5), row_of("folder/dev.sample.bad", "bad-one", "broken", 0)
+        row_of("folder/dev.sample.late", "From tomorrow", "old", 0), row_of("folder/dev.sample.arab", "أدوات النص", "on", 6), row_of("", "twice", "broken", 0)
+    ]
+    out[0].ability = "list"
+    out[4].changed = true
+    out[5].why = "plugin.json: line 3 has a field that is not known."
+    out[6].why = "Needs a newer Yobu."
+    out[7].by = "شركة"
+    out[8].why = "Another folder has this plugin already."
+    out[8].by = ""
+    out
+}
+fn look_of(name: str, title: str) -> yobu.base.PluginLook {
+    yobu.base.PluginLook {
+        look: 1, plugin: 0, turn: 0, name: name.clone(), title: title.clone(), by: "Sample", version: "1.0.0", about: "Made up for a test.", from: "~/.config/yobu/plugins/made-up"
+        says: ["It sees the whole text of the clip you use it on, also what the card does not show.", "It cannot send anything or open anything itself."], buttons: ["Format JSON"], names: []
+        files: [yobu.base.FileLine { name: "plugin.json", size: 300, digest: "aa" }, yobu.base.FileLine { name: "tool-x86_64.img", size: 812345, digest: "bb" }], digest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", flaw: "", size: 0
+    }
+}
+
+fn Office.open(dir: str, w: f64, h: f64) -> Office needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let path = "$dir/door"
+    let door = std.os.into_raw(std.os.unix_listen(path, 4)?)
+    let s = Stage { c: yobu.wire.Conn.open(path)?, fonts: Fonts.open(), board: Board.open(), viewer: 1, fader: 1, mem: yobu.wire.Shared.open(ROOM)? }
+    s.screens.push(Screen { id: 1, global: 1, name: "made-up", hz: 100.0 })
+    let o = Office { a: App { s, look: Look { theme: yobu.base.Colors {}, icons: Icons.open(1.0) }, cfg: yobu.base.Config {} } }
+    o.a.talk.daemon = Pipe.dial(path)
+    o.ends = [enter(door)?, enter(door)?]
+    std.sys.Clock.Test.advance(std.time.Duration { ns: 1000000000 })
+    o.there.plugins = every_state()
+    o.looks = [look_of("folder/dev.sample.clean", "Clean command"), look_of("folder/dev.sample.json", "JSON tools"), look_of("folder/dev.sample.sort", "Sort")]
+    o.looks[1].look = 0
+    o.looks[1].plugin = 3
+    o.looks[1].turn = 30
+    o.looks[2].plugin = 5
+    o.looks[2].turn = 50
+    o.a.open_prefs()?
+    o.size(w, h)?
+    o.rest()?
+    o
+}
+fn Office.size(mut o: Office, w: f64, h: f64) needs { Sys } fails { std.os.Errno } {
+    let got: Vec<Input> = []
+    o.a.s.sized(o.a.prefs.root, w, h, mut got)
+    for e in got { o.a.take_prefs(e)? }
+}
+/// The daemon reads what it was asked, and answers.
+fn Office.serve(mut o: Office) needs { Sys } fails { std.os.Errno } {
+    let part: [u8; 65536] = [0; 65536]
+    for i in 0..2u64 {
+        loop {
+            let n = std.num.max(Posix.recv(o.ends[i], mut part, 65536, 0x40) ?? 0, 0).to_u64()
+            if n == 0 { break }
+            if i == 1 { for k in 0..n { o.inbox.push(part[k]) } }
+        }
+    }
+    let text = std.text.from_utf8_lossy(o.inbox.view_of())
+    let whole = if text.contains("\n") { text[0..(text.rfind("\n") ?? 0) + 1].clone() } else { "" }
+    o.inbox = std.bytes.of_str(text)[whole.len()..text.len()].to_vec()
+    for line in whole.lines() {
+        let q = std.json.decode<yobu.base.Request>(line) catch { std.json.Bad { .. } => continue }
+        o.said.push(yobu.base.Request { method: q.method.clone(), params: q.params.clone() })
+        o.reply(q.method, q.params ?? yobu.base.Params {})?
+    }
+    if !whole.is_empty() { let _ = o.a.hear()? }
+}
+fn Office.say(mut o: Office, data: str, bytes: str) needs { Sys } fails { std.os.Errno } {
+    let line = "${std.json.encode(yobu.base.Reply { ok: true, data: data.clone() })}\n$bytes"
+    let b = std.bytes.of_str(line)
+    // A long one goes in pieces, as from a real daemon.
+    let at: u64 = 0
+    while at < b.len() {
+        let n = std.os.Libc.write(o.ends[1], b[at..std.num.min(at + 60000, b.len())])?
+        at += n.to_u64()
+        if at < b.len() { let _ = o.a.hear()? }
+    }
+}
+fn Office.refuse_it(mut o: Office, why: str) needs { Sys } fails { std.os.Errno } {
+    let line = "${std.json.encode(yobu.base.Reply { ok: false, error: .Some(why.clone()) })}\n"
+    let _ = std.os.Libc.write(o.ends[1], std.bytes.of_str(line).view_of())?
+}
+fn Office.reply(mut o: Office, method: str, p: yobu.base.Params) needs { Sys } fails { std.os.Errno } {
+    if o.refuse != "" && method.starts_with("plugin_") && method != "plugin_look" { let why = std.mem.take(mut o.refuse); o.refuse_it(why)?; return }
+    match method {
+        "settings_get" => o.say("{\"config\":${std.json.encode(o.conf)},\"revision\":\"1\",\"visionStatus\":null}", "")?
+        "settings_update" => { if p.config is .Some(c) { o.conf = c.clone() }; o.say("{\"revision\":\"2\"}", "")? }
+        "status" => o.say(std.json.encode(yobu.base.Status { bytes: 1, items: o.clips, memory_only: false, vision: yobu.base.VisionStatus { complete: 0, eligible: 0, failed: 0, queued: 0, running: 0 }, warning: .None }), "")?
+        "plugins" => o.say(std.json.encode(o.there), "")?
+        "plugin_look" => {
+            o.look = 0
+            if p.name == "" { o.say("null", "")?; return }
+            for i in 0..o.looks.len() {
+                if o.looks[i].name != p.name { continue }
+                let x = o.looks[i].clone()
+                if x.look != 0 { o.looks[i].look += 1; x.look = o.looks[i].look; o.look = x.look }
+                let list = if x.size > 0 { o.list.clone() } else { "" }
+                o.say(std.json.encode(x), list)?
+                return
+            }
+            o.refuse_it("its folder is gone")?
+        }
+        "plugin_allow" => {
+            if o.look == 0 || p.look != .Some(o.look) { o.refuse_it("this plugin changed. Look again.")?; return }
+            o.look = 0
+            for x in mut o.there.plugins { if x.name == "folder/dev.sample.clean" { x.state = "on"; x.plugin = 9; x.turn = 1 } }
+            o.say("{\"plugin\":9,\"turn\":1}", "")?
+        }
+        "plugin_switch" => {
+            let known = false
+            for x in mut o.there.plugins { if p.plugin == .Some(x.plugin) && p.turn == .Some(x.turn) { known = true; x.turn += 1; x.state = if p.active ?? false { "on" } else { "off" } } }
+            if known { o.say("null", "")? } else { o.refuse_it("this plugin changed. Look again.")? }
+        }
+        _ => o.say("null", "")?
+    }
+}
+/// The next frame. The compositor has shown the last one.
+fn Office.frame(mut o: Office) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    std.sys.Clock.Test.advance(std.time.Duration { ns: 10000000 })
+    let root = o.a.prefs.root
+    let now = std.sys.Clock.now()
+    for i in 0..o.a.s.sheets.len() {
+        let was = o.a.s.sheets[i].waiting
+        o.a.s.sheets[i].waiting = false
+        o.a.s.sheets[i].asked = now
+        if was && o.a.s.sheets[i].root == root { o.a.take_prefs(.Frame { root })? }
+    }
+    let none: Option<u64> = .None
+    let _ = o.a.due(mut none, now)?
+    o.a.step_prefs(now)?
+    for i in 0..o.a.s.slabs.len() { o.a.s.slabs[i].lent = false }
+}
+fn Office.pass(mut o: Office, seconds: f64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } { for _ in 0..(seconds * 100.0).to_u64() { o.frame()?; o.serve()? } }
+fn Office.rest(mut o: Office) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } { o.pass(1.0)? }
+
+fn Office.press(mut o: Office, move key: Key) needs { Sys } fails { std.os.Errno } { o.a.s.focus = o.a.prefs.root; o.a.take_prefs(.Press { key })? }
+/// The middle of a cell in the window.
+fn Office.middle(o: Office, at: Place) -> (f64, f64) {
+    let (r, _, _) = o.a.prefs.spot(at.piece)
+    let c = o.a.prefs.pieces[at.piece].cells[at.cell]
+    (r.x + c.x + c.w / 2.0, r.y + c.y + c.h / 2.0)
+}
+fn Office.down(mut o: Office, x: f64, y: f64) needs { Sys } fails { std.os.Errno } { o.a.take_prefs(.Down { root: o.a.prefs.root, button: LEFT_BUTTON, x, y })? }
+fn Office.up(mut o: Office, x: f64, y: f64) needs { Sys } fails { std.os.Errno } { o.a.take_prefs(.Up { root: o.a.prefs.root, button: LEFT_BUTTON, x, y })? }
+fn Office.click(mut o: Office, at: Place) needs { Sys } fails { std.os.Errno } { let (x, y) = o.middle(at); o.down(x, y)?; o.up(x, y)? }
+/// The piece of the line with this key.
+fn Office.line(o: Office, key: str) -> u64 { for i in 0..o.a.prefs.lines.len() { if o.a.prefs.lines[i].key == key { return LINES + i } }; 0 }
+/// How often it was asked for `method` since the last time, and what was said is forgotten.
+fn Office.asked(mut o: Office, method: str) -> Vec<yobu.base.Params> {
+    let out: Vec<yobu.base.Params> = []
+    for x in o.said { if x.method == method { out.push(x.params.clone() ?? yobu.base.Params {}) } }
+    o.said = []
+    out
+}
+fn Office.state_of(o: Office, name: str) -> str { if o.a.row_named(name) is .Some(x) { x.state.clone() } else { "" } }
+fn Office.words(o: Office) -> str { std.text.join(["${x.label}|${x.about}|${x.unit}|${std.text.join(x.names, "|")}" for x in o.a.prefs.lines], "\n") }
+
+fn every_state_has_its_words(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    assert o.a.prefs.page == 0 && o.asked("plugins").len() == 1
+    o.click(Place { piece: NAV + PLUGINS_PAGE })?
+    o.rest()?
+    assert o.a.prefs.built == .Some(PLUGINS_PAGE)
+    let w = o.words()
+    for x in ["Comes with Yobu|", "Added by you|", "Clipboard|Keeps what you copy, encrypted on this computer.", "New. Look at it first.", "Changed: look again", "Needs a newer Yobu.", "line 3 has a field", "Another folder has this plugin already.", "(not checked)", "Nobody can see from the file what the code does."] { assert w.contains(x) }
+    assert !w.contains(NO_WALL) && !w.contains(NONE_YET) && !w.contains("Links plugins wrote")
+    // Every row is as tall as the others, and starts where the one before it ends.
+    let tall: f64 = 0.0
+    let y: f64 = 0.0
+    for l in o.a.prefs.lines {
+        assert l.y == y && l.h > 0.0
+        y += l.h
+        if l.kind == .Entry { assert tall == 0.0 || l.h == tall; tall = l.h }
+    }
+    // Only what was allowed has a switch, and what has no plugin.json opens nothing.
+    for (key, switched, opens) in [(EMOJI, true, true), ("folder/dev.sample.json", true, true), ("folder/dev.sample.clean", false, true), ("folder/dev.sample.bad", false, true), ("folder/dev.sample.late", false, true), ("", false, false)] {
+        for i in 0..o.a.prefs.lines.len() {
+            if o.a.prefs.lines[i].key != key || o.a.prefs.lines[i].kind != .Entry { continue }
+            let cells = o.a.prefs.pieces[LINES + i].cells
+            if cells.len() > 0 { assert cells[0].w > 0.0 == switched && cells[1].w > 0.0 == opens }
+        }
+    }
+    // Nothing is there, and this system has no wall.
+    o.there.plugins = []
+    o.there.sealed = false
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    let bare = o.words()
+    assert bare.contains(NONE_YET) && bare.contains(NO_WALL) && !bare.contains("Nobody can see from the file")
+}
+
+fn a_switch_is_turned_with_the_right_turn(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    o.a.open_plugins()?
+    o.rest()?
+    let json = o.line("folder/dev.sample.json")
+    let _ = o.asked("")
+    // Two clicks before the daemon has said a word: only what is wanted in the end counts.
+    o.click(Place { piece: json })?
+    assert o.a.says(json) == "false"
+    o.frame()?
+    o.click(Place { piece: json })?
+    assert o.a.says(json) == "true"
+    o.rest()?
+    let sent = o.asked("plugin_switch")
+    for i in 0..sent.len() { assert sent[i].turn == .Some(30 + i.to_i64()) }
+    assert o.a.says(json) == "true" && o.a.prefs.plugins.wishes.is_empty() && o.state_of("folder/dev.sample.json") == "on" && o.a.prefs.error == ""
+    // Refused: it stands again as the daemon has it, and says why.
+    o.refuse = "look at this plugin first"
+    o.click(Place { piece: json })?
+    o.rest()?
+    assert o.a.says(json) == "true" && o.a.prefs.error == "Look at this plugin first"
+    o.click(Place { piece: json })?
+    o.rest()?
+    assert o.a.says(json) == "false" && o.a.prefs.error == ""
+}
+
+fn the_two_below_the_clipboard_wait(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    o.a.open_plugins()?
+    o.rest()?
+    let (clips, images, links) = (o.line("clipboard"), o.line("vision"), o.line("network"))
+    o.click(Place { piece: clips })?
+    o.rest()?
+    assert !o.conf.clipboard.enabled && o.conf.vision.on() && o.a.prefs.shade(images) < 1.0 && o.a.prefs.shade(links) < 1.0 && o.a.prefs.shade(clips) == 1.0
+    // Their switches do nothing, but their pages open.
+    assert !o.a.prefs.has_cell(images, 0) && o.a.prefs.has_cell(images, 1) && o.a.prefs.has_cell(clips, 0)
+    o.click(Place { piece: images, cell: 1 })?
+    o.rest()?
+    assert o.a.prefs.page == IMAGES_PAGE && o.a.gate_words(IMAGES_PAGE).1.starts_with("Waits until the clipboard is switched on.") && o.a.prefs.is_off(o.line("files"))
+    // The way back is there all the same, and it leads to the row.
+    o.click(Place { piece: LINES, cell: 1 })?
+    o.rest()?
+    assert o.a.prefs.page == PLUGINS_PAGE
+    o.click(Place { piece: o.line("clipboard"), cell: 1 })?
+    o.rest()?
+    assert o.a.prefs.page == CLIPS_PAGE && o.a.gate_words(CLIPS_PAGE).1 == "Nothing you copy is read. 412 clips stay encrypted on this computer."
+    o.clips = 1
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    assert o.a.gate_words(CLIPS_PAGE).1 == "Nothing you copy is read. 1 clip stays encrypted on this computer."
+    // Escape goes back first, and then closes.
+    o.press(Key { sym: ESCAPE })?
+    assert o.a.prefs.page == PLUGINS_PAGE && o.a.prefs.root != 0
+    o.rest()?
+    o.click(Place { piece: o.line("clipboard") })?
+    o.rest()?
+    assert o.conf.clipboard.enabled
+    // Links are asked about first, here too.
+    o.click(Place { piece: o.line("network") })?
+    assert o.a.prefs.asking && o.a.prefs.ask == .Network && !o.a.prefs.conf.providers.url_preview.network
+    o.rest()?
+    o.click(Place { piece: LINES + o.a.prefs.lines.len() + 1, cell: 1 })?
+    o.rest()?
+    assert o.conf.providers.url_preview.network
+}
+
+fn the_history_is_cleared_after_a_question(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 900.0)?
+    o.a.turn_to(CLIPS_PAGE)?
+    o.rest()?
+    let _ = o.asked("")
+    o.click(Place { piece: o.line("clear") })?
+    assert o.a.prefs.asking && o.a.prefs.ask == .Clear
+    o.rest()?
+    assert o.asked("action").is_empty()
+    o.click(Place { piece: LINES + o.a.prefs.lines.len() + 1, cell: 0 })?
+    o.rest()?
+    assert o.asked("action").is_empty() && !o.a.prefs.asking
+    o.click(Place { piece: o.line("clear") })?
+    o.rest()?
+    o.clips = 3
+    o.click(Place { piece: LINES + o.a.prefs.lines.len() + 1, cell: 1 })?
+    o.rest()?
+    let sent = o.asked("action")
+    assert sent.len() == 1 && sent[0].action == "clear" && sent[0].id == .Some("0")
+    assert o.words().contains("3 clips are kept now. Favorites and collections stay.")
+}
+
+fn more_folds(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    o.a.turn_to(CLIPS_PAGE)?
+    o.rest()?
+    assert o.line("hard") == 0 && o.line("more") != 0
+    o.a.prefs.roll.way.to = o.a.prefs.most()
+    o.rest()?
+    o.click(Place { piece: o.line("more") })?
+    o.rest()?
+    assert o.line("hard") != 0
+    // What the search finds below it is there to see.
+    o.a.go_back()?
+    o.rest()?
+    o.a.prefs.more = false
+    o.press(Key { sym: TAB })?
+    assert o.a.prefs.typing.piece == SEARCH
+    for c in ["a", "n", "y", " ", "i"] { o.press(Key { sym: 0x61, text: c.clone() })? }
+    o.rest()?
+    assert o.a.prefs.page == CLIPS_PAGE && o.line("hard") != 0 && o.a.prefs.found[CLIPS_PAGE] && !o.a.prefs.found[PLUGINS_PAGE]
+}
+
+/// In a small window most rows are not drawn yet: the keys lead to them all the same, and past what opens nothing.
+fn keys_lead_to_every_row(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 760.0, 608.0)?
+    o.there.hosts = [yobu.base.Host { host: "example.org", name: "folder/dev.sample.json", since: 1 }]
+    o.a.open_plugins()?
+    o.rest()?
+    let rows: Vec<u64> = [LINES + i for i in 0..o.a.prefs.lines.len() if o.a.prefs.lines[i].kind == .Entry && o.a.prefs.lines[i].key != ""]
+    assert rows.len() == 12 && o.a.prefs.pieces[rows[11]].cells.is_empty()
+    o.press(Key { sym: TAB })?
+    o.press(Key { sym: TAB })?
+    for n in 0..rows.len() {
+        assert o.a.prefs.focus == Place { piece: rows[n], cell: 1 }
+        o.frame()?
+        // Enter opens it, and the way back leads to it again.
+        if n % 5 == 4 {
+            o.press(Key { sym: RETURN })?
+            o.rest()?
+            assert o.a.prefs.page != PLUGINS_PAGE
+            o.press(Key { sym: ESCAPE })?
+            o.rest()?
+            assert o.a.prefs.page == PLUGINS_PAGE && o.a.prefs.focus == Place { piece: rows[n], cell: 1 }
+        }
+        o.press(Key { sym: DOWN })?
+    }
+    assert o.a.prefs.focus.piece == rows[11]
+    o.rest()?
+    let (r, within, _) = o.a.prefs.spot(rows[11])
+    assert r.y >= within.y && r.y + r.h <= within.y + within.h
+    // Tab goes to every switch too.
+    o.a.no_focus()
+    let seen: u64 = 0
+    for _ in 0..40 {
+        o.press(Key { sym: TAB })?
+        if o.a.prefs.focus.piece == RESET { break }
+        if o.a.prefs.focus.cell == 0 && o.a.prefs.kind(o.a.prefs.focus.piece) == .Entry { seen += 1 }
+    }
+    assert o.a.prefs.focus.piece == RESET && seen == 8
+}
+
+enum Scene { Keys, States, Switch, Below, Clear, More }
+fn at_home(which: Scene) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which {
+            .Keys => keys_lead_to_every_row(dir)?
+            .States => every_state_has_its_words(dir)?
+            .Switch => a_switch_is_turned_with_the_right_turn(dir)?
+            .Below => the_two_below_the_clipboard_wait(dir)?
+            .Clear => the_history_is_cleared_after_a_question(dir)?
+            .More => more_folds(dir)?
+        }
+    }
+}
+test "the page Plugins has the right words for every state, and rows of one height" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.States)? }
+}
+test "a plugin is switched with the turn it has, and stands as the daemon has it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.Switch)? }
+}
+test "image search and link previews wait for the clipboard, and their pages open all the same" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.Below)? }
+}
+test "the history is cleared only after a yes" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.Clear)? }
+}
+test "the limits stand below More, and the search opens it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.More)? }
+}
+test "the keys lead to every row of the page Plugins, also to one that is not in view" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.Keys)? }
+}
