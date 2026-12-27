@@ -147,7 +147,8 @@ It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes
 - Keys of older versions still say what they said: `Config.parse` takes them over, so nothing that somebody switched off
   comes on by an update. The next save takes them out of the file (`LEGACY`). `plugins.enabled` is the exception: it stays
   until the row of Emoji in the history file has it (`had_plugins_off`, and `taken` of `Config.save`).
-- `[clipboard] enabled` is read and written, but nothing listens to it yet.
+- `[clipboard] enabled = false` holds back the clips that are kept (`App.withheld`). What is copied is kept all the same;
+  that ends with the sources.
 - Image analysis always waits while the shelf is open.
 
 ## Themes

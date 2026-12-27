@@ -7,7 +7,7 @@ archive="yobu-linux-$(uname -m)"
 libraries=(python3 curl)
 case $(. /etc/os-release; echo "$ID") in
   arch) pacman -Syu --noconfirm --needed "${libraries[@]/python3/python}" pango cairo libxkbcommon bubblewrap gcc pkgconf openssl dbus \
-    gnome-keyring libsecret wl-clipboard iproute2 ttf-dejavu && pacman -S --noconfirm --needed "$(pacman -Ssq '^wlroots' | sort -V | tail -1)" ;;
+    gnome-keyring libsecret wl-clipboard iproute2 python-gobject ttf-dejavu && pacman -S --noconfirm --needed "$(pacman -Ssq '^wlroots' | sort -V | tail -1)" ;;
   debian) apt-get update -qq && apt-get install -y -qq --no-install-recommends "${libraries[@]}" libpangocairo-1.0-0 libxkbcommon0 ;;
   fedora) dnf install -y -q "${libraries[@]}" pango cairo libxkbcommon ;;
 esac >/tmp/packages.log 2>&1 || { tail -20 /tmp/packages.log; exit 1; }

@@ -15,6 +15,7 @@ work="$root/build/e2e"
 for tool in bwrap dbus-daemon gnome-keyring-daemon secret-tool wl-copy pango-view python3 curl openssl ip cc pkg-config; do
   command -v "$tool" >/dev/null || { echo "e2e.sh needs $tool" >&2; exit 1; }
 done
+/usr/bin/python3 -I -c 'import gi' 2>/dev/null || { echo "e2e.sh needs the python package gi (gobject)" >&2; exit 1; }
 for program in yobu yobu-lens yobu-link yobu-plug; do
   [[ -x $bin/$program ]] || { echo "$bin/$program is missing: run scripts/build.sh" >&2; exit 1; }
 done
