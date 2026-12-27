@@ -3,7 +3,10 @@
 A list is a plugin that offers things to choose from: symbols, kaomoji, HTTP codes, your own snippets. You open it, type
 a word and get what you chose. It is data and nothing in it runs, so it is two files in one folder.
 
-**Yobu does not show lists yet.** It brings the first one, the emoji, and can read it; the format is settled.
+Put the folder into `~/.config/yobu/plugins`, or run `yobu plugin add FOLDER`, which looks through it first. Then open Settings,
+Plugins: the page of the list shows all of its lines, and there you allow it. Yobu keeps its own copy of what you allowed. When you
+change the file the page says so, and the old list goes on until you allow the new one. `yobu show NAME` opens a list by its `id`,
+for a shortcut of your own.
 
 `plugin.json`, at most 4 KiB, has exactly these fields:
 
@@ -21,9 +24,13 @@ a word and get what you chose. It is data and nothing in it runs, so it is two f
 
 - `id`: two parts or more with a dot between them, each of small letters, digits and `-`, together at most 64
   characters. `app.yobu` is for Yobu's own.
-- `name` and `by`: at most 40 characters. `about`: at most 200. None of them is empty, and all can be seen.
+- `name`: at most 24 letters. `by`: at most 40. `about`: at most 200. None of them is empty, and all can be seen. A `name` or
+  `by` that could be taken for Yobu's own, such as "Emoji", "Clipboard" or "Checked by", is refused.
 - `version`: three numbers, such as `1.0.0`.
 - `list`: always `items.tsv`.
+- `icon` may be there too, with one of the marks that [PLUGIN-SDK.md](PLUGIN-SDK.md) names.
+
+Nothing else may lie in the folder, and it and its files have to be your own and no links.
 
 `items.tsv` has one entry a line, its fields separated by a tab. The first two are needed, the others may be empty or
 left out at the end of the line:
