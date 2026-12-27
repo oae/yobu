@@ -146,10 +146,84 @@ fn tabs_come_and_go(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { s
     }
 }
 
+/// Where everything in the bar is: the field first, then the icons, the tabs, settings and close.
+fn Desk.in_bar(d: Desk) -> Vec<Rect> {
+    let a = d.a.tabs_at()
+    let all: Vec<Rect> = [d.a.field_at()]
+    for r in d.a.icon_at { all.push(rect(d.a.spot.head.x + r.x, d.a.spot.head.y + r.y, r.w, r.h)) }
+    for r in d.a.tab_at { all.push(rect(a.0 + r.x, a.1 + r.y, r.w, r.h)) }
+    let (bx, by) = d.a.buttons_at()
+    for which in [Spotted.Settings, Spotted.Close] { let r = button_rect(which); all.push(rect(bx + r.x, by, r.w, r.h)) }
+    if d.a.icons.is_empty() { all.push(rect(d.a.spot.head.x, d.a.spot.head.y, BAR, BAR)) }
+    all
+}
+/// The words about a deletion come and go in a place of the bar that is kept for them: nothing moves, and they lie on nothing.
+fn Desk.has_a_place(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let all = d.in_bar()
+    d.press(Key { sym: DELETE })?
+    let first = d.a.parts.note
+    let x: i32 = 0
+    for n in 1..13 {
+        d.frame()?
+        let there = ease(n.to_f64() / 10.0)
+        let note = d.a.parts.note
+        if n == 1 { x = d.a.beside().x.round().to_i32() }
+        assert near(note.strength().to_f64() / OPAQUE.to_f64(), there) && note.at_y == d.a.beside().y.round().to_i32() && (note.at_x.to_f64() - x.to_f64() + 4.0 * (1.0 - there)).abs() <= 0.51
+    }
+    let note = d.a.parts.note
+    let box = rect(note.at_x.to_f64(), note.at_y.to_f64(), d.a.undo_w, BAR)
+    assert first.w == d.a.undo_w && note.h == BAR && note.at_x == x && note.at_y.to_f64() + BAR < d.a.spot.card(0.0).1
+    let body = d.a.spot.body
+    assert box.x >= body.x + 20.0 - 0.5 && box.x + box.w <= body.x + body.w - 20.0 + 0.5
+    let now = d.in_bar()
+    assert now.len() == all.len()
+    for i in 0..all.len() {
+        assert same_box(all[i], now[i])
+        assert (all[i].y - box.y).abs() >= BAR || all[i].x >= box.x + box.w + APART - 0.51 || box.x >= all[i].x + all[i].w + APART - 0.51
+    }
+    // Another one, and it stays.
+    d.press(Key { sym: DELETE })?
+    d.frame()?
+    assert d.a.parts.note.strength() == OPAQUE && d.a.parts.note.at_x == x
+    // They go where they are.
+    let _ = d.rest()?
+    d.wait(6)
+    for n in 1..9 {
+        d.frame()?
+        assert near(d.a.parts.note.strength().to_f64() / OPAQUE.to_f64(), ease(1.0 - n.to_f64() / 8.0)) && (n == 8 || d.a.parts.note.at_x == x)
+    }
+    let now = d.in_bar()
+    for i in 0..all.len() { assert same_box(all[i], now[i]) }
+}
+
+/// The other short messages stand there too: beside everything where they fit, on two lines at most, else over what is before them
+/// in the bar. They never lie on a card or a warning, and no word is lost.
+fn Desk.says_in_the_bar(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let free = d.a.beside()
+    for words in ["Copied", "Signs can be used now", "Queued for image analysis", "Unable to connect to the Yobu daemon", "This one was too large to keep, so it cannot be pasted"] {
+        d.a.tell(words)?
+        d.pass(0.2)?
+        let note = d.a.parts.note
+        let one = lay(d.a.s.fonts, words, SAYS, [])
+        let all = lay(d.a.s.fonts, words, SAYS.within(note.w - 32.0, 5), [])
+        let (x, end) = (note.at_x.to_f64(), note.at_x.to_f64() + note.w)
+        assert note.strength() == OPAQUE && note.h == BAR && all.h <= BAR && all.h < one.h * 2.5
+        assert note.at_y == free.y.round().to_i32() && note.at_y.to_f64() + BAR < d.a.spot.card(0.0).1
+        assert x >= d.a.spot.body.x + 20.0 && end <= free.x + free.w + 0.51
+        if words == "Copied" || note.w <= free.w { assert x == free.x.round() }
+        // On most screens they fit.
+        if d.a.undo_w == 146.0 && words.len() < 26 && free.w >= 146.0 { assert note.w <= free.w }
+        one.drop()
+        all.drop()
+    }
+    d.a.end_note()
+    d.pass(0.2)?
+}
+
 /// Everything in the bar has one height and one line, on every edge and with however many sources, and nothing lies on another.
 fn the_bar_lines_up(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.open(dir)?
-    for edge in ["bottom", "left"] { for wide in [1920.0f64, 3200.0, 5120.0] { for n in [1u64, 2, 3, 6, 9] { for has in ["text", "text image", "favorite url image code color emoji file"] {
+    for edge in ["bottom", "left"] { for wide in [1280.0f64, 1440.0, 1920.0, 3200.0, 5120.0] { for n in [1u64, 2, 3, 6, 9] { for has in ["text", "text image", "favorite url image code color emoji file"] {
         d.has = []
         for kind in has.split(" ") { d.has.push(kind.clone()) }
         d.a.cfg.edge = edge.clone()
@@ -163,12 +237,7 @@ fn the_bar_lines_up(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { s
         for e in got { d.a.take(e)? }
         d.say(dozen())?
         let _ = d.rest()?
-        let a = d.a.tabs_at()
-        let all: Vec<Rect> = [d.a.field_at()]
-        for r in d.a.icon_at { all.push(rect(d.a.spot.head.x + r.x, d.a.spot.head.y + r.y, r.w, r.h)) }
-        for r in d.a.tab_at { all.push(rect(a.0 + r.x, a.1 + r.y, r.w, r.h)) }
-        let (bx, by) = d.a.buttons_at()
-        for which in [Spotted.Settings, Spotted.Close] { let r = button_rect(which); all.push(rect(bx + r.x, by, r.w, r.h)) }
+        let all = d.in_bar()
         assert d.a.icon_at.len() == (if n == 1 { 0 } else { std.num.min(n, 6) }) && d.a.tab_at.len() == d.a.tabs.len() && all[0].w >= LEAST
         let c = d.a.spot.body
         for i in 0..all.len() {
@@ -182,7 +251,36 @@ fn the_bar_lines_up(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { s
         if n > 1 { assert d.a.parts.icons.h == BAR && d.a.parts.light.h == BAR && d.a.parts.light.w == BAR && d.a.parts.light.strength() == OPAQUE }
         // The first card begins where the bar does.
         assert d.a.spot.card(0.0).0 == d.a.spot.head.x
+        d.has_a_place()?
+        d.says_in_the_bar()?
+        // At 1920 the long names stay, and the field is a little shorter; where there is less room the names are short from the start.
+        // So it is with Noto Sans; other fonts may be wider.
+        if !side && n == 1 && d.a.tabs.len() == 8 && d.a.undo_w == 146.0 { assert if wide == 1920.0 { d.a.pack == 0 && d.a.field_w > 470.0 && d.a.field_w < 485.0 } else if wide < 1920.0 { d.a.pack == 2 } else { d.a.pack == 0 && d.a.field_w == FIELD } }
     } } } }
+}
+
+/// A warning in the bar keeps its words, whatever else is said beside it.
+fn a_warning_stays_free(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for wide in [2200.0f64, 2560.0, 3200.0] {
+        d.a.show("made-up", std.sys.Clock.now())?
+        let got: Vec<Input> = []
+        d.a.s.sized(d.a.root, wide, 936.0, mut got)
+        for e in got { d.a.take(e)? }
+        d.say(dozen())?
+        d.a.warn("A made-up warning that has a lot to say about something in the settings that is not as it was meant")
+        let _ = d.rest()?
+        for words in ["", "Copied", "This one was too large to keep, so it cannot be pasted"] {
+            if words == "" { d.press(Key { sym: DELETE })? } else { d.a.tell(words)? }
+            d.pass(0.2)?
+            let (first, then) = (d.a.parts.banner, d.a.parts.note)
+            assert first.strength() == OPAQUE && then.strength() == OPAQUE && first.at_y == then.at_y
+            assert then.at_x.to_f64() >= first.at_x.to_f64() + first.w + 9.0 && then.at_x.to_f64() + then.w <= d.a.buttons_at().0 - APART + 0.51
+        }
+        d.a.warn("")
+        d.a.tear_down()
+        d.a.open = false
+    }
 }
 
 /// With a scale like 1.6 the compositor shows the last row of a drawing twice in some places, so there is nothing in it, and what
@@ -636,7 +734,7 @@ fn what_is_off_is_off(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     assert d.a.talk.links.is_empty() && d.a.talk.seen.get_view("11") is .None && !d.a.talk.lookups[1].pipe.open()
 }
 
-enum Case { Tabs, Bar, Sharp, Switch, Old, Entry, Late, Place, Keys, None, News, Off }
+enum Case { Tabs, Bar, Warned, Sharp, Switch, Old, Entry, Late, Place, Keys, None, News, Off }
 fn on_its_own(which: Case) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -646,6 +744,7 @@ fn on_its_own(which: Case) needs { Sys } fails { std.sys.IoError, std.os.Errno, 
         match which {
             .Tabs => tabs_come_and_go(dir)?
             .Bar => the_bar_lines_up(dir)?
+            .Warned => a_warning_stays_free(dir)?
             .Sharp => sharp_ends(dir)?
             .Switch => another_source_at_once(dir)?
             .Old => keys_for_an_old_drawing(dir)?
@@ -664,6 +763,9 @@ test "tabs come at the end while the shelf is open, and in their order with the 
 }
 test "everything in the bar has one height and stands beside the other, however many sources there are" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_its_own(.Bar)? }
+}
+test "a warning in the bar keeps its words, whatever is said beside it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_its_own(.Warned)? }
 }
 test "the parts of the bar end sharply with a scale that is no whole number" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_its_own(.Sharp)? }

@@ -4,6 +4,8 @@ namespace yobu.shelf
 /// The search field, wherever there is room for it.
 const FIELD: f64 = 520.0
 const LEAST: f64 = 140.0
+/// What it is to have at least beside the long names of the tabs, the short ones, those closer together, and their marks alone.
+const BESIDE: [f64; 4] = [460.0, 240.0, LEAST, LEAST]
 /// The mark before it, with its gap.
 const LEAD_IN: f64 = 52.0
 /// Settings and close, with the gap before them.
@@ -153,8 +155,9 @@ fn App.tab_words(a: App, tab: u64, color: u32, weight: i32) -> (Text, f64) needs
 }
 const TAB_AIR: f64 = 12.0
 /// Where the tabs are, each from the first one's left end, and how wide the search field is. It keeps its width (`keep`) while
-/// the shelf is open.
+/// the shelf is open. The words about a deletion have their place beside them from the start: nothing moves for them.
 fn App.measure_tabs(mut a: App, keep: bool) needs { Sys } {
+    a.undo_w = wide_as(a.s.fonts, DELETED, UNDO)
     if a.spot.side {
         a.pack = 1
         a.tab_at.clear()
@@ -162,8 +165,10 @@ fn App.measure_tabs(mut a: App, keep: bool) needs { Sys } {
         for i in 0..a.tabs.len() { a.tab_at.push(rect((i % 4).to_f64() * cell, (i / 4).to_f64() * TAB_LINE, cell, BAR)) }
         return
     }
-    let room = a.spot.head.w - a.lead() - TOOLS - 20.0
-    // Long names where they fit beside the whole search field, else short ones, closer together, and only the marks.
+    let all = a.spot.head.w - a.lead() - TOOLS - 20.0
+    // Six icons on a narrow screen leave only what the marks and the field need.
+    let room = all - a.undo_w - APART * 2.0
+    if room < MARKS_WIDE + LEAST { room = all }
     for pack in 0u64..4 {
         a.pack = pack
         a.tab_at.clear()
@@ -175,19 +180,21 @@ fn App.measure_tabs(mut a: App, keep: bool) needs { Sys } {
             a.tab_at.push(rect(x, 0.0, w, BAR))
             x += w + 4.0
         }
-        if room - a.tabs_wide() >= (if keep { a.field_w } else if pack == 0 { FIELD } else { LEAST }) { break }
+        if room - a.tabs_wide() >= (if keep { a.field_w } else { BESIDE[pack] }) { break }
     }
-    // Other tabs may come: the marks of as many as the clipboard can have always find room.
-    if !keep { a.field_w = std.num.clamp(room - std.num.max(a.tabs_wide(), if a.icons.is_empty() { MARKS_WIDE } else { NAMES_WIDE }), LEAST, FIELD).round() }
+    // Other tabs may come: the marks of as many as the clipboard can have always find room, and names if that leaves the field 200.
+    let own = room - std.num.max(a.tabs_wide(), MARKS_WIDE)
+    if !a.icons.is_empty() { own = std.num.max(std.num.min(own, 200.0), room - std.num.max(a.tabs_wide(), NAMES_WIDE)) }
+    if !keep { a.field_w = std.num.clamp(own, LEAST, FIELD).round() }
 }
 fn App.tabs_wide(a: App) -> f64 { let n = a.tab_at.len(); if n == 0 { 0.0 } else { a.tab_at[n - 1].x + a.tab_at[n - 1].w } }
 
 /// What stands before the search field, with its gap: the mark of Yobu, or an icon for each source there is to choose from.
-fn App.lead(a: App) -> f64 { if a.icons.is_empty() { LEAD_IN } else if a.spot.side { 0.0 } else { a.icons.len().to_f64() * TAB_LINE + 4.0 } }
+fn App.lead(a: App) -> f64 { if a.spot.side { 0.0 } else if a.icons.is_empty() { LEAD_IN } else { a.icons.len().to_f64() * TAB_LINE + 4.0 } }
 /// The search field. It never moves and never changes its size.
 fn App.field_at(a: App) -> Rect {
     let h = a.spot.head
-    let wide = if !a.spot.side { a.field_w } else if a.spot.icons { h.w } else { (h.w - LEAD_IN - TOOLS - 4.0).round() }
+    let wide = if !a.spot.side { a.field_w } else if a.has_line() { h.w } else { h.w - a.undo_w - APART }
     rect(h.x + a.lead(), a.spot.field_y, wide, BAR)
 }
 fn App.tabs_at(a: App) -> (f64, f64) {
@@ -215,16 +222,13 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale.search = false
     let t = a.look.theme
     let wide = a.field_at().w
-    // The mark of Yobu is on the same drawing; the icons are not.
-    let lead = if a.icons.is_empty() { LEAD_IN } else { 0.0 }
+    // The mark of Yobu is on the same drawing where it stands beside the field; the icons are not.
+    let lead = a.yobu_in()
     let w = lead + wide
     let k = a.sketch_part(w, BAR)?
     let p = k.pen
     let high = a.whole(BAR)
-    if lead > 0.0 {
-        p.fill(rect(0.0, 0.0, high, high), round(15.0), t.accent)
-        p.mark(mut a.look.icons, "yo", rect(10.0, 10.0, 24.0, 24.0), t.on_accent)
-    }
+    if lead > 0.0 { a.draw_yobu(p) }
     let box = rect(a.whole(lead), 0.0, a.whole(w) - a.whole(lead), high)
     p.fill(box, round(16.0), t.card)
     if a.typing { p.outline(box, 16.0, t.accent, 2.0) } else { p.outline(box, 16.0, t.line, 1.0) }
@@ -240,7 +244,7 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
     p.save()
     p.clip(r, round(0.0))
     if a.query.text == "" && a.query.half == "" {
-        let l = p.lay(a.field_says(), Type { px: 16.0, color: t.muted }, [])
+        let l = p.lay(a.field_says(), Type { px: 16.0, color: t.muted, width: r.w }, [])
         p.show(l, r.x, 22.0 - l.h / 2.0)
         l.drop()
     }
@@ -255,7 +259,13 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
     }
 }
 /// Where that drawing stands.
-fn App.search_at(a: App) -> (f64, f64) { let f = a.field_at(); (f.x - if a.icons.is_empty() { LEAD_IN } else { 0.0 }, f.y) }
+fn App.search_at(a: App) -> (f64, f64) { let f = a.field_at(); (f.x - a.yobu_in(), f.y) }
+/// What the mark of Yobu takes before the field.
+fn App.yobu_in(a: App) -> f64 { if a.icons.is_empty() && !a.spot.side { LEAD_IN } else { 0.0 } }
+fn App.draw_yobu(mut a: App, p: Pen) needs { Sys } {
+    p.fill(rect(0.0, 0.0, a.whole(BAR), a.whole(BAR)), round(15.0), a.look.theme.accent)
+    p.mark(mut a.look.icons, "yo", rect(10.0, 10.0, 24.0, 24.0), a.look.theme.on_accent)
+}
 
 /// The place in the search text under `x`.
 fn App.query_hit(a: App, x: f64) -> u64 needs { Cairo, std.Unsafe } {
@@ -354,6 +364,8 @@ fn App.draw_glow(mut a: App) needs { Sys } fails { std.os.Errno } {
 /// The pill goes to the chosen tab.
 pub fn App.glow_to(mut a: App, now: bool) { a.glow.go(a.tab_at, a.tab, now); a.dirty = true }
 
+/// How wide they are together: with one source it is the mark of Yobu alone.
+fn App.icons_wide(a: App) -> f64 { std.num.max(a.icons.len(), 1).to_f64() * TAB_LINE - 4.0 }
 /// The mark of source `i` in the middle of a square at `x`, or the first letter of its name.
 fn App.draw_icon(mut a: App, p: Pen, i: u64, x: f64, color: u32) needs { Sys } {
     let mark = source_mark(a.sources[i].card)
@@ -362,10 +374,10 @@ fn App.draw_icon(mut a: App, p: Pen, i: u64, x: f64, color: u32) needs { Sys } {
 }
 fn App.draw_icons(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale.icons = false
-    if a.icons.is_empty() { return }
     let t = a.look.theme
-    let w = a.icons.len().to_f64() * TAB_LINE - 4.0
+    let w = a.icons_wide()
     let k = a.sketch_part(w, BAR)?
+    if a.icons.is_empty() { a.draw_yobu(k.pen) }
     for n in 0..a.icons.len() {
         let i = a.icons[n]
         let near = a.hand.at == .Source(i) && i != a.src
@@ -422,7 +434,7 @@ fn App.lay_head(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
     a.parts.search = search
     let some = if a.icons.is_empty() { 0.0 } else { fade }
     let icons = a.parts.icons
-    let _ = a.put(mut icons, head.x + dx, head.y + dy, some)
+    let _ = a.put(mut icons, head.x + dx, head.y + dy, if a.yobu_in() > 0.0 { 0.0 } else { fade })
     a.parts.icons = icons
     let light = a.parts.light
     let _ = a.put(mut light, head.x + a.src_glow.x.at + dx, head.y + dy, some * ease(a.src_glow.show.at))
@@ -475,7 +487,7 @@ fn App.tip_comes(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.want_list(a.tip.of)
     let card = a.sources[a.tip.of].card.clone()
     let n = a.parts.tip
-    a.pill(mut n, card.title, if card.number <= 9 { "Alt+${card.number}" } else { "" }, 420.0, false, true)?
+    a.pill(mut n, card.title, if card.number <= 9 { "Alt+${card.number}" } else { "" }, 420.0, 1, false, true)?
     a.parts.tip = n
     a.tip.show.to = 1.0
     a.dirty = true
@@ -489,13 +501,13 @@ fn App.lay_tip(mut a: App, dx: f64, dy: f64) {
 }
 
 /// A pill with a few words, and maybe a key that belongs to them. `over`: it lies on a card.
-fn App.pill(mut a: App, mut n: Node, words: str, key: str, most: f64, bad: bool, over: bool) needs { Sys } fails { std.os.Errno } {
+fn App.pill(mut a: App, mut n: Node, words: str, key: str, most: f64, lines: i32, bad: bool, over: bool) needs { Sys } fails { std.os.Errno } {
     let t = a.look.theme.telling(if bad { .Warning } else { .Note })
-    let c: Option<Text> = if key == "" { .None } else { .Some(lay(a.s.fonts, key, Type { px: 12.0, weight: 600, color: t.accent_text }, [])) }
+    let c: Option<Text> = if key == "" { .None } else { .Some(lay(a.s.fonts, key, HINT.in_color(t.accent_text), [])) }
     let extra: f64 = if c is .Some(x) { x.w + 28.0 } else if bad { 26.0 } else { 0.0 }
-    let l = lay(a.s.fonts, words, Type { px: 13.5, weight: 500, color: if bad { t.danger } else { t.text }, width: std.num.max(most - 32.0 - extra, 60.0) }, [])
+    let l = lay(a.s.fonts, words, SAYS.in_color(if bad { t.danger } else { t.text }).within(std.num.max(most - 32.0 - extra, 60.0), lines), [])
     let w = (l.w + 32.0 + extra).ceil()
-    // A note stands in the bar where there is room, and everything there has one height.
+    // A note stands in the bar, and everything there has one height.
     let h = if over { 36.0 } else { BAR }
     let k = a.sketch_part(w, h)?
     let p = k.pen
@@ -514,16 +526,35 @@ fn App.pill(mut a: App, mut n: Node, words: str, key: str, most: f64, bad: bool,
     l.drop()
     a.finish_part(k, mut n, w, h)
 }
-/// Where the room between the tabs and the buttons begins, and how much there is.
-fn App.beside(a: App) -> (f64, f64) {
-    if a.spot.side { return (0.0, 0.0) }
-    let x = a.tabs_at().0 + a.tabs_wide() + 14.0
-    (x, a.buttons_at().0 - 14.0 - x)
+const SAYS: Type = Type { px: 13.5, weight: 500 }
+const HINT: Type = Type { px: 12.0, weight: 600 }
+/// How wide such a pill is with these words.
+fn wide_as(fonts: Fonts, words: str, key: str) -> f64 needs { Cairo, std.Unsafe } {
+    let l = lay(fonts, words, SAYS, [])
+    let c = lay(fonts, key, HINT, [])
+    let w = (l.w + c.w + 60.0).ceil()
+    l.drop()
+    c.drop()
+    w
 }
+const DELETED: str = "Deleted"
+const UNDO: str = "Ctrl+Z"
+/// What is free on each side of the words in the bar.
+const APART: f64 = 14.0
+/// Where the room for words in the bar is: between the tabs and the buttons. On a side edge it is beside the icons, and where those
+/// take that the field leaves it.
+fn App.beside(a: App) -> Rect {
+    let h = a.spot.head
+    if a.spot.side && !a.has_line() { return rect(h.x + h.w - a.undo_w, a.spot.field_y, a.undo_w, BAR) }
+    let x = APART + if a.spot.side { h.x + a.icons_wide() } else { a.tabs_at().0 + a.tabs_wide() }
+    rect(x, h.y, a.buttons_at().0 - APART - x, BAR)
+}
+/// Whether the words about a deletion have room beside the icons of a side edge.
+fn App.has_line(a: App) -> bool { a.spot.head.w - TOOLS - a.icons_wide() >= a.undo_w + APART * 2.0 }
 fn App.draw_banner(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.warning == "" { return }
     let n = a.parts.banner
-    a.pill(mut n, a.warning.clone(), "", if a.spot.lined { a.spot.banner.w } else { a.beside().1 }, true, false)?
+    a.pill(mut n, a.warning.clone(), "", if a.spot.lined { a.spot.banner.w } else { a.beside().w - a.undo_w - 10.0 }, 1, true, false)?
     a.parts.banner = n
 }
 
@@ -534,9 +565,9 @@ pub fn App.tell_key(mut a: App, words: str, key: str) needs { Sys } fails { std.
     a.note_key = key.clone()
     a.telling = false
     a.note_until = .Some(std.sys.Clock.now() + 4 * SECOND)
+    if a.note_show.at == 0.0 { a.note_from = 4.0 }
     a.note_show.to = 1.0
-    // It keeps the place of one that still shows.
-    if a.note_show.at == 0.0 { a.note_aside = false }
+    a.note_show.time = 0.1
     if a.ready { a.draw_note()? }
     a.dirty = true
 }
@@ -546,17 +577,37 @@ pub fn App.note_gone(mut a: App) {
     let n = a.talk.undo.len()
     a.note_until = .Some(if n == 0 { 0 } else { a.talk.undo[n - 1].until })
 }
+/// They go where they stand.
+pub fn App.end_note(mut a: App) {
+    a.note_until = .None
+    if a.note_show.at == 1.0 { a.note_from = 0.0 }
+    a.note_show.to = 0.0
+    a.note_show.time = 0.08
+    a.dirty = true
+}
+/// Words too long for their place take two lines of it. What is longer still lies over the end of the tabs, never over a card or
+/// a warning.
 fn App.draw_note(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let after = a.after_banner()
+    let most = std.num.clamp(a.beside().w - after, a.undo_w, NOTE_MOST)
+    while after == 0.0 && most < NOTE_MOST {
+        let l = lay(a.s.fonts, a.note, SAYS.within(most - 32.0, 3), [])
+        l.drop()
+        if l.h <= BAR { break }
+        most += 20.0
+    }
     let n = a.parts.note
-    a.pill(mut n, a.note.clone(), a.note_key.clone(), std.num.min(a.spot.list.w - 40.0, 620.0), false, false)?
+    a.pill(mut n, a.note.clone(), a.note_key.clone(), most, 2, false, false)?
     a.parts.note = n
 }
+const NOTE_MOST: f64 = 320.0
+/// What a warning in the bar takes before the other words, with its gap.
+fn App.after_banner(a: App) -> f64 { if a.warning == "" || a.spot.lined { 0.0 } else { a.parts.banner.w + 10.0 } }
 
 fn App.lay_rest(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno } {
-    let list = a.spot.list
     let banner = a.parts.banner
     let shade = if a.warning == "" { 0.0 } else { 1.0 }
-    let at = if a.spot.lined { a.spot.banner } else { rect(a.beside().0, a.spot.head.y, 0.0, 0.0) }
+    let at = if a.spot.lined { a.spot.banner } else { a.beside() }
     if !a.put(mut banner, at.x + dx, at.y + dy, shade) {
         a.draw_banner()?
         banner = a.parts.banner
@@ -567,19 +618,11 @@ fn App.lay_rest(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno
     a.lay_empty(dx, dy, 1.0 - std.num.max(a.report.show.at, a.full.show.at))?
 
     let note = a.parts.note
-    let (free, room) = a.beside()
-    let after = if a.warning == "" || a.spot.lined { 0.0 } else { a.parts.banner.w + 10.0 }
-    // Beside the tabs when it fits, else over the end of the cards. What stands there without cards takes the middle:
-    // then it goes with the cards, comes in anew at the end, and stays there.
-    let fits = note.w + after <= room
-    if a.empty.says is .Some(_) && !a.spot.side && !a.note_aside {
-        a.note_aside = true
-        if !fits { a.note_show.at = 0.0; a.note_show.speed = 0.0 }
-    }
-    let away = 1.0 - a.note_show.at
-    let low = if a.note_aside { list.w - CLEAR - note.w } else { (list.w - note.w) / 2.0 }
-    let (nx, ny) = if fits { (free + after - away * 10.0, a.spot.head.y) } else { (list.x + low, list.y + list.h - note.h - 14.0 + away * 8.0) }
-    let _ = a.put(mut note, nx + dx, ny + dy, a.note_show.at)
+    let free = a.beside()
+    // It stays where it is when a tab goes.
+    a.note_x = std.num.max(if a.note_show.at == 0.0 { 0.0 } else { a.note_x }, free.x + a.after_banner())
+    let there = ease(a.note_show.at)
+    let _ = a.put(mut note, std.num.min(a.note_x, free.x + free.w - note.w) - a.note_from * (1.0 - there) + dx, free.y + dy, there)
     a.parts.note = note
     a.lay_report(dx, dy)?
 }
