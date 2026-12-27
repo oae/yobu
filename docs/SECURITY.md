@@ -222,7 +222,8 @@ plugins are all plausible.
   made a plugin is always what its author wrote, and Yobu says "not checked" before it. The files of what
   comes with Yobu have to be the ones that this Yobu was built with.
   The groups of a list are words of every language, so they are judged less strictly, but all of them: none may read as a tab or a
-  source of Yobu, or have "Yobu" as a word. The names and texts of the entries are not judged: on a card, whatever stands there is the
+  source of Yobu, or have "Yobu" as a word. What is refused is named by its line, never by its own words, which could speak
+  inside of a sentence of Yobu's. The names and texts of the entries are not judged: on a card, whatever stands there is the
   plugin's own words.
 - The name of a folder is no name of a plugin: Yobu writes `Folder “NAME”` for one without a usable `plugin.json`. Another folder
   cannot take the place of a plugin that was allowed by using its id: the folder it was allowed from comes first. When the files of
