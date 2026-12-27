@@ -75,6 +75,8 @@ pub struct App {
     pub open: bool = false
     /// It came by itself, only to say something. The keys stay with the window that has them, and it goes with its words.
     pub unasked: bool = false
+    /// It was called while the settings were open and another program had the keyboard.
+    pub apart: bool = false
     /// The window has a size and its parts.
     pub ready: bool = false
     /// The first answer has come, so the cards come in with the panel.
@@ -254,6 +256,7 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     if a.root != 0 && !same { a.tear_down() }
     if a.open && a.root != 0 { a.attend(); return }
     a.unasked = false
+    a.apart = a.prefs.root != 0 && a.s.focus != a.prefs.root
     a.leave_here()
     a.opening += 1
     a.open = true
@@ -273,7 +276,7 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     a.look.now = std.sys.Clock.wall().ns / 1000000000
     if a.root == 0 { a.filled = false; a.build()? } else {
         a.s.take_clicks(a.root)
-        a.s.listen(a.root, a.prefs.root == 0)
+        a.s.listen(a.root, a.hears())
         // As if opened anew: the first tab, its first card, and no sheet over them.
         a.talk.other = true
         if a.report.open { a.close_report() }
@@ -298,11 +301,15 @@ fn App.slide_in(mut a: App) {
     a.lip.time = COMES
 }
 
+/// Whether the keyboard is for the shelf. While the settings are open it is for them, unless the shelf was called from another
+/// program: then it is as if they were not there.
+pub fn App.hears(a: App) -> bool { a.prefs.root == 0 || a.apart }
+
 /// The person turns to a shelf that came by itself: from now on it is like any other.
 fn App.attend(mut a: App) {
     if !a.open || !a.unasked { return }
     a.unasked = false
-    a.s.listen(a.root, a.prefs.root == 0)
+    a.s.listen(a.root, a.hears())
     a.dirty = true
 }
 
@@ -318,7 +325,7 @@ fn App.build(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.ready = false
     a.spot = Spot.new(edge, 468.0, 468.0, false, false, 1)
     a.root = a.s.dock(x.id, edge, deep + SPARE)
-    if a.prefs.root != 0 { a.s.listen(a.root, false) }
+    if !a.hears() { a.s.listen(a.root, false) }
     a.reveal.jump(0.0)
     a.lip.jump(0.0)
     a.slide_in()
@@ -432,7 +439,7 @@ pub fn App.hide(mut a: App) needs { Sys } {
     a.talk.beat_at = .None
     a.tell_active(false)
     if a.root == 0 { return }
-    if a.prefs.root == 0 { a.s.typing(false, a.caret_at) }
+    if a.hears() { a.s.typing(false, a.caret_at) }
     a.s.release_grab()
     if !a.ready || a.frames == 0 { a.tear_down(); a.forget(); return }
     a.s.let_through(a.root)
@@ -587,7 +594,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.step_rings(dt)
     a.step_pin(dt)
     // Not before the third: Hyprland gives a window that has only just come the wrong place of the pointer.
-    if a.open && !a.unasked && a.prefs.root == 0 && a.frames > 2 && !a.s.holding() { a.s.hold(a.root) }
+    if a.open && !a.unasked && a.hears() && a.frames > 2 && !a.s.holding() { a.s.hold(a.root) }
     a.recall()
     a.ask_more()
     a.lay()?
