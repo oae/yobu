@@ -300,6 +300,8 @@ def what_is_left():
             ok("of the program itself one page is left", [size(m) for m in left if "yobu-plug" in m[-1]] == [4096], left)
             ok("below the stack is a hole that no frame reaches over", [size(m) for m in left if m[1] == "---p"] == [64 << 20], left)
             ok("the question can only be read", [m[1] for m in left if "/question-" in m[-1]] == ["r--s"] * (q is a.p), left)
+            small = ["nh" in flags.split() for flags in re.findall(r" rw-p .*?\nVmFlags: ([^\n]*)", open(f"/proc/{q.pid}/smaps").read(), re.S)]
+            ok("its memory comes in small pages, or a small text could cost 2 MB; only what is for a large text may be in large ones", small == ([True, True] if q is a.p else [True, True, False]), small)
             limits = open(f"/proc/{q.pid}/limits").read()
             ok("it may work a second, or two for as long as it is awake, and leaves no crash file", re.search(r"cpu time +%d +%d " % ((2,) * 2 if q is a.p else (1,) * 2), limits) and re.search(r"core file size +0 +0 ", limits), limits)
             status = dict(line.split(":", 1) for line in open(f"/proc/{q.pid}/status"))

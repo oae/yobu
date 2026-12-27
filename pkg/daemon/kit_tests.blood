@@ -55,6 +55,34 @@ test "the kit: only Blood that others can read is built" {
     }
 }
 
+test "the kit: no name of a file and no link in the folder reaches further" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock, yobu.base.Posix, yobu.store.Sqlite, Kit, std.Unsafe } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let at = dir.path()
+        // A sentence with such a name in it would be written to the terminal as it is.
+        for name in ["a\u{1b}[2J.blood", "a\u{1b}]0;b\u{7}", "a\nYobu is built.blood", "a\u{202e}.blood", "\u{430}.blood", "a b.blood"] {
+            assert why_not(at, name, b"a")? == "A file in $at has a name with something else in it than a to z, digits, `.`, `-` and `_`."
+        }
+        std.sys.Fs.create_dir_mode("$at/away", 0o700)?
+        std.sys.Fs.write("$at/away/plugin.json", std.bytes.of_str(kit_text(TOOL_FILES)))?
+        let plugin = "$at/plugin"
+        std.sys.Fs.create_dir_mode(plugin, 0o700)?
+        std.sys.Fs.write("$plugin/main.blood", b"namespace tool\n".to_vec())?
+        // What is built would be written over what is at the other end.
+        for (name, to) in [("build", "../away"), ("plugin.json", "../away/plugin.json"), ("more.blood", "main.blood")] {
+            std.sys.Fs.symlink(to, "$plugin/$name")?
+            assert (try sources_of(plugin, "")) is .Err(yobu.base.Fault { why }) && why.starts_with("$name is not a plain file.")
+            std.sys.Fs.remove("$plugin/$name")?
+        }
+        std.sys.Fs.symlink("../away/plugin.json", "$plugin/plugin.json")?
+        assert (try build_plugin(plugin, "$plugin/build")) is .Err(yobu.base.Fault { why }) && why.contains("has no plugin.json")
+        std.sys.Fs.create_dir_mode("$plugin/build", 0o700)?
+        std.sys.Fs.remove("$plugin/plugin.json")?
+        assert (try sources_of(plugin, "")) is .Ok(_)
+    }
+}
+
 test "the kit: an image is what a second packer makes of the same file, and nothing odd becomes one" {
     provide { std.sys.Host } {
         for cpu in CPUS { for name in ["hostile", "first"] {
