@@ -66,7 +66,9 @@ plugins are all plausible.
   with one of the first three the file cannot be opened at all. A full disk, too
   little memory or a file that another program holds is no damage: it costs only
   what was being saved, and nothing moves to memory for it, unless the whole file
-  is held when Yobu starts.
+  is held when Yobu starts. The first start of a version that keeps something new
+  needs some 200 KB of free room for that: without it history is in memory until
+  the next start, and the file stays as it is.
 - What was cleared or deleted, or was too old to keep, is gone from the file,
   with the text that was found in it, wherever the damage is: if a damaged page
   keeps it from being removed, the file is written anew without it. If that is
@@ -216,8 +218,12 @@ plugins are all plausible.
   it. A held key, a key that comes too early and the second half of a double click do nothing.
 - What does not come with Yobu may not look as if it did: ids under `app.yobu`, names like those of Yobu's own plugins and pages,
   and authors, names and buttons that sound like "Yobu", "Checked", "Verified", "Trusted", "Secret" or "Password" are refused, with
-  look-alike letters too. Who made a plugin is what its author wrote, and Yobu says "not checked" beside it. The files of what
+  look-alike letters too. Yobu knows the letters of the usual scripts that look like Latin ones; nobody knows all of them. So who
+  made a plugin is always what its author wrote, and Yobu says "not checked" before it. The files of what
   comes with Yobu have to be the ones that this Yobu was built with.
+- The name of a folder is no name of a plugin: Yobu writes `Folder “NAME”` for one without a usable `plugin.json`. Another folder
+  cannot take the place of a plugin that was allowed by using its id: the folder it was allowed from comes first. When the files of
+  an allowed plugin change, its page says what else is new: its name, its author, its folder, or that it is an older version.
 - Nobody can read the code in an image. Yobu says where it comes from and what the wall lets it do, and nothing more: a
   plugin that was allowed can still give back a wrong text.
 - Logs include operational IDs and sizes only. Payloads, queries, URIs, titles,

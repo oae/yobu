@@ -68,19 +68,18 @@ fn App.look_into_folder(mut a: App, now: u64) needs { Sys } {
 }
 /// Watches the folder and those in it. Without one the folder that it would lie in.
 fn App.watch_folder(mut a: App) needs { Sys } {
-    a.prefs.plugins.folder.close(false)
-    a.prefs.plugins.folder = Pipe.watch(watched())
-}
-/// The folder of the plugins and those in it that the daemon reads: the first 64 by name.
-fn watched() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let names = watched()
     let dir = yobu.base.plugins_dir()
-    let .Ok(list) = (try std.sys.Fs.list(dir)) else { return [yobu.base.config_dir()] }
+    a.prefs.plugins.folder.close(false)
+    a.prefs.plugins.folder = Pipe.watch([if names is .Some(_) { dir.clone() } else { yobu.base.config_dir() }])
+    for x in names ?? [] { a.prefs.plugins.folder.watch_in("$dir/$x") }
+}
+/// Those in the folder of the plugins that the daemon reads: the first 64 by name. None when there is no such folder.
+fn watched() -> Option<Vec<str>> needs { std.sys.Env, std.sys.Fs } {
+    let .Ok(list) = (try std.sys.Fs.list(yobu.base.plugins_dir())) else { return .None }
     let names = [x.name.clone() for x in list if !x.name.starts_with(".") && !(x.kind is .File)]
-    names.sort()
     names.truncate(64)
-    let dirs = [dir.clone()]
-    for x in names { dirs.push("$dir/$x") }
-    dirs
+    .Some(names)
 }
 fn is_about_plugins(page: u64) -> bool { page == PLUGINS_PAGE || page == WROTE_PAGE || page == ONE_PAGE }
 
@@ -282,7 +281,7 @@ fn note_of(x: yobu.base.PluginRow) -> (str, bool) {
     if x.why != "" { return (x.why.clone(), true) }
     if x.changed { return ("Changed: look again", true) }
     if x.name.starts_with("yobu/") { return (if x.name == EMOJI { PAGES[EMOJI_PAGE].about.clone() } else { x.about.clone() }, false) }
-    let by = if x.by == "" { "" } else { "${DOT}by ${theirs(x.by)} (not checked)" }
+    let by = if x.by == "" { "" } else { "${DOT}not checked, by ${theirs(x.by)}" }
     ("${origin_of(x.name)}$by${if x.version == "" { "" } else { "$DOT${theirs(x.version)}" }}", false)
 }
 /// Somebody else's program: it runs behind the wall, and can do to a text what it likes.
@@ -374,7 +373,8 @@ fn App.fitted(a: App, page: u64, there: Vec<Line>, wide: f64) -> Vec<Line> needs
             .Entry => {
                 let room = wide - ENTRY_X - SWITCH_W - if line.below { UNDER_ROW } else { 0.0 }
                 if a.row_named(line.key) is .Some(w) { line.about = a.short_note(w, line.about, room) }
-                row = std.num.max(row, 54.0 + a.tall(line.about, NOTE, room))
+                // Two lines of it are drawn, whatever letters somebody finds.
+                row = std.num.max(row, 54.0 + std.num.min(a.tall(line.about, NOTE, room), 2.0 * a.tall("A", NOTE, room)))
             }
             .Deed => {
                 if line.key == "clear" && a.prefs.clips is .Some(c) { line.about = "${count_of(c.0, "clip is", "clips are")} kept now. Favorites and collections stay." }
@@ -391,21 +391,15 @@ fn App.fitted(a: App, page: u64, there: Vec<Line>, wide: f64) -> Vec<Line> needs
     out
 }
 /// The words below a name, without the version when all of it does not fit into one line. It stands on the page of the plugin.
-/// Of a long name of who made it only the beginning, so that the two lines show what Yobu says of it.
 fn App.short_note(a: App, x: yobu.base.PluginRow, note: str, wide: f64) -> str needs { Cairo, std.Unsafe } {
+    let end = "$DOT${theirs(x.version)}"
+    if x.version == "" || !note.ends_with(end) { return note.clone() }
     let l = lay(a.s.fonts, note, NOTE, [])
     l.drop()
-    if x.by == "" || l.w <= wide || !note.contains("(not checked)") { return note.clone() }
-    let most: u64 = 40
-    loop {
-        let out = "${origin_of(x.name)}${DOT}by ${theirs(short_of(x.by, most))} (not checked)"
-        if most <= 4 || a.tall(out, NOTE, wide) == a.tall(out, NOTE.within(0.0, 2), wide) { return out }
-        most -= 4
-    }
+    if l.w <= wide { note.clone() } else { note[0..note.len() - end.len()].clone() }
 }
-/// How high words are, with every line they need unless `t` has less.
 fn App.tall(a: App, words: str, t: Type, wide: f64) -> f64 needs { Cairo, std.Unsafe } {
-    let l = lay(a.s.fonts, words, t.within(wide, if t.lines > 1 { t.lines } else { MANY }), [])
+    let l = lay(a.s.fonts, words, t.within(wide, MANY), [])
     l.drop()
     l.h.ceil()
 }

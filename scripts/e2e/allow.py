@@ -1,7 +1,7 @@
 """Who may ask for what about plugins, and what a yes is good for, with the real programs. `t` is e2e.py with its helpers.
 
 Whoever writes a plugin, puts folders where Yobu looks for them, or runs a program as the person is hostile here."""
-import json, os, platform, shutil, socket, struct, threading, time
+import json, os, platform, re, shutil, socket, struct, threading, time
 import image
 
 # What `own_request` in own.blood has. For all of it a person has clicked or pressed a key on what Yobu drew.
@@ -29,8 +29,13 @@ def put(folder, files, where=None):
     return path
 
 
+def called(r):
+    """The title of a row. One that has no more than the name of a folder says that it is a folder."""
+    return re.sub("^Folder “(.*)”$", r"\1", r["title"])
+
+
 def rows(client):
-    return {r["title"]: r for r in client.ask("plugins")["plugins"]}
+    return {called(r): r for r in client.ask("plugins")["plugins"]}
 
 
 def look(shelf, name):
@@ -141,13 +146,14 @@ def folders(t, daemon):
     page = shelf.ask("plugins")["plugins"]
     took = time.monotonic() - began
     t.ok("nothing in a folder holds the daemon up", took < 1, took)
-    said = {r["title"]: r["why"] for r in page if r["state"] == "broken"}
+    said = {called(r): r["why"] for r in page if r["state"] == "broken"}
     want = {"a": "items.tsv is not a file of a plugin.", "b": "items.tsv is not a file of a plugin.", "c": "plugin.json is not a file of a plugin.", "d": "items.tsv cannot be read, or is too long.",
             "e": "items.tsv cannot be read, or is too long.", "f": "plugin.json cannot be read, or is too long.", "g": "setup.sh is not a file of a plugin.", "h": "It has more files than a plugin has.",
             "i": "It is a link. The folder itself has to be here."}
     for name, why in want.items():
         t.ok(f"the page says what is wrong with {name}", said.get(name, "").startswith(why), said)
     t.ok("and with names that nobody can write", len(said) == len(want) + 1 and "A folder with an odd name" in said and all(r["name"] == "" for r in page if r["state"] == "broken"), said)
+    t.ok("which is a folder's name and says so", all(r["title"].startswith(("Folder “", "A folder with an odd name")) for r in page if r["state"] == "broken"), page)
     t.ok("none of it is a plugin that could be allowed", [r["state"] for r in page if r["name"] and not r["name"].startswith("yobu/")] == [], page)
     code, out, _ = t.cli("plugin", "list")
     t.ok("the command line shows the same, one line for each", code == 0 and len(out.split("\n")) == len(page) and all(c >= " " or c == "\n" for c in out), out)
@@ -180,9 +186,9 @@ def names(t, daemon):
         put("lines-" + folder, {"plugin.json": manifest(id="dev.sample." + folder, name="Lines " + folder), "items.tsv": text})
     page = shelf.ask("plugins")["plugins"]
     t.ok("none of these can be allowed", sorted(r["state"] for r in page if r["title"] != "Emoji") == ["broken"] * (len(odd) + len(lines) - 2) + ["old"] * 2, page)
-    t.ok("each says why", all(r["why"].endswith(".") for r in page if r["state"] == "broken") and [r["why"] for r in page if r["state"] == "old"] == [OLD] * 2 and "plugin.json cannot be read." in [r["why"] for r in page if r["title"] == "deep"], page)
+    t.ok("each says why", all(r["why"].endswith(".") for r in page if r["state"] == "broken") and [r["why"] for r in page if r["state"] == "old"] == [OLD] * 2 and "plugin.json cannot be read." in [r["why"] for r in page if called(r) == "deep"], page)
     t.ok("and nobody else is Emoji", [r["name"] for r in page if r["title"] == "Emoji"] == ["yobu/app.yobu.emoji"], page)
-    why = {r["title"]: r["why"] for r in page}
+    why = {called(r): r["why"] for r in page}
     t.ok("a broken line is named", why["Lines unseen"] == "Line 2: a character that cannot be seen." and why["Lines turned"].startswith("Line 1: "), why)
     got, body = look(shelf, "folder/dev.sample.unseen")
     t.ok("its page has the reason and not the lines", got["look"] == 0 and got["flaw"] == why["Lines unseen"] and body == b"", got)
@@ -200,7 +206,10 @@ def names(t, daemon):
     one = allow(shelf, page[0])
     os.rename(MINE + "/m2", MINE + "/m0")
     r = rows(shelf)
-    t.ok("the other one takes nothing over, whatever its name is then", page[1] == b"first\ta\n" and r["First"]["state"] == "on" and r["First"]["changed"] and data_of(shelf, one)[1] == b"first\ta\n", r)
+    t.ok("the other one takes nothing over, whatever its name is then", page[1] == b"first\ta\n" and r["First"]["state"] == "on" and not r["First"]["changed"] and r["m0"]["name"] == "" and data_of(shelf, one)[1] == b"first\ta\n", r)
+    os.rename(MINE + "/m1", MINE + "/.m1")
+    page = look(shelf, LIST)
+    t.ok("it can be looked at when the first is gone, and the page says what is odd about it", page[0]["warns"] == ["It has another name than the plugin you allowed.", "It lies in another folder than the plugin you allowed."] and page[1] == b"second\ta\n" and page[0]["look"] != 0, page)
     shelf.close()
 
 
@@ -396,7 +405,7 @@ def no_wall(t, daemon):
     daemon = t.start_daemon()
     shelf.open()
     page = shelf.ask("plugins")
-    r = {x["title"]: x for x in page["plugins"]}
+    r = {called(x): x for x in page["plugins"]}
     t.ok("without a wall the page says so", page["sealed"] is False and r["more"]["state"] == "broken" and r["more"]["why"] == "This system cannot seal the program that reads its plugin.json.", page)
     t.ok("a list that was allowed goes on", r["Words"]["state"] == "on" and data_of(shelf, one)[1] == b"marmalade\tone\n", r)
 

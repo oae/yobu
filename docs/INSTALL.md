@@ -1,8 +1,9 @@
 # Installation and rollback
 
 `./install.sh` builds Yobu, unless it is in a release archive, and installs it for the current user. It can be run
-again at any time. Nothing is changed until the programs are there and can start on this machine, and each file is put
-in place by a rename.
+again at any time. Nothing is changed until the programs are there and can start on this machine. All files are then written
+beside the old ones and put in place by a rename, so a full disk or Ctrl+C leaves the version that was there as it was. At the
+end the daemon starts anew: an open shelf or settings window closes with the old one.
 
 It installs:
 
@@ -33,6 +34,18 @@ into its checkout, so run `./install.sh` right after updating that checkout.
 
 The first start builds a search index once, which takes a moment longer. Images that the old version has read keep the
 text it found; `yobu vision reindex` reads them again, with far fewer mistakes.
+
+## Going back to an older version
+
+Run `./install.sh` of the older version. The history, its key, favorites and collections stay as they are, and what was copied
+meanwhile is there too: an older version leaves alone what it does not know, and the plugins that you allowed are there again
+when the newer one comes back.
+
+- A version without the page Plugins does not know that the clipboard can be switched off: it keeps what you copy, also if it
+  was off here. To keep nothing, stop it with `systemctl --user disable --now yobu.service`.
+- Changing a setting takes those out of `config.toml` that Yobu does not have any more. The first installation of a version with
+  plugins therefore keeps a copy, `~/.config/yobu/config.toml.before-plugins`. Copy it over `config.toml` to have them again.
+- `~/.local/lib/yobu/yobu-plug` and `~/.local/lib/yobu/plugins/` stay behind. Nothing uses them, and you can delete them.
 
 ## Removing it
 

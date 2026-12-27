@@ -10,11 +10,12 @@ const FOLDERS: u64 = 64
 /// What the page has beside plugins. A source with such a name would be taken for Yobu's own.
 const BUILT_IN: [str; 6] = ["Clipboard", "Clips", "Image search", "Link previews", "Links plugins wrote", "Code and colours"]
 const NO_CARD: str = "This system cannot seal the program that reads its plugin.json."
+const ODD_NAME: str = "A folder with an odd name"
 const OLD_IMAGE: str = "Yobu's copy of its files is gone. Look at it again."
 
 /// One folder of `plugins_dir()`.
 struct Seen {
-    /// Its name as it can be shown.
+    /// Its name, as it is.
     folder: str
     /// `folder/ID`, or "" when its plugin.json says nothing that holds: then nobody can ask for it.
     name: str = ""
@@ -36,6 +37,8 @@ struct Folder {
     waits: Vec<(u64, str)> = []
     on: bool = false
     names: Vec<(str, bool)> = []
+    /// There are more names than anybody reads.
+    crowded: bool = false
     at: u64 = 0
     found: Vec<Seen> = []
     /// The files of the one whose plugin.json is being read, and its digest.
@@ -46,6 +49,8 @@ struct Folder {
     /// Every plugin.json of the last reading by its digest, so that no process has to start for it again.
     cards: Vec<(str, Card)> = []
     seen: Vec<str> = []
+    /// What was said of a list, by its digest: a long one takes a while, and the folder is read again and again.
+    judged: Map<str, str> = Map.new()
     wall: Wall = .Unknown
 }
 
@@ -64,6 +69,7 @@ struct Looking {
     ability: Option<yobu.base.Ability> = .None
     face: Option<Face> = .None
     says: Vec<str> = []
+    folder: str = ""
     digest: str = ""
     files: Vec<FileBytes> = []
 }
@@ -101,21 +107,42 @@ fn App.begin_reading(mut a: App) needs { Sys } {
     a.folder.waits = std.mem.take(mut a.folder.next)
     a.folder.on = true
     a.folder.at = 0
-    a.folder.names = folders()
+    // Where installed plugins came from is read first: no other folder takes their name, or their place among the 64.
+    let came = a.came_from()
+    let first: Vec<(str, bool)> = []
+    a.folder.crowded = false
+    if folders() is .Some(all) {
+        for n in all { if yobu.base.one_of(came, n.0) { first.push(n.clone()) } }
+        for n in all { if !yobu.base.one_of(came, n.0) { first.push(n.clone()) } }
+    } else {
+        a.folder.crowded = true
+        for n in came { if (try std.sys.Fs.lstat("${yobu.base.plugins_dir()}/$n")) is .Ok(_) { first.push((n.clone(), false)) } }
+    }
+    a.folder.names = first
     if a.folder.wall != .Holds { a.try_wall() }
 }
 
-/// The folders of all plugins, in the order of their names, each with whether it is a link. What is hidden or a file is none.
-fn folders() -> Vec<(str, bool)> needs { std.sys.Env, std.os.Libc, std.os.FdAtSys } {
-    let d = std.os.DirFd.open_dir(yobu.base.plugins_dir()) catch { std.os.Errno { .. } => return [] }
+/// The folders that installed plugins were allowed from.
+fn App.came_from(mut a: App) -> Vec<str> needs { Sys } {
+    let out: Vec<str> = []
+    if (try a.known()) is .Err(_) { return out }
+    for p in a.shown.plugins { if p.origin == "folder" && (a.store.option(p.plugin, "folder") ?? .None) is .Some(f) { out.push(f) } }
+    out
+}
+
+/// The folders of all plugins, in the order of their names, each with whether it is a link, or none when there are too many. What is
+/// hidden or a file is none.
+fn folders() -> Option<Vec<(str, bool)>> needs { std.sys.Env, std.os.Libc, std.os.FdAtSys } {
+    let d = std.os.DirFd.open_dir(yobu.base.plugins_dir()) catch { std.os.Errno { .. } => return .Some([]) }
     defer std.os.DirFd.close_quiet(move d)
     let all: Vec<(str, bool)> = []
-    for (raw, kind) in (names_in(d.raw_fd(), NAMES) ?? .None) ?? [] {
+    let .Some(names) = names_in(d.raw_fd(), NAMES) ?? .Some([]) else { return .None }
+    for (raw, kind) in names {
         if raw[0] == '.' || kind != 4 && kind != 10 && kind != 0 { continue }
         all.push((std.text.from_utf8_lossy(raw), kind == 10))
     }
     all.sort_by_key(|n| n.0.clone())
-    all
+    .Some(all)
 }
 
 /// A folder's name can hold anything but a slash.
@@ -123,15 +150,20 @@ fn shown_name(name: str) -> str {
     let count: u64 = 0
     for c in name.chars() {
         count += 1
-        if count > 64 || yobu.base.unseen(c) || yobu.base.turning(c) { return "A folder with an odd name" }
+        if count > 64 || yobu.base.unseen(c) || yobu.base.turning(c) || c == '“' || c == '”' { return ODD_NAME }
     }
     name.clone()
+}
+/// What stands for a plugin that has no name yet. The one of its folder is no more than that: it could say anything.
+fn folder_title(name: str) -> str {
+    let shown = shown_name(name)
+    if shown == ODD_NAME { shown } else { "Folder “$shown”" }
 }
 
 fn App.read_next(mut a: App) needs { Sys } {
     let (name, link) = a.folder.names[a.folder.at].clone()
     a.folder.at += 1
-    let one = Seen { folder: shown_name(name) }
+    let one = Seen { folder: name.clone() }
     if link { one.why = "It is a link. The folder itself has to be here." } else {
         match try read_files("${yobu.base.plugins_dir()}/$name", true) {
             .Ok(files) => a.folder.open = files
@@ -178,10 +210,10 @@ fn App.judge(mut a: App, reply: Reply) needs { Sys } {
     }
     let why = a.foreign(card)
     let name = "folder/${card.id}"
-    if why == "" { for f in a.folder.found { if f.name == name { why = "Another folder has a plugin with the same id: ${f.folder}" } } }
+    if why == "" { for f in a.folder.found { if f.name == name { why = "Another folder has a plugin with the same id." } } }
     if why != "" { a.folder.found[at].why = why; return }
     a.folder.found[at].name = name.clone()
-    let (why, old, face) = fit(card, files, a.folder.wall)
+    let (why, old, face) = fit(card, files, a.folder.wall, mut a.folder.judged)
     a.folder.found[at].why = why
     a.folder.found[at].old = old
     a.folder.found[at].face = .Some(face)
@@ -202,7 +234,7 @@ fn foreign_to(names: Vec<str>, card: Card) -> str {
 }
 
 /// Why these files cannot be allowed for such a plugin, or "", whether only another Yobu or computer is needed, and what is shown.
-fn fit(card: Card, files: Vec<FileBytes>, wall: Wall) -> (str, bool, Face) {
+fn fit(card: Card, files: Vec<FileBytes>, wall: Wall, mut judged: Map<str, str>) -> (str, bool, Face) {
     let .Some(ability) = ability_in(card) else {
         let face = face_of(card.clone(), .List)
         face.ability = ""
@@ -216,13 +248,23 @@ fn fit(card: Card, files: Vec<FileBytes>, wall: Wall) -> (str, bool, Face) {
     for f in files {
         if f.name == "plugin.json" { continue }
         if !yobu.base.one_of(may, f.name) { return ("${f.name} is not a file of such a plugin.", false, face) }
-        let why = flaw_of(ability, f.name, f.bytes)
+        let why = if ability == .List { flaw_once(f, mut judged) } else { flaw_of(ability, f.name, f.bytes) }
         if why != "" { return (why, false, face) }
         count += 1
     }
     if count == 0 { return ("It has no ${std.text.join(may, " and no ")}.", false, face) }
     if code && (wall == .Weak || !files.any(|f| f.name == own_image())) { return (OLD_CPU, true, face) }
     ("", false, face)
+}
+
+/// `flaw_of` for a list.
+fn flaw_once(f: FileBytes, mut judged: Map<str, str>) -> str {
+    let key = yobu.base.hex(f.digest)
+    if judged.lookup(key) is .Some(why) { return why.clone() }
+    let why = flaw_of(.List, f.name, f.bytes)
+    if judged.len() >= 2 * FOLDERS { judged = Map.new() }
+    judged.insert(key, why.clone())
+    why
 }
 
 fn App.end_reading(mut a: App) needs { Sys } {
@@ -316,11 +358,14 @@ fn App.page(mut a: App) -> str needs { Sys } fails { yobu.base.Fault } {
         for f in a.folder.found {
             if (f.face is .None) != broken || f.name != "" && a.shown.plugins.any(|p| name_of(p) == f.name) { continue }
             let unnamed = blank.clone()
-            unnamed.name = f.folder.clone()
+            unnamed.name = folder_title(f.folder)
             rows.push(row_of(f.name, f.face.clone() ?? unnamed, if f.old { "old" } else if f.why != "" { "broken" } else { "new" }, f.why))
         }
     }
-    let why = if a.folder.names.len() > FOLDERS { "Only the first $FOLDERS folders are looked at." } else { "" }
+    let all = a.folder.names.len()
+    let why = if a.folder.crowded { "Your plugins folder has too many names to look through." }
+        else if all > FOLDERS { "Only $FOLDERS of the $all folders with plugins are looked at." }
+        else { "" }
     std.json.encode(yobu.base.Plugins { plugins: rows, sealed: a.folder.wall == .Holds || a.folder.wall == .Weak, hosts: a.store.hosts()?, why })
 }
 
@@ -356,14 +401,42 @@ fn App.look_for(mut a: App, number: u64, name: str) -> (yobu.base.PluginLook, Ve
     if found.why == "" && !done { while look == 0 { look = std.bytes.load_u64_le(yobu.base.random_bytes(8)?, 0) >> 1 } }
     let files = a.folder.kept.clone()
     let list = if found.why == "" && ability == .Some(.List) { bytes_in(files, "items.tsv") } else { [] }
-    let out = look_of(name, face.clone(), place_of_plugin(found.folder), says.clone(), lines_of(files), found.digest)
+    let out = look_of(name, face.clone(), place_of_plugin(shown_name(found.folder)), says.clone(), lines_of(files), found.digest)
     out.look = look
     out.plugin = plugin
     out.turn = turn
     out.flaw = found.why.clone()
+    if !done { out.warns = a.warnings(there, found.folder, name, face) }
     out.size = list.len()
-    if look != 0 { a.looking = Looking { look, who: number, plugin, turn, id: name[7..].clone(), ability, face: .Some(face), says, digest: found.digest, files } }
+    if look != 0 { a.looking = Looking { look, who: number, plugin, turn, id: name[7..].clone(), ability, face: .Some(face), says, folder: found.folder, digest: found.digest, files } }
     (out, list)
+}
+
+/// How this plugin is another one than what was allowed under its id, and whether it could be taken for one that is there.
+fn App.warnings(mut a: App, there: Option<yobu.store.Plugin>, folder: str, name: str, face: Face) -> Vec<str> needs { Sys } {
+    let out: Vec<str> = []
+    if there is .Some(p) {
+        if a.face(p) is .Some(old) {
+            if old.name != face.name { out.push("It has another name than the plugin you allowed.") }
+            if old.by != face.by { out.push("It names another author than the plugin you allowed.") }
+            if older(face.version, old.version) { out.push("It is an older version than the one you have.") }
+        }
+        if (a.store.option(p.plugin, "folder") ?? .None) is .Some(f) { if f != folder { out.push("It lies in another folder than the plugin you allowed.") } }
+    }
+    for p in a.shown.plugins.clone() {
+        if name_of(p) == name { continue }
+        if a.face(p) is .Some(other) { if other.name == face.name || looks_like(face.name, other.name) { out.push("You have another plugin with a name like this."); break } }
+    }
+    out
+}
+/// Whether a version comes before another one: three numbers with points between them.
+fn older(version: str, other: str) -> bool {
+    let (x, y) = (version.split("."), other.split("."))
+    for i in 0..std.num.min(x.len(), y.len()) {
+        let (p, q) = (std.num.parse_u64(x[i]) ?? 0, std.num.parse_u64(y[i]) ?? 0)
+        if p != q { return p < q }
+    }
+    false
 }
 
 /// Where a plugin lies, as a person would write it.
@@ -430,6 +503,8 @@ fn App.plugin_allow(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { S
     let list: Option<Vec<u8>> = if ability == .List { .Some(bytes_in(l.files, "items.tsv")) } else { .None }
     // Only now: until the row is written the old files run.
     let (plugin, turn) = a.store.allow(row, bytes_in(l.files, "plugin.json"), list, lines_of(images), wall_seconds())?
+    // Without it the page only knows less.
+    a.store.set_option(plugin, "folder", l.folder) ?? ()
     a.plugins_moved()
     // What still runs of the old one has the old turn.
     a.stop_ability(ability, plugin)

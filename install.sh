@@ -34,12 +34,44 @@ if [ -n "$missing" ] || ! "$PROJECT_ROOT/build/yobu" --version >/dev/null; then
     exit 1
 fi
 
-# put MODE SOURCE TARGET: a rename, so nobody ever sees half a file and an old symlink is replaced, not followed.
+# put MODE SOURCE TARGET. First every file is written beside the old one, then all of them are renamed: nobody ever sees half a
+# file, an old symlink is replaced and not followed, and a full disk or Ctrl+C leaves the version that was there as it was.
 put() {
-    mkdir -p "$(dirname "$3")"
-    install -m "$1" "$PROJECT_ROOT/$2" "$3.new"
-    mv -fT "$3.new" "$3"
+    case $step in
+        write)
+            mkdir -p "$(dirname "$3")"
+            install -m "$1" "$PROJECT_ROOT/$2" "$3.new"
+            ;;
+        rename) mv -fT "$3.new" "$3" ;;
+        undo) rm -f "$3.new" ;;
+    esac
 }
+put_all() {
+    put 755 build/yobu-shelf "$LIB_HOME/yobu-shelf"
+    put 755 build/yobu-lens "$LIB_HOME/yobu-lens"
+    put 755 build/yobu-link "$LIB_HOME/yobu-link"
+    put 755 build/yobu-plug "$LIB_HOME/yobu-plug"
+    for file in "$PROJECT_ROOT"/build/plugins/*/*; do
+        file=${file#"$PROJECT_ROOT/build/"}
+        put 644 "build/$file" "$LIB_HOME/$file"
+    done
+    put 755 build/yobu "$HOME/.local/bin/yobu"
+    put 644 systemd/yobu.service "$UNIT_DIR/yobu.service"
+    put 644 assets/yobu.desktop "$DATA_HOME/applications/yobu.desktop"
+    put 644 assets/yobu.svg "$DATA_HOME/icons/hicolor/scalable/apps/yobu.svg"
+    put 644 assets/yobu-tray.svg "$DATA_HOME/icons/hicolor/scalable/apps/yobu-tray.svg"
+}
+trap 'step=undo; put_all; printf "Nothing was installed.\n" >&2' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+step=write
+put_all
+trap - EXIT
+# Only names change from here on, so it goes to the end.
+trap '' INT TERM HUP
+step=rename
+put_all
+trap - INT TERM HUP
 
 # Older versions had a unit for the shelf. The daemon starts it without one now, with a channel that nobody else gets.
 systemctl --user disable --now yobu-ui.service 2>/dev/null || true
@@ -50,19 +82,6 @@ elif [ -e "$CONFIG_HOME/quickshell/yobu" ]; then
     printf 'Left alone, no longer used: %s\n' "$CONFIG_HOME/quickshell/yobu"
 fi
 
-put 755 build/yobu-shelf "$LIB_HOME/yobu-shelf"
-put 755 build/yobu-lens "$LIB_HOME/yobu-lens"
-put 755 build/yobu-link "$LIB_HOME/yobu-link"
-put 755 build/yobu-plug "$LIB_HOME/yobu-plug"
-for file in "$PROJECT_ROOT"/build/plugins/*/*; do
-    file=${file#"$PROJECT_ROOT/build/"}
-    put 644 "build/$file" "$LIB_HOME/$file"
-done
-put 755 build/yobu "$HOME/.local/bin/yobu"
-put 644 systemd/yobu.service "$UNIT_DIR/yobu.service"
-put 644 assets/yobu.desktop "$DATA_HOME/applications/yobu.desktop"
-put 644 assets/yobu.svg "$DATA_HOME/icons/hicolor/scalable/apps/yobu.svg"
-put 644 assets/yobu-tray.svg "$DATA_HOME/icons/hicolor/scalable/apps/yobu-tray.svg"
 # GTK looks at this folder's time to see whether its list of icons is out of date.
 touch "$DATA_HOME/icons/hicolor"
 
@@ -72,6 +91,11 @@ if [ ! -e "$CONFIG_FILE" ]; then
     install -m 600 "$PROJECT_ROOT/config.default.toml" "$CONFIG_FILE"
 else
     printf 'Preserved existing %s\n' "$CONFIG_FILE"
+    # Settings that this version does not have go with the next change. An older one that is put back would miss them.
+    if [ ! -e "$CONFIG_FILE.before-plugins" ] && ! grep -q '^\[clipboard\]' "$CONFIG_FILE"; then
+        install -m 600 "$CONFIG_FILE" "$CONFIG_FILE.before-plugins"
+        printf 'Kept a copy of it for the way back: %s\n' "$CONFIG_FILE.before-plugins"
+    fi
 fi
 
 set -- "$LIVE_HYPR"

@@ -31,3 +31,23 @@ test "the shelf's channel is taken first of all, and no program that the shelf s
         assert !Pipe.own().open()
     }
 }
+
+test "what is watched inside of a folder is a folder itself, not where a link leads" {
+    provide { std.sys.Host, std.os.Libc, Posix, yobu.wire.Sock, std.Unsafe } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let at = dir.path()
+        for x in ["busy", "one"] { std.sys.Fs.create_dir_mode("$at/$x", 0o700)? }
+        std.sys.Fs.symlink("$at/busy", "$at/link")?
+        std.sys.write_text("$at/file", "")?
+        let p = Pipe.watch([])
+        for x in ["link", "one", "file"] { p.watch_in("$at/$x") }
+        let part: [u8; 4096] = [0; 4096]
+        std.sys.write_text("$at/busy/a", "made up")?
+        std.sys.write_text("$at/file", "made up")?
+        assert (std.os.Libc.read(p.fd, mut part) ?? -1) <= 0
+        std.sys.write_text("$at/one/a", "made up")?
+        assert (std.os.Libc.read(p.fd, mut part) ?? -1) > 0
+        p.close(false)
+    }
+}

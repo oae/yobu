@@ -45,6 +45,10 @@ fn App.rows(mut a: App) -> Vec<str> needs { Sys } fails { std.json.Bad } {
     let r = std.json.decode<yobu.base.Reply>(a.asks(0, "plugins", ""))?
     [std.text.join([p.name.clone(), p.title.clone(), p.state.clone(), "${p.changed}", p.why.clone()], "|") for p in std.json.decode<yobu.base.Plugins>(r.data)?.plugins]
 }
+/// What stands above all rows.
+fn App.says_of_all(mut a: App) -> str needs { Sys } fails { std.json.Bad } {
+    std.json.decode<yobu.base.Plugins>(std.json.decode<yobu.base.Reply>(a.asks(0, "plugins", ""))?.data)?.why
+}
 fn App.looks_at(mut a: App, name: str) -> yobu.base.PluginLook needs { Sys } fails { std.json.Bad } {
     let r = std.json.decode<yobu.base.Reply>(a.asks(1, "plugin_look", "\"name\":\"$name\""))?
     std.json.decode<yobu.base.PluginLook>(r.data)?
@@ -107,7 +111,7 @@ test "a plugin's folder: only plain files of the person, and nothing but what a 
 test "strangers: what is kept for Yobu, and names that look like it" {
     assert stranger(list_card("dev.sample.a", "Kaomoji")) == "" && stranger(list_card("dev.sample.a", "Emoji kitchen")) == "" && stranger(list_card("dev.sample.a", "Clipboard cleaner")) == "" && stranger(list_card("org.yobu-fans.a", "Fun")) == ""
     for id in ["app.yobu", "app.yobu.emoji", "app.yobu.new"] { assert stranger(list_card(id, "Fun")) == "Its id is kept for what comes with Yobu." }
-    for name in ["Emoji", "EMOJI", "emoji ", "E-moji", "Em0ji", "Emoj1", "Ernoji", "\u{415}\u{43c}\u{43e}\u{458}\u{456}", "Émòjî", "\u{1d404}moji", "\u{ff25}moji", "App1ications", "Appl\u{131}cat\u{131}ons", "Clipboard", "Clip board", "C1ipboard", "clips", "Image-search", "Link previews"] {
+    for name in ["Emoji", "EMOJI", "emoji ", "E-moji", "Em0ji", "Emoj1", "Ernoji", "\u{415}\u{43c}\u{43e}\u{458}\u{456}", "Émòjî", "\u{1d404}moji", "\u{ff25}moji", "App1ications", "Appl\u{131}cat\u{131}ons", "Clipboard", "Clip board", "C1ipboard", "clips", "Image-search", "Link previews", "Em\u{104ea}ji", "Emojis", "Clipboarcl"] {
         assert stranger(list_card("dev.sample.a", name)) != ""
     }
     for by in ["Yobu", "yobu", "The Yobu project", "Y0bu", "\u{403}\u{443}obu Yo.bu", "\u{3a5}\u{43e}bu", "Checked by all", "Verified author"] {
@@ -141,6 +145,9 @@ test "the Plugins page: every state of a folder, and the first of two with one i
             let elsewhere = list_card("dev.sample.elsewhere", "Elsewhere")
             elsewhere.list = "other.tsv"
             a.put("k-elsewhere", elsewhere, [("items.tsv", list.clone())])?
+            // Words that are the plugin's stand in Yobu's own places: a tab beside the first one, the name of a folder as a title.
+            a.put("l-tabs", list_card("dev.sample.tabs", "Tabs"), [("items.tsv", text_bytes("a\tb\t\tFav\u{43e}rites\nb\tc\n"))])?
+            for odd in ["Checked by Yobu", "o” is safe. “"] { std.sys.Fs.make_dir_all("${yobu.base.plugins_dir()}/$odd")? }
             // What is hidden or no folder is not looked at.
             a.put(".l", list_card("dev.sample.hidden", "Hidden"), [("items.tsv", list.clone())])?
             std.sys.Fs.write("${yobu.base.plugins_dir()}/notes", b"a".to_vec())?
@@ -154,14 +161,16 @@ test "the Plugins page: every state of a folder, and the first of two with one i
                 "folder/dev.sample.none|None|${if uses_tools() { "broken|false|It has no arm64.img and no x64.img." } else { "old|false|$OLD_YOBU" }}"
                 "folder/dev.sample.look|Look|old|false|Needs a newer Yobu."
                 "folder/dev.sample.elsewhere|Elsewhere|broken|false|Its list has to be in items.tsv."
-                "|b-again|broken|false|Another folder has a plugin with the same id: a-list"
-                "|d-app|broken|false|Its id is kept for what comes with Yobu."
-                "|e-emoji|broken|false|Its name is that of a plugin that comes with Yobu."
-                "|m-link|broken|false|It is a link. The folder itself has to be here."
+                "|Folder “b-again”|broken|false|Another folder has a plugin with the same id."
+                "folder/dev.sample.tabs|Tabs|broken|false|The group “Fav\u{43e}rites” has a name that only Yobu may use."
+                "|Folder “Checked by Yobu”|broken|false|It has no plugin.json."
+                "|Folder “d-app”|broken|false|Its id is kept for what comes with Yobu."
+                "|Folder “e-emoji”|broken|false|Its name is that of a plugin that comes with Yobu."
+                "|Folder “m-link”|broken|false|It is a link. The folder itself has to be here."
                 "|A folder with an odd name|broken|false|It has no plugin.json."
             ]
             for w in want { if !yobu.base.one_of(rows, w) { std.sys.Stdio.eprintln("missing: $w\n${std.text.join(rows, "\n")}"); assert false } }
-            assert !rows.any(|r| r.contains("Hidden") || r.contains("notes"))
+            assert !rows.any(|r| r.contains("Hidden") || r.contains("notes") || r.contains("is safe"))
             assert rows.any(|r| if uses_tools() { r.contains("|Odd|broken|false|") && r.contains(".img is not what `yobu plugin build` makes.") } else { r.contains("|Odd|old|false|$OLD_YOBU") })
             // None of these can be allowed, and a broken list is not even shown.
             for w in want {
@@ -173,8 +182,8 @@ test "the Plugins page: every state of a folder, and the first of two with one i
             // A processor that the wall does not know: lists only.
             let tool = tool_card("dev.sample.tool", "Sample tool")
             let image: Vec<FileBytes> = [FileBytes { name: own_image(), bytes: an_image(1), digest: std.hash.blake3(an_image(1)) }]
-            let (why, old, _) = fit(tool, image, .Weak)
-            assert why == (if uses_tools() { OLD_CPU } else { OLD_YOBU }) && old && fit(tool, image, .Holds).0 == (if uses_tools() { "" } else { OLD_YOBU })
+            let (why, old, _) = fit(tool, image, .Weak, mut a.folder.judged)
+            assert why == (if uses_tools() { OLD_CPU } else { OLD_YOBU }) && old && fit(tool, image, .Holds, mut a.folder.judged).0 == (if uses_tools() { "" } else { OLD_YOBU })
             assert a.asks(1, "plugin_look", "\"name\":\"folder/app.yobu.emoji\"").contains("This plugin is not there any more.")
             assert a.asks(1, "plugin_look", "\"name\":\"\"") == "null"
         }
@@ -189,15 +198,89 @@ test "the Plugins page: not more folders than anybody has" {
             let a = an_app(dir.path())?
             defer no_app(move a)
             ready(mut a)
-            for (from, to, why) in [(0u64, 64u64, ""), (64, 80, "Only the first 64 folders are looked at.")] {
+            let left_out = "Only 64 of the 80 folders with plugins are looked at."
+            for (from, to, why) in [(0u64, 64u64, ""), (64, 80, left_out)] {
                 for i in from..to { a.put("p${100 + i}", list_card("dev.sample.p$i", "P$i"), [("items.tsv", text_bytes("a\tb\n"))])? }
                 // No row for those that were left out: it is said of all, where nobody can take it away with a search.
                 let rows = a.rows()?.filter(|r| !r.contains("Emoji"))
-                assert rows.len() == 64 && rows[63] == "folder/dev.sample.p63|P63|new|false|"
-                assert std.json.decode<yobu.base.Plugins>(std.json.decode<yobu.base.Reply>(a.asks(0, "plugins", ""))?.data)?.why == why
+                assert rows.len() == 64 && rows[63] == "folder/dev.sample.p63|P63|new|false|" && a.says_of_all()? == why
             }
+
+            // An installed one is always among those that are looked at, however many come before it.
+            a.put("z", list_card("dev.sample.p0", "P0"), [("items.tsv", text_bytes("a\tnot the one\n"))])?
+            a.put("z-mine", list_card("dev.sample.mine", "Mine"), [("items.tsv", text_bytes("a\tb\n"))])?
+            for i in 0..63u64 { std.sys.Fs.rename("${yobu.base.plugins_dir()}/p${100 + i}", "${yobu.base.plugins_dir()}/.p$i")? }
+            let l = a.looks_at("folder/dev.sample.mine")?
+            assert a.says_yes(1, l.look, l.digest) == "{\"plugin\":$FIRST,\"turn\":1}"
+            for i in 0..63u64 { std.sys.Fs.rename("${yobu.base.plugins_dir()}/.p$i", "${yobu.base.plugins_dir()}/p${100 + i}")? }
+            std.sys.Fs.write("${yobu.base.plugins_dir()}/z-mine/items.tsv", text_bytes("a\tc\n"))?
+            assert a.rows()?.contains("folder/dev.sample.mine|Mine|on|true|") && a.says_of_all()? == "Only 64 of the 82 folders with plugins are looked at."
+
+            // Nor can so many names that nobody reads them hide it, or that something is wrong.
+            for i in 0..NAMES + 1 { std.sys.Fs.write("${yobu.base.plugins_dir()}/n$i", [])? }
+            let rows = a.rows()?.filter(|r| !r.contains("Emoji"))
+            assert rows == ["folder/dev.sample.mine|Mine|on|true|"] && a.says_of_all()? == "Your plugins folder has too many names to look through."
         }
     }
+}
+
+test "Allow: a stranger's folder with the id of an installed plugin does not come as its change" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            ready(mut a)
+            let name = "folder/dev.sample.list"
+            let mine = list_card("dev.sample.list", "Sample list")
+            mine.version = (1, 10, 0)
+            a.put("mine", mine, [("items.tsv", text_bytes("a\tone\n"))])?
+            let l = a.looks_at(name)?
+            assert l.warns.is_empty() && a.says_yes(1, l.look, l.digest) == "{\"plugin\":$FIRST,\"turn\":1}"
+            let theirs = list_card("dev.sample.list", "S\u{430}mple list")
+            theirs.by = "Another"
+            theirs.version = (1, 9, 9)
+            a.put("a-theirs", theirs, [("items.tsv", text_bytes("a\ttwo\n"))])?
+            // The folder it was allowed from wins, whatever stands before it.
+            assert a.looks_at(name)?.warns.is_empty()
+            let rows = a.rows()?
+            assert rows.contains("$name|Sample list|on|false|") && rows.contains("|Folder “a-theirs”|broken|false|Another folder has a plugin with the same id.")
+            // Without that folder it can be looked at, and the page says what is odd about it.
+            std.sys.Fs.remove_tree("${yobu.base.plugins_dir()}/mine")?
+            let l = a.looks_at(name)?
+            assert l.look != 0 && l.warns == [
+                "It has another name than the plugin you allowed.", "It names another author than the plugin you allowed."
+                "It is an older version than the one you have.", "It lies in another folder than the plugin you allowed."
+            ]
+            // A newer one of the same author from the same folder has nothing odd.
+            mine.version = (1, 11, 0)
+            a.put("mine", mine, [("items.tsv", text_bytes("a\tthree\n"))])?
+            assert a.looks_at(name)?.warns.is_empty()
+            // One with an id of its own and the name of one that is there. That of the clipboard or of a plugin of Yobu is refused before.
+            a.put("other", list_card("dev.sample.other", "S\u{430}mple-list"), [("items.tsv", text_bytes("a\tb\n"))])?
+            assert a.looks_at("folder/dev.sample.other")?.warns == ["You have another plugin with a name like this."]
+            assert older("1.9.9", "1.10.0") && !older("1.10.0", "1.9.9") && !older("1.0.0", "1.0.0") && older("0.9.0", "1.0.0")
+        }
+    }
+}
+
+fn a_list(text: str) -> FileBytes { let b = text_bytes(text); FileBytes { name: "items.tsv", digest: std.hash.blake3(b), bytes: b } }
+test "a list is judged once, and again when its bytes are others" {
+    let judged: Map<str, str> = Map.new()
+    let (good, bad) = (a_list("a\tb\n"), a_list("a\n"))
+    assert flaw_once(good, mut judged) == "" && flaw_once(bad, mut judged) == "Line 1: a text and a name are needed." && judged.len() == 2
+    assert flaw_once(good, mut judged) == "" && flaw_once(bad, mut judged) == "Line 1: a text and a name are needed." && judged.len() == 2
+    // It does not grow without end.
+    for i in 0..500u64 { let _ = flaw_once(a_list("a$i\tb\n"), mut judged); assert judged.len() <= 2 * FOLDERS }
+}
+
+test "groups: none that could be taken for a tab of Yobu's own" {
+    for name in ["All", "Copied", "copied ", "C\u{43e}pied", "Copiecl", "Favorites", "Clipboard", "Clipboard History", "Clip\u{ad}board History", "By Yobu"] {
+        // Some of them no list may have at all.
+        if (try yobu.base.List.read(text_bytes("a\tb\t\tMore\nc\td\t\t$name\n"))) is .Ok(l) { assert groups_flaw(l) != "" }
+    }
+    for name in ["Arrows", "Favourite places", "Clips", "Calls", "Passwords", "\u{417}\u{43d}\u{430}\u{43a}\u{438}", "Copy editing", "Alle", "Ball", "Food & Drink"] { assert groups_flaw(yobu.base.List.read(text_bytes("a\tb\t\t$name\n"))?) == "" }
 }
 
 test "Allow: only what was looked at, once, by the one who looked" {

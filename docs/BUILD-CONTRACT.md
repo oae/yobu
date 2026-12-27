@@ -219,8 +219,8 @@ Theme.side(t, dark) -> Option<Side>, Side.colors(s) -> Colors       // all 23 co
 Side.weak(s) -> Vec<Weak { name, on, has, needs }>    // pairs that are hard to read
 Colors.telling(c, what: Telling) -> Colors            // what to draw a warning, a question, a covered clip, a note or a button
                                                       // that deletes in: the theme's colours, or Yobu's where those could not
-                                                      // be read. The wallpaper's colours stay as they are, but for
-                                                      // .Allow and .Change, which are about plugins
+                                                      // be read. The wallpaper's colours stay as they are; only for
+                                                      // .Allow and .Change, which are about plugins, weak words move
 Colors.small(c) -> SmallShelf, SmallShelf.colors(s) -> Colors       // a tile or a card, and back for drawing
 themes_dir() -> str, Themes.load(dir) -> Themes { all: Vec<Listed { id, own, theme }>, broken: Vec<Broken { file, why }> }
 Themes.called(t, name) -> Option<u64>, theme_called(dir, name) -> Option<Listed>   // by id, else by name; without the list
@@ -240,16 +240,22 @@ scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caele
   `stop_ability` ends what runs, so whatever comes later of the old one counts for nothing.
 - **States** of a row of `plugins`: `new` (never allowed), `on`, `off`, `broken` and `old` with a sentence in `why`. `changed`: other files
   lie in the folder than those that go on running. `name` is `folder/ID` or `yobu/ID`, and "" when nothing can be asked about it: there
-  is no usable `plugin.json`, or the first folder by name has the same id. The names of such folders are cleaned (`shown_name`).
+  is no usable `plugin.json`, or another folder has the same id. Such a row is called `Folder “NAME”` (`folder_title`): the name of a
+  folder is somebody else's word, and never stands where a plugin's name does. One that cannot be shown is "A folder with an odd name".
 - **Reading** (`App.read_on`): one folder in each round of the loop, so that nobody waits for all of them, at most 64: when there are
-  more, `why` of the answer to `plugins` says so in a sentence. `read_files` opens
+  more, `why` of the answer to `plugins` says so in a sentence. The folder that an install was allowed from (the option `folder` of
+  its row) comes first, so no other one takes its id or its place. `read_files` opens
   the folder and then its files from there without following a link, reads each once to the end, and is the only way in. A `plugin.json`
-  goes through `yobu-plug` (`App.send` with `Errand.Card`); as long as its bytes are the same its answer is kept. `plugins` and `plugin_look`
-  always read anew.
+  goes through `yobu-plug` (`App.send` with `Errand.Card`); as long as its bytes are the same its answer is kept, and so is what was said
+  of a list (`flaw_once`). `plugins` and `plugin_look` always read anew.
+- **Names that look like Yobu's** (`alike.blood`): a letter counts as every Latin one that it looks like, a letter without such a row as any
+  but only a few of them, and a whole word has to read as the other. An honest name in another script stays free.
 - **`App.send(ask, errand)`** runs one plugin at a time, in the order they were asked for. The answer comes to `App.arrived`, never before
   `send` has returned. Timer slot 8 and token 7 are its own.
 - `plugin_look {"name":"folder/ID"}`: `yobu.base.PluginLook`, then the bytes of a list. `look` is a random number that is good for one
-  `plugin_allow`; 0 when there is nothing to allow: a `flaw`, or these files are allowed already. With "" the page was closed.
+  `plugin_allow`; 0 when there is nothing to allow: a `flaw`, or these files are allowed already. With "" the page was closed. `warns` says
+  what is another than in the plugin that was allowed: its name, its author, its folder, an older version, or a name like that of a
+  plugin that is there.
 - `plugin_allow {"look":N,"digest":"..."}`: stores the bytes that were read for the look, not what lies there now. First the images go to
   `allowed_dir()/DIGEST` (`lay_out`: written beside, synced, read back, renamed), then the row is written in one step. When either
   fails the old install goes on as it was.
@@ -590,6 +596,8 @@ open a new one comes in at the end and none goes. `sources` is asked before `que
   Then Enter opens the full view (`full.blood`), and so it does for an entry of somebody else's list whose card was not whole on the
   screen. There a key pastes only when its end was in a frame that the compositor has shown, 0.4 s ago or more
   (`App.was_read`), and only when it was pressed anew. Whatever draws an entry keeps to these two.
+- **While the settings are open the keyboard is theirs**, and the shelf only shows. But when it is called while another program has the
+  keyboard, it is as if they were not there: it takes the keys and pastes (`App.hears`), until their window gets the keyboard back.
 - When the screen is locked Hyprland ends the shelf's grab, which is `Input.Outside`: it hides, and its field is empty.
 - `news` in the answer to `sources` are plugins that were allowed a moment ago. The shelf says so once no other words show,
   and sends `plugin_told` when a frame with the whole words was on the screen.
@@ -600,7 +608,11 @@ through cairo.
 
 `Rows.of(fonts, text, type, wide)` in `rows.blood` cuts a long text into rows, at line ends and where one is full; `draw` lays
 out only those in view, and answers whether the last one was. A row that turns out wider in the font is halved then, so ask
-`tall` after `draw`. It never fails, and a megabyte takes about 3 ms.
+`tall` after `draw`. It never fails, and a megabyte takes about 3 ms: the first 300 different letters are measured in the font, and
+any more count as wide as they are tall. With `ends` set a tab and the end of a line have a sign of their own.
+
+**A line begins at the left**, whatever its letters are: `Fonts.context` says so to pango, and a text that is shown sign by sign
+(`Type.exact`) never turns by itself. Else one Hebrew letter in a list of somebody else puts what is pasted last in front.
 
 ## How the shelf moves
 
@@ -681,21 +693,21 @@ is meant by them, all rows stay.
   kept on the way back from the page of a row, as the words are.
 - A row that was switched stays (`Installed.kept`) until the words, the choice or the page change, also when its switch took away
   the words that found it. When the row with the keyboard goes, the nearest one gets it, or the buttons (`App.nearest`).
-- Of a very long name of an author the row shows only the beginning, so that "(not checked)" stands on it (`App.short_note`).
 - `App.put_in_order`: what somebody added stands with what asks for something first, then by title. That is decided when the
   page opens and when a plugin is added, never by a switch.
 - What warns stands above all rows, whatever was typed or chosen: that the daemon could not read the folder, that it left some
   out (`why` of its answer), and that plugins with code are off.
 - A row that goes gives its surface back with the next frame (`Prefs.gone`), the one that moves the others: a surface that
   is destroyed is gone from the screen at once.
-- The folders that are watched are those that the daemon reads: the first 64 by name. With more of them its answer to `plugins` says so in `why`.
+- The folders that are watched are the first 64 by name (`watched`), as the daemon reads them.
 - `Sought` and `App.draw_counts` (names with numbers, one of them chosen) know nothing of plugins, for another list that
   needs the same.
 
 **Allow** (`allow_page.blood`) is the page of a plugin with two buttons more. What the plugin says of itself stands in a
 box, in the typeface of code, sign by sign (`Type.exact`: no arrow for `->`), with a sign for each character that cannot be
-seen; all other words are Yobu's. It has only
-colours of `telling(.Allow)`. "Allow" counts for exactly what was on the screen:
+seen; all other words are Yobu's. When it is to replace a plugin, the name, author and version that this one has stand below
+the new ones, after "Until now", and what the daemon `warns` of comes first. The page has only colours of `telling(.Allow)`.
+"Allow" counts for exactly what was on the screen:
 
 - every line stood in the window whole, in a frame that the compositor has shown. Of a long list the first and the last
   part have to; what is between them can be read, and "Go on" leads past it;
@@ -706,7 +718,8 @@ colours of `telling(.Allow)`. "Allow" counts for exactly what was on the screen:
   what is drawn then is not seen, and the page says so. After that, after a question, and when the window gets the keyboard
   or the pointer back, the 0.7 s begin anew, for the second half of a double click on whatever lay over the button;
 - since that nothing changed: a new look (the folder changed, the daemon refused, the page was left) starts all of it anew.
-  The same files again are as good as seen, and are allowed with the number of the new look.
+  While its answer is on the way nothing can be allowed. The same files again are as good as seen, and are allowed with the
+  number of the new look: a program that writes into the folder all the time cannot keep the button from coming.
 
 A line gets its surface when it first comes into view, and a part of a list gives it back when it is far away.
 

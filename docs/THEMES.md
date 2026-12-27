@@ -339,7 +339,8 @@ The command says where:
 On the light side Yobu uses its own colors for: what could not be kept, questions, why something is off, allowing a plugin, what a plugin changed
 ```
 
-The two about plugins are for a page and a card that are still to come. They hold for the wallpaper's colours, too.
+The two about plugins are for the page where a plugin is allowed, the cards and the full view of a list, and the card with what
+a text tool made. They hold for the wallpaper's colours, too: there only the words that are too weak get lighter or darker.
 
 Buttons that delete can always be seen. The way to another theme cannot be hidden either: the button for the settings,
 **Themes** in it and the names of the themes can be seen even if everything has the same colour. `yobu theme use yobu` in
