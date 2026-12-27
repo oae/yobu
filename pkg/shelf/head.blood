@@ -62,29 +62,40 @@ fn App.draw_bar(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.bar = list
 }
 const KEY: f64 = 26.0
-/// What Enter does, at the end of the chosen card's first line, after its age.
-fn App.draw_key(mut a: App) needs { Sys } fails { std.os.Errno } {
-    a.stale.key = false
-    let .Some(at) = a.item_at(a.sel) else { return }
-    let t = a.look.worn_by(a.items[at])
-    let age = lay(a.s.fonts, ago(std.num.max(a.look.now - a.items[at].created_at, 0)), Type { px: 13.0, weight: 500, color: t.muted }, [])
-    let does = if a.look.offer.asks == a.items[at].id { ANSWERS[a.look.offer.mark].clone() } else if a.conf().direct_paste { "Paste" } else { "Copy" }
+/// The end of a chosen card's first line: its age, and what Enter does. `chip` is how wide that is.
+struct Strip { age: Text, does: Text, w: f64, chip: f64, t: yobu.base.Colors }
+fn Strip.drop(s: Strip) needs { Cairo } { s.age.drop(); s.does.drop() }
+fn App.strip_for(a: App, item: yobu.base.Item) -> Strip needs { Sys } {
+    let t = a.look.worn_by(item)
+    let age = lay(a.s.fonts, ago(std.num.max(a.look.now - item.created_at, 0)), Type { px: 13.0, weight: 500, color: t.muted }, [])
+    let does = if a.look.offer.asks == item.id { ANSWERS[a.look.offer.mark].clone() } else if a.conf().direct_paste { "Paste" } else { "Copy" }
     let l = lay(a.s.fonts, does, Type { px: 13.0, weight: 600, color: t.on_accent }, [])
     let chip = (8.0 + 15.0 + 5.0 + l.w + 9.0).ceil()
-    let w = (SOFT + age.w + 9.0).ceil() + chip
-    let k = a.s.sketch(w, KEY, a.scale)?
-    let p = k.pen
-    p.cover(w, KEY, t.card)
-    p.show(age, w - chip - 9.0 - age.w, (KEY - age.h) / 2.0)
-    let r = rect(w - chip, 1.0, chip, KEY - 2.0)
-    p.fill(r, round(8.0), t.accent)
-    p.mark(mut a.look.icons, "enter", rect(r.x + 8.0, 5.5, 15.0, 15.0), t.on_accent)
+    Strip { age, does: l, w: (SOFT + age.w + 9.0).ceil() + chip, chip, t }
+}
+/// The age has gone `moved` of the way that makes room for the button, which is there by `lit`. With 0 for both it all
+/// looks as on a card that is not chosen.
+fn Pen.strip(p: Pen, mut icons: Icons, s: Strip, moved: f64, lit: f64) needs { Cairo } {
+    let t = s.t
+    p.cover(s.w, KEY, t.card)
+    p.show(s.age, s.w - s.age.w - (s.chip + 9.0) * moved, (KEY - s.age.h) / 2.0)
+    if lit <= 0.0 { return }
+    let r = rect(s.w - s.chip, 1.0, s.chip, KEY - 2.0)
+    p.fill(r, round(8.0), alpha(t.accent, lit))
+    p.mark(mut icons, "enter", rect(r.x + 8.0, 5.5, 15.0, 15.0), alpha(t.on_accent, lit))
+    let l = s.does
+    l.color = alpha(l.color, lit)
     p.show(l, r.x + 28.0, (KEY - l.h) / 2.0)
-    l.drop()
-    age.drop()
-    let n = a.parts.key
-    a.s.finish(k, mut n, w, KEY)
-    a.parts.key = n
+}
+/// Draws that for the card of a ring.
+fn App.draw_key(mut a: App, mut r: Ring) needs { Sys } fails { std.os.Errno } {
+    let .Some(at) = a.item_at(a.place_of(r.id)) else { return }
+    let s = a.strip_for(a.items[at])
+    let k = a.s.sketch(s.w, KEY, a.scale)?
+    k.pen.strip(mut a.look.icons, s, ease(r.age), ease(r.chip))
+    a.s.finish(k, mut r.key, s.w, KEY)
+    r.wide = s.chip
+    s.drop()
 }
 /// Where the bar of buttons, `wide`, stands on a card.
 fn App.foot_at(a: App, i: u64, wide: f64) -> (f64, f64) {
@@ -232,23 +243,55 @@ fn App.draw_tabs(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.s.finish(k, mut n, w, h)
     a.parts.tabs = n
 }
-/// The chosen tab, bright, carries its own name and glides to its place over the others.
+/// The bright pill of the chosen tab, where it is now. The names stand still: it shows them bright as far as it reaches.
 fn App.draw_glow(mut a: App) needs { Sys } fails { std.os.Errno } {
-    let r = a.tab_at[a.tab]
-    let k = a.s.sketch(r.w, r.h, a.scale)?
+    let from = a.glow_x.at
+    let w = a.glow_w.at
+    let y = a.tab_at[a.glow_of].y
     let t = a.look.theme
-    k.pen.fill(rect(0.0, 0.0, r.w, r.h), round(19.0), t.accent)
-    a.draw_tab(k.pen, a.tab, rect(0.0, 0.0, r.w, r.h), t.on_accent, 600)
+    let k = a.s.sketch(w, 38.0, a.scale)?
+    k.pen.clip(rect(0.0, 0.0, w, 38.0), round(19.0))
+    k.pen.fill(rect(0.0, 0.0, w, 38.0), round(0.0), t.accent)
+    for i in 0..a.tab_at.len() {
+        let r = a.tab_at[i]
+        if r.y == y && r.x < from + w && r.x + r.w > from { a.draw_tab(k.pen, i, rect(r.x - from, 0.0, r.w, r.h), t.on_accent, 600) }
+    }
     let n = a.parts.glow
-    a.s.finish(k, mut n, r.w, r.h)
+    a.s.finish(k, mut n, w, 38.0)
     a.parts.glow = n
-    a.glow_of = a.tab
 }
+/// The pill goes to the chosen tab: to the next one it glides, further away it goes out and comes in again.
 pub fn App.glow_to(mut a: App, now: bool) {
     if a.tab >= a.tab_at.len() { return }
-    let r = a.tab_at[a.tab]
-    if now { a.glow_x.jump(r.x); a.glow_y.jump(r.y); a.glow_of = 99 } else { a.glow_x.to = r.x; a.glow_y.to = r.y }
     a.dirty = true
+    let there = a.tab_at[a.tab]
+    if now || a.glow_of >= a.tab_at.len() { a.glow_in.jump(1.0); a.glow_at_once(); return }
+    if a.glow_of == a.tab { a.glow_in.to = 1.0; return }
+    if a.glow_in.to == 1.0 && (a.glow_of + 1 == a.tab || a.tab + 1 == a.glow_of) && a.tab_at[a.glow_of].y == there.y {
+        a.glow_of = a.tab
+        a.glow_x.to = there.x
+        a.glow_w.to = there.w
+        return
+    }
+    a.glow_in.to = 0.0
+    a.glow_in.time = 0.055
+}
+fn App.glow_at_once(mut a: App) {
+    let r = a.tab_at[a.tab]
+    a.glow_of = a.tab
+    a.glow_x.jump(r.x)
+    a.glow_w.jump(r.w)
+    a.glow_new = true
+}
+fn App.step_glow(mut a: App, dt: f64) {
+    if !a.glow_x.still() || !a.glow_w.still() { a.glow_new = true }
+    a.glow_x.step(dt)
+    a.glow_w.step(dt)
+    a.glow_in.step(dt)
+    if a.glow_in.at > 0.0 || a.glow_in.to > 0.0 || a.tab >= a.tab_at.len() { return }
+    a.glow_at_once()
+    a.glow_in.to = 1.0
+    a.glow_in.time = 0.075
 }
 
 fn App.draw_buttons(mut a: App) needs { Sys } fails { std.os.Errno } {
@@ -272,13 +315,14 @@ fn App.lay_head(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
     if a.stale.search && !a.s.fonts.await("${a.query.text}${a.query.half}", WORDS) { a.draw_search()? }
     if a.stale.tabs { a.draw_tabs()? }
     if a.stale.buttons { a.draw_buttons()? }
-    if a.glow_of != a.tab && a.tab_at.len() > 0 { a.draw_glow()? }
+    if a.glow_new && a.glow_of < a.tab_at.len() { a.glow_new = false; a.draw_glow()? }
     let search = a.parts.search
     let _ = a.put(mut search, head.x + dx, head.y + dy, fade)
     a.parts.search = search
     let (tx, ty) = a.tabs_at()
     let glow = a.parts.glow
-    let _ = a.put(mut glow, tx + a.glow_x.at + dx, ty + a.glow_y.at + dy, fade)
+    let high = if a.glow_of < a.tab_at.len() { a.tab_at[a.glow_of].y } else { 0.0 }
+    let _ = a.put(mut glow, tx + a.glow_x.at + dx, ty + high + dy, fade * ease(a.glow_in.at))
     a.parts.glow = glow
     let tabs = a.parts.tabs
     let _ = a.put(mut tabs, tx + dx, ty + dy, fade)

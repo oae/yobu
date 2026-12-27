@@ -1,0 +1,147 @@
+/// The one picture that is painted anew for every frame while something goes: a card on its way out or back, or the cover
+/// of a secret. The newest takes it, and what it stood for before is then at its end. The card itself hides nothing and
+/// shows nothing under it: the words of a secret come only when its cover has gone, and go before it comes.
+namespace yobu.shelf
+
+pub struct Veil {
+    pub node: Node = Node {}
+    /// The clip it stands for. Empty: it is not in use.
+    pub id: str = ""
+    /// It is the cover of a secret, not a whole card.
+    pub cover: bool = false
+    /// 0: all is there. 1: it is gone, and what is under a cover too.
+    pub go: Clock = Clock {}
+    /// The clip, for the picture of its card, and whether that is the chosen one.
+    priv item: Option<yobu.base.Item> = .None
+    priv marked: bool = false
+    priv picture: Option<Pen> = .None
+    /// How far it had gone when it was painted last.
+    priv painted: f64 = -1.0
+}
+/// The words of a secret come in this time, after its cover.
+const WORDS_IN: f64 = 0.04
+
+/// The slot that shows clip `id`, also while it leaves.
+fn App.slot_of(a: App, id: str) -> Option<u64> {
+    if id == "" { return .None }
+    for i in 0..a.slots.len() { if a.slots[i].id == id { return .Some(i) } }
+    .None
+}
+/// Whether the veil stands in for the whole card of slot `i`.
+fn App.is_veiled(a: App, i: u64) -> bool { a.slots[i].held && !a.veil.cover }
+/// How far what the veil stands for has gone, on its path.
+fn App.veil_at(a: App) -> f64 { a.look.pace.curve(if a.veil.cover { a.veil.go.at / a.bare() } else { a.veil.go.at }) }
+/// The share of its time after which a cover has gone and the words come.
+fn App.bare(a: App) -> f64 { 1.0 - WORDS_IN / a.look.pace.reveal }
+
+/// The veil stands for the card of slot `i` from now on.
+fn App.take_veil(mut a: App, i: u64, move v: Veil) needs { Cairo } {
+    a.end_veil()
+    v.node = a.veil.node
+    v.id = a.slots[i].id.clone()
+    a.slots[i].held = true
+    a.veil = move v
+    a.dirty = true
+}
+/// What the veil stood for is at its end, and nothing of it is kept.
+fn App.end_veil(mut a: App) needs { Cairo } {
+    if a.veil.id == "" { return }
+    if a.slot_of(a.veil.id) is .Some(i) {
+        if a.slots[i].held {
+            a.slots[i].held = false
+            if !a.veil.cover { if a.slots[i].leaving { a.slots[i].free() } else { a.slots[i].show.jump(1.0) } }
+            else if a.look.peek != a.veil.id { let _ = a.slots[i].side(true) }
+        }
+        a.slots[i].over_show.jump(a.slots[i].over_show.to)
+    }
+    if a.veil.picture is .Some(p) { p.done() }
+    let node = a.veil.node
+    a.s.bare(mut node)
+    a.veil = Veil { node }
+    a.dirty = true
+}
+fn App.step_veil(mut a: App, dt: f64, room: Room) needs { Cairo } {
+    if a.veil.id == "" { return }
+    // A card comes back when nothing else is where it stands.
+    if a.veil.cover || a.veil.go.to == 1.0 || room == .Clear { a.veil.go.step(dt) }
+    if a.veil.cover && a.veil.go.at >= a.bare() && a.slot_of(a.veil.id) is .Some(i) {
+        a.slots[i].held = false
+        a.slots[i].over_show.jump(a.slots[i].over_show.to)
+    }
+    if a.veil.go.still() { a.end_veil() }
+}
+
+/// The card of slot `i` was drawn as something else. If that is a secret, its cover comes or goes. A file that is marked
+/// keeps its name, and a theme only asks: those cards just fade from one drawing to the other.
+fn App.turn_cover(mut a: App, i: u64) needs { Cairo } {
+    let index = a.slots[i].index
+    let .Some(at) = a.item_at(index) else { return }
+    if a.items[at].kind == "file" || a.items[at].metadata.theme is .Some(_) { return }
+    let bare = !covers(a.items[at], a.look.peek)
+    let to = a.slots[i].over_show.to
+    let from = if bare { 0.0 } else { a.bare() }
+    if a.veil.cover && a.veil.id == a.slots[i].id {
+        // Turned around, it goes on from where it is.
+        from = std.num.min(a.veil.go.at, a.bare())
+        a.slots[i].held = false
+        a.end_veil()
+    }
+    // What was to read is gone at once. What is to read waits on the other side until the cover has gone.
+    a.slots[i].over_show.jump(to)
+    if !a.open || !a.reveal.still() || !a.slots[i].show.still() || a.slots[i].leaving || !a.in_sight(index, a.scroll.at) { return }
+    a.take_veil(i, Veil { cover: true, go: Clock { at: from, to: if bare { 1.0 } else { 0.0 }, time: a.look.pace.reveal } })
+    a.slots[i].held = bare
+    if bare { a.slots[i].over_show.at = 1.0 - to }
+}
+
+/// Paints the veil and puts it over its card.
+fn App.lay_veil(mut a: App, dx: f64, dy: f64, fade: f64, row: Rect) needs { Sys } fails { std.os.Errno } {
+    if a.veil.id == "" { return }
+    let .Some(i) = a.slot_of(a.veil.id) else { a.end_veil(); return }
+    let at = a.veil_at()
+    let cover = a.veil.cover
+    let r = if cover { inset_of(a.spot.card_w, a.spot.card_h) } else { rect(0.0, 0.0, a.spot.card_w, a.spot.card_h) }
+    // The bare cover goes when the words come, the last of a card just before its place is free.
+    let left = if cover { 1.0 - ramp(a.bare(), 1.0, a.veil.go.at) } else { 1.0 - ramp(0.72, 1.0, at) }
+    let (x, y) = a.card_at(i)
+    let node = a.veil.node
+    if at != a.veil.painted && (cover || at < 1.0) { a.paint_veil(mut node, r, at)? }
+    if !a.s.place(mut node, x + r.x + dx, y + r.y + dy, 1.0, left * fade, row) {
+        a.paint_veil(mut node, r, at)?
+        let _ = a.s.place(mut node, x + r.x + dx, y + r.y + dy, 1.0, left * fade, row)
+    }
+    a.veil.node = node
+}
+fn App.paint_veil(mut a: App, mut n: Node, r: Rect, at: f64) needs { Sys } fails { std.os.Errno } {
+    let m = a.look.motion
+    let k = a.s.sketch(r.w, r.h, a.scale)?
+    if a.veil.cover {
+        let t = a.look.theme.telling(.Covered)
+        let plate: Option<Pen> = if has_wash(m, r.h) { .Some(k.pen.cover_for(mut a.look, t, r.w, r.h).plate) } else { .None }
+        k.pen.front(m, t, r.w, r.h, at, plate, 1.0, true)
+    } else {
+        if a.veil.picture is .None { a.picture_card() }
+        let t = if a.veil.item is .Some(x) { a.look.worn_by(x) } else { a.look.theme }
+        k.pen.front(m, t, r.w, r.h, at, a.veil.picture, 1.0 - ramp(0.015, if m == .Yobu { 0.67 } else { 0.49 }, at), false)
+    }
+    a.s.finish(k, mut n, r.w, r.h)
+    a.veil.painted = at
+}
+/// Draws the card that goes, with what Enter would do on it when it is the chosen one.
+fn App.picture_card(mut a: App) needs { Sys } {
+    let .Some(item) = a.veil.item.clone() else { return }
+    let w = a.spot.card_w
+    let p = Pen.plate(a.s.fonts, w, a.spot.card_h, a.scale)
+    // A secret goes under its cover, also one that was to read.
+    let extra: Option<Extra> = if item.sensitive { .None } else { a.preview_of(item) }
+    p.card(mut a.look, item, w, a.spot.card_h, if extra is .Some(x) { .Some(x) } else { .None })
+    if a.veil.marked && !item.placeholder {
+        let s = a.strip_for(item)
+        p.save()
+        p.move_by(w - 16.0 - s.w, 10.0)
+        p.strip(mut a.look.icons, s, 1.0, 1.0)
+        p.restore()
+        s.drop()
+    }
+    a.veil.picture = .Some(p)
+}

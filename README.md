@@ -107,8 +107,9 @@ back for a few seconds to say so, while what you type still goes to your window.
 ![One shelf, cut into the dark sides of the seven themes](assets/theme-bands.webp)
 
 Seven come with Yobu, each for light and dark, and there are the wallpaper's colours where Caelestia makes them. Choose
-one on the page Themes of the settings, or let the shelf follow the desktop. To use another one, made for Yobu, T3 Code
-or VS Code, copy it anywhere: its card has a button for that.
+one on the page Themes of the settings, or let the shelf follow the desktop. Each of the seven also moves in a way of its
+own, Ocean like a tide and Ember like a glow; **Quiet** on that page gives all of them the plain motion of Yobu. To use
+another theme, made for Yobu, T3 Code or VS Code, copy it anywhere: its card has a button for that.
 
 Your own needs two colours, and Yobu works out the rest so that everything can be read:
 

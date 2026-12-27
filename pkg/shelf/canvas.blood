@@ -4,6 +4,10 @@ namespace yobu.shelf
 pub shareable extern service Cairo {
     priv fn image(data: u64, format: i32, w: i32, h: i32, stride: i32) -> u64 = "cairo_image_surface_create_for_data"
     priv fn image_of(@ptr data: [u8], format: i32, w: i32, h: i32, stride: i32) -> u64 = "cairo_image_surface_create_for_data"
+    priv fn image_new(format: i32, w: i32, h: i32) -> u64 = "cairo_image_surface_create"
+    priv fn pixels(s: u64) -> u64 = "cairo_image_surface_get_data"
+    priv fn width(s: u64) -> i32 = "cairo_image_surface_get_width"
+    priv fn height(s: u64) -> i32 = "cairo_image_surface_get_height"
     priv fn create(surface: u64) -> u64 = "cairo_create"
     priv fn destroy(c: u64) = "cairo_destroy"
     priv fn surface_destroy(s: u64) = "cairo_surface_destroy"
@@ -11,6 +15,7 @@ pub shareable extern service Cairo {
     priv fn scale(c: u64, x: f64, y: f64) = "cairo_scale"
     priv fn translate(c: u64, x: f64, y: f64) = "cairo_translate"
     priv fn rotate(c: u64, by: f64) = "cairo_rotate"
+    priv fn unmove(c: u64) = "cairo_identity_matrix"
     priv fn save(c: u64) = "cairo_save"
     priv fn restore(c: u64) = "cairo_restore"
     priv fn new_path(c: u64) = "cairo_new_path"
@@ -30,6 +35,10 @@ pub shareable extern service Cairo {
     priv fn fill(c: u64) = "cairo_fill"
     priv fn stroke(c: u64) = "cairo_stroke"
     priv fn clip(c: u64) = "cairo_clip"
+    priv fn set_fill_rule(c: u64, rule: i32) = "cairo_set_fill_rule"
+    priv fn copy_path(c: u64) -> u64 = "cairo_copy_path"
+    priv fn append_path(c: u64, path: u64) = "cairo_append_path"
+    priv fn path_free(path: u64) = "cairo_path_destroy"
     priv fn paint(c: u64, share: f64) = "cairo_paint_with_alpha"
     priv fn linear(ax: f64, ay: f64, bx: f64, by: f64) -> u64 = "cairo_pattern_create_linear"
     priv fn radial(ax: f64, ay: f64, ar: f64, bx: f64, by: f64, br: f64) -> u64 = "cairo_pattern_create_radial"
@@ -160,6 +169,45 @@ pub fn Pen.done(p: Pen) needs { Cairo } {
     Cairo.surface_flush(p.s)
     Cairo.surface_destroy(p.s)
 }
+/// A drawing of our own, to be laid on others with `lay_plate` until it is `done`.
+pub fn Pen.plate(fonts: Fonts, w: f64, h: f64, scale: f64) -> Pen needs { Cairo } {
+    let s = Cairo.image_new(0, std.num.max((w * scale).round(), 1.0).to_i32(), std.num.max((h * scale).round(), 1.0).to_i32())
+    let c = Cairo.create(s)
+    Cairo.scale(c, scale, scale)
+    Pen { c, s, fonts, scale }
+}
+/// Lays a plate of the same scale on this drawing.
+pub fn Pen.lay_plate(p: Pen, plate: Pen, x: f64, y: f64, share: f64) needs { Cairo } {
+    p.save()
+    p.move_by(x, y)
+    Cairo.scale(p.c, 1.0 / plate.scale, 1.0 / plate.scale)
+    Cairo.set_surface(p.c, plate.s, 0.0, 0.0)
+    Cairo.paint(p.c, share)
+    p.restore()
+}
+/// How bright the darkest and the brightest pixel of `r` are, by their luminance. Every other one is looked at, both ways.
+pub fn Pen.brightness(p: Pen, r: Rect) -> (f64, f64) needs { Cairo, std.Unsafe } {
+    Cairo.surface_flush(p.s)
+    let wide = Cairo.width(p.s).to_u64()
+    let high = Cairo.height(p.s).to_u64()
+    let at = Cairo.pixels(p.s)
+    let least: f64 = 1.0
+    let most: f64 = 0.0
+    let y = std.num.max(r.y * p.scale, 0.0).to_u64()
+    while y < std.num.min(((r.y + r.h) * p.scale).ceil().to_u64(), high) {
+        let x = std.num.max(r.x * p.scale, 0.0).to_u64()
+        while x < std.num.min(((r.x + r.w) * p.scale).ceil().to_u64(), wide) {
+            let light = yobu.base.luminance(std.ffi.MutPtr.from_raw<u32>(at + (y * wide + x) * 4).read() << 8)
+            least = std.num.min(least, light)
+            most = std.num.max(most, light)
+            x += 2
+        }
+        y += 2
+    }
+    (least, most)
+}
+/// Takes back every move, turn and stretch.
+pub fn Pen.unmoved(p: Pen) needs { Cairo } { Cairo.unmove(p.c); Cairo.scale(p.c, p.scale, p.scale) }
 pub fn Pen.save(p: Pen) needs { Cairo } { Cairo.save(p.c) }
 pub fn Pen.restore(p: Pen) needs { Cairo } { Cairo.restore(p.c) }
 pub fn Pen.move_by(p: Pen, x: f64, y: f64) needs { Cairo } { Cairo.translate(p.c, x, y) }
@@ -223,14 +271,20 @@ pub fn Pen.clip(p: Pen, r: Rect, k: Corners) needs { Cairo } {
     p.path(r, k)
     Cairo.clip(p.c)
 }
-/// Top to bottom, from `from` (a share of the height) down, in the colours given as (share, colour).
-pub fn Pen.fade_down(p: Pen, r: Rect, stops: [(f64, u32)]) needs { Cairo } {
-    let g = Cairo.linear(0.0, r.y, 0.0, r.y + r.h)
+/// What is drawn next has a colour that changes from one point to the other, given as (share of the way, colour).
+pub fn Pen.blend(p: Pen, from: (f64, f64), to: (f64, f64), stops: [(f64, u32)]) needs { Cairo } { p.blend_with(Cairo.linear(from.0, from.1, to.0, to.1), stops) }
+/// The same, from a point outwards.
+pub fn Pen.round_blend(p: Pen, from: (f64, f64), r: f64, stops: [(f64, u32)]) needs { Cairo } { p.blend_with(Cairo.radial(from.0, from.1, 0.0, from.0, from.1, r), stops) }
+fn Pen.blend_with(p: Pen, g: u64, stops: [(f64, u32)]) needs { Cairo } {
     for s in stops { Cairo.stop(g, s.0, channel(s.1, 24), channel(s.1, 16), channel(s.1, 8), channel(s.1, 0)) }
     Cairo.set_source(p.c, g)
+    Cairo.pattern_destroy(g)
+}
+/// Top to bottom, in the colours given as (share of the height, colour).
+pub fn Pen.fade_down(p: Pen, r: Rect, stops: [(f64, u32)]) needs { Cairo } {
+    p.blend((0.0, r.y), (0.0, r.y + r.h), stops)
     Cairo.rectangle(p.c, r.x, r.y, r.w, r.h)
     Cairo.fill(p.c)
-    Cairo.pattern_destroy(g)
 }
 /// Straight lines through the points, with round ends.
 pub fn Pen.line(p: Pen, points: [(f64, f64)], color: u32, width: f64) needs { Cairo } {

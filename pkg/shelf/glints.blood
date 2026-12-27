@@ -1,0 +1,88 @@
+/// The small lights that come with what somebody does: on the lip of the shelf while it moves, the star that grows on a
+/// card, and the button that flashes as it pastes.
+namespace yobu.shelf
+
+/// The shelf is in after this time, and out after the other.
+const COMES: f64 = 0.135
+const GOES: f64 = 0.098
+
+/// The lip of the shelf catches the light on its way. When it only comes to say something, it does not.
+fn App.lay_lip(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno } {
+    let n = a.parts.lip
+    if a.unasked || a.lip.still() { a.s.bare(mut n); a.parts.lip = n; return }
+    let b = a.spot.body
+    let w = std.num.min(a.look.pace.lip, (if a.spot.side { b.h } else { b.w }) - 2.0 * LIP_IN)
+    let (wide, high) = if a.spot.side { (LIP_H, w) } else { (w, LIP_H) }
+    let k = a.s.sketch(wide, high, a.scale)?
+    let c = k.pen.c
+    // It is drawn as on an edge above the shelf.
+    let (x, y): (f64, f64) = match a.spot.edge {
+        .Bottom => (b.x + LIP_IN, b.y - LIP_OUT)
+        .Top => { Cairo.translate(c, 0.0, LIP_H); Cairo.scale(c, 1.0, -1.0); (b.x + LIP_IN, b.y + b.h - LIP_H + LIP_OUT) }
+        .Right => { Cairo.scale(c, -1.0, 1.0); k.pen.turn(90.0); (b.x - LIP_OUT, b.y + LIP_IN) }
+        .Left => { Cairo.translate(c, LIP_H, 0.0); k.pen.turn(90.0); (b.x + b.w - LIP_H + LIP_OUT, b.y + LIP_IN) }
+    }
+    k.pen.lip(a.look.motion, a.look.theme, a.look.theme.panel(), w, a.lip.at)
+    a.s.finish(k, mut n, wide, high)
+    let _ = a.put(mut n, x + dx, y + dy, 1.0)
+    a.parts.lip = n
+}
+
+/// The star of a favorite grows on its card before that is drawn with it, and shrinks once it is drawn without it.
+pub struct Pin { pub node: Node = Node {}, pub id: str = "", go: Clock = Clock { time: 0.056 } }
+
+/// The clip in slot `i` is a favorite now, or not any more.
+fn App.pin_on(mut a: App, i: u64, on: bool) needs { Sys } fails { std.os.Errno } {
+    let k = a.s.sketch(STAR, STAR, a.scale)?
+    k.pen.mark(mut a.look.icons, "do-starred", rect(0.0, 0.0, STAR, STAR), a.look.theme.star)
+    let n = a.pin.node
+    a.s.finish(k, mut n, STAR, STAR)
+    a.pin.node = n
+    a.pin.id = a.slots[i].id.clone()
+    a.pin.go.jump(if on { 0.0 } else { 1.0 })
+    a.pin.go.to = 1.0 - a.pin.go.at
+    if !on { a.slots[i].fresh = false }
+}
+fn App.step_pin(mut a: App, dt: f64) {
+    if a.pin.id == "" { return }
+    let i = a.slot_of(a.pin.id)
+    let there = i is .Some(n) && a.slots[n].fresh
+    let on = a.pin.go.to == 1.0
+    if i is .None || a.pin.go.still() && there {
+        let n = a.pin.node
+        a.s.bare(mut n)
+        a.pin.node = n
+        a.pin.id = ""
+        return
+    }
+    if a.pin.go.still() || !on && !there { return }
+    a.pin.go.step(dt)
+    if on && a.pin.go.still() && i is .Some(n) { a.slots[n].fresh = false }
+}
+fn App.lay_pin(mut a: App, dx: f64, dy: f64, fade: f64, row: Rect) {
+    let .Some(i) = a.slot_of(a.pin.id) else { return }
+    let n = a.pin.node
+    let (x, y) = a.card_at(i)
+    let at = ease(a.pin.go.at)
+    let _ = a.s.place(mut n, x + a.slots[i].star + dx, y + 14.0 + dy, at, if at > 0.0 { fade * a.part_of(i) } else { 0.0 }, row)
+    a.pin.node = n
+}
+
+/// The button that pastes catches the light once, while the shelf goes.
+fn App.flash(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let w = a.ring.wide
+    if w == 0.0 { return }
+    let k = a.s.sketch(w, KEY - 2.0, a.scale)?
+    k.pen.fill(rect(0.0, 0.0, w, KEY - 2.0), round(8.0), if a.dark { WHITE } else { 0x000000ff })
+    let n = a.parts.flash
+    a.s.finish(k, mut n, w, KEY - 2.0)
+    a.parts.flash = n
+}
+fn App.lay_flash(mut a: App, marked: f64, dx: f64, dy: f64, row: Rect) {
+    let n = a.parts.flash
+    let .Some(i) = a.slot_of(a.ring.id) else { return }
+    let (x, y) = a.card_at(i)
+    let share = if a.open { 0.0 } else { 0.26 * (a.lip.at * PI).sin() * ease(a.ring.chip) }
+    let _ = a.s.place(mut n, x + a.spot.card_w - 16.0 - n.w + dx, y + 11.0 + dy, 1.0, share * marked, row)
+    a.parts.flash = n
+}

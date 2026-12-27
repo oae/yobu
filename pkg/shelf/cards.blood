@@ -5,6 +5,7 @@ namespace yobu.shelf
 pub const HEAD: f64 = 46.0
 pub const FOOT: f64 = 44.0
 pub const ROUND: f64 = 23.0
+const STAR: f64 = 18.0
 
 /// What the link settings allow a card to show.
 @derive(Copy, Eq)
@@ -12,6 +13,10 @@ pub struct LinkLook { pub enabled: bool = true, pub raw: bool = true, pub badge:
 
 pub struct Look {
     pub theme: yobu.base.Colors
+    pub motion: yobu.base.Motion = .Yobu
+    pub pace: Pace = pace_of(.Yobu)
+    /// What lies over a secret, once there is one.
+    priv cover: Option<Cover> = .None
     pub icons: Icons
     pub links: LinkLook = LinkLook {}
     pub now: i64 = 0
@@ -20,6 +25,8 @@ pub struct Look {
     /// The one hidden clip that was asked to show itself.
     pub peek: str = ""
     pub offer: Offer = Offer {}
+    /// Where a star stands on the card drawn last.
+    priv star: f64 = 0.0
 }
 
 /// The colours of an item's card: the theme's, unless the card asks or says why it shows nothing, and the theme would
@@ -242,7 +249,8 @@ pub fn Pen.card(p: Pen, mut look: Look, item: yobu.base.Item, w: f64, h: f64, ex
     age.drop()
     let l = p.lay(name, Type { px: 14.0, weight: 600, color: t.text, width: w - 220.0 }, [])
     p.show(l, 43.0, 23.0 - l.h / 2.0)
-    if item.favorite { p.mark(mut look.icons, "do-starred", rect(43.0 + l.w + 8.0, 14.0, 18.0, 18.0), t.star) }
+    look.star = 43.0 + l.w + 8.0
+    if item.favorite { p.mark(mut look.icons, "do-starred", rect(look.star, 14.0, STAR, STAR), t.star) }
     l.drop()
 
     p.body(mut look, item, w, h, extra, folder, language)
@@ -327,7 +335,12 @@ fn Pen.body(p: Pen, mut look: Look, item: yobu.base.Item, w: f64, h: f64, extra:
     let t = look.theme
     let box = rect(18.0, HEAD + 10.0, w - 36.0, h - HEAD - FOOT - 22.0)
     if item.placeholder { p.centred(mut look, w, h, "warning", t.danger, "Too large to keep", item.preview, false); return }
-    if secret(item) { p.centred(mut look, w, h, "lock", t.accent_text, "Hidden content", "", true); return }
+    if secret(item) {
+        if has_wash(look.motion, inset_of(w, h).h) { p.covered(mut look, w, h) }
+        p.centred(mut look, w, h, "lock", look.theme.accent_text, "Hidden content", "", true)
+        look.theme = t
+        return
+    }
     if item.metadata.theme is .Some(x) { p.theme_part(look, item, x, w, h); return }
     match item.kind {
         "image" => p.picture_part(mut look, item, w, h, extra)

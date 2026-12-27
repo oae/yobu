@@ -50,6 +50,8 @@ test "themes: Yobu's dark side is the shelf as it was before there were themes" 
 test "themes: those that come with Yobu are tidy, complete and readable" {
     for id in BUILT_IN {
         let t = some(built_in(id))?
+        // Each has the motion that is called like it.
+        assert t.motion == id && one_of(MOTIONS, id) && MOTIONS.len() == BUILT_IN.len()
         assert slug_of(t.name) == id && Theme.read(t.write())? == Reading { theme: t.clone() }
         for dark in [true, false] {
             let s = some(t.side(dark))?
@@ -166,6 +168,17 @@ test "themes: comments, commas and a byte order mark are allowed, and a name may
     let r = Theme.read("\u{feff}// mine\n{ \"yobu\": 1, /* a\nb */ \"n\\u0061me\": \" Caf\u{e9} \", \"dark\": { \"canvas\": \"#000\", \"accent\": \"#fff\", }, \"later\": [1, 2,], }\n// end")?
     assert r.theme.name == "Caf\u{e9}" && r.theme.by == "" && r.theme.light is .None && r.strays == ["later"]
     assert Theme.read("{\"yobu\":1,\"name\":\"a // b\",\"dark\":{\"canvas\":\"#000\",\"accent\":\"#fff\"}}")?.theme.name == "a // b"
+}
+
+test "themes: a motion that this Yobu does not know is the quiet one, and stays in the file" {
+    for name in MOTIONS { assert Motion.of(name).name() == name }
+    let side = "\"dark\": { \"canvas\": \"#000\", \"accent\": \"#fff\" }"
+    let r = Theme.read("{ \"yobu\": 1, \"name\": \"a\", \"motion\": \"lava\", $side }")?
+    assert r.theme.motion == "lava" && r.strays == ["the motion lava"] && Motion.of("lava") == .Yobu
+    assert Theme.read(r.theme.write())?.theme == r.theme
+    assert (try Theme.read("{ \"yobu\": 1, \"name\": \"a\", \"motion\": 1, $side }")) is .Err(_)
+    let plain = Theme.read("{ \"yobu\": 1, \"name\": \"a\", $side }")?
+    assert plain.strays.is_empty() && plain.theme.motion == "" && Motion.of("") == .Yobu && !plain.theme.write().contains("motion")
 }
 
 /// Texts that are no theme, and what is said of them. The line is left out where it is the first.
@@ -393,13 +406,16 @@ test "themes: which one is worn" {
         assert c.wear(.None, "", dir) == Worn {} && c.wear(.Some(false), "", dir) == Worn {}
         // The wallpaper goes first while the source says so.
         let got = c.wear(.None, scheme, dir)
-        assert got.colors.accent == 0xabcdefff && got.colors.canvas == 0x101010ff && got.colors.card == Colors {}.card && got.colors.keyword == 0xabcdefff && got.dark
+        assert got.colors.accent == 0xabcdefff && got.colors.canvas == 0x101010ff && got.colors.card == Colors {}.card && got.colors.keyword == 0xabcdefff && got.dark && got.motion == .Yobu
         c.theme.mode = "desktop"
         c.theme_source = "theme"
         let no: Option<bool> = .None
         for (desktop, file, dark) in [(Option<bool>.Some(false), "", false), (Option<bool>.Some(true), scheme.clone(), true), (no, scheme.clone(), false), (no, "", true), (no, "{", true)] { assert c.wear(desktop, file, dir).dark == dark }
         c.theme.dark = "blood"
-        assert c.wear(.Some(true), "", dir) == Worn { colors: some(some(built_in("blood"))?.dark)?.colors(), dark: true }
+        assert c.wear(.Some(true), "", dir) == Worn { colors: some(some(built_in("blood"))?.dark)?.colors(), motion: .Blood, dark: true }
+        c.theme.motion = "yobu"
+        assert c.wear(.Some(true), "", dir).motion == .Yobu
+        c.theme.motion = "theme"
         c.theme_source = "builtin"
         assert c.wear(.Some(false), "", dir) == Worn { colors: light, dark: false }
         // A theme that is gone, or has not this side.
@@ -499,6 +515,9 @@ test "themes: the specification, the schema and the code name the same things" {
         let spec = std.sys.Fs.read_text("docs/THEME-SPEC.md")?
         let schema = std.bytes.of_str(std.sys.Fs.read_text("docs/theme.schema.json")?)
         let names = [n.clone() for n in COLOR_NAMES]
+        let motions = [n.clone() for n in MOTIONS]
+        assert [r[1].clone() for r in rows(spec, "## 5.", "## 6.")?] == motions
+        assert [r[1].clone() for r in rows(std.sys.Fs.read_text("docs/THEMES.md")?, "## Motion", "## Can")?] == motions && std.sys.Fs.read_text("docs/theme.schema.json")?.contains("\"enum\": [\"${std.text.join(motions, "\", \"")}\"]")
         let top = [r[1].clone() for r in rows(spec, "### 1.1", "### 1.2")?]
         assert top == keys_at(schema.view_of(), ["properties"])? && top.len() == TOP.len()
         for name in top { assert one_of(TOP, name) }
@@ -542,7 +561,7 @@ test "themes: the examples of the guide are themes, and it answers every message
     provide { std.sys.SystemFs } {
         let guide = std.sys.Fs.read_text("docs/THEMES.md")?
         let all = examples(guide)
-        assert all.len() == 15
+        assert all.len() == 16
         for text in all {
             let r = Theme.read(text)?
             assert r.strays.is_empty()

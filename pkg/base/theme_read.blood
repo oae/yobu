@@ -8,13 +8,13 @@ namespace yobu.base
 pub struct Flaw { pub line: u64 = 0, pub why: str }
 pub fn Flaw.text(f: Flaw) -> str { if f.line == 0 { f.why.clone() } else { "Line ${f.line}: ${f.why}" } }
 
-/// `strays` are names at the top of the file that mean nothing to this version.
+/// `strays` are what this version does not know: names at the top of the file, and its motion.
 @derive(Eq, Show)
 pub struct Reading { pub theme: Theme, pub strays: Vec<str> = [] }
 
 pub const THEME_BYTES: u64 = 262144
 const FORMAT: u64 = 1
-const TOP: [str; 6] = ["yobu", "name", "by", "dark", "light", "$$schema"]
+const TOP: [str; 7] = ["yobu", "name", "by", "motion", "dark", "light", "$$schema"]
 const SIDE: [str; 4] = ["canvas", "accent", "colors", "code"]
 
 /// A value in the text and the name it has there, all as places in the text.
@@ -57,10 +57,13 @@ fn ours(src: [u8], root: Entry, version: Entry) -> Reading fails { Flaw } {
     let .Some(name) = top[1] else { fail Flaw { why: "The theme has no \"name\"." } }
     let t = Theme { name: name.name_in(src)? }
     if top[2] is .Some(by) { t.by = by.name_in(src)? }
-    if top[3] is .Some(s) { t.dark = .Some(s.side_in(src)?) }
-    if top[4] is .Some(s) { t.light = .Some(s.side_in(src)?) }
+    if top[3] is .Some(m) { t.motion = m.name_in(src)? }
+    if top[4] is .Some(s) { t.dark = .Some(s.side_in(src)?) }
+    if top[5] is .Some(s) { t.light = .Some(s.side_in(src)?) }
     if (t.dark is .None) && (t.light is .None) { fail Flaw { why: "The theme has neither \"dark\" nor \"light\"." } }
-    Reading { theme: move t, strays: [shortened(src[e.key..e.key_end]) for e in strays] }
+    let unknown = [shortened(src[e.key..e.key_end]) for e in strays]
+    if t.motion != "" && !one_of(MOTIONS, t.motion) { unknown.push("the motion ${t.motion}") }
+    Reading { theme: move t, strays: unknown }
 }
 
 fn Entry.side_in(e: Entry, src: [u8]) -> Side fails { Flaw } {
@@ -316,6 +319,7 @@ fn cleared(mut b: Vec<u8>, from: u64, end: u64) -> u64 {
 pub fn Theme.write(t: Theme) -> str {
     let s = "{\n  \"yobu\": $FORMAT,\n  \"name\": ${std.json.encode(t.name)}"
     if t.by != "" { s.push(",\n  \"by\": ${std.json.encode(t.by)}") }
+    if t.motion != "" { s.push(",\n  \"motion\": ${std.json.encode(t.motion)}") }
     if t.dark is .Some(side) { s.push(side.written("dark")) }
     if t.light is .Some(side) { s.push(side.written("light")) }
     s.push("\n}\n")

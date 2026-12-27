@@ -87,10 +87,22 @@ fn App.undo(mut a: App) needs { Sys } {
     let g = a.talk.undo.pop() catch { std.NotFound { .. } => return }
     let back = a.items.clone()
     let at = std.num.min(g.at, back.len())
+    let id = g.item.id.clone()
     back.insert(at, g.item) ?? ()
     a.fill(back, .Refresh)
-    for i in 0..a.shown.len() { if a.shown[i] == at { a.pick(i, true); break } }
     a.note_gone()
+    let there = a.place_of(id)
+    if there == AWAY { return }
+    a.pick(there, true)
+    a.ring.settle()
+    if a.veil.id == id || !a.reveal.still() || !a.in_sight(there, a.scroll.at) { return }
+    // The others make room, and then it comes back the way it went.
+    a.recall()
+    let .Some(i) = a.slot_at(there) else { return }
+    if a.slots[i].drawn || a.items[at].placeholder { return }
+    a.take_veil(i, Veil { marked: true, item: .Some(a.items[at].clone()), go: Clock { at: 1.0, to: 0.0, time: a.look.pace.remove } })
+    a.slots[i].come(0.0, 0.0, GONE)
+    a.slots[i].late = true
 }
 /// Leaves out what was deleted a moment ago, unless it was copied again since: then that copy stays.
 fn Talk.leave_out(mut t: Talk, mut items: Vec<yobu.base.Item>) {
@@ -381,9 +393,9 @@ fn App.preview_ready(a: App, index: u64) -> bool {
     if a.talk.seen.get_view(a.items[at].id) is .Some(s) { s.stand != .Asked && s.created == a.items[at].created_at } else { false }
 }
 /// What a preview adds to its card, with the picture read from its file.
-fn App.preview_of(a: App, at: u64) -> Option<Extra> needs { std.sys.Fs, std.sys.Env } {
-    let .Some(s) = a.talk.seen.get_view(a.items[at].id) else { return .None }
-    if s.stand == .Asked || s.created != a.items[at].created_at { return .None }
+fn App.preview_of(a: App, item: yobu.base.Item) -> Option<Extra> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(s) = a.talk.seen.get_view(item.id) else { return .None }
+    if s.stand == .Asked || s.created != item.created_at { return .None }
     let picture: Option<Bitmap> = .None
     if s.link is .Some(l) { picture = picture_in(l.image_path, l.w, l.h) } else { picture = picture_in(s.preview.path, s.preview.w ?? 0, s.preview.h ?? 0) }
     .Some(Extra { preview: s.preview.clone(), link: s.link.clone(), picture })

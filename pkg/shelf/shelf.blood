@@ -11,10 +11,10 @@ pub const SECOND: u64 = 1000000000
 const LINGER: u64 = 60 * SECOND
 /// How long the panel waits for the first answer before it comes in without cards.
 const PATIENCE: u64 = 80000000
-/// The panel is in after 145 ms and comes to rest softly. It is out after 105: from rest and ever faster, towards a
-/// place past the edge that it never reaches.
-const COME: f64 = 59.0
-const LEAVE: f64 = 27.0
+/// The panel is in after `COMES`: it starts fast and comes to rest softly. It is out after `GOES`: from rest and ever
+/// faster, towards a place past the edge that it never reaches.
+const COME: f64 = 60.0
+const LEAVE: f64 = 28.6
 const BEYOND: f64 = -0.3
 /// Fades of about 140 ms, and of 80.
 const FADE: f64 = 34.0
@@ -27,7 +27,8 @@ struct Ground { edge: Edge, w: i32, h: i32, scale: i32, color: u32 }
 /// The parts of the window besides the cards.
 @derive(Copy)
 pub struct Parts {
-    pub key: Node = Node {}
+    pub lip: Node = Node {}
+    pub flash: Node = Node {}
     pub bar: Node = Node {}
     pub search: Node = Node {}
     pub glow: Node = Node {}
@@ -41,7 +42,7 @@ pub struct Parts {
 
 /// Parts to draw again with the next frame.
 @derive(Copy)
-pub struct Stale { pub search: bool = true, pub tabs: bool = true, pub buttons: bool = true, pub bar: bool = true, pub key: bool = true, pub report: bool = true }
+pub struct Stale { pub search: bool = true, pub tabs: bool = true, pub buttons: bool = true, pub bar: bool = true, pub report: bool = true }
 
 pub struct App {
     pub s: Stage
@@ -77,6 +78,8 @@ pub struct App {
     priv recolor: bool = false
     pub beat: Beat = Beat.new()
     pub reveal: Spring = Spring { near: 0.002 }
+    /// How far the light on its lip is, from one end of the way to the other.
+    pub lip: Clock = Clock {}
     /// The frames made since it opened.
     priv frames: u64 = 0
     /// Cards have been drawn before: the fonts are there, and one takes half a millisecond.
@@ -113,7 +116,10 @@ pub struct App {
     /// The cards before this one were looked through for letters the kept fonts lack.
     priv scouted: u64 = 0
     /// Other cards take the place of those shown. The next frame waits for them, so that the row is never empty.
-    priv swap: bool = false
+    /// There were as many places as this says.
+    priv swap: Option<u64> = .None
+    pub veil: Veil = Veil {}
+    pub pin: Pin = Pin {}
     pub scroll: Spring = Spring { near: 0.5 }
     /// How fast the fingers move the row, and when they or a step last did.
     pub drift: f64 = 0.0
@@ -149,9 +155,12 @@ pub struct App {
     pub tab_at: Vec<Rect> = []
     /// Short names, where the long ones do not fit.
     pub pack: u64 = 0
-    pub glow_x: Spring = Spring { pull: 36.0 }
-    pub glow_y: Spring = Spring { pull: 36.0 }
-    /// The tab the bright one is drawn for.
+    /// The left end of the bright pill, how wide it is, and whether it is to be drawn again.
+    pub glow_x: Spring = Spring { pull: 59.0 }
+    pub glow_w: Spring = Spring { pull: 59.0 }
+    pub glow_new: bool = true
+    /// How much of it is there, and the tab it is on or goes to.
+    pub glow_in: Clock = Clock { at: 1.0, to: 1.0 }
     pub glow_of: u64 = 99
 
     pub report: Report = Report {}
@@ -166,8 +175,10 @@ pub fn App.dress(mut a: App) needs { Sys } fails { std.os.Errno } {
     let c = a.conf()
     let links = LinkLook { enabled: c.url_preview.enabled, raw: c.url_preview.show_raw_url, badge: c.url_preview.show_site_badge }
     let now = c.wear(a.desktop, yobu.base.scheme_text(), yobu.base.themes_dir())
-    let same = links == a.look.links && now.colors == a.look.theme
+    let same = links == a.look.links && now.colors == a.look.theme && now.motion == a.look.motion
     a.look.links = links
+    a.look.motion = now.motion
+    a.look.pace = pace_of(now.motion)
     a.dark = now.dark
     if now.colors != a.look.theme { a.look.theme = now.colors; a.look.icons.bleach() }
     if a.root == 0 { return }
@@ -177,7 +188,7 @@ pub fn App.dress(mut a: App) needs { Sys } fails { std.os.Errno } {
         return
     }
     // Other programs keep files next to the colours: a notification is no reason to draw everything again.
-    if same { a.stale.key = true } else if a.ready { a.recolor = true }
+    if same { a.ring.stale = true } else if a.ready { a.recolor = true }
     a.dirty = true
 }
 
@@ -220,10 +231,18 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     }
     // Without a screen there is nothing to show.
     if a.root == 0 { return }
-    a.reveal.to = 1.0
-    a.reveal.pull = COME
+    a.slide_in()
     a.talk.beat_at = .Some(now)
     a.ask()
+}
+
+/// The panel comes in, or turns around.
+fn App.slide_in(mut a: App) {
+    if a.reveal.at == 0.0 { a.reveal.speed = a.look.pace.power() / COMES }
+    a.reveal.to = 1.0
+    a.reveal.pull = COME
+    a.lip.to = 1.0
+    a.lip.time = COMES
 }
 
 /// The person turns to a shelf that came by itself: from now on it is like any other.
@@ -248,7 +267,8 @@ fn App.build(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.root = a.s.dock(x.id, edge, deep + SPARE)
     if a.prefs.root != 0 { a.s.listen(a.root, false) }
     a.reveal.jump(0.0)
-    a.reveal.to = 1.0
+    a.lip.jump(0.0)
+    a.slide_in()
     a.frames = 0
     a.s.c.flush()?
 }
@@ -264,24 +284,29 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     if panel.surface == 0 { panel = a.s.node(root) } else { a.s.join(mut panel, root) }
     a.panel = panel
     a.s.lower(panel, root)
+    let lip = a.s.node(root)
     let n = std.num.min((a.spot.reach() / a.spot.pitch()).ceil().to_u64() + 6, 40)
     for _ in 0..n {
         let card = a.s.node(root)
         let over = a.s.node(root)
         a.slots.push(Slot { card, over })
     }
+    a.veil.node = a.s.node(root)
     a.edge = a.s.node(root)
     a.ring_was.node = a.s.node(root)
     a.ring.node = a.s.node(root)
+    a.ring_was.key = a.s.node(root)
+    a.ring.key = a.s.node(root)
+    a.pin.node = a.s.node(root)
     a.parts = Parts {
-        key: a.s.node(root), bar: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
+        lip, flash: a.s.node(root), bar: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
         buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
     }
     a.s.ground(root, 0)?
     a.ready = true
     a.redraw()?
     // Cards from before, on another edge or screen: the chosen one keeps its mark and stays in view.
-    if a.shown.len() > 0 { a.pick(a.sel, true); a.scroll.jump(a.scroll.to) }
+    if a.shown.len() > 0 { a.pick(a.sel, true); a.ring.settle(); a.scroll.jump(a.scroll.to) }
     // The compositor copies the panel, unseen, while the cards are drawn here.
     a.s.c.flush()?
 }
@@ -314,11 +339,15 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
         a.panel = panel
         a.panel_of = .Some(of)
     }
+    a.end_veil()
+    a.look.uncover()
     // Each on the surface that shows it: the words of a covered clip may still be on the other one.
     for x in mut a.slots { x.fresh = false }
     // Drawn again when they are next placed: the size does not fit any more.
-    a.ring.node.w = 0.0
-    a.ring_was.node.w = 0.0
+    a.ring.painted = -1.0
+    a.ring.stale = true
+    a.ring_was.painted = -1.0
+    a.ring_was.stale = true
     a.edge.w = 0.0
     a.parts.caret.w = 0.0
     a.measure_tabs()
@@ -335,6 +364,7 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
 pub fn App.hide(mut a: App) needs { Sys } {
     if !a.open { return }
     a.open = false
+    a.peek_at("")
     a.blink_at = .None
     a.really_delete(0xffffffffffffffff)
     a.note_gone()
@@ -348,10 +378,13 @@ pub fn App.hide(mut a: App) needs { Sys } {
     a.s.listen(a.root, false)
     a.reveal.to = BEYOND
     a.reveal.pull = LEAVE
+    a.lip.to = 0.0
+    a.lip.time = GOES
     a.dirty = true
 }
 
-fn App.drop_parts(mut a: App) {
+fn App.drop_parts(mut a: App) needs { Cairo } {
+    a.end_veil()
     for x in a.slots { a.s.drop_node(x.card); a.s.drop_node(x.over) }
     a.drop_empty()
     let p = a.parts
@@ -359,13 +392,14 @@ fn App.drop_parts(mut a: App) {
     let panel = a.panel
     if panel.sub != 0 { a.s.leave(mut panel) }
     a.panel = panel
-    for n in [p.key, p.bar, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.note, p.report] { a.s.drop_node(n) }
+    for n in [p.lip, p.flash, p.bar, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.note, p.report] { a.s.drop_node(n) }
     a.slots = []
     a.tab_at.clear()
-    for n in [a.ring.node, a.ring_was.node, a.edge] { a.s.drop_node(n) }
-    // Which card is chosen stays: the parts may be made anew after the cards came.
-    a.ring.node = Node {}
-    a.ring_was.node = Node {}
+    for n in [a.ring.node, a.ring.key, a.ring_was.node, a.ring_was.key, a.pin.node, a.veil.node, a.edge] { a.s.drop_node(n) }
+    a.ring = Ring {}
+    a.ring_was = Ring {}
+    a.pin = Pin {}
+    a.veil = Veil {}
     a.edge = Node {}
 }
 fn App.tear_down(mut a: App) needs { Sys } {
@@ -383,8 +417,6 @@ fn App.tear_down(mut a: App) needs { Sys } {
     a.sight = Sight {}
     a.sight_was = Sight {}
     a.flying = false
-    a.ring = Ring {}
-    a.ring_was = Ring {}
     a.reveal.jump(0.0)
     a.beat.rest()
 }
@@ -399,6 +431,7 @@ fn App.forget(mut a: App) needs { Sys } {
     a.note_show.jump(0.0)
     a.report = Report {}
     a.look.icons = Icons.open(a.look.icons.scale)
+    a.look.uncover()
     a.peek_at("")
     a.talk.drop_previews()
     reap()
@@ -409,7 +442,8 @@ fn App.forget(mut a: App) needs { Sys } {
 }
 
 fn App.still(a: App) -> bool {
-    for s in [a.reveal, a.scroll, a.ring.show, a.ring_was.show, a.hot_show, a.note_show, a.glow_x, a.glow_y, a.report.show] { if !s.still() { return false } }
+    for s in [a.reveal, a.scroll, a.hot_show, a.note_show, a.glow_x, a.glow_w, a.report.show] { if !s.still() { return false } }
+    if !a.lip.still() || !a.glow_in.still() || !a.ring.still() || !a.ring_was.still() || a.veil.id != "" || a.pin.id != "" { return false }
     for s in a.slots { if !s.still() { return false } }
     a.empty.still()
 }
@@ -420,7 +454,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     let .Some(w) = a.s.sheet(a.root) else { return }
     if w.waiting && !a.recolor {
         // The time until the next frame goes to cards that are not drawn yet, one by one.
-        if !a.swap { a.recall(); if a.lacks() is .Some(i) { a.paint(i)? } }
+        if a.swap is .None { a.recall(); if a.lacks() is .Some(i) { a.paint(i)? } }
         return
     }
     if !a.filled && now < a.hold_until { return }
@@ -434,8 +468,10 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     if first && !a.quick { a.recall(); while a.lacks() is .Some(i) { a.paint(i)? } }
     a.quick = true
     if a.recolor { a.redraw()? }
-    if a.swap || a.recolor { a.recall(); while a.lacks() is .Some(i) && a.is_due(i) { a.paint(i)? } }
-    a.swap = false
+    if a.swap is .Some(_) || a.recolor { a.recall(); while a.lacks() is .Some(i) && a.is_due(i) { a.paint(i)? } }
+    // What a card may not show any more is gone with this frame.
+    for i in 0..a.slots.len() { if a.slots[i].turns && a.slots[i].drawn && !a.slots[i].leaving { a.paint(i)? } }
+    a.swap = .None
     a.recolor = false
     // Hyprland asks for the second one at once, before it has shown the first: that says nothing about the time yet.
     if a.frames < 3 { a.beat.rest() }
@@ -443,15 +479,22 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.reveal.step(dt)
     if !a.open && a.reveal.at <= 0.0 { a.tear_down(); a.forget(); return }
     a.roll(now, dt)
-    a.ring.show.step(dt)
-    a.ring_was.show.step(dt)
+    a.lip.step(dt)
     a.hot_show.step(dt)
     a.note_show.step(dt)
-    a.empty.step(dt)
-    a.glow_x.step(dt)
-    a.glow_y.step(dt)
+    a.step_glow(dt)
     a.report.show.step(dt)
-    for x in mut a.slots { x.step(dt) }
+    let going = false
+    let room: Room = .Clear
+    for x in a.slots {
+        if x.leaving { going = true }
+        if x.stays() { room = .Taken } else if room == .Clear && x.off.at.abs() >= 10.0 { room = .Free }
+    }
+    if !going { a.empty.step(dt) }
+    a.step_veil(dt, room)
+    for x in mut a.slots { x.step(dt, room) }
+    a.step_rings(dt)
+    a.step_pin(dt)
     // Not before the third: Hyprland gives a window that has only just come the wrong place of the pointer.
     if a.open && !a.unasked && a.prefs.root == 0 && a.frames > 2 && !a.s.holding() { a.s.hold(a.root) }
     a.recall()
@@ -473,6 +516,7 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     let panel = a.panel
     let _ = a.put(mut panel, all.x + dx, all.y + dy, fade)
     a.panel = panel
+    a.lay_lip(dx, dy)?
     // Cards run on to the panel's own end.
     let row = if p.side { rect(EVERYWHERE.x, p.list.y + dy, EVERYWHERE.w, p.body.y + p.body.h - p.list.y - 2.0) } else { rect(p.body.x + dx, EVERYWHERE.y, p.body.w, EVERYWHERE.h) }
     // The row steps back while a sheet lies over it.
@@ -482,28 +526,22 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     let marked = if a.unasked { 0.0 } else { part * (1.0 - a.report.show.at) }
     for i in 0..a.slots.len() { a.lay_card(i, dx, dy, fade, row)? }
 
-    let t = a.look.theme
-    let hot = a.hot_show.at * fade
-    let edge = a.edge
-    a.lay_around(mut edge, a.hot_was, hot, 0.0, 1.0, t.line, dx, dy, row)?
-    a.edge = edge
-    let ring = a.ring_was
-    a.lay_around(mut ring.node, ring.index, ring.show.at * marked, CLEAR - 1.0, 3.0, t.accent, dx, dy, row)?
-    a.ring_was.node = ring.node
-    ring = a.ring
-    a.lay_around(mut ring.node, ring.index, ring.show.at * marked, CLEAR - 1.0, 3.0, t.accent, dx, dy, row)?
-    a.ring.node = ring.node
+    a.lay_veil(dx, dy, fade, row)?
 
-    if a.stale.key { a.draw_key()? }
-    let key = a.parts.key
-    let plain = if a.item_at(a.sel) is .Some(at) { !a.items[at].placeholder } else { false }
-    let (kx, ky, shown): (f64, f64, f64) = if a.slot_at(a.sel) is .Some(i) { let (x, y) = a.card_at(i); (x + p.card_w - 16.0 - key.w, y + 10.0, if plain { a.ring.show.at * marked * a.slots[i].show.at } else { 0.0 }) } else { (0.0, 0.0, 0.0) }
-    let _ = a.s.place(mut key, kx + dx, ky + dy, 1.0, shown, row)
-    a.parts.key = key
+    let hot = a.hot_show.at * fade
+    a.lay_edge(hot, dx, dy, row)?
+    let ring = std.mem.replace(mut a.ring_was, Ring {})
+    a.lay_ring(mut ring, marked, dx, dy, row)?
+    a.ring_was = ring
+    let ring = std.mem.replace(mut a.ring, Ring {})
+    a.lay_ring(mut ring, marked, dx, dy, row)?
+    a.ring = ring
+    a.lay_pin(dx, dy, fade, row)
+    a.lay_flash(marked, dx, dy, row)
 
     if a.stale.bar && a.hot is .Some(_) { a.draw_bar()? }
     let bar = a.parts.bar
-    let (bx, by, lit): (f64, f64, f64) = if a.slot_at(a.hot_was) is .Some(i) { let (x, y) = a.foot_at(i, bar.w); (x, y, hot * a.slots[i].show.at) } else { (0.0, 0.0, 0.0) }
+    let (bx, by, lit): (f64, f64, f64) = if a.slot_at(a.hot_was) is .Some(i) { let (x, y) = a.foot_at(i, bar.w); (x, y, hot * a.part_of(i)) } else { (0.0, 0.0, 0.0) }
     let _ = a.s.place(mut bar, bx + dx, by + dy, 1.0, lit, row)
     a.parts.bar = bar
 

@@ -13,6 +13,7 @@ accent. All other colours are worked out from those two, and any of them can be 
   "yobu": 1,
   "name": "Blood",
   "by": "Yobu",
+  "motion": "blood",
   "dark": {
     "canvas": "#0a0304",
     "accent": "#ff2a30",
@@ -42,6 +43,7 @@ comments, no commas at the end.
 | `yobu` | yes | the whole number `1`: the version of the format, and what tells a theme from other JSON | |
 | `name` | yes | a name | |
 | `by` | no | a name: who made it | nobody is named |
+| `motion` | no | a name: how the shelf moves, one of those of section 5 | `yobu` |
 | `dark` | one of the two | a side | the theme has no dark side |
 | `light` | one of the two | a side | the theme has no light side |
 | `$schema` | no | anything: it is for editors | |
@@ -116,7 +118,7 @@ What a file sets is used exactly as written, even when it is hard to read, and w
 ## 3. Working the colours out
 
 All of this is done in 64-bit floating point. A colour is rounded to three whole numbers where this says "the colour
-of", and what follows uses the rounded one. The same file gives the same colours in every program; section 7 has numbers
+of", and what follows uses the rounded one. The same file gives the same colours in every program; section 8 has numbers
 to check one with.
 
 ### 3.1 sRGB, contrast, mixing
@@ -282,7 +284,27 @@ themes is the button for the settings and the name of the page Themes in them, u
 that page it has to be seen, so that a theme whose words have the colour of their ground can be left again. A program that
 checks themes should name the lines that are not shown in the theme's own colours.
 
-## 5. Errors
+## 5. Motions
+
+`motion` says how the shelf moves: which light runs along an edge that changes, the path on which a card goes and a
+secret is uncovered, and the pace. What moves, in which order, and what a key does are the same with all of them. A
+motion has no colours of its own: they are mixed from `accent`, `card`, `canvas`, `text` and white.
+
+| Name | What it is like |
+|---|---|
+| `yobu` | a straight fold, quiet and quick |
+| `blood` | heavy, it pulls down and lets go late |
+| `ocean` | a tide that runs out sideways |
+| `ember` | a glow that gathers below and rises |
+| `grove` | a leaf that unfurls from a corner |
+| `iris` | an opening that widens from the middle |
+| `t3-chat` | a short, round answer |
+
+Any theme may name any of them. A name that a program does not know is no error: it moves like `yobu`, and one that
+checks themes says so. The name stays in the file when the theme is written again. The user may choose `yobu` for every
+theme (section 7.4).
+
+## 6. Errors
 
 A theme with one error is not used at all, and the first error is what is said. It comes with the number of its line,
 counted from 1 by line feeds, where it has one. Messages repeat at most the first 32 characters of anything in the file,
@@ -295,16 +317,16 @@ In this order:
 2. What kind of file it is. With `yobu` it is one of ours. Else, with `version` and `appearance`, one of T3 Code. Else,
    with a list `tokenColors`, or `colors` with a point in one of its names, one of VS Code. Else it is no theme.
 3. `yobu` that is not a whole number from 1; `yobu` above 1 ("needs a newer Yobu").
-4. A key of section 1.1 that is there twice; `name`; `by`; then `dark` and after it `light`: an unknown key, a
+4. A key of section 1.1 that is there twice; `name`; `by`; `motion`; then `dark` and after it `light`: an unknown key, a
    missing `canvas` or `accent`, those two, `colors`, `code`; neither `dark` nor `light`.
 
 For an unknown name in a side, `colors` or `code` the message says where the name belongs, if it belongs somewhere else;
 or the nearest right one, if it is at most 3 slips away (a letter wrong, missing, too many, or two in the wrong order,
 capitals aside) and not more than half of it; or lists the right ones.
 
-## 6. Files, names and choosing
+## 7. Files, names and choosing
 
-### 6.1 The folder
+### 7.1 The folder
 
 The user's own themes are in `$XDG_CONFIG_HOME/yobu/themes` (`~/.config/yobu/themes`), one a file, called `ID.json`. The
 id is the name of the file; the `name` in the file is what is shown. They need not fit together.
@@ -322,7 +344,7 @@ id is the name of the file; the `name` in the file is what is shown. They need n
   is; else it is the first theme in the list with this name. A program that deletes or changes something for a name asks
   for the id when several have it. The file with the id being broken means that there is no such theme.
 
-### 6.2 From a name to an id
+### 7.2 From a name to an id
 
 Go through the characters of the name, cut as in 1.1:
 
@@ -346,13 +368,13 @@ name, cut as in 1.1 and in UTF-8, as 8 small hexadecimal digits: two such names 
 `0x811c9dc5`; for each byte, xor it in and multiply by `0x01000193`, modulo 2^32.) `T3 Chat` is `t3-chat`, `Grün & Blau`
 is `grun-blau`, `海` is `theme-ff1f4d09`.
 
-### 6.3 Adding a theme
+### 7.3 Adding a theme
 
 What is written is always this format, tidy: two spaces for each level, the keys in the order of the tables, colours as
 `#rrggbb`, and only what the theme itself sets.
 
 1. For n = 1, 2, 3 ... take the name with ` n` behind it (nothing for 1; the name is cut so that both have 48
-   characters). If a theme with the same name (6.1) is equal to the new one in everything else, it is there already:
+   characters). If a theme with the same name (7.1) is equal to the new one in everything else, it is there already:
    done. If no theme has the name, stop.
 2. If n is above 1 and the plain name is not that of a built-in theme or `wallpaper`, another theme of the user's has
    the name; of several it is the first in the list. Nothing is written before the user is told which one that is and
@@ -363,7 +385,7 @@ What is written is always this format, tidy: two spaces for each level, the keys
    gets `-2`, `-3` ... behind it, cut like a name. No file is ever written over but the one of step 2.
 5. A 101st file is refused.
 
-### 6.4 Which one is worn
+### 7.4 Which one is worn
 
 `config.toml`:
 
@@ -373,13 +395,15 @@ What is written is always this format, tidy: two spaces for each level, the keys
 | `[theme] light` | the id or the name of a theme | `yobu` |
 | `[theme] dark` | the id or the name of a theme | `yobu` |
 | `[theme] mode` | `desktop`, `light`, `dark` | `dark`, as it was before there were themes; the file of a new installation says `desktop` |
+| `[theme] motion` | `theme`, `yobu` | `theme` |
 
 1. With `auto`, if Caelestia has made colours from the wallpaper (`$XDG_STATE_HOME/caelestia/scheme.json` has an object
-   `colours`), those are worn.
+   `colours`), those are worn, with the motion `yobu`.
 2. Otherwise the side is that of `mode`. `desktop` is what the desktop portal says (`org.freedesktop.appearance`,
    `color-scheme`: 1 is dark, 2 is light); if it says nothing, the `mode` in Caelestia's file; if there is none, dark.
 3. The theme is the one of `[theme]` for this side, or Yobu's own with `builtin`. If it is gone, broken or does not have
    this side, Yobu's own stands in for it.
+4. The motion is that of the worn theme, or `yobu` when the settings say so.
 
 Choosing a theme sets it for every side it has and leaves the other side as it is. A theme with both sides may be chosen
 for one of them only.
@@ -390,7 +414,7 @@ From Caelestia's file: `canvas` is `background`, `accent` and `accentText` and `
 and `string` are `secondary`, `muted` and `comment` are `onSurfaceVariant`, `onAccent` is `onPrimary`, `star` and
 `number` are `tertiary`, `danger` is `error`. One that is missing is that of Yobu's dark side.
 
-## 7. Test vectors
+## 8. Test vectors
 
 OKLCH, to six and three digits:
 
@@ -476,7 +500,7 @@ canvas=#ffffff accent=#2a6b7e card=#203040 star=#ffd700
 
 These were worked out by a second program that was written from this text, not with Yobu's code.
 
-## 8. Themes of other programs
+## 9. Themes of other programs
 
 They are turned into this format when they are read, and stored as this format. Only what is listed here is taken over.
 Surfaces are always worked out. A colour other than canvas and accent is taken over only if it has a contrast of 4.5
@@ -491,7 +515,7 @@ key that is there twice, the last one counts.
 The name is cut to 48 characters and loses those that may not be in one. If it is one word, `-`, `_` and `.` become
 spaces and each part gets a capital: `one-dark` is `One Dark`.
 
-### 8.1 T3 Code
+### 9.1 T3 Code
 
 A file with `version`, whatever it is, and `appearance`, which has to be `dark` or `light`: the side of its `colors`,
 which it needs; `variants` may have the colours of the other one. Its `css`, `id`, `collection` and font styles are left
@@ -511,7 +535,7 @@ out.
 
 In this order.
 
-### 8.2 VS Code
+### 9.2 VS Code
 
 A file with a list `tokenColors`, or with `colors` that have a point in one of their names. It becomes a theme with one
 side: `type` says which (`dark`, `hc-black`; `light`, `hc-light`), else the canvas, as in step 0.
@@ -534,7 +558,7 @@ one of its own (a string with commas, or a list of them) is that scope or its be
 for `keyword.control`. The longest wins, and of equally long ones the last. Its `settings.foreground` is the colour. A
 rule without a scope is left out.
 
-## 9. Versions
+## 10. Versions
 
 `yobu` goes up when a reader of the version before would refuse a new theme or show it wrongly: for a new name in a
 side, in `colors` or `code`, for a new way to write a colour, or when the same file would give other

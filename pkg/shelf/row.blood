@@ -1,13 +1,13 @@
 /// The row of cards: which part of the window shows which item, and how cards come, go and make room.
 namespace yobu.shelf
 
-/// A card comes or goes in 85 ms. Sliding to another place takes it 145, giving way under a click 60.
-const CARD: Spring = Spring { at: 1.0, to: 1.0, pull: 88.0, near: 0.004 }
 /// One card further takes 110 ms, 60 of them at an even pace. Longer ways go softer.
 const STEP: f64 = 100.0
 const WAY: f64 = 36.0
 /// Search results are there at once and only brighten a little.
 const DIM: f64 = 0.75
+/// Seconds in which a card is gone, and what its place means with it.
+const GONE: f64 = 0.085
 
 /// A place for one card. Its nodes are used again for the next item that scrolls in.
 pub struct Slot {
@@ -20,7 +20,16 @@ pub struct Slot {
     pub index: u64 = 0
     /// How far it still is from its own place.
     pub off: Spring = Spring { pull: 60.0, near: 0.5 }
-    pub show: Spring = CARD
+    /// How far it has come. It begins with `dim` of it there, and `rise` pixels below its row.
+    pub show: Clock = Clock { at: 1.0, to: 1.0 }
+    pub dim: f64 = 0.0
+    pub rise: f64 = 0.0
+    /// It comes when the others are at their places.
+    pub late: bool = false
+    /// It goes out where it is and comes in again where it belongs now: no card passes over another.
+    pub hop: bool = false
+    /// The veil shows instead of it, or its words wait until their cover has gone.
+    pub held: bool = false
     pub press: Spring = Spring { at: 1.0, to: 1.0, pull: 80.0, near: 0.0008 }
     pub over_show: Spring = Spring { pull: 60.0, near: 0.004 }
     /// The card holds some drawing of this item, and it is the newest.
@@ -32,19 +41,49 @@ pub struct Slot {
     pub turns: bool = false
     /// Nothing is missing on it: the preview is there, or it is not to show.
     pub whole: bool = false
-    /// The item is gone; the card fades out.
+    /// Where the star stands on it.
+    pub star: f64 = 0.0
+    /// It is not in the row any more, and goes out.
     pub leaving: bool = false
     /// The item has letters whose fonts are still being loaded.
     pub waits: bool = false
 }
 fn Slot.still(s: Slot) -> bool { s.id == "" || s.off.still() && s.show.still() && s.press.still() && s.over_show.still() }
-fn Slot.step(mut s: Slot, dt: f64) {
+/// How much of the card is there.
+fn Slot.part(s: Slot) -> f64 { s.dim + (1.0 - s.dim) * ease(s.show.at) }
+/// Nothing may take its place before it has gone. What the tab or the search leaves out goes down or up out of the way.
+fn Slot.stays(s: Slot) -> bool { s.id != "" && (s.hop || s.leaving && s.rise == 0.0) }
+fn Slot.come(mut s: Slot, dim: f64, rise: f64, time: f64) {
+    s.show = Clock { at: 0.0, to: 1.0, time }
+    s.dim = dim
+    s.rise = rise
+}
+fn Slot.go(mut s: Slot, rise: f64, time: f64) {
+    s.show.to = 0.0
+    s.show.time = time
+    s.dim = 0.0
+    s.rise = rise
+}
+/// Whether there is room in the row for the cards that go to other places: one that leaves still stands where they go
+/// to, they are on their way, or they are there.
+@derive(Copy, Eq)
+pub enum Room { Taken, Free, Clear }
+fn Slot.step(mut s: Slot, dt: f64, room: Room) {
     if s.id == "" { return }
-    s.off.step(dt)
-    if s.drawn || !s.waits { s.show.step(dt) }
+    if room != .Taken { s.off.step(dt) }
+    if room == .Clear { s.late = false }
+    if !s.late && (s.drawn || !s.waits) { s.show.step(dt) }
     s.press.step(dt)
+    if s.held { return }
     s.over_show.step(dt)
-    if s.leaving && s.show.still() { s.free() }
+    if s.show.at > 0.0 { return }
+    if s.leaving { s.free() }
+    if s.hop {
+        s.hop = false
+        s.off.jump(0.0)
+        s.come(0.0, -4.0, 0.092)
+        s.late = true
+    }
 }
 fn Slot.free(mut s: Slot) {
     s.id = ""
@@ -55,10 +94,15 @@ fn Slot.free(mut s: Slot) {
     s.whole = false
     s.leaving = false
     s.waits = false
+    s.late = false
+    s.hop = false
+    s.held = false
     s.card.anew()
     s.over.anew()
     s.off.jump(0.0)
-    s.show = CARD
+    s.show.jump(1.0)
+    s.dim = 0.0
+    s.rise = 0.0
     s.press.jump(1.0)
     s.over_show.jump(0.0)
 }
@@ -149,7 +193,7 @@ fn App.lacks(a: App) -> Option<u64> needs { Cairo } {
     for i in 0..a.slots.len() {
         let s = a.slots[i]
         if s.id == "" || s.leaving || s.waits && !a.s.fonts.whole() { continue }
-        let cost = (a.start(s.index) + a.spot.pitch() / 2.0 - middle).abs() + if !s.drawn { 0.0 } else if !s.fresh || s.turns { 100000.0 } else if !s.whole && s.over_show.still() && a.preview_ready(s.index) { 200000.0 } else { continue }
+        let cost = (a.start(s.index) + a.spot.pitch() / 2.0 - middle).abs() + if !s.drawn { 0.0 } else if !s.fresh || s.turns { 100000.0 } else if !s.whole && (s.held || s.over_show.still()) && a.preview_ready(s.index) { 200000.0 } else { continue }
         if cost < rank { rank = cost; best = .Some(i) }
     }
     best
@@ -176,10 +220,18 @@ fn App.paint(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
     }
     a.dirty = true
     let new = !a.slots[i].drawn
-    a.draw_card(i, !new && (a.slots[i].fresh || a.slots[i].turns))?
+    let turns = a.slots[i].turns && !new
+    // Words that wait for their cover to go are drawn anew where they wait.
+    a.draw_card(i, turns || !new && a.slots[i].fresh && !a.slots[i].held)?
+    if turns { a.turn_cover(i) }
     if !new { return }
     // Cards that come in after the panel fade in; the ones it brought are simply there.
-    if a.swap { a.slots[i].show.at = DIM } else if a.reveal.at > 0.3 && a.scroll.still() { a.slots[i].show.at = 0.0 }
+    if a.slots[i].held {} else if a.swap is .Some(n) { a.slots[i].come(if a.slots[i].index < n { DIM } else { 0.0 }, 6.0, 0.065) }
+    else if a.reveal.at > 0.3 && a.scroll.still() && a.in_sight(a.slots[i].index, a.scroll.at) {
+        // While the panel itself still comes, a rise of its own would be one motion too many.
+        a.slots[i].come(0.0, if a.reveal.still() { 7.0 } else { 0.0 }, if a.reveal.still() { 0.112 } else { GONE })
+        a.slots[i].late = a.reveal.still()
+    }
     if a.item_at(a.slots[i].index) is .Some(at) { a.want_preview(at) }
 }
 
@@ -190,10 +242,11 @@ fn App.draw_on(mut a: App, i: u64, mut n: Node) -> bool needs { Sys } fails { st
     let h = a.spot.card_h
     let item = a.items[at].clone()
     item.sensitive = covers(item, a.look.peek)
-    let extra: Option<Extra> = if item.sensitive { .None } else { a.preview_of(at) }
+    let extra: Option<Extra> = if item.sensitive { .None } else { a.preview_of(item) }
     let k = a.s.sketch(w, h, a.scale)?
     k.pen.card(mut a.look, item, w, h, if extra is .Some(x) { .Some(x) } else { .None })
     a.s.finish(k, mut n, w, h)
+    a.slots[i].star = a.look.star
     item.sensitive || extra is .Some(_)
 }
 /// Draws a slot's card anew, in its place or, with `turn`, to fade to it.
@@ -207,23 +260,31 @@ fn App.draw_card(mut a: App, i: u64, turn: bool) needs { Sys } fails { std.os.Er
 /// Where a slot's card is in the window now.
 fn App.card_at(a: App, i: u64) -> (f64, f64) {
     let s = a.slots[i]
-    a.spot.card(a.start(s.index) + s.off.at - a.scroll.at)
+    let (x, y) = a.spot.card(a.start(s.index) + s.off.at - a.scroll.at)
+    let aside = s.rise * (1.0 - ease(s.show.at))
+    if a.spot.side { (x + aside, y) } else { (x, y + aside) }
+}
+/// How much of the card of slot `i` is there for what lies on it.
+fn App.part_of(a: App, i: u64) -> f64 {
+    if a.is_veiled(i) { 1.0 - ramp(0.0, 0.12, a.veil.go.at) } else if a.slots[i].drawn { a.slots[i].part() } else { 0.0 }
 }
 
 fn App.lay_card(mut a: App, i: u64, dx: f64, dy: f64, fade: f64, row: Rect) needs { Sys } fails { std.os.Errno } {
     let (cx, cy) = a.card_at(i)
     let x = cx + dx
     let y = cy + dy
-    let show = std.num.clamp(a.slots[i].show.at, 0.0, 1.0)
-    let live = a.slots[i].id != "" && a.slots[i].drawn
-    // Its place belongs to another item already, so one that leaves keeps the drawing it has, and its size.
+    let show = a.slots[i].part()
+    let live = a.slots[i].id != "" && a.slots[i].drawn && !a.is_veiled(i)
+    // Its place belongs to another item already, so one that leaves keeps the drawing it has.
     let gone = a.slots[i].leaving
-    let size = a.slots[i].press.at * if gone { 1.0 } else { 0.96 + 0.04 * std.num.min(show / DIM, 1.0) }
+    let size = a.slots[i].press.at
     let covered = a.slots[i].covered && a.slots[i].over_show.still()
     let card = a.slots[i].card
     let low = if live && !covered { fade * show } else { 0.0 }
     if !a.s.place(mut card, x, y, size, low, row) {
         if gone { low = 0.0 } else {
+            // Drawn anew it has its words, and those are not for a cover that is still going.
+            if a.slots[i].held { a.end_veil() }
             let whole = a.draw_on(i, mut card)?
             if !a.slots[i].covered { a.slots[i].whole = whole; a.slots[i].fresh = true }
         }
@@ -239,33 +300,109 @@ fn App.lay_card(mut a: App, i: u64, dx: f64, dy: f64, fade: f64, row: Rect) need
     a.slots[i].over = over
 }
 
-/// The bright line around the chosen card, a little away from it. While another is chosen the old one fades.
-@derive(Copy)
+/// The bright line around the chosen card, a little away from it, and at the end of the card's first line its age and what
+/// Enter does. While another is chosen the light of the old one goes back.
 pub struct Ring {
     pub node: Node = Node {}
-    pub index: u64 = 0
-    pub show: Spring = Spring { pull: QUICK, near: 0.004 }
+    pub key: Node = Node {}
+    /// The clip it is for.
+    pub id: str = ""
+    /// How far the light has gone along the line.
+    pub show: Clock = Clock {}
+    /// How much of the line is there, how far the age has made room, and how much of the button is there.
+    pub line: f64 = 0.0
+    priv age: f64 = 0.0
+    priv chip: f64 = 0.0
+    /// The light goes from right to left.
+    priv back: bool = false
+    /// How far the light had gone when it was painted last, and whether the button is to be drawn again.
+    priv painted: f64 = -1.0
+    pub stale: bool = true
+    /// How wide the button is.
+    priv wide: f64 = 0.0
 }
-/// Lays `n` around the card at `index`, `out` pixels away from it, drawing it first when it has to be.
-fn App.lay_around(mut a: App, mut n: Node, index: u64, seen: f64, out: f64, width: f64, color: u32, dx: f64, dy: f64, row: Rect) needs { Sys } fails { std.os.Errno } {
-    let w = a.spot.card_w + out * 2.0
-    let h = a.spot.card_h + out * 2.0
-    let x: f64 = 0.0
-    let y: f64 = 0.0
-    let size: f64 = 1.0
-    let shade: f64 = 0.0
-    if a.slot_at(index) is .Some(i) {
-        let at = a.card_at(i)
-        x = at.0 - out + dx
-        y = at.1 - out + dy
-        size = a.slots[i].press.at
-        shade = seen * a.slots[i].show.at
+/// How far the line around the chosen card is from it.
+const RING_OUT: f64 = CLEAR - 1.0
+fn toward(x: f64, to: f64, by: f64) -> f64 { if x < to { std.num.min(x + by, to) } else { std.num.max(x - by, to) } }
+fn Ring.still(r: Ring) -> bool { let to = r.show.to; r.show.at == to && r.line == to && r.age == to && r.chip == to }
+/// `far`: the share of its time that this frame is. `fast`: how many times as fast the line comes.
+fn Ring.step(mut r: Ring, far: f64, fast: f64) {
+    if r.still() { return }
+    let on = r.show.to == 1.0
+    r.show.at = toward(r.show.at, r.show.to, far)
+    r.line = toward(r.line, r.show.to, far * if on { fast } else { 2.5 })
+    r.age = toward(r.age, r.show.to, far / if on { 0.52 } else { 0.56 })
+    r.chip = toward(r.chip, if on && r.show.at < 0.41 { 0.0 } else { r.show.to }, far / if on { 0.3 } else { 0.19 })
+    r.stale = true
+}
+/// It is where it was going.
+fn Ring.settle(mut r: Ring) {
+    r.show.jump(r.show.to)
+    r.line = r.show.to
+    r.age = r.show.to
+    r.chip = r.show.to
+    r.stale = true
+}
+/// The light goes to the card of `id`.
+fn App.light(mut a: App, id: str) {
+    let old = std.mem.replace(mut a.ring, Ring {})
+    let new = std.mem.replace(mut a.ring_was, Ring {})
+    if new.id != id { new = Ring { node: new.node, key: new.key, id: id.clone(), back: a.place_of(id) < a.place_of(old.id) } }
+    new.show.to = 1.0
+    old.show.to = 0.0
+    a.ring = new
+    a.ring_was = old
+}
+fn App.step_rings(mut a: App, dt: f64) {
+    // It comes when its card is nearly there.
+    let ready = if a.slot_of(a.ring.id) is .Some(i) { !a.slots[i].late && !a.is_veiled(i) && a.slots[i].off.at.abs() < 0.72 * a.spot.pitch() } else { true }
+    let far = dt / a.look.pace.focus
+    if ready { a.ring.step(far, if a.look.motion == .Yobu { 1.0 } else { 8.0 }) }
+    a.ring_was.step(far, 1.0)
+}
+/// Lays `n` around the card of slot `i`, `out` pixels away from it. False: it has to be drawn for that.
+fn App.put_around(mut a: App, mut n: Node, slot: Option<u64>, seen: f64, out: f64, dx: f64, dy: f64, row: Rect) -> bool {
+    let .Some(i) = slot else { return a.s.place(mut n, 0.0, 0.0, 1.0, 0.0, row) }
+    let (x, y) = a.card_at(i)
+    if seen > 0.0 && n.w != a.spot.card_w + out * 2.0 { return false }
+    a.s.place(mut n, x - out + dx, y - out + dy, a.slots[i].press.at, seen, row)
+}
+/// The faint line around the card under the pointer.
+fn App.lay_edge(mut a: App, hot: f64, dx: f64, dy: f64, row: Rect) needs { Sys } fails { std.os.Errno } {
+    let i = a.slot_at(a.hot_was)
+    let seen = if i is .Some(n) { hot * a.part_of(n) } else { 0.0 }
+    let n = a.edge
+    if !a.put_around(mut n, i, seen, 0.0, dx, dy, row) {
+        let k = a.s.sketch(a.spot.card_w, a.spot.card_h, a.scale)?
+        k.pen.outline(rect(0.0, 0.0, a.spot.card_w, a.spot.card_h), ROUND, a.look.theme.line, 1.0)
+        a.s.finish(k, mut n, a.spot.card_w, a.spot.card_h)
+        let _ = a.put_around(mut n, i, seen, 0.0, dx, dy, row)
     }
-    if (shade <= 0.0 || n.w == w && n.h == h) && a.s.place(mut n, x, y, size, shade, row) { return }
-    let k = a.s.sketch(w, h, a.scale)?
-    k.pen.outline(rect(0.0, 0.0, w, h), ROUND + out, color, width)
-    a.s.finish(k, mut n, w, h)
-    let _ = a.s.place(mut n, x, y, size, shade, row)
+    a.edge = n
+}
+fn App.lay_ring(mut a: App, mut r: Ring, marked: f64, dx: f64, dy: f64, row: Rect) needs { Sys } fails { std.os.Errno } {
+    let i = a.slot_of(r.id)
+    let part = if i is .Some(n) { marked * a.part_of(n) } else { 0.0 }
+    let seen = if r.line == 0.0 { 0.0 } else if r.show.to == 1.0 { part * (0.32 + 0.68 * ease(r.line)) } else { part * ease(r.line) }
+    let at = if a.look.motion == .Yobu { 1.0 } else { r.show.at }
+    if seen > 0.0 && r.painted != at || !a.put_around(mut r.node, i, seen, RING_OUT, dx, dy, row) {
+        let w = a.spot.card_w + RING_OUT * 2.0
+        let h = a.spot.card_h + RING_OUT * 2.0
+        let k = a.s.sketch(w, h, a.scale)?
+        k.pen.path(rect(1.5, 1.5, w - 3.0, h - 3.0), round(ROUND + RING_OUT - 1.5))
+        if at == 1.0 { k.pen.color(a.look.theme.accent) } else { k.pen.ring_light(a.look.pace, a.look.theme.accent, w, h, a.look.pace.curve(at), r.back) }
+        Cairo.set_line_width(k.pen.c, 3.0)
+        Cairo.stroke(k.pen.c)
+        a.s.finish(k, mut r.node, w, h)
+        r.painted = at
+        let _ = a.put_around(mut r.node, i, seen, RING_OUT, dx, dy, row)
+    }
+    let .Some(n) = i else { let _ = a.s.place(mut r.key, 0.0, 0.0, 1.0, 0.0, row); return }
+    let plain = if a.item_at(a.place_of(r.id)) is .Some(at) { !a.items[at].placeholder } else { true }
+    let lit = if plain && r.age + r.chip > 0.0 && !a.is_veiled(n) { part } else { 0.0 }
+    if r.stale && lit > 0.0 { r.stale = false; a.draw_key(mut r)? }
+    let (x, y) = a.card_at(n)
+    let _ = a.s.place(mut r.key, x + a.spot.card_w - 16.0 - r.key.w + dx, y + 10.0 + dy, 1.0, lit, row)
 }
 
 /// The hand on the row. It moves in fewer and larger steps than there are frames, 125 a second or so. The row follows
@@ -327,25 +464,13 @@ pub fn App.roll_to(mut a: App, to: f64) needs { std.sys.Clock } {
 pub fn App.pick(mut a: App, index: u64, follow: bool) needs { std.sys.Clock } {
     let n = a.shown.len()
     a.sel = if n == 0 { 0 } else { std.num.min(index, n - 1) }
-    if a.sel != a.ring.index {
-        let spare = a.ring_was
-        a.ring_was = a.ring
-        a.ring = spare
-        a.ring.index = a.sel
-        a.ring.show.jump(0.7)
-        a.ring_was.show.to = 0.0
-    }
-    a.ring.show.to = 1.0
-    a.stale.key = true
+    let id = a.id_at(a.sel)
+    if id != a.ring.id { a.light(id) }
     // A hidden clip shows only while it is chosen.
-    if a.look.peek != "" {
-        let id = if a.item_at(a.sel) is .Some(at) { a.items[at].id.clone() } else { "" }
-        if id != a.look.peek { a.peek_at("") }
-    }
+    if a.look.peek != "" && a.look.peek != id { a.peek_at("") }
     a.still_asks()
     if follow {
         // Chosen by hand: that is known before it is to see.
-        let id = a.id_at(a.sel)
         a.sight_was.chosen = .Some(id.clone())
         a.sight.chosen = .Some(id)
         let at = a.start(a.sel)
@@ -368,12 +493,51 @@ fn under(tab: u64, item: yobu.base.Item) -> bool {
 pub enum Change {
     /// The same question, asked again: cards keep their places, and the row stays where it is.
     Refresh
-    /// Another tab or other words: start from the first card.
+    /// Another tab, or other words: start from the first card.
+    Tab
     Other
 }
 
-/// Puts new items in the row. Cards that stay slide to their new places, others fade. The answer to another question
-/// takes the place of the last one at once.
+/// Whatever still moves for an earlier change is where it was going.
+fn App.settle_row(mut a: App) needs { Cairo } {
+    a.end_veil()
+    for x in mut a.slots {
+        if x.id == "" { continue }
+        if x.leaving { x.free(); continue }
+        if x.hop { x.hop = false; x.show.jump(1.0) }
+        x.late = false
+        x.off.jump(0.0)
+    }
+}
+/// Where the card of slot `i` is along the row.
+fn App.along(a: App, i: u64) -> f64 { a.start(a.slots[i].index) + a.slots[i].off.at }
+/// Cards that would pass over others go out and come in at their new places: as few as it takes, and of two the one
+/// that is another now.
+fn App.part_ways(mut a: App) {
+    loop {
+        let most: u64 = 0
+        let one: u64 = 0
+        for i in 0..a.slots.len() {
+            let s = a.slots[i]
+            if s.id == "" || s.leaving || s.hop { continue }
+            let n: u64 = 0
+            for k in 0..a.slots.len() {
+                let x = a.slots[k]
+                if x.id == "" || x.leaving || x.hop { continue }
+                let gap = a.along(k) - a.along(i)
+                if s.index < x.index && gap < -1.0 || s.index > x.index && gap > 1.0 { n += 2 }
+            }
+            if n > 0 && (!s.fresh || s.id == a.pin.id) { n += 1 }
+            if n > most { most = n; one = i }
+        }
+        if most == 0 { return }
+        a.slots[one].hop = true
+        a.slots[one].go(-4.0, 0.084)
+    }
+}
+
+/// Puts new items in the row. Cards that stay slide to their new places once those that go have gone. The answer to
+/// another question takes the place of the last one at once.
 pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs { Sys } {
     let old = std.mem.take(mut a.items)
     let old_shown = std.mem.take(mut a.shown)
@@ -388,7 +552,7 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
     }
     a.items = items
     let shift: f64 = 0.0
-    if how == .Other { shift = -a.scroll.at; a.scroll.jump(0.0) } else if a.scroll.at > 150.0 {
+    if how != .Refresh { shift = -a.scroll.at; a.scroll.jump(0.0) } else if a.scroll.at > 150.0 {
         // Something came before the cards in view: they stay where they are.
         let first: Option<u64> = .None
         for i in 0..a.slots.len() {
@@ -401,42 +565,68 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
         a.scroll.at += shift
         a.scroll.to = std.num.clamp(a.scroll.to + shift, 0.0, a.most())
     }
-    a.swap = how == .Other && a.reveal.still()
+    a.swap = if how != .Refresh && a.reveal.still() { .Some(old_shown.len()) } else { .None }
     a.scouted = a.near().0
     let far = a.spot.reach() + 700.0
+    // What goes now. Of more than one, none is shown going.
+    let gone: Vec<u64> = []
+    for i in 0..a.slots.len() { let s = a.slots[i]; if s.id != "" && !s.leaving && !place.contains(s.id) { gone.push(i) } }
+    if how != .Refresh { a.end_veil() } else if gone.len() > 0 { a.settle_row() }
+    if gone.len() == 1 && how == .Refresh {
+        let i = gone[0]
+        let item = old[old_shown[a.slots[i].index]].clone()
+        if a.open && a.reveal.still() && a.in_sight(a.slots[i].index, a.scroll.at - shift) && a.slots[i].drawn && !item.placeholder && a.look.offer.asks != item.id {
+            a.take_veil(i, Veil { marked: chosen == item.id, item: .Some(item), go: Clock { to: 1.0, time: a.look.pace.remove } })
+        }
+    }
     for i in 0..a.slots.len() {
         if a.slots[i].id == "" { continue }
         let was = a.slots[i].index
-        if !a.slots[i].leaving && place.lookup(a.slots[i].id) is .Some(now) {
-            if !(old[old_shown[was]] == a.items[a.shown[now]]) { a.slots[i].fresh = false }
-            if old[old_shown[was]].sensitive != a.items[a.shown[now]].sensitive { a.slots[i].turns = true }
-            // Copied again, it is still the same clip: its preview stays.
-            let made = a.items[a.shown[now]].created_at
-            if old[old_shown[was]].created_at != made && a.talk.seen.remove(a.slots[i].id) is .Some(s) { s.created = made; a.talk.seen.insert(a.slots[i].id.clone(), s) }
+        if place.lookup(a.slots[i].id) is .Some(now) {
+            if a.slots[i].leaving {
+                // It is back.
+                a.slots[i].leaving = false
+                a.slots[i].fresh = false
+                a.slots[i].show.to = 1.0
+                if a.is_veiled(i) { a.veil.go.to = 0.0 }
+            } else {
+                if !(old[old_shown[was]] == a.items[a.shown[now]]) { a.slots[i].fresh = false }
+                if old[old_shown[was]].sensitive != a.items[a.shown[now]].sensitive { a.slots[i].turns = true }
+                // Copied again, it is still the same clip: its preview stays.
+                let made = a.items[a.shown[now]].created_at
+                if old[old_shown[was]].created_at != made && a.talk.seen.remove(a.slots[i].id) is .Some(s) { s.created = made; a.talk.seen.insert(a.slots[i].id.clone(), s) }
+            }
             a.slots[i].index = now
             a.slots[i].off.at = std.num.clamp(a.slots[i].off.at + a.start(was) - a.start(now) + shift, -far, far)
-            if how == .Other {
-                if a.slots[i].off.at.abs() > 1.0 { a.slots[i].show.at = DIM }
+            a.slots[i].off.pull = 8.88 / a.look.pace.shift
+            if how != .Refresh {
+                if a.slots[i].off.at.abs() > 1.0 { a.slots[i].come(DIM, 6.0, 0.065) }
                 a.slots[i].off.jump(0.0)
+                a.slots[i].hop = false
+                a.slots[i].late = false
             }
-        } else if how == .Other { a.slots[i].free() } else {
-            a.slots[i].leaving = true
-            a.slots[i].show.to = 0.0
+        } else {
             a.slots[i].off.jump(a.slots[i].off.at + shift)
+            // What the tab or the search leaves out makes room at once where the new row has a card.
+            let out = how != .Refresh || a.slots[i].leaving && !a.slots[i].stays()
+            if out && a.along(i) < a.start(a.shown.len()) - 1.0 { a.slots[i].free(); continue }
+            if a.slots[i].leaving { continue }
+            a.slots[i].leaving = true
+            if how == .Tab { a.slots[i].go(5.0, 0.15) } else if how == .Other { a.slots[i].go(-5.0, 0.067) } else { a.slots[i].go(0.0, GONE) }
         }
     }
+    if how == .Refresh { a.part_ways() }
     // The chosen item keeps its mark; when it is gone, the card that took its place gets it.
-    let index = if how == .Other { 0 } else { place.lookup(chosen) ?? a.sel }
-    a.ring_was.show.jump(0.0)
-    if place.contains(chosen) { a.ring.index = index }
+    let index = if how != .Refresh { 0 } else { place.lookup(chosen) ?? a.sel }
     a.hot = place.lookup(hot)
     if place.lookup(hot_was) is .Some(i) { a.hot_was = i } else { a.hot_show.jump(0.0) }
-    if how == .Other { a.anew = true } else {
+    if how != .Refresh { a.anew = true } else {
         a.sight.lose(place)
         a.sight_was.lose(place)
         if !place.contains(a.held.id) { a.held.id = "" }
     }
     a.pick(index, false)
+    if how != .Refresh { a.ring.settle(); a.ring_was.settle() }
     // The field says how many there are.
     a.stale.search = true
     a.stale.bar = true
