@@ -3,7 +3,7 @@ namespace yobu.shelf
 
 /// What is under the pointer.
 @derive(Copy, Eq)
-pub enum Spotted { Nothing, Card(u64), Deed(u64), Tab(u64), Search, Settings, Close, Page(u64), Way(u64) }
+pub enum Spotted { Nothing, Card(u64), Offer(u64, u64), Deed(u64), Tab(u64), Search, Settings, Close, Page(u64), Way(u64) }
 
 @derive(Copy)
 pub struct Hand {
@@ -65,7 +65,9 @@ fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
     if !a.spot.list.has(x, y) { return .Nothing }
     if a.deed_at(x, y) is .Some(i) { return .Deed(i) }
     let id = a.card_seen(a.place_under(x, y))
-    if id == "" { .Nothing } else { .Card(a.place_of(id)) }
+    if id == "" { return .Nothing }
+    let index = a.place_of(id)
+    if a.offer_at(index, x, y) is .Some(n) { .Offer(index, n) } else { .Card(index) }
 }
 
 /// The pointer is at `x`, `y`, or gone.
@@ -93,16 +95,17 @@ pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     if a.hand.dragging { return }
     let at = if a.hand.quiet { Spotted.Nothing } else { a.spotted(a.hand.x, a.hand.y) }
     let was = a.hand.at
-    let hot: Option<u64> = match at { .Card(i) => .Some(i), .Deed(_) => a.hot, _ => .None }
-    if a.hand.down is .Card(_) || a.hand.down is .Deed(_) { at = if a.held.box.has(a.hand.x, a.hand.y) { a.hand.down } else { .Nothing }; hot = a.hot }
+    let hot: Option<u64> = match at { .Card(i) => .Some(i), .Offer(i, _) => .Some(i), .Deed(_) => a.hot, _ => .None }
+    if a.hand.down is .Card(_) || a.hand.down is .Offer(_, _) || a.hand.down is .Deed(_) { at = if a.held.box.has(a.hand.x, a.hand.y) { a.hand.down } else { .Nothing }; hot = a.hot }
     if hot != a.hot {
         a.hot = hot
         a.hot_show.to = 0.0
         a.hot_at = if hot is .Some(_) { .Some(std.sys.Clock.now() + 40000000) } else { .None }
         a.dirty = true
     }
-    if at == was { return }
     a.hand.at = at
+    a.light_offer()
+    if at == was { return }
     if at is .Deed(_) || was is .Deed(_) { a.stale.bar = true }
     if at is .Tab(_) || was is .Tab(_) { a.stale.tabs = true }
     if at == .Settings || at == .Close || was == .Settings || was == .Close { a.stale.buttons = true }
@@ -139,6 +142,8 @@ fn App.down(mut a: App) needs { Sys } {
             if a.held.id != "" && a.slot_at(i) is .Some(s) { a.slots[s].press.to = 0.985; a.dirty = true }
         }
         .Deed(n) => a.held = Held { id: a.id_at(a.hot_was), deed: a.bar[n].clone(), box: a.deed_box(n) }
+        // The question whether to replace a theme comes where the button to use it was clicked.
+        .Offer(i, n) => a.held = Held { id: if twice { "" } else { a.id_at(i) }, box: a.offers(i)[n] }
         // A card comes to where this button stood.
         .Way(_) => a.held = Held { box: rect(a.hand.x - 20.0, a.hand.y - 20.0, 40.0, 40.0) }
         // The settings window has the keyboard while it is open.
@@ -159,11 +164,12 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
     // The compositor lets go of the button when the shelf closes: that is no click.
     if !a.open || began != a.hand.at { a.look_under(); return }
     let Held { id, deed, box, .. } = std.mem.replace(mut a.held, Held {})
-    if began is .Card(_) || began is .Deed(_) || began is .Way(_) { a.held = Held { box, until: std.sys.Clock.now() + TWICE } }
+    if began is .Card(_) || began is .Offer(_, _) || began is .Deed(_) || began is .Way(_) { a.held = Held { box, until: std.sys.Clock.now() + TWICE } }
     let i = a.place_of(id)
     match began {
         .Card(_) => { if i != AWAY { a.pick(i, false) }; a.use_card(id, a.s.pressed_ctrl())? }
         .Deed(_) => if i != AWAY { a.pick(i, false); a.deed(i, deed)? }
+        .Offer(_, n) => if i != AWAY { a.pick(i, false); a.press_offer(i, n)? }
         .Tab(i) => a.choose_tab(i)
         .Settings => a.open_prefs()?
         .Close => if a.prefs.root == 0 { a.hide() }
@@ -172,10 +178,15 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
         _ => {}
     }
 }
-/// What Enter or a click does with the clip whose card it means. With Ctrl held a link opens.
+/// What Enter or a click does with an item. With Ctrl held a link opens, and a theme is used.
+fn App.main_deed(a: App, index: u64, ctrl: bool) -> str {
+    let kind = if a.item_at(index) is .Some(at) { a.items[at].kind.clone() } else { "" }
+    if ctrl && kind == "url" { "open" } else if ctrl && a.theme_at(index) is .Some(_) { "use" } else { "paste" }
+}
+/// What Enter or a click does with the clip whose card it means.
 fn App.use_card(mut a: App, id: str, ctrl: bool) needs { Sys } fails { std.os.Errno } {
     let i = a.place_of(id)
-    if a.item_at(i) is .Some(at) { a.deed(i, if ctrl && a.items[at].kind == "url" { "open" } else { "paste" })?; return }
+    if a.item_at(i) is .Some(_) { a.deed(i, a.main_deed(i, ctrl))?; return }
     // The answer to a search has taken its place, and is not to see yet.
     if id != "" { a.paste(yobu.base.Params { id: .Some(id.clone()), action: "paste" })? }
 }
@@ -240,6 +251,7 @@ pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
             if !a.send("action", p, .Open) { return }
             if a.prefs.root == 0 { a.hide() }
         }
+        "use" => a.press_offer(index, 1)?
         "scan" => {
             if a.items[at].metadata.vision is .Some(_) { let _ = a.send("vision_details", p, .Details); return }
             p.action = "reanalyze"
@@ -287,6 +299,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         }
         return
     }
+    if a.press_answer(k)? { return }
     let n = a.shown.len()
     if k.sym == ESCAPE { a.hide(); return }
     if k.sym == TAB || k.sym == BACK_TAB {
@@ -347,7 +360,7 @@ fn App.screenful(a: App) -> u64 {
 
 /// Text from the clipboard for the search field.
 pub fn App.pasted(mut a: App, text: str) needs { Sys } fails { std.os.Errno } {
-    if text == "" { return }
+    if a.took_theme(text) || text == "" { return }
     if a.prefs.root != 0 && a.s.focus == a.prefs.root { a.type_prefs(text)?; return }
     if !a.typing { return }
     a.query.insert(text)

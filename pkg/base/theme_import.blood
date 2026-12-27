@@ -1,0 +1,185 @@
+/// Themes of T3 Code and VS Code, turned into ours: the ground, the accent and the colours of words. Surfaces are
+/// always worked out, and so is every colour of words that could not be read where Yobu uses it.
+/// Where each colour is taken from follows T3 Code (`vscodeThemeImport.ts`), MIT licensed.
+namespace yobu.base
+
+/// A name in a file of theirs and the colour of ours it becomes.
+struct Taken { from: str, place: u64 }
+const T3_COLORS: [Taken; 5] = [
+    Taken { from: "text", place: TEXT }, Taken { from: "textMuted", place: MUTED }, Taken { from: "accentForeground", place: ON_ACCENT }
+    Taken { from: "messageAction", place: STAR }, Taken { from: "errorForeground", place: DANGER }
+]
+const T3_CODE: [Taken; 4] = [
+    Taken { from: "keyword", place: KEYWORD }, Taken { from: "string", place: STRING }, Taken { from: "number", place: NUMBER }, Taken { from: "comment", place: COMMENT }
+]
+/// Tried in order.
+const VSCODE_COLORS: [Taken; 5] = [
+    Taken { from: "editor.foreground", place: TEXT }, Taken { from: "foreground", place: TEXT }, Taken { from: "descriptionForeground", place: MUTED }
+    Taken { from: "editorError.foreground", place: DANGER }, Taken { from: "errorForeground", place: DANGER }
+]
+const VSCODE_ACCENTS: [str; 6] = ["focusBorder", "button.background", "textLink.foreground", "activityBarBadge.background", "progressBar.background", "badge.background"]
+const VSCODE_SCOPES: [Taken; 6] = [
+    Taken { from: "keyword.control", place: KEYWORD }, Taken { from: "keyword", place: KEYWORD }, Taken { from: "storage", place: KEYWORD }
+    Taken { from: "string.quoted", place: STRING }, Taken { from: "constant.numeric", place: NUMBER }, Taken { from: "comment", place: COMMENT }
+]
+/// What T3 Code takes for a colour its file leaves out.
+const T3_DARK: u32 = 0x1f1a24ff
+const T3_LIGHT: u32 = 0xfdf7fdff
+const T3_ACCENT: u32 = 0xdb2777ff
+
+fn from_t3(src: [u8], top: Vec<Entry>) -> Theme fails { Flaw } {
+    let words = named(top, src, "appearance") ?? Entry {}
+    let dark = match words.value(src).as_str() ?? "" {
+        "dark" => true, "light" => false
+        _ => fail flaw(src, words.at, "\"appearance\" has to be \"light\" or \"dark\".")
+    }
+    let t = Theme { name: borrowed_name(src, top, ["name"], "T3 Code theme") }
+    let .Some(colors) = named(top, src, "colors") else { fail Flaw { why: "The theme has no \"colors\"." } }
+    let code: Vec<Entry> = if named(top, src, "syntax") is .Some(x) { x.entries(src) } else { [] }
+    t.wear(dark, t3_side(src, dark, colors.entries(src), top, code)?)
+    if named(top, src, "variants") is .Some(all) {
+        if named(all.entries(src), src, if dark { "light" } else { "dark" }) is .Some(other) { t.wear(!dark, t3_side(src, !dark, other.entries(src), [], code)?) }
+    }
+    t
+}
+fn Theme.wear(mut t: Theme, dark: bool, s: Side) { if dark { t.dark = .Some(s) } else { t.light = .Some(s) } }
+
+/// `seeds` may name the canvas and the accent once more.
+fn t3_side(src: [u8], dark: bool, colors: Vec<Entry>, seeds: Vec<Entry>, code: Vec<Entry>) -> Side fails { Flaw } {
+    let ground = if dark { T3_DARK } else { T3_LIGHT }
+    let canvas = solid(src, colors, "canvas", ground)? ?? solid(src, seeds, "canvas", ground)? ?? ground
+    let accent = solid(src, colors, "accent", canvas)? ?? solid(src, seeds, "accent", canvas)? ?? T3_ACCENT
+    // Some of their themes have an accent too dim to be seen as a line, and another one for the ring.
+    if contrast(accent, canvas) < 3.0 {
+        let ring = solid(src, colors, "focus", canvas)? ?? accent
+        if contrast(ring, canvas) >= 3.0 { accent = ring }
+    }
+    let s = Side { canvas, accent }
+    for x in T3_COLORS { if named(colors, src, x.from) is .Some(e) { s.take(x.place, e.tint_in(src)) } }
+    if named(code, src, if dark { "dark" } else { "light" }) is .Some(styles) {
+        let all = styles.entries(src)
+        for x in T3_CODE {
+            let .Some(style) = named(all, src, x.from) else { continue }
+            if named(style.entries(src), src, "color") is .Some(e) { s.take(x.place, e.tint_in(src)) }
+        }
+    }
+    s
+}
+/// The colour `name` in `list`, on `ground` where it is see-through.
+fn solid(src: [u8], list: Vec<Entry>, name: str, ground: u32) -> Option<u32> fails { Flaw } {
+    let .Some(e) = named(list, src, name) else { return .None }
+    let .Some(t) = e.tint_in(src) else { fail flaw(src, e.at, "${e.said_key(src)} has to be a color like #rrggbb.") }
+    .Some(t.on(ground))
+}
+fn Entry.tint_in(e: Entry, src: [u8]) -> Option<Tint> {
+    let got = try e.value(src).as_str()
+    Tint.of(got.ok()?.trim())
+}
+fn Tint.on(t: Tint, ground: u32) -> u32 { mix(ground, t.color, t.alpha ?? 1.0) }
+
+/// Sets a colour if it can be read wherever it is used, and is not what would come out anyway. What tells the parts of
+/// code apart, and a star from the rest, is the hue: a colour that is too dim for that becomes lighter, on a light side
+/// darker.
+fn Side.take(mut s: Side, place: u64, t: Option<Tint>) {
+    let .Some(tint) = t else { return }
+    if s.own[place] != 0 { return }
+    let filled = s.filled()
+    let color = tint.on(s.canvas)
+    if (place >= KEYWORD || place == STAR) && worst_on(color, [g.color for g in s.grounds(filled, place)]) < 4.5 { color = s.words(filled, place, lch_of(color)) }
+    if filled[place] == color { return }
+    let own = s.own
+    own[place] = color
+    let with = Side { own, ..s }
+    if worst_on(color, [g.color for g in with.grounds(with.filled(), place)]) >= 4.5 { s.own = own }
+}
+
+fn is_vscode(src: [u8], top: Vec<Entry>) -> bool {
+    if named(top, src, "tokenColors") is .Some(e) { if src[e.at] == '[' { return true } }
+    let .Some(colors) = named(top, src, "colors") else { return false }
+    for e in colors.entries(src) {
+        for b in src[e.key..e.key_end] { if b == '.' { return true } }
+    }
+    false
+}
+
+fn from_vscode(src: [u8], top: Vec<Entry>) -> Theme fails { Flaw } {
+    let colors: Vec<Entry> = if named(top, src, "colors") is .Some(x) { x.entries(src) } else { [] }
+    let .Some(ground) = named(colors, src, "editor.background") else { fail Flaw { why: "The VS Code theme has no \"editor.background\"." } }
+    let .Some(paper) = ground.tint_in(src) else { fail flaw(src, ground.at, "\"editor.background\" has to be a color like #rrggbb.") }
+    let canvas = paper.color
+    let dark = match if named(top, src, "type") is .Some(e) { (e.value(src).as_str() ?? "").lower() } else { "" } {
+        "dark" | "hc-black" => true, "light" | "hc-light" => false, _ => luminance(canvas) < MIDDLE
+    }
+    // The first one that stands out from the ground, or the one that does so most.
+    let accent: u32 = 0
+    for name in VSCODE_ACCENTS {
+        let .Some(e) = named(colors, src, name) else { continue }
+        let .Some(t) = e.tint_in(src) else { continue }
+        let c = t.on(canvas)
+        if accent == 0 || contrast(accent, canvas) < 3.0 && contrast(c, canvas) > contrast(accent, canvas) { accent = c }
+    }
+    if accent == 0 || contrast(accent, canvas) < 1.1 { accent = if dark { 0xa5c9d4ff } else { 0x2a6b7eff } }
+    let s = Side { canvas, accent }
+    for x in VSCODE_COLORS { if named(colors, src, x.from) is .Some(e) { s.take(x.place, e.tint_in(src)) } }
+    if named(top, src, "tokenColors") is .Some(e) {
+        let found = e.scoped(src)
+        for i in 0..6 { if found[i] is .Some(c) { s.take(VSCODE_SCOPES[i].place, c.tint_in(src)) } }
+    }
+    let t = Theme { name: borrowed_name(src, top, ["displayName", "name"], "VS Code theme") }
+    t.wear(dark, s)
+    t
+}
+
+/// The colour each of `VSCODE_SCOPES` gets from the rules. As TextMate does it: the longest name that covers the
+/// scope wins, and among those the last rule.
+fn Entry.scoped(e: Entry, src: [u8]) -> [Option<Entry>; 6] {
+    let found: [Option<Entry>; 6] = [.None; 6]
+    let longest: [u64; 6] = [0; 6]
+    for x in e.entries(src) {
+        let rule = x.entries(src)
+        let .Some(settings) = named(rule, src, "settings") else { continue }
+        let .Some(color) = named(settings.entries(src), src, "foreground") else { continue }
+        let .Some(scope) = named(rule, src, "scope") else { continue }
+        let all: Vec<Entry> = if src[scope.at] == '[' { scope.entries(src) } else { [scope] }
+        for one in all {
+            for part in (one.value(src).as_str() ?? "").split(",") {
+                let s = part.trim()
+                if s == "" { continue }
+                for i in 0..6 {
+                    let from = VSCODE_SCOPES[i].from
+                    let covers = from.starts_with(s) && (from.len() == s.len() || from.byte(s.len()) == '.')
+                    if covers && s.len() >= longest[i] {
+                        longest[i] = s.len()
+                        found[i] = .Some(color)
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// A name of theirs as ours may be: nothing that cannot be seen, at most 48 characters, and `one-dark` as `One Dark`.
+fn borrowed_name(src: [u8], top: Vec<Entry>, names: [str], or: str) -> str {
+    for name in names {
+        let .Some(e) = named(top, src, name) else { continue }
+        let all = (e.value(src).as_str() ?? "").trim()
+        let glued = all.split_whitespace().len() == 1
+        let out = ""
+        let n: u64 = 0
+        let first = true
+        let seen = false
+        for c in all.chars() {
+            if n == NAME_LETTERS { break }
+            if unseen(c) { continue }
+            let gap = glued && (c == '-' || c == '_' || c == '.')
+            if gap && first { continue }
+            out.push_scalar(if gap { 32 } else if glued && first && c >= 'a' && c <= 'z' { c - 32 } else { c })
+            if !gap && !space_like(c) { seen = true }
+            first = gap
+            n += 1
+        }
+        if seen { return out.trim() }
+    }
+    or.clone()
+}

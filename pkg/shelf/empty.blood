@@ -67,6 +67,8 @@ struct Says {
     rest: str = ""
     /// The buttons. Enter takes the first.
     ways: Vec<str> = []
+    /// It says why something is off.
+    why: bool = false
 }
 
 fn first_of(word: str) -> str { if word == "" { "" } else { word[..std.text.decode_char(word, 0).len].clone() } }
@@ -81,7 +83,7 @@ fn advice(word: str, before: str, given: str) -> str {
 fn says(tab: u64, word: str, m: Mood) -> Says {
     let (things, front, left, right, how) = LACKS[tab]
     let marks: [str; 3] = [front.clone(), left.clone(), right.clone()]
-    if m.away { return Says { marks, title: "Waiting for Yobu", hint: "Your clips show up here as soon as it answers." } }
+    if m.away { return Says { marks, title: "Waiting for Yobu", hint: "Your clips show up here as soon as it answers.", why: true } }
     let gone = "Clips saved before are not open now."
     if word != "" {
         if tab == 0 { marks[0] = "do-search" }
@@ -91,10 +93,11 @@ fn says(tab: u64, word: str, m: Mood) -> Says {
             word: word.clone()
             hint: if m.unsaved { gone } else if tab == 0 { FEWER.clone() } else { "It may be in another tab." }
             ways: if tab == 0 { [NO_WORDS.clone()] } else { [ALL_CLIPS.clone(), NO_WORDS.clone()] }
+            why: m.unsaved
         }
     }
-    if m.paused && tab != 1 { return Says { marks, title: if tab == 0 { "Nothing here yet" } else { "No $things here" }, hint: "Yobu is paused: what you copy now is not kept." } }
-    if m.unsaved { return Says { marks, title: if tab == 0 { "Copy something" } else { "No $things here" }, hint: gone } }
+    if m.paused && tab != 1 { return Says { marks, title: if tab == 0 { "Nothing here yet" } else { "No $things here" }, hint: "Yobu is paused: what you copy now is not kept.", why: true } }
+    if m.unsaved { return Says { marks, title: if tab == 0 { "Copy something" } else { "No $things here" }, hint: gone, why: true } }
     if tab == 1 { return Says { marks, title: "No favorites yet", hint: "Choose a clip and press", key: "Ctrl+S", rest: "to keep it here for good." } }
     Says { marks, title: if tab == 0 { "Copy something" } else { "No $things yet" }, hint: how.clone() }
 }
@@ -193,9 +196,9 @@ fn App.draw_empty(mut a: App, now: Says, old: Option<Says>) needs { Sys } fails 
     a.empty.stale = false
     let free = a.free()
     let most = std.num.min(free.w - 40.0, WIDEST)
-    let same = if was is .Some(w) { w.hint == now.hint && w.key == now.key } else { false }
+    let same = if was is .Some(w) { w.hint == now.hint && w.key == now.key && w.why == now.why } else { false }
     if !same { a.draw_how(now, most)? }
-    same = if was is .Some(w) { w.title == now.title && w.word == now.word } else { false }
+    same = if was is .Some(w) { w.title == now.title && w.word == now.word && w.why == now.why } else { false }
     if !same { a.draw_what(now, most)? }
     same = if was is .Some(w) { w.ways == now.ways } else { false }
     if !same { a.draw_ways()? }
@@ -237,7 +240,7 @@ fn App.draw_fan(mut a: App, marks: [str; 3]) needs { Sys } fails { std.os.Errno 
     let t = a.look.theme
     let size = a.empty.size
     let (k, w, h) = a.open_piece(GLEAM_W, GLEAM_H, size, a.scale * COARSE)?
-    k.pen.gleam(GLEAM_W, GLEAM_H, alpha(t.primary, 0.16))
+    k.pen.gleam(GLEAM_W, GLEAM_H, alpha(t.accent, 0.16))
     a.close_piece(GLEAM, k, w, h)
 
     for (i, turn) in [(BACK_L, -1.0f64), (BACK_R, 1.0)] {
@@ -253,7 +256,7 @@ fn App.draw_fan(mut a: App, marks: [str; 3]) needs { Sys } fails { std.os.Errno 
     let sw = FRONT_W + DARK * 2.0
     let sh = FRONT_H + DARK * 2.0
     let (k, w, h) = a.open_piece(sw, sh, size, a.scale * COARSE)?
-    k.pen.shade(rect(DARK, DARK, FRONT_W, FRONT_H), 17.0, if dim(t.background) { 0.5 } else { 0.16 })
+    k.pen.shade(rect(DARK, DARK, FRONT_W, FRONT_H), 17.0, if yobu.base.luminance(t.canvas) < yobu.base.MIDDLE { 0.5 } else { 0.16 })
     a.close_piece(SHADE, k, w, h)
 
     let (k, w, h) = a.open_piece(FRONT_W, FRONT_H, size, a.scale)?
@@ -294,30 +297,30 @@ fn Pen.fine_mark(p: Pen, mut icons: Icons, name: str, r: Rect, color: u32) needs
     fine.scale = p.scale * 2.0
     fine.mark(mut icons, name, r, color)
 }
-fn Pen.back_card(p: Pen, mut icons: Icons, t: Theme, mark: str, right: bool) needs { Cairo } {
+fn Pen.back_card(p: Pen, mut icons: Icons, t: yobu.base.Colors, mark: str, right: bool) needs { Cairo } {
     let all = rect(0.0, 0.0, BACK_W, BACK_H)
-    p.fill(all, round(17.0), t.surface)
+    p.fill(all, round(17.0), t.card)
     p.fine_mark(mut icons, mark, rect(if right { BACK_W - 42.0 } else { 16.0 }, 17.0, 26.0, 26.0), t.muted)
-    p.fill(rect(if right { 15.0 } else { BACK_W - 37.0 }, 17.0, 22.0, 6.0), round(3.0), t.high)
-    p.fill(rect(16.0, 96.0, BACK_W - 32.0, 7.0), round(3.5), t.high)
-    p.fill(rect(if right { 45.0 } else { 16.0 }, 111.0, 51.0, 7.0), round(3.5), t.high)
-    p.outline(all, 17.0, t.outline, 1.0)
+    p.fill(rect(if right { 15.0 } else { BACK_W - 37.0 }, 17.0, 22.0, 6.0), round(3.0), t.raised)
+    p.fill(rect(16.0, 96.0, BACK_W - 32.0, 7.0), round(3.5), t.raised)
+    p.fill(rect(if right { 45.0 } else { 16.0 }, 111.0, 51.0, 7.0), round(3.5), t.raised)
+    p.outline(all, 17.0, t.line, 1.0)
 }
-fn Pen.front_card(p: Pen, mut icons: Icons, t: Theme, mark: str) needs { Cairo } {
+fn Pen.front_card(p: Pen, mut icons: Icons, t: yobu.base.Colors, mark: str) needs { Cairo } {
     let all = rect(0.0, 0.0, FRONT_W, FRONT_H)
-    p.fill(all, round(17.0), t.surface)
-    p.mark(mut icons, mark, rect(41.0, 41.0, 38.0, 38.0), t.primary)
-    p.fill(rect(25.0, 106.0, 70.0, 7.0), round(3.5), t.high)
-    p.fill(rect(25.0, 121.0, 42.0, 7.0), round(3.5), t.high)
-    p.outline(all, 17.0, t.primary, 1.5)
+    p.fill(all, round(17.0), t.card)
+    p.mark(mut icons, mark, rect(41.0, 41.0, 38.0, 38.0), t.accent_text)
+    p.fill(rect(25.0, 106.0, 70.0, 7.0), round(3.5), t.raised)
+    p.fill(rect(25.0, 121.0, 42.0, 7.0), round(3.5), t.raised)
+    p.outline(all, 17.0, t.accent, 1.5)
 }
 
 /// All three in one drawing, `size` times as large and `at` of the way unfolded. `y` is the top of the front one.
-fn Pen.fan(p: Pen, mut icons: Icons, t: Theme, marks: [str; 3], x: f64, y: f64, size: f64, at: f64) needs { Cairo } {
+fn Pen.fan(p: Pen, mut icons: Icons, t: yobu.base.Colors, marks: [str; 3], x: f64, y: f64, size: f64, at: f64) needs { Cairo } {
     let far = t
-    far.muted = mix(t.surface, t.muted, 0.75)
-    far.high = mix(t.surface, t.high, 0.75)
-    far.outline = mix(t.surface, t.outline, 0.75)
+    far.muted = mix(t.card, t.muted, 0.75)
+    far.raised = mix(t.card, t.raised, 0.75)
+    far.line = mix(t.card, t.line, 0.75)
     let q = p.sized(x, y + FRONT_H / 2.0 * size, size)
     for (i, turn) in [(1u64, -1.0f64), (2, 1.0)] {
         q.save()
@@ -336,9 +339,6 @@ const SAID: Type = Type { px: 22.0, weight: 600 }
 const TOLD: Type = Type { px: 15.0 }
 const KEYS: Type = Type { px: 12.0, weight: 500 }
 
-/// Whether light words are seen better on it than dark ones.
-fn dim(c: u32) -> bool { (c >> 24).to_f64() * 0.2126 + (c >> 16 & 255).to_f64() * 0.7152 + (c >> 8 & 255).to_f64() * 0.0722 < 118.0 }
-
 /// Of a text on one line: what stands free left of it, its width, and from its top to the foot of the letters.
 fn Text.line(t: Text) -> (f64, f64, f64) needs { Cairo } {
     let ink: [i32; 4] = [0; 4]
@@ -349,9 +349,16 @@ fn Text.line(t: Text) -> (f64, f64, f64) needs { Cairo } {
     (r[0].to_f64() * u, std.num.min(r[2].to_f64() * u, (ink[0] + ink[2] - r[0]).to_f64() * u + 2.0), Cairo.text_base(t.l).to_f64() * u)
 }
 
+/// The colours of the words. Why something is off can be read in every theme, on a ground of its own if need be.
+fn App.says_in(a: App, now: Says) -> yobu.base.Colors { if now.why { a.look.theme.telling(.Reason) } else { a.look.theme } }
+const SAID_ROUND: f64 = 14.0
+/// What such a ground reaches past the words, on both sides together.
+const SAID_AIR: f64 = 28.0
+
 /// The title on one line. The word is laid out by itself: whatever is in it, the words around it stay in their places.
 fn App.draw_what(mut a: App, now: Says, most: f64) needs { Sys } fails { std.os.Errno } {
-    let t = SAID.in_color(a.look.theme.text)
+    let c = a.says_in(now)
+    let t = SAID.in_color(c.text)
     let parts: Vec<Text> = [lay(a.s.fonts, if now.word == "" { now.title } else { "${now.title}“" }, t, [])]
     if now.word != "" {
         let end = lay(a.s.fonts, "”", t, [])
@@ -360,9 +367,11 @@ fn App.draw_what(mut a: App, now: Says, most: f64) needs { Sys } fails { std.os.
     }
     let wide: f64 = 0.0
     for x in parts { wide += x.line().1 }
-    let w = even(wide + 2.0)
+    let own = c != a.look.theme
+    let w = even(wide + if own { SAID_AIR } else { 2.0 })
     let h = TITLE_H + AIR * 2.0
     let k = a.s.sketch(w, h, a.scale)?
+    if own { k.pen.fill(rect(0.0, AIR - 3.0, w, TITLE_H - 3.0), round(SAID_ROUND), c.canvas) }
     let (_, _, base) = parts[0].line()
     let x = (w - wide) / 2.0
     for l in parts {
@@ -382,16 +391,20 @@ fn cut_at(s: str, most: u64) -> u64 {
 
 /// The hint, on two lines where one is too short for it.
 fn App.draw_how(mut a: App, now: Says, most: f64) needs { Sys } fails { std.os.Errno } {
-    let c = a.look.theme
+    let c = a.says_in(now)
     let t = TOLD.in_color(c.muted)
     let first = lay(a.s.fonts, now.hint, t, [])
     if now.key == "" {
-        let w = even(std.num.min(first.w + 2.0, most))
+        let own = c != a.look.theme
+        let air = if own { SAID_AIR } else { 0.0 }
+        let room = even(std.num.min(first.w + 2.0, most - air))
+        let w = room + air
         a.empty.hint_h = HINT_H
-        if first.w > most { first.drop(); first = lay(a.s.fonts, now.hint, Type { px: t.px, color: t.color, width: w, lines: 2, align: .Centre }, []); a.empty.hint_h = first.h.ceil() }
+        if first.w > room { first.drop(); first = lay(a.s.fonts, now.hint, Type { px: t.px, color: t.color, width: room, lines: 2, align: .Centre }, []); a.empty.hint_h = first.h.ceil() }
         let h = even(a.empty.hint_h + AIR * 2.0)
         let k = a.s.sketch(w, h, a.scale)?
-        k.pen.show(first, if first.w > w - 2.0 { 0.0 } else { (w - first.w) / 2.0 }, AIR)
+        if own { k.pen.fill(rect(0.0, AIR - 3.0, w, a.empty.hint_h + 7.0), round(SAID_ROUND), c.canvas) }
+        k.pen.show(first, if first.w > room - 2.0 { air / 2.0 } else { (w - first.w) / 2.0 }, AIR)
         first.drop()
         a.close_piece(HOW, k, w, h)
         return
@@ -407,7 +420,7 @@ fn App.draw_how(mut a: App, now: Says, most: f64) needs { Sys } fails { std.os.E
     let k = a.s.sketch(w, h, a.scale)?
     let x = (w - if one { head + 7.0 + rest.w } else { head }) / 2.0
     k.pen.show(first, x, AIR)
-    k.pen.key(key, x + first.w + 7.0, AIR + first.h / 2.0, c.high)
+    k.pen.key(key, x + first.w + 7.0, AIR + first.h / 2.0, c.raised)
     k.pen.show(rest, if one { x + head + 7.0 } else { (w - rest.w) / 2.0 }, if one { AIR } else { AIR + NEXT_H })
     for l in [first, key, rest] { l.drop() }
     a.close_piece(HOW, k, w, h)
@@ -438,10 +451,10 @@ fn App.draw_ways(mut a: App) needs { Sys } fails { std.os.Errno } {
     for i in 0..names.len() {
         let r = a.empty.spots[i]
         let on = a.hand.at == .Way(i)
-        k.pen.fill(r, round(18.0), if on { t.high } else { t.surface })
-        k.pen.outline(r, 18.0, if i == 0 { alpha(t.primary, 0.53) } else { t.outline }, 1.0)
+        k.pen.fill(r, round(18.0), if on { t.raised } else { t.card })
+        k.pen.outline(r, 18.0, if i == 0 { alpha(t.accent, 0.53) } else { t.line }, 1.0)
         k.pen.show(names[i], r.x + 16.0, (WAY_H - names[i].h) / 2.0)
-        if i == 0 { k.pen.key(key, r.x + 26.0 + names[i].w, WAY_H / 2.0, if on { t.container } else { t.high }) }
+        if i == 0 { k.pen.key(key, r.x + 26.0 + names[i].w, WAY_H / 2.0, if on { t.hover } else { t.raised }) }
         names[i].drop()
     }
     key.drop()

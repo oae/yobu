@@ -30,7 +30,7 @@ pub shareable extern service Cairo {
     priv fn fill(c: u64) = "cairo_fill"
     priv fn stroke(c: u64) = "cairo_stroke"
     priv fn clip(c: u64) = "cairo_clip"
-    priv fn paint(c: u64) = "cairo_paint"
+    priv fn paint(c: u64, share: f64) = "cairo_paint_with_alpha"
     priv fn linear(ax: f64, ay: f64, bx: f64, by: f64) -> u64 = "cairo_pattern_create_linear"
     priv fn radial(ax: f64, ay: f64, ar: f64, bx: f64, by: f64, br: f64) -> u64 = "cairo_pattern_create_radial"
     priv fn stop(p: u64, at: f64, r: f64, g: f64, b: f64, a: f64) = "cairo_pattern_add_color_stop_rgba"
@@ -115,14 +115,8 @@ const PI: f64 = 3.141592653589793
 pub fn alpha(c: u32, a: f64) -> u32 {
     c & 0xffffff00 | (std.num.clamp(a, 0.0, 1.0) * 255.0).round().to_u32()
 }
-fn channel(c: u32, shift: u32) -> f64 { ((c >> shift) & 255).to_f64() / 255.0 }
-/// `a` with `t` of `b` mixed in; keeps the alpha of `a`.
-pub fn mix(a: u32, b: u32, t: f64) -> u32 {
-    blend(a, b, t, 24) | blend(a, b, t, 16) | blend(a, b, t, 8) | a & 255
-}
-fn blend(a: u32, b: u32, t: f64, shift: u32) -> u32 {
-    ((channel(a, shift) * (1.0 - t) + channel(b, shift) * t) * 255.0).round().to_u32() << shift
-}
+fn channel(c: u32, shift: u32) -> f64 { yobu.base.channel(c, shift) }
+pub fn mix(a: u32, b: u32, t: f64) -> u32 { yobu.base.mix(a, b, t) }
 fn wide(c: u32, shift: u32) -> u16 { (((c >> shift) & 255) * 257).to_u16() }
 
 @derive(Copy)
@@ -277,7 +271,9 @@ pub struct Bitmap { pub w: i32, pub h: i32, pub px: Vec<u8> }
 
 fn hold(_v: [u8]) {}
 /// Stretches a picture over `r`.
-pub fn Pen.stamp(p: Pen, b: Bitmap, r: Rect) needs { Cairo } {
+pub fn Pen.stamp(p: Pen, b: Bitmap, r: Rect) needs { Cairo } { p.stamp_thin(b, r, 1.0) }
+/// The same, as see-through as `share` says.
+pub fn Pen.stamp_thin(p: Pen, b: Bitmap, r: Rect, share: f64) needs { Cairo } {
     if b.w <= 0 || b.h <= 0 || b.px.len() < b.w.to_u64() * b.h.to_u64() * 4 { return }
     // cairo reads the pixels until the surface is destroyed below.
     defer hold(b.px.view_of())
@@ -286,7 +282,7 @@ pub fn Pen.stamp(p: Pen, b: Bitmap, r: Rect) needs { Cairo } {
     Cairo.translate(p.c, r.x, r.y)
     Cairo.scale(p.c, r.w / b.w.to_f64(), r.h / b.h.to_f64())
     Cairo.set_surface(p.c, s, 0.0, 0.0)
-    Cairo.paint(p.c)
+    Cairo.paint(p.c, share)
     Cairo.restore(p.c)
     Cairo.surface_destroy(s)
 }

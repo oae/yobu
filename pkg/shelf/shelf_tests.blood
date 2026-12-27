@@ -38,7 +38,7 @@ fn Desk.open(dir: str) -> Desk needs { Sys, std.sys.Clock.TestControl } fails { 
     let door = std.os.into_raw(std.os.unix_listen(path, 4)?)
     let s = Stage { c: yobu.wire.Conn.open(path)?, fonts: Fonts.open(), board: Board.open(), viewer: 1, fader: 1, mem: yobu.wire.Shared.open(ROOM)? }
     s.screens.push(Screen { id: 1, global: 1, name: "made-up", hz: 100.0 })
-    let d = Desk { a: App { s, look: Look { theme: Theme {}, icons: Icons.open(1.0) }, cfg: yobu.base.Config { edge: "bottom" } } }
+    let d = Desk { a: App { s, look: Look { theme: yobu.base.Colors {}, icons: Icons.open(1.0) }, cfg: yobu.base.Config { edge: "bottom" } } }
     d.a.talk.daemon = Pipe.dial(path)
     d.ends = [enter(door)?, enter(door)?]
     // The first cards are drawn between frames too, where `look` finds them.
@@ -78,7 +78,9 @@ fn Desk.frame(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.
     std.sys.Clock.Test.advance(std.time.Duration { ns: 10000000 })
     let none: Option<u64> = .None
     let _ = d.a.due(mut none, std.sys.Clock.now())?
-    if d.a.swap { d.a.recall(); while d.a.lacks() is .Some(i) && !d.a.slots[i].drawn { d.a.paint(i)?; d.look() } }
+    // A frame that brings all cards at once lets go of their drawings before anybody can look at them.
+    if d.a.recolor { d.a.redraw()? }
+    if d.a.swap || d.a.recolor { d.a.recall(); while d.a.lacks() is .Some(i) && d.a.is_due(i) { d.a.paint(i)?; d.look() } }
     d.a.s.c.flush()?
     d.heed()
     d.step(false)?
@@ -143,7 +145,7 @@ const ANEW: [str; 4] = ["colours", "settings", "warning", "scale"]
 fn Desk.redress(mut d: Desk, how: str) needs { Sys } fails { std.os.Errno } {
     match how {
         "colours" => {
-            let path = scheme_path()
+            let path = yobu.base.scheme_path()
             std.sys.Fs.make_dir_all(std.path.parent(path) ?? "") ?? ()
             std.sys.Fs.write_atomic(path, std.bytes.of_str("{\"colours\":{\"primary\":\"d0c0a0\"}}").view_of()) ?? ()
             d.a.dress()?
@@ -152,7 +154,8 @@ fn Desk.redress(mut d: Desk, how: str) needs { Sys } fails { std.os.Errno } {
         "warning" => d.a.warn("Made-up warning")
         _ => { d.a.s.sheets[0].scale = 1.05; d.a.take(.Screens)? }
     }
-    for x in d.a.slots { assert !x.fresh }
+    // Other colours wait for the next frame, and come with it as a whole.
+    for x in d.a.slots { assert d.a.recolor || !x.fresh }
 }
 fn covered_while_drawn_anew(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.open(dir)?
@@ -356,6 +359,81 @@ fn on_the_empty_shelf(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     d.pass(0.5)?
     d.tap(last)?
     assert d.did().starts_with("paste ")
+}
+
+/// What the shelf asks of the daemon, the last one last.
+fn Desk.asked(d: Desk, w: Want) -> bool { d.a.talk.wants.len() > 0 && d.a.talk.wants[d.a.talk.wants.len() - 1] == w }
+fn a_deleted_theme(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    let there = yobu.base.themes_dir()
+    let sea = yobu.base.Theme { name: "Sea", dark: theme_of("ocean").dark }
+    std.sys.Fs.make_dir_all(there) ?? ()
+    let file = "$there/sea.json"
+    let put = std.bytes.of_str(sea.write())
+    std.sys.Fs.write_atomic(file, put.view_of()) ?? ()
+    let _ = d.a.prefs.gallery.look()
+    // By its name, as somebody may write it.
+    d.a.prefs.conf = yobu.base.Config { theme_source: "theme" }
+    d.a.prefs.conf.theme.dark = "SEA"
+    d.a.drop_theme("sea")?
+    assert d.a.prefs.conf.theme.dark == "yobu" && d.a.prefs.gallery.is_dropped("sea")
+    d.a.undo_drop()?
+    assert d.a.prefs.conf.theme.dark == "SEA" && !d.a.prefs.gallery.is_dropped("sea")
+    // Chosen again by another program, or its file written or touched: it stays.
+    d.a.drop_theme("sea")?
+    d.a.prefs.conf.theme.light = "sea"
+    d.a.really_drop()
+    assert !d.a.prefs.gallery.is_dropped("sea") && !d.asked(.Removed)
+    d.a.drop_theme("sea")?
+    let later = std.sys.FileTime.At(std.time.Timestamp { ns: 1000000000 })
+    std.sys.Fs.set_times_nofollow(file, later, later) ?? ()
+    d.a.really_drop()
+    assert !d.a.prefs.gallery.is_dropped("sea") && !d.asked(.Removed)
+    // Used again from a card: the old one goes first, so that the new one is not taken along.
+    d.a.drop_theme("sea")?
+    d.a.use_copied(PLAIN_ONE, "")?
+    let n = d.a.talk.wants.len()
+    assert d.asked(.Offered) && d.a.talk.wants[n - 2] == .Removed
+}
+
+/// The card of a copied theme asks: Enter gives the marked answer then, and its key says which.
+fn a_question_on_a_card(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    let all = dozen()
+    all[0] = clip("code", false)
+    all[0].id = "13"
+    all[0].metadata.theme = .Some(yobu.base.Theme { name: "Sea", dark: theme_of("ocean").dark }.card())
+    d.say(all)?
+    d.pass(0.3)?
+    assert d.a.sel == 0
+    let paste = d.a.parts.key.w
+    d.a.ask_on_card("13")
+    d.pass(0.1)?
+    let both = d.a.parts.key.w
+    d.press(Key { sym: LEFT })?
+    d.pass(0.1)?
+    assert both > paste && paste < d.a.parts.key.w && d.a.parts.key.w < both
+    d.press(Key { sym: ESCAPE })?
+    d.pass(0.1)?
+    assert d.a.parts.key.w == paste
+
+    // The button means the theme it was drawn for, also when a new clip has just moved the row.
+    let r = d.a.offers(0)[0]
+    let (x, y) = (r.x + 30.0, r.y + 9.0)
+    d.a.talk.wants.clear()
+    d.arrive("14")?
+    assert d.click(x, y)? == "" && d.asked(.Offered) && d.a.look.offer.sent == "13"
+    d.a.talk.wants.clear()
+    // The question comes where the click was. A second one that belongs to it is no answer, nor is a key held down.
+    d.a.ask_on_card("13")
+    d.a.pick(d.a.place_of("13"), false)
+    d.pass(0.1)?
+    d.press(Key { sym: RETURN, again: true })?
+    assert d.click(x, y)? == "" && d.a.look.offer.asks == "13" && d.a.talk.wants.is_empty()
+    d.pass(0.5)?
+    let _ = d.did()
+    let keep = d.a.offers(d.a.place_of("13"))[1]
+    assert d.click(keep.x + 9.0, keep.y + 9.0)? == "" && d.a.look.offer.asks == "" && d.asked(.Offered)
 }
 
 /// What the shelf asked the daemon to do since the last time, as `paste 12`.
@@ -709,7 +787,7 @@ fn it_says_so_and_goes(dir: str) needs { Sys, std.sys.Clock.TestControl } fails 
     } }
 }
 
-enum Trial { Anew, Again, Marked, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare }
+enum Trial { Anew, Again, Marked, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
@@ -725,6 +803,8 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Gone => gone_as_it_was(dir)?
             .Edge => on_another_edge(dir)?
             .Bare => on_the_empty_shelf(dir)?
+            .Theme => a_deleted_theme(dir)?
+            .Asked => a_question_on_a_card(dir)?
             .Keys => keys_mean_what_was_drawn(dir)?
             .Click => a_click_means_what_was_drawn(dir)?
             .Far => far_places_follow_the_list(dir)?
@@ -753,6 +833,12 @@ test "the chosen card stays chosen and in sight on another edge" {
 }
 test "the empty shelf's buttons are lit and clicked where they are, and a note makes room for it" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Bare)? }
+}
+test "the key on a card that asks says the marked answer" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Asked)? }
+}
+test "a deleted theme goes for good, unless somebody wants it again in time" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Theme)? }
 }
 test "Enter and Ctrl+1 to 9 mean the cards that were drawn when the key went down" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Keys)? }

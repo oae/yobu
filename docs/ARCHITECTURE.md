@@ -52,6 +52,15 @@ payloads. Copy and paste always read the original payload; prettified code is fo
 Collections and tags are join tables, kept from earlier versions; nothing creates them today. Favorites and collection
 membership exempt an item from time, count and budget retention.
 
+## Themes
+
+A theme names two colours, the ground and the accent; `yobu.base` works all others out in OKLCH, so that every program
+shows the same ones. Themes are data from anywhere, also from the clipboard: bounded JSON, never code or paths.
+The daemon recognises one when it is copied, writes and deletes the files of the user's own, and has the desktop's
+settings portal asked whether it wants light or dark; it is told when that changes and never looks for it.
+[The guide](THEMES.md) shows how to make one, [the specification](THEME-SPEC.md) has the format and all numbers, and
+[the schema](theme.schema.json) is for editors.
+
 ## Local image understanding
 
 `yobu-lens` contains PP-OCRv5 Mobile detection and recognition and YOLOX-Nano, run by ncnn. Jobs run one at a time, at

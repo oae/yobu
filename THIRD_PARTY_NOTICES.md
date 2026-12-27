@@ -25,6 +25,10 @@ Yobu's programs include the following components:
 - **Blood 0.0.22** runtime, standard library and `image` and `svg` packages (in
   every program) - Copyright (c) 2026 Anomaly, licensed under MIT; the works they
   derive from are listed in `docs/licenses/BLOOD-THIRD-PARTY.md`. See `docs/licenses/BLOOD-MIT.txt`.
+- **T3 Code's theme colours** (in `yobu` and `yobu-shelf`): how colours are worked
+  out in OKLCH, the colours of the themes Ocean, Ember, Grove, Iris and T3 Chat,
+  and which colours of a VS Code theme are used - Copyright (c) 2026 T3 Tools Inc.,
+  licensed under MIT. See `docs/licenses/T3CODE-MIT.txt` (or the installed copy).
 - **Simple Icons 15.12.0 language marks**, pinned to commit
   `b7fbdca71a1f9ac8b93f3128817ee82c5fef5d62` - licensed under CC0-1.0. See
   `docs/licenses/SIMPLE-ICONS-CC0-1.0.txt` (or the installed copy). Product

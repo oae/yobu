@@ -24,7 +24,8 @@ const MAX_PEERS: u64 = 64
 /// Answers that wait for their readers, in bytes, before no more payloads are handed out.
 const UNREAD: u64 = 134217728
 
-enum Answer { Data(str), Raw(str, Vec<u8>), Later }
+/// `Refused` may repeat words of a clip: it goes to the client that asked, and is never logged.
+enum Answer { Data(str), Raw(str, Vec<u8>), Refused(str), Later }
 
 fn App.accept(mut a: App) needs { Sys } {
     let door = std.os.from_raw(a.door)
@@ -92,6 +93,7 @@ fn App.work(mut a: App, i: u64) needs { Sys } {
         match try a.answer(i, line) {
             .Ok(.Data(d)) => a.reply(i, d, "")
             .Ok(.Raw(d, bytes)) => { a.reply(i, d, ""); if !bytes.is_empty() { a.peers[i].out.push(bytes) } }
+            .Ok(.Refused(why)) => a.reply(i, "null", why)
             .Ok(.Later) => a.peers[i].busy = true
             .Err(f) => a.reply(i, "null", f.why)
         }
@@ -232,7 +234,7 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
         "settings_update" => {
             let .Some(config) = p.config else { fail yobu.base.Fault { why: "invalid request" } }
             let revision = config.save(p.base_revision)?
-            a.config = config.clone()
+            a.adopt(config.clone())
             a.stamp = config_stamp()
             // These are saved: a second try of everything would find other settings than it was told.
             a.tried<()> { x => try {
@@ -266,9 +268,13 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
         "attach" => {
             if p.role != "shelf" { fail yobu.base.Fault { why: "unknown role" } }
             a.peers[i].shelf = true
+            a.peers[i].out.push(std.bytes.of_str("${std.json.encode(a.scheme())}\n"))
             "null"
         }
         "show" | "toggle" | "hide" | "settings" => { if a.shelf(method, a.peers[i].number)? { "null" } else { return .Later } }
+        "desktop" => { if p.action == FAILED { a.asked_desktop() } else { a.desktop_wants(p.active) }; "null" }
+        "theme_add" => return a.theme_add(p)?
+        "theme_remove" => { yobu.base.remove_theme(yobu.base.themes_dir(), p.value ?? "")?; "null" }
         "job_next" => {
             let job = a.next_job(i)?
             // One that only gets failures is started less and less often.

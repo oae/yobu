@@ -39,6 +39,16 @@ New:
   `{"event":"show","monitor":"DP-1"}`, `{"event":"toggle","monitor":"DP-1"}`, `{"event":"hide"}`,
   `{"event":"settings","monitor":"DP-1"}`, `{"event":"changed"}` (history or image results changed: re-query).
   An event line always has `event`; a reply always has `ok`.
+  `{"event":"scheme","dark":true}` says whether the desktop wants dark: on `attach`, before any other event, and when it
+  changes. Without `dark` the desktop does not say.
+- `theme_add {"id":"12"}` (a copied theme) or `{"value":"TEXT"}`: puts a theme with the user's own, always in Yobu's
+  format. The answer is `{"id":"sea","name":"Sea","result":"added"}`. `same`: it is there already, under this id, which may
+  be that of a built-in one. `taken`: `id` and `name` are those of another own theme that has the same name (spec 7.1), and
+  nothing was written; ask, and send it again with `"action":"replace"` or `"action":"both"` (it becomes "Sea 2"). For text that is no theme the `error` is `Flaw.text()`,
+  a sentence for the user; it may repeat words of the text, so it is never logged.
+- `theme_remove {"value":"sea"}`: deletes one of the user's own by its id. Data is null.
+- `desktop {"active":true}`: from `yobu ask-portal` (below), whether the desktop wants dark. Without `active` it does not say.
+  `{"action":"failed"}`: there was no answer, and the last one holds.
 - `show`, `toggle`, `hide`, `settings`: sent by the CLI and tray. The daemon records the focused window and
   monitor from Hyprland's socket, then sends the event to the attached shelf. With none attached it asks
   systemd over D-Bus to start `yobu-ui.service` and delivers the event on `attach`.
@@ -107,6 +117,49 @@ without what a copied link of theirs says about who shared it, everything else b
 than its site's name counts as none.
 It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes both with the clip.
 
+## Themes
+
+[THEME-SPEC.md](THEME-SPEC.md) has the format, every colour and every constant; the code is `yobu.base`'s `theme*.blood`,
+used by the daemon and the shelf alike. A theme file may come from anywhere: it is bounded, names no path and is never logged.
+
+- An item whose text is a theme has `metadata.theme`: `{"dark":SMALL,"light":SMALL,"name":"Sea"}`, without the side it does
+  not have; a SMALL is `{"accent":"#rrggbb","canvas":..,"card":..,"line":..,"muted":..,"onAccent":..,"text":..}`. In
+  everything else it is JSON code like any other. Items without a theme have no `theme` at all, and neither have secrets.
+  A theme is recognised when it is copied: one from before that gets its `theme` when it is copied again.
+- The daemon writes and deletes the files in `~/.config/yobu/themes`; the shelf only reads them, and watches the folder.
+- Choosing one is a change of the settings (`theme_source`, `[theme]`), saved with `settings_update` like any other. The
+  settings may hold the id of a theme or its name; `Themes.called` is the one place that says which theme is meant.
+- What the desktop wants comes from its settings portal on D-Bus: `color-scheme` is read when the daemon starts, and again
+  when the portal starts or says that it changed. The bus starts a portal for this only if `mode` is `desktop`.
+  The portal refuses a program it may not look at, as the daemon is one (`lock_down`). So the daemon only listens for
+  the change, and the short-lived `yobu ask-portal`, which holds nothing, asks and sends it the answer. It waits a minute
+  for a slow portal.
+- `yobu theme list`, `show` and `check` read the files themselves; `use`, `add` and `remove` ask the daemon. They exit with
+  0, with 1 and the reason on stderr when it was not done or the file is no theme, and with 2 when there is no such command.
+- `[theme] mode` is `dark` for a config file that does not say, so that no shelf changes with an update. The file of a new
+  installation says `desktop`.
+
+```
+Theme.read(text) -> Reading { theme, strays } fails { Flaw { line, why } }   // ours, T3 Code's and VS Code's
+Theme.write(t) -> str                                 // our format, tidy
+may_be_theme(text) -> bool                            // cheap: before reading what was copied
+Theme.card(t) -> ThemeCard                            // for metadata.theme
+Theme.side(t, dark) -> Option<Side>, Side.colors(s) -> Colors       // all 23 colours, about 40 us
+Side.weak(s) -> Vec<Weak { name, on, has, needs }>    // pairs that are hard to read
+Colors.telling(c, what: Telling) -> Colors            // what to draw a warning, a question, a covered clip, a note or a button
+                                                      // that deletes in: the theme's colours, or Yobu's where those could not
+                                                      // be read. The wallpaper's colours stay as they are
+Colors.small(c) -> SmallShelf, SmallShelf.colors(s) -> Colors       // a tile or a card, and back for drawing
+themes_dir() -> str, Themes.load(dir) -> Themes { all: Vec<Listed { id, own, theme }>, broken: Vec<Broken { file, why }> }
+Themes.called(t, name) -> Option<u64>, theme_called(dir, name) -> Option<Listed>   // by id, else by name; without the list
+Themes.side_of(t, config, dark) -> str                // the id of what a side wears, Yobu's own standing in
+slug_of(name) -> str, same_name(a, b) -> bool         // the id of a name; two names with one id are the same
+add_theme(dir, t, how) -> Added { id, name, result }, remove_theme(dir, id)
+Config.wear(c, desktop: Option<bool>, scheme_text(), themes_dir()) -> Worn { colors, dark }
+Config.choose(mut c, id, theme, only: Option<bool>)   // both sides it has, or one: .Some(true) is dark
+scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caelestia's file: the wallpaper's colours
+```
+
 ## Rules for the code
 
 - Toolchain is pinned to 0.0.22. Every gate uses `BLOOD_QUERY_V2_COLD=1` (stale-object bug #2519) and
@@ -133,7 +186,7 @@ Store.open(path: str, key: [u8]) -> Store          // 32 raw bytes; refuses with
 Store.memory(why: str) -> Store                     // no key: in-memory, `why` becomes the warning
 Store.close(move s)
 Store.memory_only(s) -> bool, Store.warning(s) -> Option<str>
-Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fresh: bool, rest: u64 }   // dedupe, then retention if fresh; a text is judged up to `rest`, 0 is all that is needed
+Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fresh: bool, rest: u64 }   // dedupe, then retention if fresh; a text is judged up to `rest`, 0 is all that is needed; c.theme comes back as metadata.theme
 Store.query(s, query: str, kind: str, limit: u64, now: i64) -> Vec<Item>   // complete items: actions, icons, prettified code preview
 Store.payload(s, id: i64) -> Option<Stored { mime: str, kind: str, bytes: Vec<u8>, created: i64, sensitive: bool }>
 Store.touch(s, id, now)                             // copied again from history: created_at and updated_at = now
@@ -194,4 +247,16 @@ As a systemd unit (`SYSTEMD_EXEC_PID` is its own id) the shelf puts `systemd-run
 Part of `yobu-shelf`. A change applies at once: the shelf wears it right away and `settings_update` follows 0.4 s
 later, with `base_revision`. A change that keeps less history deletes items at the daemon, so it is asked about
 first, like network permission, deleting the analysis and restoring the defaults. When another program changed the
-file, its settings are loaded and the window says so.
+file, the window shows its settings, and says so when a change made in the window was lost by that.
+
+The page Themes shows what `Themes.load` finds, and reads the folder again when a file in it changes. Pasting a theme and
+deleting one go through the daemon; a deleted one keeps its tile and its file for five seconds, for Undo, or until the
+page is left. It stays when it was chosen, added or changed again in that time: `theme_add` answers `same` and touches
+the file, and the shelf compares the file's time.
+
+The card of a copied theme sends `theme_add` with the item's id; `taken` makes the card ask. Once the theme is with the
+others the settings follow: through the window when it is open, else with `settings_get` and `settings_update`, and the
+shelf wears them when the daemon has saved them.
+
+The shelf and the window change their colours in one frame: `App.dress` marks everything, and nothing is shown before
+all of it is drawn anew.

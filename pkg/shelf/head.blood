@@ -32,6 +32,11 @@ fn Pen.cover(p: Pen, w: f64, h: f64, ground: u32) needs { Cairo } {
     // The lower corner stays inside the card's own.
     p.fill(rect(SOFT, 0.0, w - SOFT, h), Corners { tl: 0.0, tr: 0.0, br: 15.0, bl: 0.0 }, ground)
 }
+/// What is behind a button that deletes, on a card in the colours `t`. Its words are `danger` of `t.telling(.Deleting)`.
+fn Pen.deleting(p: Pen, t: yobu.base.Colors, r: Rect, on: bool) needs { Cairo } {
+    let c = t.telling(.Deleting)
+    if on || c != t { p.fill(r, round(13.0), if on { mix(c.card, c.danger, 0.16) } else { c.card }) }
+}
 
 /// The buttons for the card under the pointer, where its size stood.
 fn App.draw_bar(mut a: App) needs { Sys } fails { std.os.Errno } {
@@ -39,17 +44,17 @@ fn App.draw_bar(mut a: App) needs { Sys } fails { std.os.Errno } {
     let .Some(index) = a.hot else { return }
     let .Some(at) = a.item_at(index) else { return }
     let list = deeds(a.items[at], a.look.peek)
-    let t = a.look.theme
+    let t = a.look.worn_by(a.items[at])
     let w = bar_wide(list.len())
     let k = a.s.sketch(w, DEED, a.scale)?
     let p = k.pen
-    p.cover(w, DEED, t.surface)
+    p.cover(w, DEED, t.card)
     for i in 0..list.len() {
         let r = deed_rect(i, list.len())
-        let bad = list[i] == "delete"
         let on = a.hand.at == .Deed(i)
-        if on { p.fill(r, round(13.0), mix(t.surface, if bad { t.error } else { t.primary }, 0.16)) }
-        p.mark(mut a.look.icons, "do-${list[i]}", r.inset(10.0), if bad { t.error } else if list[i] == "starred" { t.tertiary } else if on { t.primary } else { t.text })
+        let bad = list[i] == "delete"
+        if bad { p.deleting(t, r, on) } else if on { p.fill(r, round(13.0), mix(t.card, t.accent, 0.16)) }
+        p.mark(mut a.look.icons, "do-${list[i]}", r.inset(10.0), if bad { t.telling(.Deleting).danger } else if list[i] == "starred" { t.star } else if on { t.accent_text } else { t.text })
     }
     let n = a.parts.bar
     a.s.finish(k, mut n, w, DEED)
@@ -61,18 +66,19 @@ const KEY: f64 = 26.0
 fn App.draw_key(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale.key = false
     let .Some(at) = a.item_at(a.sel) else { return }
-    let t = a.look.theme
+    let t = a.look.worn_by(a.items[at])
     let age = lay(a.s.fonts, ago(std.num.max(a.look.now - a.items[at].created_at, 0)), Type { px: 13.0, weight: 500, color: t.muted }, [])
-    let l = lay(a.s.fonts, if a.conf().direct_paste { "Paste" } else { "Copy" }, Type { px: 13.0, weight: 600, color: t.on_primary }, [])
+    let does = if a.look.offer.asks == a.items[at].id { ANSWERS[a.look.offer.mark].clone() } else if a.conf().direct_paste { "Paste" } else { "Copy" }
+    let l = lay(a.s.fonts, does, Type { px: 13.0, weight: 600, color: t.on_accent }, [])
     let chip = (8.0 + 15.0 + 5.0 + l.w + 9.0).ceil()
     let w = (SOFT + age.w + 9.0).ceil() + chip
     let k = a.s.sketch(w, KEY, a.scale)?
     let p = k.pen
-    p.cover(w, KEY, t.surface)
+    p.cover(w, KEY, t.card)
     p.show(age, w - chip - 9.0 - age.w, (KEY - age.h) / 2.0)
     let r = rect(w - chip, 1.0, chip, KEY - 2.0)
-    p.fill(r, round(8.0), t.primary)
-    p.mark(mut a.look.icons, "enter", rect(r.x + 8.0, 5.5, 15.0, 15.0), t.on_primary)
+    p.fill(r, round(8.0), t.accent)
+    p.mark(mut a.look.icons, "enter", rect(r.x + 8.0, 5.5, 15.0, 15.0), t.on_accent)
     p.show(l, r.x + 28.0, (KEY - l.h) / 2.0)
     l.drop()
     age.drop()
@@ -159,12 +165,12 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
     let w = LEAD_IN + wide
     let k = a.s.sketch(w, 44.0, a.scale)?
     let p = k.pen
-    p.fill(rect(0.0, 0.0, 44.0, 44.0), round(15.0), t.primary)
-    p.mark(mut a.look.icons, "yo", rect(10.0, 10.0, 24.0, 24.0), t.on_primary)
+    p.fill(rect(0.0, 0.0, 44.0, 44.0), round(15.0), t.accent)
+    p.mark(mut a.look.icons, "yo", rect(10.0, 10.0, 24.0, 24.0), t.on_accent)
     let box = rect(LEAD_IN, 0.0, wide, 44.0)
-    p.fill(box, round(16.0), t.surface)
-    if a.typing { p.outline(box, 16.0, t.primary, 2.0) } else { p.outline(box, 16.0, t.outline, 1.0) }
-    p.mark(mut a.look.icons, "do-search", rect(LEAD_IN + 15.0, 12.0, 20.0, 20.0), if a.typing { t.primary } else { t.muted })
+    p.fill(box, round(16.0), t.card)
+    if a.typing { p.outline(box, 16.0, t.accent, 2.0) } else { p.outline(box, 16.0, t.line, 1.0) }
+    p.mark(mut a.look.icons, "do-search", rect(LEAD_IN + 15.0, 12.0, 20.0, 20.0), if a.typing { t.accent_text } else { t.muted })
     let end: f64 = 15.0
     if a.query.text != "" && a.shown.len() > 0 {
         let l = p.lay("${a.shown.len()}${if a.talk.more { "+" } else { "" }}", Type { px: 13.0, weight: 500, color: t.muted }, [])
@@ -219,8 +225,8 @@ fn App.draw_tabs(mut a: App) needs { Sys } fails { std.os.Errno } {
     for i in 0u64..8 {
         let r = a.tab_at[i]
         let near = a.hand.at == .Tab(i) && i != a.tab
-        if near { k.pen.fill(r, round(19.0), t.high) }
-        a.draw_tab(k.pen, i, r, if near { t.text } else { t.secondary }, 500)
+        if near { k.pen.fill(r, round(19.0), t.raised) }
+        a.draw_tab(k.pen, i, r, if near { t.text } else { t.soft }, 500)
     }
     let n = a.parts.tabs
     a.s.finish(k, mut n, w, h)
@@ -231,8 +237,8 @@ fn App.draw_glow(mut a: App) needs { Sys } fails { std.os.Errno } {
     let r = a.tab_at[a.tab]
     let k = a.s.sketch(r.w, r.h, a.scale)?
     let t = a.look.theme
-    k.pen.fill(rect(0.0, 0.0, r.w, r.h), round(19.0), t.primary)
-    a.draw_tab(k.pen, a.tab, rect(0.0, 0.0, r.w, r.h), t.on_primary, 600)
+    k.pen.fill(rect(0.0, 0.0, r.w, r.h), round(19.0), t.accent)
+    a.draw_tab(k.pen, a.tab, rect(0.0, 0.0, r.w, r.h), t.on_accent, 600)
     let n = a.parts.glow
     a.s.finish(k, mut n, r.w, r.h)
     a.parts.glow = n
@@ -247,13 +253,14 @@ pub fn App.glow_to(mut a: App, now: bool) {
 
 fn App.draw_buttons(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale.buttons = false
-    let t = a.look.theme
     let k = a.s.sketch(TOOLS, 44.0, a.scale)?
     for (name, at) in [("do-settings", Spotted.Settings), ("do-close", Spotted.Close)] {
         let r = button_rect(at)
         let on = a.hand.at == at
-        if on { k.pen.fill(r, round(15.0), t.high) }
-        k.pen.mark(mut a.look.icons, name, r.inset(12.0), if on { t.text } else { t.secondary })
+        // The settings lead to another theme.
+        let t = if at == .Settings { a.look.theme.telling(.Way) } else { a.look.theme }
+        if on || t != a.look.theme { k.pen.fill(r, round(15.0), t.raised) }
+        k.pen.mark(mut a.look.icons, name, r.inset(12.0), if on { t.text } else { t.soft })
     }
     let n = a.parts.buttons
     a.s.finish(k, mut n, TOOLS, 44.0)
@@ -282,7 +289,7 @@ fn App.lay_head(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
     a.parts.buttons = buttons
     if a.parts.caret.w == 0.0 {
         let k = a.s.sketch(2.0, 20.0, a.scale)?
-        k.pen.fill(rect(0.0, 0.0, 2.0, 20.0), round(1.0), a.look.theme.primary)
+        k.pen.fill(rect(0.0, 0.0, 2.0, 20.0), round(1.0), a.look.theme.accent)
         let n = a.parts.caret
         a.s.finish(k, mut n, 2.0, 20.0)
         a.parts.caret = n
@@ -295,20 +302,20 @@ fn App.lay_head(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
 
 /// A pill with a few words, and maybe a key that belongs to them.
 fn App.pill(mut a: App, mut n: Node, words: str, key: str, most: f64, bad: bool) needs { Sys } fails { std.os.Errno } {
-    let t = a.look.theme
-    let c: Option<Text> = if key == "" { .None } else { .Some(lay(a.s.fonts, key, Type { px: 12.0, weight: 600, color: t.primary }, [])) }
+    let t = a.look.theme.telling(if bad { .Warning } else { .Note })
+    let c: Option<Text> = if key == "" { .None } else { .Some(lay(a.s.fonts, key, Type { px: 12.0, weight: 600, color: t.accent_text }, [])) }
     let extra: f64 = if c is .Some(x) { x.w + 28.0 } else if bad { 26.0 } else { 0.0 }
-    let l = lay(a.s.fonts, words, Type { px: 13.5, weight: 500, color: if bad { t.error } else { t.text }, width: std.num.max(most - 32.0 - extra, 60.0) }, [])
+    let l = lay(a.s.fonts, words, Type { px: 13.5, weight: 500, color: if bad { t.danger } else { t.text }, width: std.num.max(most - 32.0 - extra, 60.0) }, [])
     let w = (l.w + 32.0 + extra).ceil()
     let k = a.s.sketch(w, 36.0, a.scale)?
     let p = k.pen
-    p.fill(rect(0.0, 0.0, w, 36.0), round(16.0), if bad { mix(t.surface, t.error, 0.14) } else { t.high })
+    p.fill(rect(0.0, 0.0, w, 36.0), round(16.0), if bad { t.alarm() } else { t.raised })
     let x: f64 = 16.0
-    if bad { p.mark(mut a.look.icons, "warning", rect(14.0, 9.0, 18.0, 18.0), t.error); x += 24.0 }
+    if bad { p.mark(mut a.look.icons, "warning", rect(14.0, 9.0, 18.0, 18.0), t.danger); x += 24.0 }
     p.show(l, x, 18.0 - l.h / 2.0)
     if c is .Some(z) {
         let box = rect(x + l.w + 12.0, 7.0, z.w + 16.0, 22.0)
-        p.fill(box, round(7.0), mix(t.high, t.primary, 0.17))
+        p.fill(box, round(7.0), mix(t.raised, t.accent, 0.17))
         p.show(z, box.x + 8.0, 18.0 - z.h / 2.0)
         z.drop()
     }

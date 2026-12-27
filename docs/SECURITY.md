@@ -198,10 +198,22 @@ plugins are all plausible.
   have a local parsing fallback. Remote metadata is requested only by the
   separately permissioned URL-preview helper and is kept in the private session
   cache.
+- A theme is text from anywhere. It is read as at most 256 KB of names and
+  colours: no code, no paths, nothing to fetch. Its file is called after letters
+  and digits of its name only. It is written over another one only when the user
+  was told the name of that one and says so. What is wrong with a theme is shown
+  and never logged, as it repeats its words. No theme can hide a warning, a
+  question, that a clip is covered, or why something is off: where its own
+  colours have a contrast below 4.5 to 1, Yobu's own are used. The same goes for
+  buttons that delete, below 3 to 1. The colours that Caelestia makes from the
+  wallpaper are not a theme and are drawn as they are.
 - No program leaves a core dump or lets another process of the user attach to
-  it. The units of the daemon and the shelf keep all of their memory out of swap,
-  and SQLCipher wipes what it frees. A browser that the shelf starts for a link
-  gets a systemd scope of its own, so it is not bound by the unit's limits.
+  it, except `yobu ask-portal`: the settings portal does not answer a program
+  that it may not look at. It runs for a moment, opens neither the history nor
+  the clipboard, and only learns whether the desktop is dark. The units of the
+  daemon and the shelf keep all of their memory out of swap, and SQLCipher wipes
+  what it frees. A browser that the shelf starts for a link gets a systemd scope
+  of its own, so it is not bound by the unit's limits.
 
 ## Huge and deceptive items
 

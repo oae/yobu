@@ -2,7 +2,8 @@
 /// moves freely between this program and the older one.
 namespace yobu.store
 
-/// Tables, indexes and triggers of today's database, word for word, plus `clips_list_idx`, `clips_meta_idx` and `clip_covered`.
+/// Tables, indexes and triggers of today's database, word for word, plus `clips_list_idx`, `clips_meta_idx`, `clip_covered` and
+/// `clip_themes`: what `metadata.theme` says of the clips that are themes, as JSON.
 ///
 /// A row keeps its payload before its numbers, so reading `favorite` or `size` from the table walks and
 /// decrypts the whole payload. The list, retention and counting read those from the first index instead,
@@ -68,6 +69,10 @@ const SCHEMA: str = """
       detector TEXT NOT NULL,
       language TEXT NOT NULL,
       confidence REAL NOT NULL CHECK(confidence >= 0 AND confidence <= 1)
+    );
+    CREATE TABLE IF NOT EXISTS clip_themes (
+      clip_id INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE,
+      card TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS clip_vision (
       clip_id INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE,
@@ -408,6 +413,7 @@ fn Store.fill(mut s: Store, path: str, bare: bool) -> (Loss, Vec<i64>) needs { S
     loss.bare = got.torn.len() - got.gone.len()
     let here = to.numbers("SELECT id FROM clips")?
     let _ = s.pour(to, "clip_classifications", 4, ["SELECT * FROM clip_classifications WHERE clip_id=?1"], here, ANY)?
+    let _ = s.pour(to, "clip_themes", 2, ["SELECT * FROM clip_themes WHERE clip_id=?1"], here, ANY)?
     let again = s.pour(to, "clip_vision", 11, ["SELECT * FROM clip_vision NOT INDEXED WHERE clip_id=?1"], here, ANY)?.gone
     let seen = to.numbers("SELECT clip_id FROM clip_vision NOT INDEXED")?
     let by_clip = "SELECT * FROM clip_vision_labels INDEXED BY sqlite_autoindex_clip_vision_labels_1 WHERE clip_id=?1"
@@ -663,6 +669,7 @@ fn Store.keep(mut s: Store, c: yobu.base.Capture, payload: [u8], digest: [u8; 32
             got
         }?
     }
+    s.note_theme(id, c)?
     if fresh { s.top = id; s.prune(config, now)? } else if c.sensitive { s.cover(id)? }
     Inserted { id, fresh, rest }
 }
@@ -679,6 +686,15 @@ fn Store.whole(s: Store, digest: str) -> bool needs { Sqlite } fails { yobu.base
     defer Stmt.close(move st)
     st.text(1, digest)
     st.step()?
+}
+
+/// Also for a clip that is there already: it may be from before there were themes.
+fn Store.note_theme(s: Store, id: i64, c: yobu.base.Capture) needs { Sqlite } fails { yobu.base.Fault } {
+    let .Some(theme) = c.theme else { return }
+    let st = s.db.with("INSERT OR REPLACE INTO clip_themes(clip_id,card) VALUES(?1,?2)", [id])?
+    defer Stmt.close(move st)
+    st.text(2, std.json.encode(theme))
+    let _ = st.done(s.db)?
 }
 
 /// Applies the retention settings: age, then number, then size, from the oldest. Favourites and members of a

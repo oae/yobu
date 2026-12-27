@@ -1,0 +1,188 @@
+/// The card of a copied theme: how it looks, and using it.
+namespace yobu.shelf
+
+/// The button on such a card, or the two answers to its question.
+const USE: f64 = 40.0
+/// Between the two halves of a card, pictures and buttons alike.
+const HALVES: f64 = 8.0
+
+const ANSWERS: [str; 2] = ["Replace", "Keep both"]
+
+/// What the cards of copied themes show besides the themes, and the one that is being used.
+pub struct Offer {
+    /// The card whose button the pointer is on, and which button.
+    pub on: str = ""
+    pub at: u64 = 0
+    /// The card that asks what to do with another theme of the same name, and the answer that is marked.
+    pub asks: str = ""
+    pub mark: u64 = 1
+    /// What the other theme is called.
+    priv taken: str = ""
+    /// The card whose theme goes to the daemon, the id the theme got there, and what to say when it is worn.
+    priv sent: str = ""
+    priv id: str = ""
+    priv words: str = ""
+    /// The settings that go to the daemon with it.
+    priv conf: yobu.base.Config = yobu.base.Config {}
+}
+
+/// Where the buttons of a card `w` by `h` are: one, or two while it asks.
+fn offer_rects(w: f64, h: f64, asks: bool) -> Vec<Rect> {
+    let y = h - FOOT - 10.0 - USE
+    if !asks { return [rect(10.0, y, w - 20.0, USE)] }
+    let half = ((w - 20.0 - HALVES) / 2.0).floor()
+    [rect(10.0, y, half, USE), rect(w - 10.0 - half, y, half, USE)]
+}
+
+/// The theme's sides as small shelves, its name, and the button to use it.
+fn Pen.theme_part(p: Pen, look: Look, item: yobu.base.Item, x: yobu.base.ThemeCard, w: f64, h: f64) needs { Cairo, std.Unsafe } {
+    let t = look.theme
+    let asks = look.offer.asks == item.id
+    let buttons = offer_rects(w, h, asks)
+    // What is cut of a long name is in its middle: at its end may be the number that tells two themes apart.
+    let long = Type { color: t.text, width: w - 36.0, lines: 2, middle: true }
+    let name = p.lay(x.name, Type { px: 19.0, weight: 600, leading: 0.93, ..long }, look.marks(x.name).view_of())
+    let question = p.lay("You already have another “${if asks { look.offer.taken } else { x.name }}”.", Type { px: 15.0, weight: 500, ..long }, [])
+    // There is room for either, so that the picture keeps its size when the card asks.
+    let tall = std.num.max(std.num.max(name.h, question.h), 28.0)
+    let l = if asks { question } else { name }
+    let y = buttons[0].y - 10.0 - tall.ceil()
+    p.show(l, 18.0, y + (tall - l.h) / 2.0)
+    name.drop()
+    question.drop()
+
+    let sides: Vec<yobu.base.Colors> = []
+    if x.dark is .Some(s) { sides.push(s.colors()) }
+    if x.light is .Some(s) { sides.push(s.colors()) }
+    let wide = if sides.len() > 1 { ((w - 20.0 - HALVES) / 2.0).floor() } else { w - 20.0 }
+    for i in 0..sides.len() {
+        let r = rect(if i == 0 { 10.0 } else { w - 10.0 - wide }, HEAD, wide, y - 8.0 - HEAD)
+        p.small_shelf(r, round(14.0), sides[i])
+        // On a card of the same colours it would have no end.
+        p.outline(r, 14.0, alpha(t.line, 0.6), 1.0)
+    }
+
+    for i in 0..buttons.len() {
+        let on = look.offer.on == item.id && look.offer.at == i
+        let marked = asks && look.offer.mark == i
+        p.fill(buttons[i], round(USE / 2.0), if marked { if on { t.accent_lit() } else { t.accent } } else if on { t.hover } else { t.raised })
+        p.label(if asks { ANSWERS[i].clone() } else { "Use this theme" }, buttons[i], Type { px: 14.0, weight: 600, color: if marked { t.on_accent } else { t.text } })
+    }
+}
+
+/// The theme an item is, unless it is hidden.
+fn App.theme_at(a: App, index: u64) -> Option<yobu.base.ThemeCard> {
+    let .Some(at) = a.item_at(index) else { return .None }
+    if covers(a.items[at], a.look.peek) { .None } else { a.items[at].metadata.theme.clone() }
+}
+/// Where the buttons of the card at `index` are, if it has some.
+fn App.offers(a: App, index: u64) -> Vec<Rect> {
+    let .Some(at) = a.item_at(index) else { return [] }
+    let .Some(slot) = a.slot_at(index) else { return [] }
+    if a.theme_at(index) is .None { return [] }
+    let (x, y) = a.card_at(slot)
+    [rect(x + r.x, y + r.y, r.w, r.h) for r in offer_rects(a.spot.card_w, a.spot.card_h, a.look.offer.asks == a.items[at].id)]
+}
+/// The one of them that `x`, `y` is on.
+fn App.offer_at(a: App, index: u64, x: f64, y: f64) -> Option<u64> {
+    let all = a.offers(index)
+    for i in 0..all.len() { if all[i].has(x, y) { return .Some(i) } }
+    .None
+}
+/// The card of item `id` is drawn again, or with `turn` fades to what it shows now.
+fn App.renew(mut a: App, id: str, turn: bool) {
+    for x in mut a.slots { if x.id == id && id != "" { if turn { x.turns = true } else { x.fresh = false } } }
+    a.dirty = true
+}
+/// The pointer came to a button of a card, or left it.
+pub fn App.light_offer(mut a: App) {
+    let (id, at): (str, u64) = if a.hand.at is .Offer(index, n) && a.item_at(index) is .Some(i) { (a.items[i].id.clone(), n) } else { ("", 0) }
+    if id == a.look.offer.on && at == a.look.offer.at { return }
+    let was = std.mem.replace(mut a.look.offer.on, id.clone())
+    a.look.offer.at = at
+    a.renew(was, false)
+    if was != id { a.renew(id, false) }
+}
+/// The card of item `id` asks what to do with another theme of the same name; the one before does not any more.
+pub fn App.ask_on_card(mut a: App, id: str) needs { std.sys.Clock } {
+    let was = std.mem.replace(mut a.look.offer.asks, id.clone())
+    if was == id { return }
+    a.look.offer.mark = 1
+    a.stale.key = true
+    a.renew(was, true)
+    a.renew(id, true)
+    // The pointer may be on another button now.
+    a.look_under()
+}
+/// Another card is chosen: the question was not answered.
+pub fn App.still_asks(mut a: App) needs { std.sys.Clock } {
+    if a.look.offer.asks == "" { return }
+    let id = if a.item_at(a.sel) is .Some(at) { a.items[at].id.clone() } else { "" }
+    if id != a.look.offer.asks { a.ask_on_card("") }
+}
+
+/// Uses the theme that was copied with an item. `how` is what to do with another one of its name.
+fn App.use_copied(mut a: App, id: str, how: str) needs { Sys } fails { std.os.Errno } {
+    for x in [Want.Offered, Want.Mine, Want.Kept] { if a.talk.wants.contains(x) { return } }
+    a.look.offer.sent = id.clone()
+    // What was deleted before is gone now, and does not take the new one along when its time is over.
+    a.really_drop()
+    if !a.send("theme_add", yobu.base.Params { id: .Some(id.clone()), action: how.clone() }, .Offered) { a.tell(NO_DAEMON)? }
+}
+/// A button on the card at `index`, or the key for it.
+fn App.press_offer(mut a: App, index: u64, n: u64) needs { Sys } fails { std.os.Errno } {
+    let .Some(at) = a.item_at(index) else { return }
+    let id = a.items[at].id.clone()
+    let how = if a.look.offer.asks != id { "" } else if n == 0 { "replace" } else { "both" }
+    a.ask_on_card("")
+    a.use_copied(id, how)?
+}
+/// The keys while a card asks. False when it is none of them.
+fn App.press_answer(mut a: App, k: Key) -> bool needs { Sys } fails { std.os.Errno } {
+    if a.look.offer.asks == "" { return false }
+    match k.sym {
+        ESCAPE => a.ask_on_card("")
+        LEFT | RIGHT => { a.look.offer.mark = if k.sym == LEFT { 0 } else { 1 }; a.stale.key = true; a.renew(a.look.offer.asks.clone(), false) }
+        // The key that brought the question may still be down.
+        RETURN | ENTER => if !k.again { a.press_offer(a.sel, a.look.offer.mark)? }
+        _ => return false
+    }
+    true
+}
+
+/// What the daemon says to a theme and to the settings with it. They are worn when it has saved them: before that,
+/// the file still says otherwise.
+fn App.answer_offer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } {
+    if !r.ok { a.tell(r.error ?? "Request failed")?; return }
+    match want {
+        .Offered => {
+            let got = std.json.decode<yobu.base.Added>(r.data) catch { std.json.Bad { .. } => return }
+            if got.result == "taken" { a.look.offer.taken = got.name.clone(); a.ask_on_card(a.look.offer.sent.clone()); a.still_asks(); return }
+            let .Some(x) = yobu.base.theme_called(yobu.base.themes_dir(), got.id) else { return }
+            a.look.offer.words = worn_words(got.name, x.theme)
+            a.look.offer.id = got.id
+            if a.draft is .None { let _ = a.send("settings_get", yobu.base.Params {}, .Mine); return }
+            // The settings window is open, and saves by itself.
+            a.use_theme(x, .None)?
+            a.tell(a.look.offer.words.clone())?
+        }
+        .Mine => {
+            let got = std.json.decode<Loaded>(r.data) catch { std.json.Bad { .. } => return }
+            let .Some(x) = yobu.base.theme_called(yobu.base.themes_dir(), a.look.offer.id) else { return }
+            let c = got.config
+            put_on(mut c, x.id, x.theme, .None)
+            a.look.offer.conf = c.clone()
+            let _ = a.send("settings_update", yobu.base.Params { config: .Some(c), base_revision: got.revision.clone() }, .Kept)
+        }
+        _ => {
+            a.cfg = a.look.offer.conf.clone()
+            a.dress()?
+            a.tell(a.look.offer.words.clone())?
+        }
+    }
+}
+/// What is different now that a theme is used.
+fn worn_words(name: str, t: yobu.base.Theme) -> str {
+    let side = if t.light is .None { "dark " } else if t.dark is .None { "light " } else { "" }
+    "Your ${side}theme is now $name"
+}
