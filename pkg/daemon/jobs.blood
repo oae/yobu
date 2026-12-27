@@ -79,7 +79,8 @@ fn App.job_done(mut a: App, i: u64, line: str) needs { Sys } fails { yobu.base.F
     }
     r.revision = w.revision
     // The lens says only that the text looked like a secret, not what it was.
-    if r.error == .Some(SECRET) || yobu.base.looks_sensitive(std.bytes.of_str(r.ocr_text).view_of()) {
+    r.ocr_text = clip(r.ocr_text, 65536)
+    if r.error == .Some(SECRET) || yobu.base.any_secret(std.bytes.of_str(r.ocr_text).view_of()) {
         a.keep_result(yobu.base.JobResult { job: "vision", id: r.id, error: .Some(SECRET.clone()) })
         drop_previews(w.id, "")
         return
@@ -87,7 +88,6 @@ fn App.job_done(mut a: App, i: u64, line: str) needs { Sys } fails { yobu.base.F
     a.refresh()
     if a.config.vision != w.flags { r.error = .Some("cancelled") }
     if r.error is .Some(code) { a.fail_work(w, if yobu.base.one_of(CODES, code) { code } else { "inference_failed" }); return }
-    r.ocr_text = clip(r.ocr_text, 65536)
     r.labels.truncate(80)
     a.keep_result(r)
 }
@@ -104,7 +104,7 @@ fn App.keep_result(mut a: App, r: yobu.base.JobResult) needs { Sys } {
 
 fn App.save_result(mut a: App, r: yobu.base.JobResult) needs { Sys } fails { yobu.base.Fault } {
     a.tried<()> { x => try {
-        if r.error == .Some(SECRET) { x.store.vision_drop_sensitive(std.num.parse_i64(r.id) ?? 0)? } else { let _ = x.store.vision_finish(r, wall_seconds())? }
+        if r.error == .Some(SECRET) { x.store.cover(std.num.parse_i64(r.id) ?? 0)? } else { let _ = x.store.vision_finish(r, wall_seconds())? }
     } }?
 }
 
@@ -161,6 +161,7 @@ fn App.vision_command(mut a: App, p: yobu.base.Params, now: i64) -> str needs { 
             let n = a.store.vision_clear(if p.id is .None { .None } else { .Some(clip_id(p)?) })?
             a.changed = true
             if a.out_of_reach() { fail yobu.base.Fault { why: "this is forgotten in memory only: the history file, which cannot be used now, may have it too" } }
+            a.store.drop_aside()?
             "{\"removed\":$n}"
         }
         _ => fail yobu.base.Fault { why: "unsupported vision command" }

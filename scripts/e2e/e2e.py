@@ -628,6 +628,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     ok("clearing leaves the favourites", [i["id"] for i in shelf.items()] == [note["id"]])
     stop(daemon)
 
+    long_texts(code)
     unreadable_history()
     damaged_history()
     if "OLD_KEY" in os.environ:
@@ -635,16 +636,63 @@ print(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": {"got": ask["para
     log = open("/tmp/daemon.log").read()
     log = log.replace("yobu: warning: Secret Service unavailable; clipboard history is memory-only (no Secret Service is running)\n", "", 1)
     log = log.replace("yobu: warning: History is memory-only: clipboard history cannot be opened with this key\n", "", 1)
-    log = log.replace("yobu: warning: clipboard history was damaged and has a new file; clips that could not be read: 0\n", "")
-    log = log.replace("yobu: warning: clipboard history was damaged and has a new file; clips that could not be read: 2\n", "", 2)
+    log = log.replace("yobu: warning: clipboard history could not be read and is tried again\n", "")
+    log = log.replace("yobu: warning: clipboard history was damaged and has a new file\n", "")
+    log = log.replace("yobu: warning: clipboard history was damaged and has a new file: 2 lost their content; the damaged file is kept for 14 days as yobu.db-damaged\n", "", 2)
+    log = log.replace("yobu: warning: clipboard history was damaged and has a new file: 1 picture is analyzed again; the damaged file is kept for 14 days as yobu.db-damaged\n", "", 1)
     log = log.replace("yobu: warning: clipboard history is damaged and cannot get a new file: the disk is full\n", "", 1)
-    log = log.replace("yobu: warning: clipboard history is damaged and cannot get a new file: clipboard history is damaged\n", "", 1)
+    log = log.replace("yobu: warning: clipboard history is damaged and cannot get a new file: clipboard history is damaged\n", "", 2)
     log = log.replace("yobu: the disk is full\n", "", 2)
-    log = log.replace("yobu: warning: History is memory-only: clipboard history is damaged\n", "", 1)
+    log = log.replace("yobu: warning: History is memory-only: clipboard history is damaged\n", "", 2)
     log = log.replace("yobu: Hyprland did not say which window has the focus; a copy was left out\n", "", 1)
     ok("the log says nothing about clips", not any(w in log for w in ["needle", "page.test", "hunter2", "elephant", "/tmp/files", "vault"]))
     ok("and nothing else went wrong", log == "", log)
     print(f"{checks} checks passed in {time.monotonic() - began:.1f} s")
+
+
+def long_texts(code):
+    """Behind its first 16 KiB a text is judged in steps, and covered meanwhile. `slow` is made to take long: a third of a second."""
+    daemon = start_daemon()
+    shelf = Shelf()
+    line, slow = "olive window 4711 along the quiet harbour\n", "pwd:papwd:" * 150000
+    def covered():
+        return {i["id"] for i in shelf.items() if i["sensitive"]}
+    # A favourite would be the first of them all.
+    note = shelf.items()[0]["id"]
+    shelf.act(note, "unfavorite")
+    copy(line * 20000 + "password = Tr0ub4dor-made-up-9\n")
+    secret = shelf.newest(lambda i: i["size"] > 800000, "a long text is in the history")["id"]
+    copy(line * 20000)
+    shelf.newest(lambda i: i["size"] == 840000 and not i["sensitive"], "one without a secret is readable")
+    ok("one with a password at its end is covered", covered() == {secret})
+    copy(code * 300)
+    until("the model names the language of a long one too", lambda: shelf.items(limit=1)[0]["metadata"].get("language") == "c")
+
+    copy(slow + " 1")
+    busy = shelf.newest(lambda i: i["size"] > 1000000, "a text that takes long is there at once")["id"]
+    ok("and covered until it is judged", busy in covered())
+    shelf.act(busy, "favorite")
+    shelf.act(busy, "copy")
+    ok("it can be pasted meanwhile", pasted() == (slow + " 1").encode())
+    until("and is readable in the end", lambda: covered() == {secret})
+    shelf.act(busy, "unfavorite")
+    many = []
+    for n in "2345":
+        copy(slow + " " + n)
+        many.append(shelf.newest(lambda i: i["size"] > 1000000, "the next ones wait for each other")["id"])
+    shelf.act(many.pop(), "delete")
+    ok("most of them are covered", len(covered() & set(many)) > 1)
+    daemon.kill()
+    daemon.wait()
+    daemon = start_daemon()
+    shelf = Shelf()
+    ok("still when the daemon was killed over it", covered() & set(many) and secret in covered())
+    until("the next one goes on with them", lambda: covered() == {secret})
+    ok("none is lost", set(many) < {i["id"] for i in shelf.items()})
+    shelf.act(busy, "delete")
+    shelf.act(note, "favorite")
+    shelf.act(0, "clear")
+    stop(daemon)
 
 
 def unreadable_history():
@@ -680,25 +728,43 @@ def damaged_history():
     until("which is looked at", lambda: vision_idle(shelf), 15)
     text = "large " * 70000
     copy(text)
-    large = shelf.newest(lambda i: i["size"] == 420000, "a text of a hundred pages")
+    large = shelf.newest(lambda i: i["size"] == 420000 and not i["sensitive"], "a text of a hundred pages")
     shelf.act(large["id"], "favorite")
     stop(daemon)
 
     good = open(DB, "rb").read()
     pages = len(good) // 4096
+    kept = DB + "-damaged"
     def damage(*damaged):
         bad = bytearray(good)
         for page in damaged:
             bad[page * 4096 + 100:page * 4096 + 200] = os.urandom(100)
-        for end in ["-wal", "-shm"]:
+        for end in ["-wal", "-shm", "-damaged"]:
             if os.path.exists(DB + end):
                 os.remove(DB + end)
         open(DB, "wb").write(bad)
         return bad
+    def heal(*damaged):
+        with open(DB, "r+b") as f:
+            for page in damaged:
+                f.seek(page * 4096)
+                f.write(good[page * 4096:page * 4096 + 4096])
     lost = "the content of this clip was lost with a damaged page of the history file"
     def comes(text, what):
         copy(text)
         until(what, lambda: text in [i["title"] for i in shelf.items()])
+
+    # What can be read again a moment later was not damaged.
+    damage(pages - 20, pages - 150)
+    daemon = start_daemon()
+    shelf = Shelf()
+    before = shelf.items()
+    later = threading.Timer(0.6, heal, [pages - 20, pages - 150])
+    later.start()
+    ok("a fault that passes costs nothing", shelf.bytes(large["id"])[1] == text.encode() and shelf.items() == before and all(shelf.bytes(i["id"])[1] for i in before), before)
+    ok("and is no reason to warn", shelf.ask("status")["warning"] is None and not os.path.exists(kept), shelf.ask("status"))
+    later.join()
+    stop(daemon)
 
     two = damage(pages - 20, pages - 150)
     daemon = start_daemon()
@@ -706,6 +772,8 @@ def damaged_history():
     before = shelf.items()
     ok("a clip without its content is not handed out", shelf.refused("payload", id=large["id"]) == lost)
     ok("but stays in the list, and the others are whole", shelf.items() == before and len(before) == 11 and all(shelf.bytes(i["id"])[1] for i in before[2:]), before)
+    ok("the damaged file is kept", os.stat(kept).st_mode & 0o777 == 0o600 and open(kept, "rb").read() == two)
+    ok("and what is lost is said", shelf.ask("status")["warning"] == shelf.ask("query")["warning"] == "Clipboard history was damaged: 2 lost their content", shelf.ask("status"))
     shelf.ask("vision_command", action="reindex")
     until("a picture without its content is done with", lambda: vision_idle(shelf), 5)
     copy(text)
@@ -714,6 +782,7 @@ def damaged_history():
     ok("in the file", shelf.ask("status")["items"] == 11 and not shelf.ask("status")["memoryOnly"], shelf.ask("status"))
     shelf.act(picture["id"], "delete")
     ok("the other one can be deleted", picture["id"] not in [i["id"] for i in shelf.items()])
+    ok("and is not in the damaged file either", not os.path.exists(kept))
     ok("and the rest be cleared", cli("clear")[0] == 0 and [i["id"] for i in shelf.items()] == [large["id"]], shelf.items())
     stop(daemon)
     daemon = start_daemon()
@@ -768,7 +837,7 @@ def damaged_history():
     shelf = Shelf()
     ok("then there is a new file too", shelf.refused("payload", id=large["id"]) == lost and len(shelf.items()) == 13, shelf.items())
     stop(daemon)
-    ok("and nothing is left of making it", os.listdir("/tmp/small/yobu") == ["yobu.db"], os.listdir("/tmp/small/yobu"))
+    ok("and nothing is left of making it", sorted(os.listdir("/tmp/small/yobu")) == ["yobu.db", "yobu.db-damaged"], os.listdir("/tmp/small/yobu"))
 
     bad = damage(*range(pages // 8, pages))
     daemon = start_daemon()
@@ -783,12 +852,25 @@ def damaged_history():
     told = shelf.refused("vision_command", action="clear")
     ok("and so does forgetting what is in pictures", told.startswith("this is forgotten in memory only"), told)
     ok("the file stays as it is", open(DB, "rb").read() == bad)
-    ok("until it is to be cleared", cli("clear")[0] == 0 and shelf.items() == [], shelf.items())
+    told = cli("clear")
+    ok("clearing asks before favourites are lost with it", told == (1, "", "yobu: some favorites cannot be read and would be lost; clear once more within a minute to go on without them") and open(DB, "rb").read() == bad, told)
+    ok("and goes on when it is meant", cli("clear")[0] == 0 and shelf.items() == [], shelf.items())
     comes("copied after clearing", "then it is used again")
     stop(daemon)
     daemon = start_daemon()
     shelf = Shelf()
     ok("and nothing else comes back", [i["title"] for i in shelf.items()] == ["copied after clearing"] and shelf.ask("status")["warning"] is None, shelf.items())
+    stop(daemon)
+
+    damage(*range(pages // 8, pages))
+    daemon = start_daemon()
+    shelf = Shelf()
+    ok("it is damaged all over once more", shelf.ask("status")["memoryOnly"])
+    copy("copied beside it")
+    shelf.newest(lambda i: i["title"] == "copied beside it", "and a clip kept in memory")
+    heal(*range(pages // 8, pages))
+    until("a file that can be read again is used again", lambda: not shelf.ask("status")["memoryOnly"], 40)
+    ok("with all that was in it, and what was copied meanwhile", sorted(i["title"] for i in shelf.items()) == sorted([i["title"] for i in before] + ["copied beside it"]), shelf.items())
     stop(daemon)
     os.remove(DB)
 

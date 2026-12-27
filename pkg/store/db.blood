@@ -39,9 +39,15 @@ pub shareable extern service Sqlite {
     priv fn blob_close(blob: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_blob_close"
     priv fn copy(@ptr mut dst: [u8], src: std.ffi.Ptr<u8>, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
     priv fn fchmod(fd: i32, mode: u32) -> i32 = "fchmod"
+    priv fn advise(fd: i32, from: i64, n: i64, what: i32) -> i32 = "posix_fadvise"
 }
 
-linear struct Db { priv h: std.ffi.MutPtr<u8> }
+linear struct Db {
+    priv h: std.ffi.MutPtr<u8>
+    /// The text that `piece` reads, and the clip that it belongs to.
+    priv text: Option<std.ffi.MutPtr<u8>> = .None
+    priv text_of: i64 = 0
+}
 linear struct Stmt { priv h: std.ffi.MutPtr<u8> }
 
 const DAMAGED: str = "clipboard history is damaged"
@@ -55,8 +61,8 @@ fn fault(code: i32) -> yobu.base.Fault {
     yobu.base.Fault {
         why: match code & 255 {
             5 | 6 => "clipboard history is in use by another program"
-            // 7 is what SQLCipher says to everything after a page that it could not read.
-            7 | 11 => DAMAGED
+            7 => "there is not enough memory"
+            11 => DAMAGED
             13 => "the disk is full"
             26 => STRANGE
             _ => "clipboard history could not be read or written"
@@ -66,8 +72,12 @@ fn fault(code: i32) -> yobu.base.Fault {
 
 fn check(code: i32) fails { yobu.base.Fault } { if code != 0 { fail fault(code) } }
 
-/// The same after a use of `db`. To the first statement that meets a damaged page SQLCipher only says that something is wrong.
-fn blame(db: std.ffi.MutPtr<u8>, code: i32) -> yobu.base.Fault needs { Sqlite } { fault(if code & 255 == 1 && !sound(db) { 11 } else { code }) }
+/// The same after a use of `db`. To the first statement that meets a damaged page SQLCipher only says that something is wrong,
+/// and to everything after it that there is no memory.
+fn blame(db: std.ffi.MutPtr<u8>, code: i32) -> yobu.base.Fault needs { Sqlite } {
+    let vague = code & 255 == 1 || code & 255 == 7
+    fault(if vague && !sound(db) { 11 } else { code })
+}
 
 /// Whether a file with a key can still be used. After one page that it cannot read, SQLCipher refuses everything on a
 /// connection.
@@ -98,7 +108,8 @@ fn Db.open(path: str) -> Db needs { Sqlite } fails { yobu.base.Fault } {
 }
 
 fn Db.close(move d: Db) needs { Sqlite } {
-    let Db { h } = d
+    d.put_down()
+    let Db { h, .. } = d
     let _ = Sqlite.close(h)
 }
 
@@ -173,9 +184,9 @@ fn Db.sound(d: Db) -> bool needs { Sqlite } { sound(d.h) }
 fn Db.torn(d: Db, f: yobu.base.Fault) -> bool needs { Sqlite } { damaged(f.why) || !d.sound() }
 
 /// Copies the rows that `sql` finds for each of `ids` into the table that `into` fills. Answers for how many of them, before
-/// it came to one that a damaged page keeps from being read whole.
+/// it came to one that a damaged page keeps from being read whole. When not even the table can be found, that is a failure.
 fn Db.hand_over(d: Db, sql: str, ids: [i64], into: Stmt, to: Db) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
-    let from = d.prepare(sql) catch { f => { if !d.torn(f) { fail f }; return 0 } }
+    let from = d.prepare(sql)?
     defer Stmt.close(move from)
     for i in 0..ids.len() {
         from.again(ids[i])
@@ -192,17 +203,53 @@ fn Db.hand_over(d: Db, sql: str, ids: [i64], into: Stmt, to: Db) -> u64 needs { 
     ids.len()
 }
 
-/// Reads a payload, or the first `most` bytes of it, straight into its final buffer, without a second copy inside SQLite.
-fn Db.payload(d: Db, id: i64, most: i32) -> Vec<u8> needs { Sqlite } fails { yobu.base.Fault } {
+/// Reads a payload straight into its final buffer, without a second copy inside SQLite.
+fn Db.payload(d: Db, id: i64) -> Vec<u8> needs { Sqlite } fails { yobu.base.Fault } {
     let h: Option<std.ffi.MutPtr<u8>> = .None
     let code = Sqlite.blob_open(d.h, c"main", c"clips", c"payload", id, 0, mut h)
     let .Some(blob) = h else { fail blame(d.h, code) }
-    let n = std.num.min(Sqlite.blob_len(blob), most)
+    let n = Sqlite.blob_len(blob)
     let out: Vec<u8> = Vec.filled(n.to_u64(), 0)
     let read = Sqlite.blob_read(blob, mut out.view_of_mut(), n, 0)
     let _ = Sqlite.blob_close(blob)
     if read != 0 { fail blame(d.h, read) }
     out
+}
+
+/// `most` bytes from `at` on of the text found in the picture `id`, or of the clip's own content, or without that of its card.
+/// None behind the end. SQLite finds a place in a long one only by going through all pages before it, so the text stays open for
+/// the next piece.
+fn Db.piece(mut d: Db, id: i64, at: u64, most: u64) -> Vec<u8> needs { Sqlite } fails { yobu.base.Fault } {
+    for again in [false, true] {
+        if d.text_of != id { d.take_up(id)? }
+        let .Some(text) = d.text else { return [] }
+        let from = at.to_i32()
+        let n = std.num.clamp(Sqlite.blob_len(text) - from, 0, most.to_i32())
+        if n == 0 { return [] }
+        let out: Vec<u8> = Vec.filled(n.to_u64(), 0)
+        let read = Sqlite.blob_read(text, mut out.view_of_mut(), n, from)
+        if read == 0 { return out }
+        d.put_down()
+        // 4: its row was changed since the last piece.
+        if again || read & 255 != 4 { fail blame(d.h, read) }
+    }
+    []
+}
+fn Db.take_up(mut d: Db, id: i64) needs { Sqlite } fails { yobu.base.Fault } {
+    d.put_down()
+    let st = d.with("SELECT EXISTS(SELECT 1 FROM clip_vision WHERE clip_id=c.id),typeof(c.payload)='null',c.preview='' FROM clips c WHERE c.id=?1", [id])?
+    defer Stmt.close(move st)
+    if !st.step()? { return }
+    let column = if st.int_at(0) != 0 { c"ocr_text" } else if st.int_at(1) == 0 { c"payload" } else if st.int_at(2) == 0 { c"preview" } else { c"title" }
+    let h: Option<std.ffi.MutPtr<u8>> = .None
+    let code = Sqlite.blob_open(d.h, c"main", if st.int_at(0) != 0 { c"clip_vision" } else { c"clips" }, column, id, 0, mut h)
+    if h is .None { fail blame(d.h, code) }
+    d.text = h
+    d.text_of = id
+}
+fn Db.put_down(mut d: Db) needs { Sqlite } {
+    if std.mem.take(mut d.text) is .Some(h) { let _ = Sqlite.blob_close(h) }
+    d.text_of = 0
 }
 
 fn Stmt.close(move s: Stmt) needs { Sqlite } {
