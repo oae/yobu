@@ -1,0 +1,82 @@
+namespace yobu.shelf
+
+const BOX: f64 = 300.0
+
+/// The rows of `s` in 14 px, each with what is in it.
+fn cut(s: str, look: Type) -> (Rows, Vec<str>) needs { Cairo, std.Unsafe, std.sys.Fs, std.sys.Env } {
+    let r = Rows.of(Fonts.open(), s, look, BOX)
+    let out: Vec<str> = []
+    for i in 0..r.from.len() { let (from, to) = r.bytes(i); out.push(s[from..to].clone()) }
+    (r, out)
+}
+fn width(s: str, look: Type) -> f64 needs { Cairo, std.Unsafe, std.sys.Fs, std.sys.Env } {
+    let l = lay(Fonts.open(), s, look, [])
+    defer l.drop()
+    l.w
+}
+
+test "rows end where the lines of a text end" {
+    provide { Cairo, std.Unsafe, std.sys.SystemFs, std.sys.SystemEnv } {
+        let (r, rows) = cut("one\n\ntwo\r\nthree\rfour\n", Type {})
+        assert rows == ["one", "", "two", "three", "four", ""]
+        assert r.tall() == 6.0 * r.row && r.row == 21.0
+        assert cut("", Type {}).1 == [""]
+    }
+}
+
+test "a row is filled as far as there is room, and ends after a word where it can" {
+    provide { Cairo, std.Unsafe, std.sys.SystemFs, std.sys.SystemEnv } {
+        let words = ""
+        for i in 0..400 { words.push(["Made ", "up ", "words, ", "Wide ", "lilies ", "and\t", "şöyle ", "böyle ", "Слова "][i % 9]) }
+        for look in [Type {}, Type { mono: true }, Type { weight: 600, px: 20.0 }, Type { mono: true, anywhere: true }] {
+            let (_, rows) = cut(words, look)
+            assert rows.len() > 20 && std.text.join(rows.clone(), "") == words
+            for i in 0..rows.len() {
+                let w = width(rows[i].trim_end(), look)
+                assert w <= BOX + 1.0
+                if i + 1 < rows.len() {
+                    // Not less than there was room for: the next word would not have fitted.
+                    let next = rows[i + 1].split(" ")[0]
+                    assert width("${rows[i]}$next", look) > BOX * 0.97 || rows[i].ends_with("\t")
+                    if !look.anywhere { assert rows[i].ends_with(" ") || rows[i].ends_with("\t") }
+                }
+            }
+        }
+    }
+}
+
+test "a word without an end and letters of several parts are cut between two letters" {
+    provide { Cairo, std.Unsafe, std.sys.SystemFs, std.sys.SystemEnv } {
+        for (one, many) in [("x", 500u64), ("日本", 200), ("👩‍💻", 60), ("e\u{301}", 300), ("👋🏽🇹🇷", 60), ("ก็", 200)] {
+            let s = ""
+            for _ in 0..many { s.push(one) }
+            let (_, rows) = cut(s, Type {})
+            assert rows.len() > 1 && std.text.join(rows, "") == s
+            for row in rows {
+                assert row != "" && width(row, Type {}) <= BOX + 1.0
+                let first = one[0..std.text.next_grapheme(one, 0)]
+                assert row.starts_with(first) || one.ends_with(row[0..std.text.next_grapheme(row, 0)])
+            }
+        }
+    }
+}
+
+test "only what is in view is drawn, and a row that is too wide is halved" {
+    provide { Cairo, std.Unsafe, std.sys.SystemFs, std.sys.SystemEnv } {
+        let s = ""
+        for i in 0..100 { s.push("line $i\n") }
+        let r = Rows.of(Fonts.open(), s, Type { color: 0xffffffff }, BOX)
+        let p = Pen.plate(Fonts.open(), 400.0, 200.0, 1.0)
+        let box = rect(20.0, 40.0, BOX, 105.0)
+        assert !r.draw(p, box, 0.0) && !r.draw(p, box, 50.0 * r.row)
+        assert r.draw(p, box, r.tall() - box.h) && !r.draw(p, box, r.tall() - box.h - 2.0)
+        // Counted for a narrow font, drawn in a wide one: each is in the box again.
+        let all = Rows.of(Fonts.open(), "made up words that fill a line, one after the other, and then some more of them", Type {}, BOX)
+        let was = all.from.len()
+        all.look.px = 24.0
+        let _ = all.draw(p, rect(0.0, 0.0, BOX, 200.0), 0.0)
+        assert all.from.len() > was
+        for i in 0..all.from.len() { let (a, b) = all.bytes(i); assert width(all.text[a..b], all.look) <= BOX + 24.0 }
+        p.done()
+    }
+}

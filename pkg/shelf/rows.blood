@@ -1,14 +1,143 @@
 /// A long text cut into rows that fit a width, of which only those in view are laid out. The full view, a list on the Allow page
 /// and the result of a text tool are drawn with it.
+///
+/// Where a row is full is counted from the widths of single letters, each measured once, so 1 MB is cut in a few
+/// milliseconds. What a font makes of them together can still be wider: such a row is halved when it comes into view.
 namespace yobu.shelf
 
-/// `from`: where each row begins in `text`.
-pub struct Rows { priv text: str = "", priv from: Vec<u64> = [], pub wide: f64 = 0.0 }
+/// Letters from here on are as wide as they are high. Those before them are measured.
+const SQUARE: u32 = 0x2e80
+/// An emoji is a little wider than that.
+const PICTURE: u32 = 0x1f000
 
-pub fn Rows.of(_text: str, _look: Type, _wide: f64) -> Rows fails { yobu.base.Fault } { fail yobu.base.not_built() }
+/// `from`: where each row begins in `text`. `row` is the height of one.
+pub struct Rows { priv text: str = "", priv from: Vec<u64> = [], priv look: Type = Type {}, pub wide: f64 = 0.0, pub row: f64 = 0.0, priv base: f64 = 0.0 }
+
+/// `look` says the font, its size and its colour, and whether a row may end inside of a word (`anywhere`).
+pub fn Rows.of(fonts: Fonts, text: str, look: Type, wide: f64) -> Rows needs { Cairo, std.Unsafe } {
+    let look = Type { px: look.px, weight: look.weight, mono: look.mono, color: look.color, anywhere: look.anywhere }
+    let l = lay(fonts, "Ag", look, [])
+    let row = std.num.max((look.px * 1.5).round(), 1.0)
+    let base = ((row - l.h) / 2.0 + Cairo.text_base(l.l).to_f64() / PANGO * l.k).round()
+    l.drop()
+    let r = Rows { text: text.clone(), look, wide, row, base }
+    r.cut(fonts)
+    r
+}
+fn Rows.cut(mut r: Rows, fonts: Fonts) needs { Cairo, std.Unsafe } {
+    let widths: Vec<f64> = Vec.filled(SQUARE.to_u64(), -1.0)
+    let s = r.text.clone()
+    let b = std.bytes.of_str(s)
+    let b = b.view_of()
+    let n = b.len()
+    let space = letter(fonts, r.look, mut widths, 32)
+    let tab = 8.0 * space
+    r.from.push(0)
+    // The row that is being filled, its width, and where a word ended in it last.
+    let start: u64 = 0
+    let w: f64 = 0.0
+    let gap: u64 = 0
+    let gap_w: f64 = 0.0
+    let at: u64 = 0
+    while at < n {
+        let c = b[at].to_u32()
+        if c == 10 || c == 13 {
+            at += if c == 13 && at + 1 < n && b[at + 1] == 10 { 2 } else { 1 }
+            r.from.push(at)
+            start = at
+            w = 0.0
+            gap = at
+            continue
+        }
+        let size: u64 = if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }
+        if size > 1 { c = letter_at(b, at, size) }
+        // A tab is one space wide at least.
+        let one = if c == 9 { ((w + space) / tab).ceil() * tab - w } else if c < SQUARE && widths[c.to_u64()] >= 0.0 { widths[c.to_u64()] } else { letter(fonts, r.look, mut widths, c) }
+        // A space that has no room does not begin a row.
+        if w + one > r.wide && at > start && c != 32 {
+            // After the last word, unless that leaves half of the row empty.
+            if gap > start && gap_w > r.wide * 0.5 && !(r.look.anywhere || c >= SQUARE) {
+                w -= gap_w
+                start = gap
+            } else {
+                start = whole_letter(s, start, at)
+                // What is taken along to the next row is a letter of several parts: as wide as one.
+                w = if start < at { r.look.px * 1.4 } else { 0.0 }
+            }
+            r.from.push(start)
+            gap = start
+            // The width of a tab is another one now.
+            if c == 9 { continue }
+        }
+        w += one
+        at += size
+        if c == 32 || c == 9 { gap = at; gap_w = w }
+    }
+}
+fn letter_at(b: [u8], at: u64, size: u64) -> u32 {
+    let c = b[at].to_u32() & (0xff >> (size.to_u32() + 1))
+    for i in 1..size { c = c << 6 | b[at + i].to_u32() & 0x3f }
+    c
+}
+/// How wide `c` is in a text of this look.
+fn letter(fonts: Fonts, look: Type, mut widths: Vec<f64>, c: u32) -> f64 needs { Cairo, std.Unsafe } {
+    if c >= PICTURE { return look.px * 1.4 }
+    if c >= SQUARE { return if c >= 0xfe00 && c < 0xfe10 { 0.0 } else { look.px } }
+    let i = c.to_u64()
+    if widths[i] < 0.0 {
+        // What stands above or below another letter has no width of its own.
+        let joins = c >= 0x300 && c < 0x370 || c >= 0x200b && c < 0x2010
+        let one = ""
+        if !joins { let _ = one.push_scalar(c) }
+        let l = lay(fonts, one, look, [])
+        widths[i] = l.w
+        l.drop()
+    }
+    widths[i]
+}
+/// The last place up to `to` where a letter of the row that begins at `from` ends, `to` itself if nothing else does.
+fn whole_letter(s: str, from: u64, to: u64) -> u64 {
+    // Letters of several parts are short, so it is enough to look from a little before.
+    let at = std.num.max(from, s.floor_char_boundary(to - std.num.min(to, 64)))
+    let last = at
+    while at < to { last = at; at = std.text.next_grapheme(s, at) }
+    if at == to { to } else if last > from { last } else { to }
+}
 
 /// The height of all rows together.
-pub fn Rows.tall(_r: Rows) -> f64 { 0.0 }
+pub fn Rows.tall(r: Rows) -> f64 { r.from.len().to_f64() * r.row }
+
+/// The bytes of row `i` in the text, without its line end.
+fn Rows.bytes(r: Rows, i: u64) -> (u64, u64) {
+    let from = r.from[i]
+    let to = if i + 1 < r.from.len() { r.from[i + 1] } else { r.text.len() }
+    let b = std.bytes.of_str(r.text)
+    for end in [10u8, 13] { if to > from && b[to - 1] == end { to -= 1 } }
+    (from, to)
+}
 
 /// Draws the rows that are in `box` when the text has been moved up by `push`. True when the last of them stood in it whole.
-pub fn Rows.draw(_r: Rows, _p: Pen, _box: Rect, _push: f64) -> bool needs { Cairo } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+pub fn Rows.draw(mut r: Rows, p: Pen, box: Rect, push: f64) -> bool needs { Cairo, std.Unsafe } {
+    p.save()
+    p.clip(box, round(0.0))
+    let i = (std.num.max(push, 0.0) / r.row).floor().to_u64()
+    while i < r.from.len() && i.to_f64() * r.row < push + box.h {
+        let (from, to) = r.bytes(i)
+        let y = box.y + i.to_f64() * r.row - push
+        if from < to {
+            let l = lay(p.fonts, r.text[from..to], r.look, [])
+            // The end of a row may be a space, which has a width too.
+            let half = whole_letter(r.text, from, r.text.floor_char_boundary(from + (to - from) / 2))
+            if l.w > r.wide + r.look.px && half > from && half < to {
+                l.drop()
+                r.from.insert(i + 1, half) ?? ()
+                continue
+            }
+            p.show(l, box.x, y + r.base - Cairo.text_base(l.l).to_f64() / PANGO * l.k)
+            l.drop()
+        }
+        i += 1
+    }
+    p.restore()
+    r.tall() - push <= box.h + 0.5
+}
