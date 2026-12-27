@@ -727,6 +727,10 @@ the new ones, after "Until now", and what the daemon `warns` of comes first. The
   While its answer is on the way nothing can be allowed. The same files again are as good as seen, and are allowed with the
   number of the new look: a program that writes into the folder all the time cannot keep the button from coming.
 
+A button that leads back leaves its place to a row with a switch. For half a second (`Installed.calm`) a press within 6 px of the
+last one is the second half of that click and does nothing, and neither does the Enter key. A key that is held down counts once, on
+every page of the settings. The time is only compared when a press comes, so nothing wakes the window for it.
+
 A line gets its surface when it first comes into view, and a part of a list gives it back when it is far away.
 
 The page Themes shows what `Themes.load` finds, and reads the folder again when a file in it changes. Pasting a theme and
