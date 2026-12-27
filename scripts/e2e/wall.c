@@ -1,7 +1,7 @@
 // Starts a yobu-plug in ways that nobody else does. It needs the right to look into other programs. Only for plug.py.
 //   wall dump HOST ARGS...             all memory that is not zero, before the request on stdin and while it runs
 //   wall refuse NAME HOST ARGS...      becomes a HOST for which this system call does not work
-//   wall unit HOST ARGS...             becomes a HOST with the rules of systemd/yobu.service that are about memory with code
+//   wall unit HOST ARGS...             becomes a HOST with the rules of systemd/yobu.service that could keep a plugin from starting
 //   wall change N TO FROM HOST ARGS... a HOST for which the bytes of FROM are in the file TO after its Nth step into or
 //                                      out of the system. Ends with its exit code, or 100 when it has fewer steps.
 //   wall orphan N HOST ARGS...         a HOST whose starter dies after its Nth step. Ends in the same way.
@@ -303,7 +303,10 @@ int main(int argc, char **argv, char **env) {
 			LOAD(args[2]), BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, PROT_EXEC, 1, 0),          //  9..10  -> 12 or 11
 			PASS, FAIL(EPERM),                                                             // 11..12
 		};
+		// RestrictSUIDSGID: a filter cannot see with which rights this one creates a file, so nobody may call it.
+		struct sock_filter opens[] = { LOAD(nr), IF(SYS_openat2, 0, 1), FAIL(ENOSYS), PASS };
 		filter(f, sizeof f / sizeof *f);
+		filter(opens, sizeof opens / sizeof *opens);
 		alarm(0);
 		execve(argv[2], argv + 2, none);
 	}
