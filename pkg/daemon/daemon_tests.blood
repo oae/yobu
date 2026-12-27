@@ -1,0 +1,52 @@
+/// What the daemon does with the clipboard itself, without a compositor at the other end.
+namespace yobu.daemon
+
+/// Another program copies `text`: its bytes have all arrived.
+fn comes_in(mut a: App, text: str, late: bool) needs { Sys } fails { std.os.Errno } {
+    let ends = yobu.wire.pipe()?
+    let _ = std.os.FdAtSys.write(ends.1, text)?
+    yobu.wire.shut(ends.1)
+    yobu.wire.nonblock(ends.0)?
+    if !late { a.held = 0 }
+    a.clip.pulls.push(Pull { fd: ends.0, mime: TEXT, limit: 99, data: std.bytes.Bytes.new(), started: 0, from: yobu.base.Source {}, shot: false, late })
+    a.on_pipe(ends.0)
+    assert a.clip.pulls.is_empty()
+}
+
+test "an entry: it is the clipboard and no clip, also when a program that keeps the clipboard alive takes it over" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            // Nobody is told that it is on the clipboard when it is not.
+            assert (try a.give("🏮", "")) is .Err(_) && a.taken == 0 && a.held == 0
+            let door = std.os.unix_listen("${dir.path()}/c", 4)?
+            defer std.os.close(move door) ?? ()
+            a.clip = Clip.open("${dir.path()}/c")?
+            a.clip.device = 6
+            assert a.give("🏮", "kitty")? == "CTRL SHIFT" && a.give("🏮", "org.gnome.gedit")? == "CTRL"
+            assert a.taken == -1 && a.held == -1 && std.text.from_utf8(a.clip.held())? == "🏮" && a.store.counts()?.items == 2
+
+            comes_in(mut a, "🏮", false)?
+            assert a.held == -1 && a.store.counts()?.items == 2
+            // It came too late for the clipboard, which has something else by now, and is no clip all the same.
+            a.held = 7
+            comes_in(mut a, "🏮", true)?
+            assert a.held == 7 && a.store.counts()?.items == 2
+            // What a person copies is a clip.
+            comes_in(mut a, "a lamp", false)?
+            assert a.held == 3 && a.store.counts()?.items == 3
+            // The same text is one too, once the time of those programs is over, or when a clip was taken out since.
+            let .Some(given) = a.given else { return assert false }
+            a.given = .Some((given.0, std.sys.Clock.now()))
+            comes_in(mut a, "🏮", false)?
+            assert a.held == 4 && a.store.counts()?.items == 4
+            let _ = a.give("a needle", "")?
+            let _ = a.take_out(1, "")?
+            comes_in(mut a, "a needle", false)?
+            assert a.held == 1 && a.store.counts()?.items == 4
+        }
+    }
+}
