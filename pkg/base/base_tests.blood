@@ -8,7 +8,7 @@ test "config: an empty file and a legacy file give today's defaults" {
 }
 
 test "config: unsafe values are refused" {
-    for text in ["edge = \"middle\"", "monitor = \"DP-1\\nspoof\"", "retention_days = 0", "[capture]\nimage_limit_mib = 33", "[plugins]\nnetwork = true", "edge = 3", "edge ="] {
+    for text in ["edge = \"middle\"", "monitor = \"DP-1\\nspoof\"", "retention_days = 0", "[capture]\nimage_limit_mib = 33", "[url_preview]\nenabled = 3", "edge = 3", "edge ="] {
         let r = try Config.parse(text)
         assert r is .Err(_)
     }
@@ -20,9 +20,104 @@ test "config: saving keeps comments and unknown keys, and drops legacy ones" {
     c.edge = "bottom"
     c.vision.enabled = false
     c.capture.excluded_apps = ["a\"b", "c"]
-    let text = c.write_into(old)?
+    let text = c.write_into(old, false)?
     assert text.contains("# mine") && text.contains("future = 7") && text.contains("extra = 1") && !text.contains("shelf_width")
     assert Config.parse(text)? == c
+}
+
+/// The switches as they were until there were plugins in Blood, and what the code of that time made of them. A copy, so
+/// that a change here shows.
+@derive(std.Json, Copy)
+struct UrlsThen { enabled: bool = true, show_raw_url: bool = true, show_site_badge: bool = true }
+@derive(std.Json, Copy)
+struct PermissionThen { enabled: bool = true, network: bool = false }
+@derive(std.Json, Copy)
+struct ProvidersThen { url_preview: PermissionThen = PermissionThen {} }
+@derive(std.Json, Copy)
+struct VisionThen { enabled: bool = true, ocr_enabled: bool = true, object_detection_enabled: bool = true, pause_while_yobu_visible: bool = true }
+@derive(std.Json, Copy)
+struct ConfigThen { url_preview: UrlsThen = UrlsThen {}, providers: ProvidersThen = ProvidersThen {}, vision: VisionThen = VisionThen {} }
+
+/// What a person can tell the difference by.
+@derive(Copy, Eq, Show)
+struct Seen {
+    /// The page of a link is fetched.
+    fetched: bool
+    /// Texts and things in a picture are looked for.
+    texts: bool
+    things: bool
+    /// The first letter of the site and the whole address stand on the card of a link.
+    letter: bool
+    address: bool
+}
+fn seen_then(text: str) -> Seen fails { Fault } {
+    let c = std.json.decode_bytes<ConfigThen>(json_of(text)?.view_of()) catch { _ => fail Fault { why: "then" } }
+    let (u, p, v) = (c.url_preview, c.providers.url_preview, c.vision)
+    let on = v.enabled && (v.ocr_enabled || v.object_detection_enabled)
+    Seen { fetched: u.enabled && p.enabled && p.network, texts: on && v.ocr_enabled, things: on && v.object_detection_enabled, letter: u.enabled && u.show_site_badge, address: u.show_raw_url || !u.enabled }
+}
+fn seen_now(text: str) -> Seen fails { Fault } {
+    let c = Config.parse(text)?
+    let on = c.image_search()
+    Seen { fetched: c.link_previews(), texts: on && c.vision.ocr_enabled, things: on && c.vision.object_detection_enabled, letter: c.url_preview.show_site_badge, address: c.url_preview.show_raw_url }
+}
+
+/// The switches of before, the six that did something first.
+const THEN: [(str, str); 9] = [
+    ("url_preview", "enabled"), ("providers.url_preview", "enabled"), ("providers.url_preview", "network"), ("vision", "enabled"), ("vision", "ocr_enabled")
+    ("vision", "object_detection_enabled"), ("url_preview", "show_raw_url"), ("url_preview", "show_site_badge"), ("vision", "pause_while_yobu_visible")
+]
+/// A file with those of them in `there`, on or off as `ways` says bit by bit.
+fn file_then(there: u64, ways: u64) -> str {
+    let out = ""
+    for table in ["url_preview", "providers.url_preview", "vision"] {
+        out.push("[$table]\n")
+        for i in 0..THEN.len() { if THEN[i].0 == table && there >> i & 1 == 1 { out.push("${THEN[i].1} = ${ways >> i & 1 == 1}\n") } }
+    }
+    out
+}
+
+test "config: the six switches of before do what they did, in all 64 ways, and after the next save too" {
+    // With the two that only change the card of a link, and with one or two missing in the file.
+    for ways in 0u64..512 { for there in [511u64, 510, 509, 507, 503, 495, 479, 508, 506, 463, 0x138, 0x1c1] {
+        let old = file_then(there, ways)
+        let then = seen_then(old)?
+        assert seen_now(old)? == then
+        if there != 511 && ways > 63 { continue }
+        let c = Config.parse(old)?
+        let new = c.write_into(old, false)?
+        assert Config.parse(new)? == c && seen_now(new)? == then
+        // The older Yobu, put back, reads the same out of the new file.
+        assert seen_then(new)? == then
+        for gone in ["pause_while", "[url_preview]\nenabled", "[providers.url_preview]\nenabled"] { assert !new.contains(gone) }
+    } }
+    // Two of them, by hand.
+    assert seen_now("[url_preview]\nenabled = false\nshow_raw_url = false\n[providers.url_preview]\nnetwork = true")? == Seen { fetched: false, texts: true, things: true, letter: false, address: true }
+    assert seen_now("[providers.url_preview]\nnetwork = true\n[vision]\nocr_enabled = false")? == Seen { fetched: true, texts: false, things: true, letter: true, address: true }
+}
+
+test "config: what an older Yobu left in the file goes at the next save, the switch for plugins only when it is taken over" {
+    let old = "ocr_enabled = true\n[capture]\nhtml_limit_mib = 9 # nothing listened to it\ntext_limit_mib = 3\n\n[plugins]\n# never\nenabled = false\nnetwork = true\n\n[vision]\npause_while_yobu_visible = false\nextra = 1\n"
+    // It said that this one is not allowed, and refused the whole file.
+    let c = Config.parse(old)?
+    assert had_plugins_off(old)? && !had_plugins_off("")? && !had_plugins_off("[plugins]\nenabled = true")? && (try had_plugins_off("[plugins]\nenabled = 1")) is .Err(_)
+    let kept = c.write_into(old, false)?
+    assert kept.contains("[plugins]\n# never\nenabled = false\n") && had_plugins_off(kept)? && kept.contains("extra = 1") && kept.contains("text_limit_mib = 3")
+    for gone in ["html_limit", "network = true", "pause_while", "\nocr_enabled = true\n["] { assert !kept.contains(gone) }
+    let taken = c.write_into(kept, true)?
+    // Only keys go: the comment is the person's own.
+    assert taken.contains("[plugins]\n# never\n\n[vision]") && !had_plugins_off(taken)? && Config.parse(taken)? == c
+    // Nothing comes back, and a second save changes nothing.
+    assert c.write_into(taken, true)? == taken
+}
+
+test "config: the switch of the clipboard is on without a word about it, and is kept" {
+    assert Config {}.clipboard.enabled && Config.parse("[vision]\nenabled = false")?.clipboard.enabled
+    let c = Config.parse("[clipboard]\nenabled = false # for now\n")?
+    assert !c.clipboard.enabled
+    c.edge = "top"
+    let text = c.write_into("[clipboard]\nenabled = false # for now\n", false)?
+    assert text.contains("enabled = false # for now") && Config.parse(text)? == c
 }
 
 test "config: themes, in files from before there were any and after" {
@@ -36,9 +131,9 @@ test "config: themes, in files from before there were any and after" {
     let c = Config.parse(old)?
     c.theme_source = "theme"
     c.theme = ThemeConfig { light: "grove", dark: "blood", mode: "desktop" }
-    let text = c.write_into(old)?
+    let text = c.write_into(old, false)?
     assert Config.parse(text)? == c && text.contains("# mine") && text.contains("# wallpaper") && text.contains("# at night\ndark = \"blood\"") && text.contains("later = 1")
-    assert Config.parse(c.write_into("")?)? == c
+    assert Config.parse(c.write_into("", false)?)? == c
 }
 
 test "config: the file of a new installation differs from the defaults in what follows the desktop" {
@@ -76,7 +171,7 @@ test "protocol: what the command line prints has its names in alphabetical order
     assert std.json.encode(item) == r#"{"actions":[{"destructive":false,"icon":"i","id":"copy","label":"Copy"}],"collections":[],"createdAt":7,"favorite":false,"icon":"i","id":"1","kind":"image","metadata":{"language":null,"vision":{"hasText":true,"labels":[{"confidence":0.5,"count":2,"label":"dog"}],"state":"complete"}},"placeholder":false,"preview":"p","provider":"clipboard","sensitive":false,"size":3,"source":{"confidence":0.0,"icon":"application-x-executable","id":"unknown","name":"Unknown application"},"subtitle":"image/png","tags":[],"title":"Image"}"#
     assert std.json.encode(Status { bytes: 3, items: 1, memory_only: false, vision: s, warning: .None }) == r#"{"bytes":3,"items":1,"memoryOnly":false,"vision":{"complete":1,"eligible":1,"failed":0,"objectModel":"YOLOX-Nano-COCO","ocrModel":"PP-OCRv5-mobile-det+latin-rec","queued":0,"running":0},"warning":null}"#
     assert std.json.encode(QueryResponse { elapsed_micros: 1, items: [], memory_only: false, query: "", warning: .None }) == r#"{"elapsedMicros":1,"items":[],"memoryOnly":false,"provider":"clipboard","query":"","warning":null}"#
-    assert std.json.encode(VisionConfig {}) == r#"{"analyze_local_image_files":true,"enabled":true,"object_detection_enabled":true,"ocr_enabled":true,"pause_while_yobu_visible":true}"#
+    assert std.json.encode(VisionConfig {}) == r#"{"analyze_local_image_files":true,"enabled":true,"object_detection_enabled":true,"ocr_enabled":true}"#
 }
 
 test "protocol: a copied theme, what the desktop prefers, and the answer to theme_add" {

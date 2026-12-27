@@ -2,7 +2,7 @@
 namespace yobu.base
 
 @derive(std.Json, Copy, Eq, Show, std.Default)
-pub struct UrlPreviewConfig { pub enabled: bool = true, pub show_raw_url: bool = true, pub show_site_badge: bool = true }
+pub struct UrlPreviewConfig { pub show_raw_url: bool = true, pub show_site_badge: bool = true }
 
 @derive(std.Json, Copy, Eq, Show, std.Default)
 pub struct VisionConfig {
@@ -10,19 +10,24 @@ pub struct VisionConfig {
     pub enabled: bool = true
     pub object_detection_enabled: bool = true
     pub ocr_enabled: bool = true
-    pub pause_while_yobu_visible: bool = true
+}
+/// Whether pictures are looked into for anything at all.
+pub fn VisionConfig.on(v: VisionConfig) -> bool { v.enabled && (v.ocr_enabled || v.object_detection_enabled) }
+/// The one switch for it. Text and objects may both be off in the file: switched on, it then looks for both.
+pub fn VisionConfig.turn(mut v: VisionConfig, on: bool) {
+    v.enabled = on
+    if on && !v.on() { v.ocr_enabled = true; v.object_detection_enabled = true }
 }
 
 @derive(std.Json, Copy, Eq, Show, std.Default)
-pub struct Permission { pub enabled: bool = true, pub network: bool = false }
+pub struct Permission { pub network: bool = false }
 
 @derive(std.Json, Copy, Eq, Show, std.Default)
-pub struct Providers { pub url_preview: Permission = Permission { enabled: true, network: false } }
+pub struct Providers { pub url_preview: Permission = Permission {} }
 
 @derive(std.Json, Eq, Show, std.Default)
 pub struct CaptureConfig {
     pub text_limit_mib: u64 = 2
-    pub html_limit_mib: u64 = 2
     pub image_limit_mib: u64 = 25
     pub uri_list_limit_mib: u64 = 1
     pub event_hard_limit_mib: u64 = 32
@@ -32,7 +37,15 @@ pub struct CaptureConfig {
 }
 
 @derive(std.Json, Copy, Eq, Show, std.Default)
-pub struct PluginConfig { pub enabled: bool = true, pub network: bool = false }
+pub struct ClipboardConfig { pub enabled: bool = true }
+
+// Switches of an older Yobu that still say something, each of them on when it is not in the file.
+@derive(std.Json, Copy, std.Default)
+struct OldSwitch { enabled: bool = true }
+@derive(std.Json, Copy, std.Default)
+struct OldProviders { url_preview: OldSwitch = OldSwitch {} }
+@derive(std.Json, Copy, std.Default)
+struct Old { url_preview: OldSwitch = OldSwitch {}, providers: OldProviders = OldProviders {}, plugins: OldSwitch = OldSwitch {} }
 
 /// Which theme each side has, by its id or its name (`Themes.called`), and which side is worn. `mode` is dark when a
 /// file does not say, so that a shelf from before there were themes stays as it was; a new installation's file says
@@ -62,8 +75,13 @@ pub struct Config {
     pub url_preview: UrlPreviewConfig = UrlPreviewConfig {}
     pub providers: Providers = Providers {}
     pub capture: CaptureConfig = CaptureConfig {}
-    pub plugins: PluginConfig = PluginConfig {}
+    pub clipboard: ClipboardConfig = ClipboardConfig {}
 }
+
+/// Whether the links that are copied may be looked up. Everybody who wants to know asks this.
+pub fn Config.link_previews(c: Config) -> bool { c.providers.url_preview.network }
+/// Whether the pictures that are copied are looked into. Everybody who wants to know asks this.
+pub fn Config.image_search(c: Config) -> bool { c.vision.on() }
 
 pub fn one_of(xs: [str], s: str) -> bool {
     for x in xs { if x == s { return true } }
@@ -89,14 +107,13 @@ pub fn Config.validate(c: Config) fails { Fault } {
     let k = c.capture
     let hard = k.event_hard_limit_mib
     let bad = !within(hard, 1, 32) || !within(k.capture_once_hard_limit_mib, hard, 128) || k.excluded_apps.len() > 256
-    for limit in [k.text_limit_mib, k.html_limit_mib, k.image_limit_mib, k.uri_list_limit_mib] {
+    for limit in [k.text_limit_mib, k.image_limit_mib, k.uri_list_limit_mib] {
         if !within(limit, 1, hard) { bad = true }
     }
     for app in k.excluded_apps {
         if !within(app.len(), 1, 128) || has_control(app) { bad = true }
     }
     if bad { fail Fault { why: "capture settings are outside their safe bounds" } }
-    if c.plugins.network { fail Fault { why: "plugin network access is not available" } }
 }
 
 /// The pictures the lens can read, the best first. The others are for programs that have no PNG.
@@ -122,12 +139,26 @@ pub fn hex(b: [u8]) -> str {
 
 /// Parses the file's text. Every table may be missing; a table that is there may miss keys too.
 pub fn Config.parse(text: str) -> Config fails { Fault } {
-    let json = std.bytes.Bytes.new()
-    toml.json_into(std.bytes.of_str(text).view_of(), mut json) catch { _ => fail Fault { why: "config.toml is not valid TOML" } }
-    let c = std.json.decode_bytes<Config>(json.view_of()) catch { _ => fail Fault { why: "config.toml has a value of the wrong type" } }
+    let json = json_of(text)?
+    let c = std.json.decode_bytes<Config>(json.view_of()) catch { _ => fail Fault { why: WRONG_TYPE } }
+    let old = old_of(json.view_of())?
+    // There were three switches for looking links up, and all three had to be on.
+    if !old.url_preview.enabled || !old.providers.url_preview.enabled { c.providers.url_preview.network = false }
+    // This one also took the first letter of the site from the card, and showed the address whatever else was set.
+    if !old.url_preview.enabled { c.url_preview = UrlPreviewConfig { show_raw_url: true, show_site_badge: false } }
     c.validate()?
     c
 }
+/// Whether an older Yobu was told to use no plugins. What comes with Yobu is then not switched on by itself.
+pub fn had_plugins_off(text: str) -> bool fails { Fault } { !old_of(json_of(text)?.view_of())?.plugins.enabled }
+
+const WRONG_TYPE: str = "config.toml has a value of the wrong type"
+fn json_of(text: str) -> std.bytes.Bytes fails { Fault } {
+    let json = std.bytes.Bytes.new()
+    toml.json_into(std.bytes.of_str(text).view_of(), mut json) catch { _ => fail Fault { why: "config.toml is not valid TOML" } }
+    json
+}
+fn old_of(json: [u8]) -> Old fails { Fault } { std.json.decode_bytes<Old>(json) catch { _ => fail Fault { why: WRONG_TYPE } } }
 
 pub fn Config.load() -> Config needs { std.sys.Fs, std.sys.Env } fails { Fault } { Config.parse(config_text()?)? }
 
@@ -139,10 +170,17 @@ pub fn config_text() -> str needs { std.sys.Fs, std.sys.Env } fails { Fault } {
     raw.to_str() catch { _ => fail Fault { why: "config.toml is not valid UTF-8" } }
 }
 
-const LEGACY: [str; 7] = ["ocr_enabled", "shelf_width", "shelf_height", "shelf_width_percent", "shelf_height_percent", "shelf_length_percent", "shelf_depth_percent"]
+/// Keys that say nothing any more: the next save takes them out of the file.
+const LEGACY: [str; 12] = [
+    "ocr_enabled", "shelf_width", "shelf_height", "shelf_width_percent", "shelf_height_percent", "shelf_length_percent", "shelf_depth_percent"
+    "url_preview.enabled", "providers.url_preview.enabled", "vision.pause_while_yobu_visible", "capture.html_limit_mib", "plugins.network"
+]
+/// Goes too, but only once the history file has taken over what it says (`had_plugins_off`).
+const PLUGINS_SWITCH: str = "plugins.enabled"
 
-/// `text` with every setting of `c` written in place: comments and unknown keys stay.
-pub fn Config.write_into(c: Config, text: str) -> str fails { Fault } {
+/// `text` with every setting of `c` written in place: comments and unknown keys stay. `taken`: PLUGINS_SWITCH is not
+/// needed any more.
+pub fn Config.write_into(c: Config, text: str, taken: bool) -> str fails { Fault } {
     let out = text.clone()
     let pairs: Vec<(str, str)> = [
         ("edge", quoted(c.edge)), ("follow_focused_monitor", "${c.follow_focused_monitor}"), ("monitor", quoted(c.monitor))
@@ -152,22 +190,22 @@ pub fn Config.write_into(c: Config, text: str) -> str fails { Fault } {
         ("vision.enabled", "${c.vision.enabled}"), ("vision.ocr_enabled", "${c.vision.ocr_enabled}")
         ("vision.object_detection_enabled", "${c.vision.object_detection_enabled}")
         ("vision.analyze_local_image_files", "${c.vision.analyze_local_image_files}")
-        ("vision.pause_while_yobu_visible", "${c.vision.pause_while_yobu_visible}")
-        ("url_preview.enabled", "${c.url_preview.enabled}"), ("url_preview.show_raw_url", "${c.url_preview.show_raw_url}")
+        ("url_preview.show_raw_url", "${c.url_preview.show_raw_url}")
         ("url_preview.show_site_badge", "${c.url_preview.show_site_badge}")
-        ("providers.url_preview.enabled", "${c.providers.url_preview.enabled}"), ("providers.url_preview.network", "${c.providers.url_preview.network}")
-        ("capture.text_limit_mib", "${c.capture.text_limit_mib}"), ("capture.html_limit_mib", "${c.capture.html_limit_mib}")
+        ("providers.url_preview.network", "${c.providers.url_preview.network}")
+        ("capture.text_limit_mib", "${c.capture.text_limit_mib}")
         ("capture.image_limit_mib", "${c.capture.image_limit_mib}"), ("capture.uri_list_limit_mib", "${c.capture.uri_list_limit_mib}")
         ("capture.event_hard_limit_mib", "${c.capture.event_hard_limit_mib}")
         ("capture.capture_once_hard_limit_mib", "${c.capture.capture_once_hard_limit_mib}"), ("capture.unknown_binary", "${c.capture.unknown_binary}")
-        ("capture.excluded_apps", list_of(c.capture.excluded_apps)), ("plugins.enabled", "${c.plugins.enabled}"), ("plugins.network", "${c.plugins.network}")
+        ("capture.excluded_apps", list_of(c.capture.excluded_apps)), ("clipboard.enabled", "${c.clipboard.enabled}")
     ]
     for p in pairs { out = toml.set_value(out, p.0, p.1) catch { _ => fail Fault { why: "config.toml could not be updated" } } }
-    for key in LEGACY {
-        let trimmed: Result<str, toml.EditError> = try toml.delete_path_with(out, key, true, .V1_1)
-        if move trimmed is .Ok(t) { out = t }
-    }
-    out
+    for key in LEGACY { out = without(out, key) }
+    if taken { without(out, PLUGINS_SWITCH) } else { out }
+}
+fn without(text: str, key: str) -> str {
+    let trimmed: Result<str, toml.EditError> = try toml.delete_path_with(text, key, true, .V1_1)
+    if move trimmed is .Ok(t) { t } else { text.clone() }
 }
 
 fn quoted(s: str) -> str { toml.format_toml_string(s) }
@@ -182,12 +220,12 @@ fn list_of(xs: Vec<str>) -> str {
     s.to_str() ?? "[]"
 }
 
-/// Writes `c` unless the file changed since `base_revision`. Returns the new revision.
-pub fn Config.save(c: Config, base_revision: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random, Posix } fails { Fault } {
+/// Writes `c` unless the file changed since `base_revision`. Returns the new revision. `taken` as for `write_into`.
+pub fn Config.save(c: Config, base_revision: str, taken: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random, Posix } fails { Fault } {
     c.validate()?
     let old = config_text()?
     if revision_of(old) != base_revision { fail Fault { why: "configuration changed outside the settings window" } }
-    let text = c.write_into(old)?
+    let text = c.write_into(old, taken)?
     secure_dir(config_dir())?
     write_private(config_path(), std.bytes.of_str(text).view_of())?
     revision_of(text)

@@ -13,7 +13,7 @@ const CODES: [str; 9] = [
     "decode_failed", "inference_failed", "cancelled"
 ]
 
-fn App.quiet(a: App) -> bool needs { std.sys.Clock } { a.config.vision.pause_while_yobu_visible && std.sys.Clock.now() < a.quiet_until }
+fn App.quiet(a: App) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < a.quiet_until }
 
 /// A clip for the lens. One that cannot be read must not hold up the others.
 fn App.job_clip(mut a: App, id: i64) -> Option<yobu.store.Stored> needs { Sys } {
@@ -33,7 +33,7 @@ fn App.next_job(mut a: App, i: u64) -> Answer needs { Sys } fails { yobu.base.Fa
         a.begin_work(i, Work { vision: false, id: c.0, revision: c.1, flags: a.config.vision })
         return .Raw(std.json.encode(yobu.base.Job { job: "code", id: "${c.0}", size: sample.len() }), sample)
     }
-    while a.vision_due && vision_on(a.config) {
+    while a.vision_due && a.config.image_search() {
         let .Some(j) = a.store.vision_next(if a.quiet() { a.quiet_from } else { 0 })? else {
             a.vision_new = false
             a.vision_due = a.store.vision_waits()?
@@ -145,7 +145,7 @@ fn App.vision_command(mut a: App, p: yobu.base.Params, now: i64) -> str needs { 
         "reanalyze" => {
             let id = clip_id(p)?
             let .Some(st) = a.store.payload(id)? else { return "{\"queued\":false}" }
-            let ok = vision_on(a.config) && (st.kind != "file" || a.config.vision.analyze_local_image_files)
+            let ok = a.config.image_search() && (st.kind != "file" || a.config.vision.analyze_local_image_files)
             a.vision_new = true
             "{\"queued\":${ok && a.store.vision_enqueue(id, "manual", now)?}}"
         }
@@ -181,7 +181,7 @@ fn App.run_lens(mut a: App) needs { Sys } {
     if calm { a.timers.set(AT_LENS, .Some(a.calm_until)); return }
     // It is gone a moment after it hung up.
     let look = now + (if a.lens_left { 20 * MS } else { SECOND })
-    let vision = a.vision_due && vision_on(a.config)
+    let vision = a.vision_due && a.config.image_search()
     let hold = vision && a.quiet() && !a.vision_new
     if a.code.is_empty() && !vision {
         a.timers.set(AT_LENS, if a.lens == 0 { .None } else { .Some(look) })
