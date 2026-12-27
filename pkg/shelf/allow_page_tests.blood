@@ -240,6 +240,19 @@ fn the_same_again_asks_for_nothing_twice(dir: str) needs { Sys, std.sys.Clock.Te
     assert sent.len() == 1 && sent[0].look == .Some(was + 1)
 }
 
+/// Nothing can be allowed on the page of a plugin that was: when only its folder has another name, there is nothing to look at again.
+fn only_another_plugin_calls_for_a_look(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 1100.0)?
+    o.visit("folder/dev.sample.json")?
+    o.looks[1].from = "~/.config/yobu/plugins/other"
+    for again in [false, true] {
+        if again { o.looks[1].digest = "ffff" }
+        o.a.prefs.plugins.look_at = .Some(std.sys.Clock.now())
+        o.rest()?
+        assert o.words().contains("/plugins/other") && o.words().contains(LOOK_AGAIN) == again
+    }
+}
+
 /// Something in the folder is written all the time: the pause goes on, and the button counts once it is over.
 fn a_busy_folder_holds_nothing_up(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let o = Office.open(dir, 900.0, 1100.0)?
@@ -717,7 +730,7 @@ fn all_of_it_has_room(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     }
 }
 
-enum Way { Twice, Shown, Question, Cover, Back, Seen, Keys, Change, Same, Refused, Left, Which, List, Themes, Room, Middle, Busy, Odd }
+enum Way { Twice, Shown, Question, Cover, Back, Seen, Keys, Change, Same, Refused, Left, Which, List, Themes, Room, Middle, Busy, Odd, Moved }
 fn at_the_door(which: Way) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -734,6 +747,7 @@ fn at_the_door(which: Way) needs { Sys } fails { std.sys.IoError, std.os.Errno, 
             .Keys => no_key_allows_by_accident(dir)?
             .Change => a_change_makes_it_void(dir)?
             .Same => the_same_again_asks_for_nothing_twice(dir)?
+            .Moved => only_another_plugin_calls_for_a_look(dir)?
             .Refused => a_refusal_is_told(dir)?
             .Left => leaving_the_page_ends_the_look(dir)?
             .Which => only_what_can_be_allowed_asks(dir)?
@@ -760,6 +774,9 @@ test "a plugin that changes under the press is not allowed by it, and has to be 
 }
 test "the same files again are as good as seen, and allowed with the new look" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_the_door(.Same)? }
+}
+test "a plugin that was allowed is no other one because its folder has another name" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_the_door(.Moved)? }
 }
 test "a folder where something is written all the time holds the button up no longer than its pause" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_the_door(.Busy)? }
