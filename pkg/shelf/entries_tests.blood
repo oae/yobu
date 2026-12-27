@@ -586,9 +586,35 @@ fn cards_come_later(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { s
     d.hand_over(grouped(long))?
     assert d.a.field_w == wide && d.a.tabs.len() == 5 && d.a.tabs_wide() <= d.a.spot.head.w - d.a.lead() - wide - TOOLS - 20.0 - d.a.undo_w - APART * 2.0
 }
+/// Where the title in the full view begins, as it is drawn.
+fn Desk.title_at(d: Desk) -> f64 needs { std.Unsafe } {
+    let n = d.a.parts.full
+    let .Some(i) = d.a.s.slab_of(n.buffer) else { return 0.0 }
+    let (at, wide) = (d.a.s.mem.at + d.a.s.slabs[i].at, n.pixels_w.to_u64())
+    let ground = std.ffi.MutPtr.from_raw<u32>(at + (36 * wide + 4) * 4).read()
+    for x in 4..wide { for y in 28u64..44 { if std.ffi.MutPtr.from_raw<u32>(at + (y * wide + x) * 4).read() != ground { return x.to_f64() } } }
+    0.0
+}
 /// It goes with the list, and the pointer finds what is on it.
 fn the_view_and_its_list(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.with_signs(dir, "one\\ntwo\tlines\n")?
+    // On a side edge the ground of the text goes further out, and the title begins above its edge there too.
+    for edge in ["left", "bottom"] {
+        d.a.cfg.edge = edge.clone()
+        d.a.tear_down()
+        d.a.open = false
+        d.a.show("made-up", std.sys.Clock.now())?
+        d.size()?
+        if d.a.src != 2 { d.a.go_source(2)? }
+        let _ = d.rest()?
+        d.press(Key { sym: ENTER })?
+        d.pass(1.0)?
+        assert d.a.full.open
+        d.a.draw_full()?
+        assert (d.title_at() - d.a.full_text().x).abs() <= 3.0
+        d.a.close_full()
+        let _ = d.rest()?
+    }
     for how in ["switched off", "another list", "closing", "outside", "cross"] {
         d.a.go_source(2)?
         while d.a.sources[2].list is .None { d.hand_over("one\\ntwo\tlines\n")? }

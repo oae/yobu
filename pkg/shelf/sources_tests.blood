@@ -676,6 +676,14 @@ fn the_clipboard_comes_back(dir: str) needs { Sys, std.sys.Clock.TestControl } f
         let _ = d.rest()?
         assert d.a.tabs.len() == 8 && d.a.parts.tabs.strength() == OPAQUE && d.a.parts.tabs.h == (if d.a.spot.side { d.a.spot.tabs.h } else { BAR }) && d.a.parts.tabs.h >= BAR
     }
+    // `heed` looks at what the compositor is told of a part that comes out as nothing.
+    for (w, h) in [(0.4f64, 9.0f64), (9.0, 0.0)] {
+        let n = d.a.s.node(d.a.root)
+        let k = d.a.s.sketch(w, h, 1.0)?
+        d.a.s.finish(k, mut n, w, h)
+        d.frame()?
+        d.a.s.drop_node(n)
+    }
 }
 
 /// The settings stand open somewhere, and the shelf is called from another program: the keys are for the shelf.
@@ -685,13 +693,14 @@ fn called_beside_the_settings(dir: str) needs { Sys, std.sys.Clock.TestControl }
     let _ = d.rest()?
     d.a.open_prefs()?
     let settings = d.a.prefs.root
+    d.a.s.grabs = 1
     for has in [settings, 0] {
         d.a.s.focus = has
         d.a.show("made-up", std.sys.Clock.now())?
         d.size()?
         d.say(dozen())?
         let _ = d.rest()?
-        assert d.keys == (has == 0) && d.a.hears() == (has == 0)
+        assert d.keys == (has == 0) && d.a.hears() == (has == 0) && d.a.s.holding() == (has == 0)
         if has == 0 { break }
         d.a.hide()
         let _ = d.rest()?
@@ -702,7 +711,7 @@ fn called_beside_the_settings(dir: str) needs { Sys, std.sys.Clock.TestControl }
     d.a.s.focus = settings
     d.a.take_prefs(.Focus { root: settings, on: true })?
     d.frame()?
-    assert !d.keys && !d.a.hears()
+    assert !d.keys && !d.a.hears() && !d.a.s.holding()
     // Called once more from elsewhere, Enter pastes and the shelf goes, as without the settings.
     d.a.hide()
     let _ = d.rest()?
@@ -714,6 +723,25 @@ fn called_beside_the_settings(dir: str) needs { Sys, std.sys.Clock.TestControl }
     for _ in 0..2 { d.say(dozen())?; let _ = d.rest()? }
     d.press(Key { sym: RETURN })?
     assert !d.a.open && d.a.prefs.root == settings
+    // The same with an entry of a list. Called from the settings a click only copies it: they have the keyboard.
+    d.offer(switched_on(2), [])?
+    d.a.want_list(1)
+    d.hand_over(LIST)?
+    for has in [settings, 0] {
+        let _ = d.rest()?
+        d.a.s.focus = has
+        d.a.show("made-up", std.sys.Clock.now())?
+        d.size()?
+        d.a.go_source(1)?
+        let _ = d.rest()?
+        let _ = d.entry_said()
+        if has == 0 { d.press(Key { sym: RETURN })? } else {
+            let (x, y) = d.a.spot.card(0.0)
+            for _ in 0..2 { d.tap((x + 60.0, y + 90.0))? }
+        }
+        assert d.entry_said() == "7 1 paste 🦊;" && d.a.open == (has != 0) && (d.a.note == "Copied") == (has != 0)
+        d.a.hide()
+    }
 }
 
 /// A plugin that was allowed is told of once, when the words were to see as a whole.
