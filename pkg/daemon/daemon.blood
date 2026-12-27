@@ -33,6 +33,8 @@ const SECOND: u64 = 1000000000
 /// A clipboard pipe may stay silent for this long, and an incoming one may take this long in all.
 const IDLE: u64 = 10000000000
 const WHOLE: u64 = 60000000000
+/// A program that keeps the clipboard alive copies what is new on it within this time.
+const TAKEN_OVER: u64 = 5000000000
 /// A request is tried again after the file was opened anew, and once more after it was written anew.
 const TRIES: u64 = 2
 /// After this long without an event the store hands its memory back.
@@ -79,6 +81,8 @@ pub linear struct App {
     /// something, until that is read. A program that keeps the clipboard alive copies the same clip once more.
     taken: i64 = 0
     held: i64 = 0
+    /// The text that `give` made the clipboard, by its digest, and until when the same text is taken for it.
+    given: Option<([u8; 32], u64)> = .None
     /// Each belongs to the file of the same name: the shelf's channel, plugins that are on, looks before Allow, runs.
     own: Own = Own {}
     shown: Shown = Shown {}
@@ -361,6 +365,8 @@ fn App.on_pipe(mut a: App, fd: i32) needs { Sys } {
         a.forget(fd)
         a.moved += p.data.len()
         let Pull { data, mime, limit, from, shot, late, .. } = p
+        // Such a program has taken over what is no clip.
+        if a.is_given(data.view_of()) { if a.held == 0 && !late { a.held = -1 }; return }
         if capture_of(mime, data.into_vec(), limit, false, from) is .Some(c) {
             if c.kind == "file" && names_local(c.preview) { c.title = "Local file" }
             if c.kind == "image" && shot { c.title = yobu.base.SCREENSHOT.clone() }
@@ -404,12 +410,23 @@ fn App.take_out(mut a: App, id: i64, class: str) -> str needs { Sys } fails { yo
     a.clip.own(st.mime, st.bytes, st.sensitive)?
     a.taken = id
     a.held = id
+    a.given = .None
     paste_mods(class, st.mime.starts_with("image/"))
 }
 
 /// Makes a text the clipboard that is no clip, such as an entry of a list. `taken` and `held` are -1 for it, which no clip has.
 /// Answers the modifiers as `take_out` does.
-fn App.give(mut _a: App, _text: str, _class: str) -> str needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+fn App.give(mut a: App, text: str, class: str) -> str needs { Sys } fails { yobu.base.Fault } {
+    a.clip.own(TEXT, std.bytes.of_str(text), false)?
+    a.taken = -1
+    a.held = -1
+    a.given = .Some((std.hash.blake3(std.bytes.of_str(text)), std.sys.Clock.now() + TAKEN_OVER))
+    paste_mods(class, false)
+}
+/// Whether another program has only copied what `give` made the clipboard a moment ago.
+fn App.is_given(a: App, bytes: [u8]) -> bool needs { std.sys.Clock } {
+    a.given is .Some(g) && std.sys.Clock.now() < g.1 && std.hash.blake3(bytes) == g.0
+}
 
 /// The shelf was asked to come. Old clips that nobody has seen for a day may go once it is there.
 fn App.shelf_opens(mut _a: App) needs { Sys } {}
