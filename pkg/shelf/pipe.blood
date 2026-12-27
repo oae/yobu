@@ -14,6 +14,7 @@ pub shareable extern service Posix {
     priv fn block(n: u64) -> Option<std.ffi.MutPtr<u8>> = "malloc"
     priv fn unblock(p: std.ffi.MutPtr<u8>) = "free"
     priv fn kill(pid: i32, sig: i32) -> i32 = "kill"
+    priv fn over(fd: i32, to: i32) -> i32 = "dup2"
     priv fn watcher(flags: i32) -> i32 = "inotify_init1"
     priv fn watch(fd: i32, path: std.ffi.CStr, mask: u32) -> i32 = "inotify_add_watch"
     pub fn trim(pad: u64) -> i32 = "malloc_trim"
@@ -38,7 +39,23 @@ const LINE_CAP: u64 = 16777216
 
 pub fn Pipe.open(p: Pipe) -> bool { p.fd >= 0 }
 
-/// The daemon's control socket.
+/// The channel to the daemon, which it gave us as our standard input. It is moved out of the way first of all, so that nothing
+/// we start gets it. Without one, or when it is somebody else's, this is a pipe with nobody on the other side.
+fn Pipe.own() -> Pipe needs { Posix, yobu.wire.Sock, std.os.Libc } {
+    let given = std.os.from_raw(0)
+    let peer = try std.os.unix_peer(given)
+    let _ = std.os.into_raw(move given)
+    if !(peer is .Ok(p) && p.uid() == (std.os.current_euid() ?? 0xffffffff)) { return Pipe {} }
+    let fd = yobu.wire.aside(0) catch { std.os.Errno { .. } => return Pipe {} }
+    // A program that is started without words of its own to read reads nothing.
+    let nothing = std.os.open("/dev/null", std.os.O_RDONLY, 0) catch { std.os.Errno { .. } => return Pipe {} }
+    let none = std.os.into_raw(move nothing)
+    if Posix.over(none, 0) != 0 { return Pipe {} }
+    yobu.wire.shut(none)
+    Pipe { fd }
+}
+
+/// The daemon's control socket, for everybody. The shelf needs it only when its own channel is gone.
 pub fn Pipe.dial(path: str) -> Pipe needs { std.os.Libc } {
     let fd = std.os.unix_connect(path) catch { std.os.Errno { .. } => return Pipe {} }
     Pipe { fd: std.os.into_raw(move fd) }

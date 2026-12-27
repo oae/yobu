@@ -41,8 +41,9 @@ put() {
     mv -fT "$3.new" "$3"
 }
 
-# The older version enabled its Quickshell unit at login; the shelf is now started by the daemon.
+# Older versions had a unit for the shelf. The daemon starts it without one now, with a channel that nobody else gets.
 systemctl --user disable --now yobu-ui.service 2>/dev/null || true
+rm -f "$UNIT_DIR/yobu-ui.service"
 if [ -L "$CONFIG_HOME/quickshell/yobu" ]; then
     rm "$CONFIG_HOME/quickshell/yobu"
 elif [ -e "$CONFIG_HOME/quickshell/yobu" ]; then
@@ -59,7 +60,6 @@ for file in "$PROJECT_ROOT"/build/plugins/*/*; do
 done
 put 755 build/yobu "$HOME/.local/bin/yobu"
 put 644 systemd/yobu.service "$UNIT_DIR/yobu.service"
-put 644 systemd/yobu-ui.service "$UNIT_DIR/yobu-ui.service"
 put 644 assets/yobu.desktop "$DATA_HOME/applications/yobu.desktop"
 put 644 assets/yobu.svg "$DATA_HOME/icons/hicolor/scalable/apps/yobu.svg"
 put 644 assets/yobu-tray.svg "$DATA_HOME/icons/hicolor/scalable/apps/yobu-tray.svg"

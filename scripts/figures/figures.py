@@ -87,7 +87,7 @@ def readme():
         f.said, f.words = float(found[1].replace(",", "")), (rows[f.readme] if f.readme in rows else f"about {found[1]} {found[2]}")
 
 
-UNITS = {"yobu.service": ["Environment=MALLOC_TRIM_THRESHOLD_=131072 BLOOD_THREADS=2", "MemoryTHP=disable"], "yobu-ui.service": []}
+UNITS = {"yobu.service": ["Environment=MALLOC_TRIM_THRESHOLD_=131072 BLOOD_THREADS=2", "MemoryTHP=disable"]}
 
 
 def units():

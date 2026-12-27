@@ -8,8 +8,8 @@ It installs:
 
 - `~/.local/bin/yobu`, and `yobu-shelf`, `yobu-lens`, `yobu-link` and `yobu-plug` in `~/.local/lib/yobu/`
 - the plugins that come with Yobu, in `~/.local/lib/yobu/plugins/`
-- `yobu.service` and `yobu-ui.service` in `~/.config/systemd/user/`; only `yobu.service` is enabled, the daemon starts
-  the other one when the shelf is needed
+- `yobu.service` in `~/.config/systemd/user/`, enabled. The shelf has no unit file: when it is needed the daemon has
+  systemd start it, as `yobu-shelf-….service`, which is gone when the shelf is
 - the desktop entry and two icons, one of them for the tray, in `~/.local/share/`
 - `~/.config/yobu/config.toml`, only if there is none
 
@@ -27,7 +27,7 @@ watchers are stopped; its database is not touched.
 
 ## Coming from the Rust and Quickshell version
 
-The same script replaces it: the links to the old checkout, the `~/.config/quickshell/yobu` link and the enabled
+The same script replaces it: the links to the old checkout, the `~/.config/quickshell/yobu` link and
 `yobu-ui.service` go away. The settings, the history and its key stay where they are. The old version ran from links
 into its checkout, so run `./install.sh` right after updating that checkout.
 
@@ -44,7 +44,7 @@ entry must still be removed from the system secrets UI.
 ## Packages and releases
 
 `packaging/aur/PKGBUILD` builds a package, with the compiler as a checksummed source. It installs the programs, their
-plugins and the units only: enable `yobu.service` and add the shortcut and layer rule yourself (copy the block from
+plugins and the unit only: enable `yobu.service` and add the shortcut and layer rule yourself (copy the block from
 `scripts/integrate-hyprland.py`).
 
 A release archive is this repository without its sources: `install.sh` finds the programs in `build/` and does not

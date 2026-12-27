@@ -2,8 +2,8 @@
 /// little-endian marshalling, calls, replies and signals. After sign-in nothing here waits.
 namespace yobu.daemon
 
-/// `sock` is -1 while there is no bus.
-pub struct Bus { pub sock: i32 = -1, priv inbox: std.bytes.Bytes = std.bytes.Bytes.new(), priv serial: u32 = 0 }
+/// `sock` is -1 while there is no bus. `hands_on`: a message can carry a descriptor.
+pub struct Bus { pub sock: i32 = -1, pub hands_on: bool = false, priv inbox: std.bytes.Bytes = std.bytes.Bytes.new(), priv serial: u32 = 0 }
 
 @derive(std.Default)
 pub struct Msg {
@@ -118,6 +118,17 @@ pub fn Bus.fill(mut b: Bus) -> bool needs { std.os.FdAtSys } {
     n > 0
 }
 
+/// Sends one line of the sign-in. Whether the line that comes back begins with `yes`.
+fn Bus.says(mut b: Bus, line: [u8], yes: str) -> bool needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    b.write(line)?
+    while std.bytes.find(b.inbox.view_of(), 0, b.inbox.len(), "\r\n") == b.inbox.len() {
+        if !b.fill() { fail yobu.base.Fault { why: "the session bus did not answer" } }
+    }
+    let said = std.bytes.starts_with(b.inbox.view_of(), yes)
+    b.inbox.clear()
+    said
+}
+
 /// Connects and signs in, waiting at most 3 s for each answer.
 pub fn Bus.open(path: str) -> Bus needs { std.os.Libc, std.os.FdAtSys, yobu.base.Posix } fails { yobu.base.Fault } {
     let fd = std.os.unix_connect(path) catch { _ => fail yobu.base.Fault { why: "no session bus" } }
@@ -128,12 +139,8 @@ pub fn Bus.open(path: str) -> Bus needs { std.os.Libc, std.os.FdAtSys, yobu.base
     let hello = std.bytes.Bytes.new()
     hello.push_byte(0)
     hello.push_str("AUTH EXTERNAL ${yobu.base.hex(std.bytes.of_str("${std.os.current_euid() ?? 0}").view_of())}\r\n")
-    b.write(hello.view_of())?
-    while std.bytes.find(b.inbox.view_of(), 0, b.inbox.len(), "\r\n") == b.inbox.len() {
-        if !b.fill() { fail yobu.base.Fault { why: "the session bus did not answer" } }
-    }
-    if !std.bytes.starts_with(b.inbox.view_of(), "OK ") { fail yobu.base.Fault { why: "the session bus refused the sign-in" } }
-    b.inbox.clear()
+    if !b.says(hello.view_of(), "OK ")? { fail yobu.base.Fault { why: "the session bus refused the sign-in" } }
+    b.hands_on = b.says("NEGOTIATE_UNIX_FD\r\n", "AGREE_UNIX_FD")?
     b.write("BEGIN\r\n")?
     let serial = b.call(THE_BUS, "Hello", "", "")?
     loop {
@@ -152,9 +159,10 @@ fn field(mut h: std.bytes.Bytes, code: u8, sig: str, v: str) {
     if sig == "g" { put_sig(mut h, v) } else { put_str(mut h, v) }
 }
 
-struct Head { kind: u8, flags: u8 = 0, reply_to: u32 = 0, dest: str = "", path: str = "", iface: str = "", member: str = "", error: str = "", sig: str = "" }
+struct Head { kind: u8, flags: u8 = 0, reply_to: u32 = 0, dest: str = "", path: str = "", iface: str = "", member: str = "", error: str = "", sig: str = "", hands: bool = false }
 
-fn Bus.post(mut b: Bus, x: Head, body: [u8]) -> u32 needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+/// The next message, as it goes over the line.
+fn Bus.pack(mut b: Bus, x: Head, body: [u8]) -> std.bytes.Bytes {
     b.serial += 1
     let h = std.bytes.Bytes.with_capacity(256 + body.len())
     h.push_bytes(['l', x.kind, x.flags, 1])
@@ -168,10 +176,15 @@ fn Bus.post(mut b: Bus, x: Head, body: [u8]) -> u32 needs { std.os.FdAtSys } fai
     if x.reply_to != 0 { pad(mut h, 8); h.push_byte(5); put_sig(mut h, "u"); put_number(mut h, x.reply_to) }
     field(mut h, 6, "s", x.dest)
     field(mut h, 8, "g", x.sig)
+    if x.hands { pad(mut h, 8); h.push_byte(9); put_sig(mut h, "u"); put_number(mut h, 1) }
     end_array(mut h, a)
     pad(mut h, 8)
     h.push_bytes(body)
-    b.write(h.view_of())?
+    h
+}
+fn Bus.post(mut b: Bus, x: Head, body: [u8]) -> u32 needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    let m = b.pack(x, body)
+    b.write(m.view_of())?
     b.serial
 }
 
@@ -179,12 +192,21 @@ fn Bus.post(mut b: Bus, x: Head, body: [u8]) -> u32 needs { std.os.FdAtSys } fai
 pub struct To { pub dest: str, pub path: str, pub iface: str, pub start: bool = true }
 pub const THE_BUS: To = To { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS }
 
-/// Sends a method call and answers its serial; the reply arrives later as a message.
-pub fn Bus.call(mut b: Bus, to: To, member: str, sig: str, body: [u8]) -> u32
-    needs { std.os.FdAtSys } fails { yobu.base.Fault }
-{
+fn call_to(to: To, member: str, sig: str) -> Head {
     let flags: u8 = if to.start { 0 } else { 2 }
-    b.post(Head { kind: CALL, flags, dest: to.dest.clone(), path: to.path.clone(), iface: to.iface.clone(), member: member.clone(), sig: sig.clone() }, body)?
+    Head { kind: CALL, flags, dest: to.dest.clone(), path: to.path.clone(), iface: to.iface.clone(), member: member.clone(), sig: sig.clone() }
+}
+/// Sends a method call and answers its serial; the reply arrives later as a message.
+pub fn Bus.call(mut b: Bus, to: To, member: str, sig: str, body: [u8]) -> u32 needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    b.post(call_to(to, member, sig), body)?
+}
+/// The same with a descriptor, which the caller still owns: an `h` in `sig`, whose number in `body` is 0.
+pub fn Bus.call_with(mut b: Bus, to: To, member: str, sig: str, body: [u8], fd: i32) -> u32 needs { yobu.wire.Sock, std.Unsafe } fails { yobu.base.Fault } {
+    let head = call_to(to, member, sig)
+    head.hands = true
+    let m = b.pack(head, body)
+    yobu.wire.send_with(b.sock, m.view_of(), fd) catch { _ => fail yobu.base.Fault { why: "the session bus hung up" } }
+    b.serial
 }
 pub fn Bus.reply(mut b: Bus, to: Msg, sig: str, body: [u8]) needs { std.os.FdAtSys } fails { yobu.base.Fault } {
     let _ = b.post(Head { kind: RETURN, reply_to: to.serial, dest: to.sender.clone(), sig: sig.clone() }, body)?
