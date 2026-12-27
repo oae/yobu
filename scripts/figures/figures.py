@@ -58,7 +58,8 @@ FIGURES = [
     Figure("Frames late in a search", "search late", "", (0, 1.5), take=statistics.fmean),
     Figure("Frames late in a second of scrolling", "scrolling late", "", (0, 3), take=statistics.fmean),
     Figure("Search, new pictures faded in", "pictures last", "ms", (0, 5)),
-    Figure("5 MB picture back, as installed", "paste unit", "ms", (0, 3.5), slow=True),
+    # The README says it for the daemon started by hand; it has to be true for the one that is installed.
+    Figure("5 MB picture back, as installed", "paste unit", "ms", (0, 3.5), slow=True, most=16),
     Figure("Memory while waiting, private", "readme waiting", "MB", (0, 2.2), pick=PRIVATE),
     Figure("Memory with the shelf open, private", "readme open", "MB", (0, 2.2), pick=PRIVATE),
     Figure("Memory closed for a minute, private", "readme closed", "MB", (0, 2.2), pick=PRIVATE, slow=True),

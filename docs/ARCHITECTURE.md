@@ -16,13 +16,27 @@ interface and code rules.
    and only then runs its first instruction. It has no files, no network and no environment. For an action it is a new
    process each time, which gets the text through a pipe and answers through another; for the looks of cards it is one
    that stays while the shelf is open, and the cards go through shared memory. It does not outlive whoever started it.
-   No clip gets there yet: only the tests start it, `yobu doctor`, to see whether the wall can be raised, and
-   `yobu plugin build`, to have the `plugin.json` read.
+   No clip gets there yet. The daemon and `yobu plugin build` start it to have a `plugin.json` read, and `yobu doctor` to see
+   whether the wall can be raised.
 
 ## Provider contract
 
 Items are one common envelope: identity, provider, kind, title, subtitle, icon, preview, metadata and declared
-actions. Clipboard is the only active provider. The envelope stays provider-neutral.
+actions. `provider` is `clipboard`, or the name of the plugin that an entry comes from. The envelope stays provider-neutral.
+
+## Sources and plugins
+
+A **source** fills the row of cards. The clipboard is the first one and part of Yobu; a plugin can be another, as a list, or
+bring tools: a text in, a text out. Sources of all kinds use the same tabs, cards, keys and search field. The shelf searches a list
+itself; the daemon hands it over once and counts what was used. Entries of a list never enter the history.
+
+What comes with Yobu is a plugin like any other, with the same `plugin.json` and the same wall. The one difference is that nobody has
+to allow it: its digest is built into `yobu`. Everything else lies in `~/.config/yobu/plugins` and is off until somebody has looked
+at it in Settings and allowed those very files. The daemon keeps a row for each in the encrypted history file, and the list with
+it; copies of images lie in `~/.local/share/yobu/plugins`, in a folder that is called after the plugin's digest.
+
+What a plugin can do is a short list, `pkg/daemon/abilities.blood`. Each has its files, its sentences for the person and its way to be
+ended, and a new one touches no other.
 
 ## Clipboard pipeline
 

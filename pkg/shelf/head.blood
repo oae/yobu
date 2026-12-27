@@ -179,6 +179,14 @@ fn App.tabs_at(a: App) -> (f64, f64) {
 fn App.buttons_at(a: App) -> (f64, f64) { let h = a.spot.head; (h.x + h.w - TOOLS, h.y) }
 fn button_rect(which: Spotted) -> Rect { rect(if which == .Settings { TOOLS - 92.0 } else { TOOLS - BAR }, 0.0, BAR, BAR) }
 
+/// `long` as whole pixels, so that what has a ground of its own ends sharply.
+fn App.whole(a: App, long: f64) -> f64 { (long * a.scale).round() / a.scale }
+/// Draws a part of the bar, `w` by `h`. Where a scale like 1.6 leaves a part of a pixel over, Hyprland shows the last row of a
+/// drawing twice: then this one has a row more, with nothing in it. Its `finish_part` has to know as much.
+fn App.sketch_part(mut a: App, w: f64, h: f64) -> Sketch needs { Sys } fails { std.os.Errno } { a.s.sketch(w + a.spare(), h + a.spare(), a.scale)? }
+fn App.finish_part(mut a: App, k: Sketch, mut n: Node, w: f64, h: f64) needs { Sys } { a.s.finish(k, mut n, w + a.spare(), h + a.spare()) }
+fn App.spare(a: App) -> f64 { if a.scale == a.scale.round() { 0.0 } else { 1.0 } }
+
 const WORDS: Type = Type { px: 16.0 }
 /// From the field's left end to its text.
 const FIELD_IN: f64 = 45.0
@@ -190,13 +198,14 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
     // The mark of Yobu is on the same drawing; the icons are not.
     let lead = if a.icons.is_empty() { LEAD_IN } else { 0.0 }
     let w = lead + wide
-    let k = a.s.sketch(w, BAR, a.scale)?
+    let k = a.sketch_part(w, BAR)?
     let p = k.pen
+    let high = a.whole(BAR)
     if lead > 0.0 {
-        p.fill(rect(0.0, 0.0, BAR, BAR), round(15.0), t.accent)
+        p.fill(rect(0.0, 0.0, high, high), round(15.0), t.accent)
         p.mark(mut a.look.icons, "yo", rect(10.0, 10.0, 24.0, 24.0), t.on_accent)
     }
-    let box = rect(lead, 0.0, wide, BAR)
+    let box = rect(a.whole(lead), 0.0, a.whole(w) - a.whole(lead), high)
     p.fill(box, round(16.0), t.card)
     if a.typing { p.outline(box, 16.0, t.accent, 2.0) } else { p.outline(box, 16.0, t.line, 1.0) }
     p.mark(mut a.look.icons, "do-search", rect(lead + 15.0, 12.0, 20.0, 20.0), if a.typing { t.accent_text } else { t.muted })
@@ -218,7 +227,7 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.caret_at = p.field(t, mut a.query, r, Type { px: 16.0, color: t.text }, a.typing)
     p.restore()
     let n = a.parts.search
-    a.s.finish(k, mut n, w, BAR)
+    a.finish_part(k, mut n, w, BAR)
     a.parts.search = n
     if a.typing {
         let (x, y) = a.search_at()
@@ -253,15 +262,15 @@ fn App.draw_tabs(mut a: App) needs { Sys } fails { std.os.Errno } {
     let t = a.look.theme
     let w = if a.spot.side { a.spot.tabs.w } else { a.tabs_wide() }
     let h = if a.spot.side { a.spot.tabs.h } else { BAR }
-    let k = a.s.sketch(w, h, a.scale)?
+    let k = a.sketch_part(w, h)?
     for i in 0..a.tabs.len() {
         let r = a.tab_at[i]
         let near = a.hand.at == .Tab(i) && i != a.tab
-        if near { k.pen.fill(r, round(BAR / 2.0), t.raised) }
+        if near { k.pen.fill(rect(a.whole(r.x), a.whole(r.y), a.whole(r.w), a.whole(r.h)), round(BAR / 2.0), t.raised) }
         a.draw_tab(k.pen, i, r, if near { t.text } else { t.soft }, 500)
     }
     let n = a.parts.tabs
-    a.s.finish(k, mut n, w, h)
+    a.finish_part(k, mut n, w, h)
     a.parts.tabs = n
 }
 
@@ -312,15 +321,16 @@ fn App.draw_glow(mut a: App) needs { Sys } fails { std.os.Errno } {
     let w = a.glow.w.at
     let y = a.tab_at[a.glow.on].y
     let t = a.look.theme
-    let k = a.s.sketch(w, BAR, a.scale)?
-    k.pen.clip(rect(0.0, 0.0, w, BAR), round(BAR / 2.0))
-    k.pen.fill(rect(0.0, 0.0, w, BAR), round(0.0), t.accent)
+    let k = a.sketch_part(w, BAR)?
+    let (wide, tall) = (a.whole(w), a.whole(BAR))
+    k.pen.clip(rect(0.0, 0.0, wide, tall), round(tall / 2.0))
+    k.pen.fill(rect(0.0, 0.0, wide, tall), round(0.0), t.accent)
     for i in 0..a.tab_at.len() {
         let r = a.tab_at[i]
         if r.y == y && r.x < from + w && r.x + r.w > from { a.draw_tab(k.pen, i, rect(r.x - from, 0.0, r.w, r.h), t.on_accent, 600) }
     }
     let n = a.parts.glow
-    a.s.finish(k, mut n, w, BAR)
+    a.finish_part(k, mut n, w, BAR)
     a.parts.glow = n
 }
 /// The pill goes to the chosen tab.
@@ -337,45 +347,46 @@ fn App.draw_icons(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.icons.is_empty() { return }
     let t = a.look.theme
     let w = a.icons.len().to_f64() * TAB_LINE - 4.0
-    let k = a.s.sketch(w, BAR, a.scale)?
+    let k = a.sketch_part(w, BAR)?
     for n in 0..a.icons.len() {
         let i = a.icons[n]
         let near = a.hand.at == .Source(i) && i != a.src
-        if near { k.pen.fill(a.icon_at[n], round(15.0), t.raised) }
+        if near { k.pen.fill(rect(a.whole(a.icon_at[n].x), 0.0, a.whole(BAR), a.whole(BAR)), round(15.0), t.raised) }
         a.draw_icon(k.pen, i, a.icon_at[n].x, if near { t.text } else { t.soft })
     }
     let n = a.parts.icons
-    a.s.finish(k, mut n, w, BAR)
+    a.finish_part(k, mut n, w, BAR)
     a.parts.icons = n
 }
 /// The bright ground of the chosen source, where it is now.
 fn App.draw_light(mut a: App) needs { Sys } fails { std.os.Errno } {
     let from = a.src_glow.x.at
-    let k = a.s.sketch(BAR, BAR, a.scale)?
-    k.pen.clip(rect(0.0, 0.0, BAR, BAR), round(15.0))
-    k.pen.fill(rect(0.0, 0.0, BAR, BAR), round(0.0), a.look.theme.accent)
+    let k = a.sketch_part(BAR, BAR)?
+    let all = rect(0.0, 0.0, a.whole(BAR), a.whole(BAR))
+    k.pen.clip(all, round(15.0))
+    k.pen.fill(all, round(0.0), a.look.theme.accent)
     for n in 0..a.icons.len() {
         let x = a.icon_at[n].x - from
         if x < BAR && x > -BAR { a.draw_icon(k.pen, a.icons[n], x, a.look.theme.on_accent) }
     }
     let n = a.parts.light
-    a.s.finish(k, mut n, BAR, BAR)
+    a.finish_part(k, mut n, BAR, BAR)
     a.parts.light = n
 }
 
 fn App.draw_buttons(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale.buttons = false
-    let k = a.s.sketch(TOOLS, BAR, a.scale)?
+    let k = a.sketch_part(TOOLS, BAR)?
     for (name, at) in [("do-settings", Spotted.Settings), ("do-close", Spotted.Close)] {
         let r = button_rect(at)
         let on = a.hand.at == at
         // The settings lead to another theme.
         let t = if at == .Settings { a.look.theme.telling(.Way) } else { a.look.theme }
-        if on || t != a.look.theme { k.pen.fill(r, round(15.0), t.raised) }
+        if on || t != a.look.theme { k.pen.fill(rect(a.whole(r.x), 0.0, a.whole(BAR), a.whole(BAR)), round(15.0), t.raised) }
         k.pen.mark(mut a.look.icons, name, r.inset(12.0), if on { t.text } else { t.soft })
     }
     let n = a.parts.buttons
-    a.s.finish(k, mut n, TOOLS, BAR)
+    a.finish_part(k, mut n, TOOLS, BAR)
     a.parts.buttons = n
 }
 
@@ -466,23 +477,24 @@ fn App.pill(mut a: App, mut n: Node, words: str, key: str, most: f64, bad: bool,
     let extra: f64 = if c is .Some(x) { x.w + 28.0 } else if bad { 26.0 } else { 0.0 }
     let l = lay(a.s.fonts, words, Type { px: 13.5, weight: 500, color: if bad { t.danger } else { t.text }, width: std.num.max(most - 32.0 - extra, 60.0) }, [])
     let w = (l.w + 32.0 + extra).ceil()
-    // A warning stands in the bar, and everything there has one height.
-    let h = if bad { BAR } else { 36.0 }
-    let k = a.s.sketch(w, h, a.scale)?
+    // A note stands in the bar where there is room, and everything there has one height.
+    let h = if over { 36.0 } else { BAR }
+    let k = a.sketch_part(w, h)?
     let p = k.pen
-    p.fill(rect(0.0, 0.0, w, h), round(16.0), if bad { t.alarm() } else { t.raised })
+    let all = rect(0.0, 0.0, a.whole(w), a.whole(h))
+    p.fill(all, round(16.0), if bad { t.alarm() } else { t.raised })
     let x: f64 = 16.0
-    if over { p.outline(rect(0.0, 0.0, w, h), 16.0, t.line, 1.0) }
+    if over { p.outline(all, 16.0, t.line, 1.0) }
     if bad { p.mark(mut a.look.icons, "warning", rect(14.0, h / 2.0 - 9.0, 18.0, 18.0), t.danger); x += 24.0 }
     p.show(l, x, (h - l.h) / 2.0)
     if c is .Some(z) {
-        let box = rect(x + l.w + 12.0, 7.0, z.w + 16.0, 22.0)
+        let box = rect(x + l.w + 12.0, h / 2.0 - 11.0, z.w + 16.0, 22.0)
         p.fill(box, round(7.0), mix(t.raised, t.accent, 0.17))
-        p.show(z, box.x + 8.0, 18.0 - z.h / 2.0)
+        p.show(z, box.x + 8.0, (h - z.h) / 2.0)
         z.drop()
     }
     l.drop()
-    a.s.finish(k, mut n, w, h)
+    a.finish_part(k, mut n, w, h)
 }
 /// Where the room between the tabs and the buttons begins, and how much there is.
 fn App.beside(a: App) -> (f64, f64) {
@@ -548,7 +560,7 @@ fn App.lay_rest(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno
     }
     let away = 1.0 - a.note_show.at
     let low = if a.note_aside { list.w - CLEAR - note.w } else { (list.w - note.w) / 2.0 }
-    let (nx, ny) = if fits { (free + after - away * 10.0, a.spot.head.y + 4.0) } else { (list.x + low, list.y + list.h - note.h - 14.0 + away * 8.0) }
+    let (nx, ny) = if fits { (free + after - away * 10.0, a.spot.head.y) } else { (list.x + low, list.y + list.h - note.h - 14.0 + away * 8.0) }
     let _ = a.put(mut note, nx + dx, ny + dy, a.note_show.at)
     a.parts.note = note
     a.lay_report(dx, dy)?
