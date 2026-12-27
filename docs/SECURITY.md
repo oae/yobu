@@ -203,6 +203,15 @@ plugins are all plausible.
   bounded to the existing 1,200-character preview; indentation cleanup and
   valid-JSON formatting never mutate the encrypted payload used by copy or
   paste actions.
+- The shelf does not use the control socket. When it is started the daemon hands
+  it one end of a channel that has no name, and only there it takes what a
+  person clicked on in Yobu's own window: allowing a plugin, switching it on or
+  off, using what it offers. This keeps Yobu's own commands and helpers and
+  every plugin away from that: they can only use the socket, and nothing that is
+  said there makes anybody the shelf. No program that the shelf starts gets the
+  channel, and another program cannot take a copy of it. It is no protection
+  from a program that already runs as you: that one could change Yobu's files,
+  or press the keys for you.
 - The control socket is mode 0600 in that private runtime directory and checks
   its peer's user ID. The event that tells the shelf to query again carries no
   item ID, MIME label, source, or clipboard content. URL-card labels always

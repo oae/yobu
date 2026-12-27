@@ -29,7 +29,6 @@ pub struct Talk {
     pub wants: Vec<Want> = []
     /// An answer whose bytes are still on their way, and how many they are.
     priv owed: Option<(Want, yobu.base.Reply, u64)> = .None
-    pub dial_at: Option<u64> = .None
     /// A query is on its way; `stale` when its answer will be of no use any more.
     pub asking: bool = false
     pub stale: bool = false
@@ -51,6 +50,10 @@ pub struct Talk {
     pub links: Vec<str> = []
     /// What was deleted from the row, but not from the history yet, the last one at the end.
     pub undo: Vec<Gone> = []
+    /// Deleted when the daemon was gone already: the next one still has to hear of it, on this line.
+    pub late: Vec<str> = []
+    pub late_at: Option<u64> = .None
+    priv door: Pipe = Pipe {}
     /// How many items the next answer may bring, and whether there may be more.
     pub many: u64 = PAGE
     pub more: bool = false
@@ -60,20 +63,8 @@ pub struct Talk {
 const PAGE: u64 = 100
 const MOST: u64 = 1000
 
-/// Connects when needed. The daemon answers with an event when it started us to show something.
-pub fn App.dial(mut a: App) -> bool needs { Sys } {
-    if a.talk.daemon.open() { return true }
-    a.talk.wants.clear()
-    a.talk.owed = .None
-    a.talk.asking = false
-    a.talk.daemon = Pipe.dial(yobu.base.socket_path())
-    if !a.talk.daemon.open() { return false }
-    if a.open { a.talk.beat_at = .Some(0) }
-    a.talk.wants.push(.Nothing)
-    a.talk.daemon.say(r#"{"method":"attach","params":{"role":"shelf"}}"#)
-}
 pub fn App.send(mut a: App, method: str, move p: yobu.base.Params, want: Want) -> bool needs { Sys } {
-    if !a.dial() { return false }
+    if !a.talk.daemon.open() { return false }
     a.talk.wants.push(want)
     a.talk.daemon.say(std.json.encode(yobu.base.Request { method: method.clone(), params: .Some(p) }))
 }
@@ -91,8 +82,38 @@ pub fn Talk.undo_at(t: Talk) -> Option<u64> { if t.undo.len() == 0 { .None } els
 /// Deletes for good what could be brought back until `now`.
 pub fn App.really_delete(mut a: App, now: u64) needs { Sys } {
     while a.talk.undo.len() > 0 && a.talk.undo[0].until <= now {
-        if (try a.talk.undo.remove(0)) is .Ok(g) { let _ = a.send("action", yobu.base.Params { id: .Some(g.item.id), action: "delete" }, .Act) }
+        let .Ok(g) = try a.talk.undo.remove(0) else { return }
+        if a.send("action", yobu.base.Params { id: .Some(g.item.id.clone()), action: "delete" }, .Act) || a.unsaved { continue }
+        a.talk.late.push(g.item.id)
+        a.talk.late_at = .Some(std.sys.Clock.now() + SECOND / 5)
     }
+}
+/// Tells a new daemon what the last one did not hear any more. One that could not open the history has other clips under
+/// these numbers.
+fn App.delete_late(mut a: App, now: u64) needs { Sys } {
+    a.talk.late_at = .Some(now + SECOND / 5)
+    if !a.talk.door.open() {
+        a.talk.door = Pipe.dial(yobu.base.socket_path())
+        if !a.talk.door.say(r#"{"method":"status"}"#) { a.talk.door.close(false) }
+        return
+    }
+    let there = a.talk.door.fill()
+    let said = a.talk.door.line()
+    if said is .Some(line) && same_history(line) {
+        for id in std.mem.take(mut a.talk.late) { let _ = a.talk.door.say(std.json.encode(yobu.base.Request { method: "action", params: .Some(yobu.base.Params { id: .Some(id.clone()), action: "delete" }) })) }
+        a.talk.late_at = .None
+        a.leave_later()
+    } else if there && said is .None { return }
+    a.talk.door.close(false)
+}
+fn same_history(status: str) -> bool {
+    let r = std.json.decode<yobu.base.Reply>(status) catch { std.json.Bad { .. } => return false }
+    let s = std.json.decode<yobu.base.Status>(r.data) catch { std.json.Bad { .. } => return false }
+    r.ok && !s.memory_only
+}
+/// A closed shelf stays for a while, but not when it has no daemon and nothing left to tell the next one.
+pub fn App.leave_later(mut a: App) needs { Sys } {
+    a.leave_at = .Some(std.sys.Clock.now() + if a.talk.daemon.open() || a.talk.late.len() > 0 { LINGER } else { 0 })
 }
 fn App.undo(mut a: App) needs { Sys } {
     let g = a.talk.undo.pop() catch { std.NotFound { .. } => return }
@@ -157,7 +178,7 @@ pub fn App.tell_active(mut a: App, on: bool) needs { Sys } {
     if a.talk.daemon.open() { let _ = a.send("vision_activity", yobu.base.Params { active: .Some(on) }, .Nothing) }
 }
 
-/// Reads what the daemon said. False when it is gone.
+/// Reads what the daemon said. False when it is gone: then everything closes, and the next daemon starts another shelf.
 pub fn App.hear(mut a: App) -> bool needs { Sys } fails { std.os.Errno } {
     let alive = a.talk.daemon.fill()
     loop {
@@ -192,9 +213,11 @@ pub fn App.hear(mut a: App) -> bool needs { Sys } fails { std.os.Errno } {
         a.leave_here()
         a.drop_made()
         a.talk.asking = false
-        // A daemon that starts again clears its previews.
         a.talk.drop_previews()
-        if a.open { a.ask_later() } else { a.talk.dial_at = .Some(std.sys.Clock.now() + SECOND) }
+        a.hide()
+        a.really_delete(0xffffffffffffffff)
+        if a.prefs.root != 0 { a.close_prefs()? }
+        a.leave_later()
     }
     alive
 }

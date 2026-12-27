@@ -53,9 +53,9 @@ test "plugins: only the shelf's own channel gets to ask for them" {
             }
             for i in 0..2u64 {
                 assert hears(mut a, i, "plugins", "") != no && hears(mut a, i, "plugins", "") != "unsupported request"
-                for odd in ["", "plugin", "plugin_allow ", "Plugin_allow", "RUN", "own"] { assert hears(mut a, i, odd, all) == "unsupported request" }
+                for odd in ["", "plugin", "plugin_allow ", "Plugin_allow", "RUN", "own", "attach"] { assert hears(mut a, i, odd, all) == "unsupported request" }
             }
-            assert !a.peers[0].own && hears(mut a, 0, "attach", "\"role\":\"plugin\"") == "unknown role" && !a.peers[0].own
+            assert !a.peers[0].own && a.peers[1].own
         }
     }
 }
@@ -101,16 +101,74 @@ test "answers: bytes follow their own line, whatever else the shelf is told" {
         provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
             let a = an_app(dir.path())?
             defer no_app(move a)
-            a.own.pending = .Some(yobu.base.Event { event: "show" })
-            a.own.pending_until = std.sys.Clock.now() + SECOND
             a.peers[1].busy = true
-            a.peers[1].inbox.push_str("{\"method\":\"attach\",\"params\":{\"role\":\"shelf\"}}\n")
+            assert a.tell(yobu.base.Event { event: "changed" })
             a.answer_raw(2, "{\"size\":3}", [1, 2, 3], "")
-            assert !a.peers[1].busy && a.peers[1].out == [text_bytes("{\"ok\":true,\"data\":{\"size\":3},\"error\":null}\n"), [1, 2, 3], text_bytes("{\"event\":\"show\"}\n")]
+            assert a.tell(yobu.base.Event { event: "show" })
+            assert !a.peers[1].busy
+            assert a.peers[1].out == [text_bytes("{\"event\":\"changed\"}\n"), text_bytes("{\"ok\":true,\"data\":{\"size\":3},\"error\":null}\n"), [1, 2, 3], text_bytes("{\"event\":\"show\"}\n")]
             // A failure has no bytes, and a client that has gone meanwhile hears nothing.
             a.answer_raw(1, "{\"size\":3}", [1, 2, 3], "No.")
             a.answer_raw(9, "null", [], "")
-            assert a.peers[0].out == [text_bytes("{\"ok\":false,\"data\":null,\"error\":\"No.\"}\n")] && a.peers[1].out.len() == 3
+            assert a.peers[0].out == [text_bytes("{\"ok\":false,\"data\":null,\"error\":\"No.\"}\n")] && a.peers[1].out.len() == 4
+        }
+    }
+}
+
+/// What the shelf was told last, and systemd's answer to the newest start.
+fn App.last_told(a: App) -> str { let i = a.own_peer(); if i == a.peers.len() { return "nobody" }; let o = a.peers[i].out; std.text.from_utf8_lossy(o[o.len() - 1].view_of()) }
+fn App.systemd_says(mut a: App, kind: u8) -> bool needs { Sys } { let m = Msg.default(); m.kind = kind; m.reply_to = a.own.starts[a.own.starts.len() - 1].0; a.shelf_job(m) }
+
+test "the shelf: one channel at a time, and one more start for what nobody saw" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            let _ = a.peers.pop()?
+            a.number = 100
+            let (ours, its) = std.os.unix_pair()?
+            defer std.os.close(move its) ?? ()
+            a.bus = Bus { sock: std.os.into_raw(move ours) }
+            // Without a way to hand it over there is no channel, and so no shelf.
+            assert (try a.shelf("show", "", 1)) is .Err(f) && f.why == "This session bus cannot hand the shelf its channel" && a.peers.len() == 1 && a.own.told is .None
+            a.bus.hands_on = true
+            assert a.shelf("hide", "", 1)? && a.peers.len() == 1
+
+            assert !a.shelf("toggle", "", 1)? && a.peers.len() == 2 && a.last_told() == "{\"event\":\"toggle\"}\n"
+            // Pressed again before it was there: it stays that one shelf, and is not told to close.
+            assert a.shelf("toggle", "", 1)? && a.peers.len() == 2 && a.last_told() == "{\"event\":\"show\"}\n"
+            assert a.systemd_says(RETURN) && a.own.starts.is_empty() && a.peers[0].out.len() == 1
+            a.peers[1].out.clear()
+            a.peers[1].inbox.push_str("{\"method\":\"status\"}\n")
+            a.work(1)
+            a.peers[1].out.clear()
+            assert a.own.told is .None && a.shelf("toggle", "", 1)? && a.last_told() == "{\"event\":\"toggle\"}\n"
+
+            // It was on its way out and never read that: another one hears it. If that one is as silent, nobody tries again.
+            let gone = a.peers[1].number
+            a.part(1)
+            assert a.peers.len() == 2 && a.peers[1].own && a.peers[1].number != gone && a.last_told() == "{\"event\":\"toggle\"}\n"
+            a.part(1)
+            // Whether it ever started is what systemd says now.
+            assert a.peers.len() == 1 && a.own.starts.len() == 1 && a.own.told is .Some(_)
+            assert a.systemd_says(RETURN) && a.peers.len() == 1 && a.own.starts.is_empty() && a.own.told is .None
+
+            // A start that systemd refuses leaves nothing behind.
+            assert !a.shelf("show", "", 1)? && a.peers.len() == 2 && a.systemd_says(ERROR) && a.peers.len() == 1 && a.own.told is .None
+            assert a.peers[0].out.len() == 2 && std.text.from_utf8_lossy(a.peers[0].out[1].view_of()).contains(NO_SHELF)
+
+            // Hidden before it was there: nobody needs it any more.
+            assert !a.shelf("show", "", 1)? && a.shelf("hide", "", 1)?
+            a.part(1)
+            assert a.systemd_says(RETURN) && a.peers.len() == 1
+
+            // What an old one still waits for is not the new one's.
+            assert !a.shelf("show", "", 1)?
+            a.peers[1].ended = true
+            a.peers[1].busy = true
+            assert !a.shelf("show", "", 1)? && a.peers.len() == 3 && !a.peers[1].own && a.peers[2].own
         }
     }
 }

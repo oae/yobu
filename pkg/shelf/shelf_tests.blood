@@ -1081,15 +1081,56 @@ fn bytes_come_behind(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { 
     assert !d.a.hear()? && !d.a.talk.daemon.open() && d.a.talk.wants.is_empty()
 }
 
-enum Trial { Bytes, Anew, Again, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked }
+/// The daemon ends while the shelf is open and a clip that was deleted could still be brought back.
+fn the_daemon_goes(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.press(Key { sym: DELETE })?
+    d.pass(0.1)?
+    d.press(Key { sym: DELETE })?
+    d.pass(0.1)?
+    yobu.wire.shut(d.ends.pop() ?? -1)
+    assert !d.a.hear()? && !d.a.open && !d.a.talk.daemon.open() && d.a.talk.late == [SECRET, PLAIN_ONE]
+    // It is out as it always goes, and stays for what it has to say to the next one.
+    d.pass(0.5)?
+    let none: Option<u64> = .None
+    assert d.a.root == 0 && !d.a.due(mut none, std.sys.Clock.now())? && d.a.talk.late.len() == 2
+    std.sys.Fs.make_dir_all("$dir/yobu") ?? ()
+    let door = std.os.into_raw(std.os.unix_listen(yobu.base.socket_path(), 4)?)
+    // The first one could not open the history: its numbers are those of other clips.
+    for (first, said) in [(true, ""), (false, "${gone(SECRET)}${gone(PLAIN_ONE)}")] {
+        while !d.a.talk.door.open() { d.wait(1); d.a.delete_late(std.sys.Clock.now()) }
+        let end = enter(door)?
+        defer yobu.wire.shut(end)
+        assert heard(end) == "{\"method\":\"status\"}\n"
+        // It is still busy.
+        d.a.delete_late(std.sys.Clock.now())
+        assert d.a.talk.door.open() && d.a.talk.late.len() == 2
+        let status = std.json.encode(yobu.base.Status { bytes: 1, items: 1, memory_only: first, vision: yobu.base.VisionStatus { complete: 0, eligible: 0, failed: 0, queued: 0, running: 0 }, warning: .None })
+        let _ = std.os.Libc.write(end, std.bytes.of_str("${std.json.encode(yobu.base.Reply { ok: true, data: status })}\n").view_of())?
+        d.a.delete_late(std.sys.Clock.now())
+        assert !d.a.talk.door.open() && heard(end) == said
+    }
+    assert d.a.talk.late.is_empty() && d.a.talk.late_at is .None && d.a.due(mut none, std.sys.Clock.now())?
+}
+fn gone(id: str) -> str { "{\"method\":\"action\",\"params\":{\"id\":\"$id\",\"action\":\"delete\"}}\n" }
+/// What has arrived at one end.
+fn heard(end: i32) -> str needs { Posix } {
+    let part: [u8; 4096] = [0; 4096]
+    let n = std.num.max(Posix.recv(end, mut part, 4096, 0x40) ?? 0, 0).to_u64()
+    std.text.from_utf8_lossy(part[0..n])
+}
+
+enum Trial { Leaves, Bytes, Anew, Again, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
-    let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
+    // The path of a socket has at most 107 bytes.
+    let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
     let dir = t.path()
     let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
     provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
         match which {
+            .Leaves => the_daemon_goes(dir)?
             .Bytes => bytes_come_behind(dir)?
             .Anew => covered_while_drawn_anew(dir)?
             .Again => covered_again(dir)?
@@ -1113,6 +1154,9 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Refused => it_says_so_and_goes(dir)?
         }
     }
+}
+test "without its daemon the shelf closes and leaves, and what was deleted is told to the next one" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Leaves)? }
 }
 test "an answer with bytes behind it, however it arrives, is told from the next one" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Bytes)? }

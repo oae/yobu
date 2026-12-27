@@ -5,9 +5,9 @@ interface and code rules.
 
 1. `yobu daemon` owns the encrypted store, search, clipboard capture, retention, the tray item and the private control
    socket. It never decodes an image, runs a model, draws, or opens a network connection.
-2. `yobu-shelf` draws the shelf and the settings window and sends requests over the socket. The daemon starts it when
-   it is needed; it stays for a minute after closing so the next open is instant, then exits. It never opens the
-   database.
+2. `yobu-shelf` draws the shelf and the settings window. The daemon has systemd start it when it is needed, with a
+   channel of its own to ask and be told over; it stays for a minute after closing so the next open is instant, then exits.
+   Without the daemon it leaves too. It never opens the database.
 3. `yobu-lens` decodes images and runs the models. As a worker it takes jobs from the daemon until there are none; as
    a preview helper it answers the shelf. Its memory goes back to the system when it exits.
 4. `yobu-link` fetches the title and picture of one link, if the user allowed network access, and exits.

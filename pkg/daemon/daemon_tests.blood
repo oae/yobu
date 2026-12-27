@@ -227,3 +227,52 @@ test "an entry: it is the clipboard and no clip, also when a program that keeps 
         }
     }
 }
+
+/// When a clip came to its place, and what it is.
+fn stands(a: App, id: i64) -> (i64, Vec<u8>) needs { Sys } fails { yobu.base.Fault } {
+    let .Some(st) = a.store.payload(id)? else { fail yobu.base.Fault { why: "no clip" } }
+    (st.created, st.bytes)
+}
+
+test "a large clip taken out: whoever reads it comes first, and then it is at the top with the same bytes" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            let screen = a_screen(mut a, dir.path())?
+            defer std.os.close(move screen) ?? ()
+            let body = "a lantern on the pier ".repeat(60000)
+            let .Some(c) = taken(TEXT, std.bytes.of_str(body), 9999999) else { return assert false }
+            let now = wall_seconds()
+            let large = a.store.insert(c, a.config, now - 9)?.id
+            let small = kept_before(mut a.store, "a lamp", 9)?
+            for asked in [true, false] {
+                a.store.touch(large, now - 9, [])?
+                let _ = a.take_out(large, "")?
+                a.used(large)
+                assert a.rises == large && stands(a, large)?.0 == now - 9
+                if asked {
+                    // Whoever asks sees it where it belongs.
+                    assert hears(mut a, 0, "query", "\"limit\":1").contains("\"id\":\"$large\"")
+                } else {
+                    // Another program took the clipboard: the bytes are gone, and those of an older clip that is still read are not
+                    // taken for them.
+                    let _ = a.take_out(small, "")?
+                    a.clip.pushes.push(Push { fd: -1, owner: a.clip.last, at: 0 })
+                    let _ = a.take_out(large, "")?
+                    for o in mut a.clip.owned { o.live = false }
+                    a.clip.sweep()
+                    assert a.clip.owned.len() == 1 && a.clip.held().is_empty()
+                    a.deadline(AT_USED)
+                }
+                assert a.rises == 0 && stands(a, large)?.0 >= now && stands(a, large)?.1 == std.bytes.of_str(body)
+            }
+            // A small one has its place at once.
+            let _ = a.take_out(small, "")?
+            a.used(small)
+            assert a.rises == 0 && stands(a, small)?.0 >= now
+        }
+    }
+}

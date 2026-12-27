@@ -1,7 +1,11 @@
 """How the daemon starts the shelf: a stand-in for the systemd of the person. `t` is e2e.py with its helpers."""
-import os, socket, threading, time
+import ctypes, os, queue, socket, stat, subprocess, sys, threading, time
 
-NAME = "org.freedesktop.systemd1"
+NAME, PATH = "org.freedesktop.systemd1", "/org/freedesktop/systemd1"
+NO_SHELF = "Yobu UI did not accept the command"
+libc = ctypes.CDLL(None)
+# The one on this sandbox's bus, from the first shelf on.
+here = None
 
 
 def dial(path):
@@ -12,73 +16,199 @@ def dial(path):
 
 
 def channel(path):
-    """The shelf's own connection. The daemon hands none out yet: it is an ordinary one that says so in `greet`."""
-    return dial(path)
+    """The shelf's own channel: the end that the daemon hands to systemd for a shelf that is asked for. There is one at a time: whoever had
+    the last one has to have hung up."""
+    global here
+    here = here or Systemd()
+    here.forget()
+    line = dial(path)
+    line.sendall(b'{"method":"show"}\n')
+    line.settimeout(8)
+    if b'"ok":true' not in line.makefile("rb").readline():
+        sys.exit("no shelf is started")
+    return here.channel()
 
 
 def greet(shelf):
-    """What the shelf says and hears first on it."""
-    shelf.ask("attach", role="shelf")
+    """What the shelf hears first on it, and says."""
+    while shelf.line().get("event") != "show":
+        pass
+    shelf.events.remove("show")
+    shelf.ask("status")
+
+
+def serve(start):
+    """Has `start(name, mode, properties, descriptor)` called for every `StartTransientUnit` on this session's bus. It answers whether
+    that went well, and owns the descriptor. Answers what ends it."""
+    from gi.repository import Gio, GLib
+    node = Gio.DBusNodeInfo.new_for_xml(f"""<node><interface name="{NAME}.Manager"><method name="StartTransientUnit"><arg type="s" direction="in"/><arg type="s" direction="in"/>
+        <arg type="a(sv)" direction="in"/><arg type="a(sa(sv))" direction="in"/><arg type="o" direction="out"/></method></interface></node>""")
+    bus = Gio.DBusConnection.new_for_address_sync(os.environ["DBUS_SESSION_BUS_ADDRESS"], Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+    up = threading.Event()
+
+    def answer(_bus, _sender, _path, _iface, _method, what, call):
+        name, mode, properties, others = what.unpack()
+        fds = call.get_message().get_unix_fd_list()
+        properties = dict(properties, others=others)
+        if start(name, mode, properties, fds.get(properties["StandardInputFileDescriptor"])):
+            call.return_value(GLib.Variant("(o)", (PATH + "/job/1",)))
+        else:
+            call.return_dbus_error(NAME + ".NoSuchUnit", "made up")
+
+    def loop():
+        own = GLib.MainContext()
+        own.push_thread_default()
+        bus.register_object(PATH, node.interfaces[0], answer, None, None)
+        bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", GLib.Variant("(su)", (NAME, 0)), None, 0, -1)
+        up.set()
+        GLib.MainLoop.new(own, False).run()
+    threading.Thread(target=loop, daemon=True).start()
+    if not up.wait(5):
+        sys.exit("the stand-in for systemd does not come")
+    return lambda: bus.close_sync(None)
 
 
 class Systemd:
-    """Takes `StartUnit` and writes down what is asked for. `well`: whether a start succeeds."""
+    """Writes down what is asked for and keeps the channels. `well`: whether a start succeeds."""
 
-    def __init__(self, t):
-        from gi.repository import Gio, GLib
-        self.asked, self.well, up = [], True, threading.Event()
-        node = Gio.DBusNodeInfo.new_for_xml(f"""<node><interface name="{NAME}.Manager"><method name="StartUnit"><arg type="s" direction="in"/>
-            <arg type="s" direction="in"/><arg type="o" direction="out"/></method></interface></node>""")
-        self.bus = Gio.DBusConnection.new_for_address_sync(os.environ["DBUS_SESSION_BUS_ADDRESS"], Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+    def __init__(self):
+        self.asked, self.ends, self.well = [], queue.Queue(), True
+        self.leave = serve(self.start)
 
-        def answer(_bus, _sender, _path, _iface, _method, what, call):
-            self.asked.append(what.unpack())
-            if self.well:
-                call.return_value(GLib.Variant("(o)", ("/org/freedesktop/systemd1/job/1",)))
-            else:
-                call.return_dbus_error(NAME + ".NoSuchUnit", "made up")
+    def start(self, name, mode, properties, fd):
+        self.asked.append((name, mode, properties))
+        if self.well:
+            self.ends.put(socket.socket(fileno=fd))
+        else:
+            os.close(fd)
+        return self.well
 
-        def serve():
-            here = GLib.MainContext()
-            here.push_thread_default()
-            self.bus.register_object("/org/freedesktop/systemd1", node.interfaces[0], answer, None, None)
-            self.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", GLib.Variant("(su)", (NAME, 0)), None, 0, -1)
-            up.set()
-            GLib.MainLoop.new(here, False).run()
-        threading.Thread(target=serve, daemon=True).start()
-        t.ok("a systemd is there", up.wait(5))
+    def channel(self):
+        return self.ends.get(timeout=8)
 
-    def leave(self):
-        self.bus.close_sync(None)
+    def forget(self):
+        self.asked.clear()
+        while not self.ends.empty():
+            self.ends.get().close()
+
+
+def sockets(pid):
+    """Which ones a process has open, by their numbers. Only this script has the right to look."""
+    found, of = set(), os.pidfd_open(pid)
+    for n in range(200):
+        fd = libc.syscall(438, of, n, 0)  # pidfd_getfd
+        if fd >= 0:
+            if stat.S_ISSOCK(os.fstat(fd).st_mode):
+                found.add(os.fstat(fd).st_ino)
+            os.close(fd)
+    os.close(of)
+    return found
+
+
+def children(pid):
+    found = []
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[1]) == pid:
+                found.append(int(p))
+        except OSError:
+            pass
+    return found
+
+
+# What a program that runs as the person tries at the daemon: to read which descriptors it has, and to take a copy of each.
+TAKE = """
+import ctypes, os, sys
+pid, libc = int(sys.argv[1]), ctypes.CDLL(None, use_errno=True)
+try:
+    print(len(os.listdir(f"/proc/{pid}/fd")), "seen")
+except PermissionError:
+    pass
+of = os.pidfd_open(pid)
+print(sum(libc.syscall(438, of, fd, 0) >= 0 for fd in range(200)), "taken")
+"""
 
 
 def test(t):
+    global here
+    if here:
+        here.leave()
+        here = None
     daemon = t.start_daemon()
-    late = "yobu: Yobu UI did not accept the command"
+    late = "yobu: " + NO_SHELF
     t.ok("without systemd no shelf can be started", t.cli("show") == (1, "", late), t.cli("show"))
     t.ok("hiding one that is not there is fine", t.cli("hide")[0] == 0)
-    systemd = Systemd(t)
+    here = systemd = Systemd()
+
+    def heard(end, *what):
+        """Whether the shelf hears this and nothing else first."""
+        got = [t.json.loads(end.readline())["event"] for _ in what]
+        return got == list(what)
+    names = set()
     for name in ["show", "toggle", "settings"]:
-        t.ok(f"yobu {name} has a shelf started", t.cli(name)[0] == 0 and systemd.asked == [("yobu-ui.service", "replace")], systemd.asked)
-        shelf = t.Shelf()
-        t.ok("which hears what for", [e for e in shelf.events if e != "scheme"] == [] and shelf.line()["event"] == name, shelf.events)
-        systemd.asked.clear()
-        t.ok("one that is there is not started again", t.cli(name)[0] == 0 and systemd.asked == [], systemd.asked)
+        systemd.forget()
+        t.ok(f"yobu {name} has a shelf started", t.cli(name)[0] == 0 and len(systemd.asked) == 1, systemd.asked)
+        unit, mode, given = systemd.asked[0]
+        names.add(unit)
+        t.ok("with a unit of its own", unit.startswith(f"yobu-shelf-{daemon.pid}-") and unit.endswith(".service") and mode == "replace", systemd.asked)
+        t.ok("that is gone when the shelf is, takes nothing along, and never lies on a disk", given == {
+            "Description": "Yobu clipboard shelf", "CollectMode": "inactive-or-failed", "KillMode": "process", "MemorySwapMax": 0,
+            "PartOf": ["graphical-session.target"], "After": ["graphical-session.target", "yobu.service"],
+            "ExecStart": [(t.BIN + "/yobu-shelf", ["yobu-shelf"], False)], "StandardInputFileDescriptor": 0, "others": []}, given)
+        shelf = t.Shelf(end=systemd.channel())
+        t.ok("which hears what for", [shelf.line()["event"] for _ in "12"] == ["scheme", name], shelf.events)
+        shelf.ask("status")
+        shelf.events.clear()
+        t.ok("one that is there is not started again", t.cli(name)[0] == 0 and len(systemd.asked) == 1, systemd.asked)
         shelf.event(name)
-        shelf.f.close()
-        shelf.s.close()
-        # Until the daemon has heard of the hang-up it would still tell that one.
+        t.ok("it alone may ask for what is the shelf's", "Yobu's own window" not in shelf.refused("plugin_look", name="nothing-there"))
+        shelf.ask("status")
+        shelf.close()
+        # Until the daemon has heard of the hang-up it would tell that one, and start another.
         time.sleep(0.05)
-    t.ok("a command that waits for nobody", t.cli("show")[0] == 0)
-    t.until("asks once more when nobody comes, as the last one may just have been leaving", lambda: len(systemd.asked) == 2, 3)
-    shelf = t.Shelf()
-    t.ok("and then it is there", shelf.line()["event"] == "show")
-    shelf.f.close()
-    shelf.s.close()
+    t.ok("no two of them had one name", len(names) == 3, names)
+
+    # Nobody makes himself the shelf.
+    systemd.forget()
+    plain = t.Shelf(attach=False)
+    for role in ["shelf", "own", ""]:
+        t.ok("saying so makes nobody the shelf", plain.refused("attach", role=role) == "unsupported request")
+    t.ok("he hears that it is not for him", plain.refused("plugin_look", name="x") == "Only Yobu's own window may do this.")
+    t.cli("show")
+    shelf = t.Shelf(end=systemd.channel())
+    t.ok("nor does he hear what the shelf is told", shelf.line() and plain.ask("status") and plain.events == [], plain.events)
+    shelf.ask("status")
+    t.copy(t.written("A pier"), "image/png")
+    lens = t.until("a helper of the daemon runs", lambda: [p for p in children(daemon.pid) if "yobu-lens" in open(f"/proc/{p}/cmdline").read()])
+    mine = sockets(daemon.pid)
+    t.ok("and has none of its channels", all(not sockets(p) & mine for p in lens) and len(mine) > 2, mine)
+    t.until("the picture is looked at", lambda: t.vision_idle(shelf), 15)
+    shelf.act(shelf.items(kind="image")[0]["id"], "delete")
+    took = subprocess.run(["python3", "-I", "-c", TAKE, str(daemon.pid)], capture_output=True, text=True)
+    t.ok("another program cannot look at them or copy them", took.stdout == "0 taken\n", took)
+    by_hand = [subprocess.run([t.BIN + "/yobu-shelf"], capture_output=True, text=True, **how) for how in [{"stdin": subprocess.DEVNULL}, {"input": "x"}, {"preexec_fn": lambda: os.close(0)}]]
+    t.ok("a shelf that somebody else starts says so and ends", all((r.returncode, r.stderr) == (1, "yobu-shelf: The shelf is started by yobu.\n") for r in by_hand), by_hand)
+    shelf.close()
     time.sleep(0.05)
+
+    # The last one was just leaving, and never heard of it.
+    systemd.forget()
+    t.cli("settings")
+    systemd.channel().close()
+    shelf = t.Shelf(end=systemd.channel())
+    t.ok("another shelf is started for what the last one did not hear", [shelf.line()["event"] for _ in "12"] == ["scheme", "settings"] and len(systemd.asked) == 2, systemd.asked)
+    shelf.close()
+    t.EXPECTED.append(("yobu: the shelf ended without a word", 1))
+    t.until("but only once", lambda: "ended without a word" in open("/tmp/daemon.log").read())
+    time.sleep(0.05)
+    t.ok("so nothing starts for ever", len(systemd.asked) == 2, systemd.asked)
+
+    systemd.forget()
     systemd.well = False
     t.ok("a start that fails is told", t.cli("show") == (1, "", late))
-    shelf = t.Shelf()
-    t.ok("and nothing opens by itself later", shelf.ask("status") and shelf.events == ["scheme"], shelf.events)
+    systemd.well = True
+    t.cli("show")
+    shelf = t.Shelf(end=systemd.channel())
+    t.ok("and nothing opens by itself later", [shelf.line()["event"] for _ in "12"] == ["scheme", "show"] and shelf.ask("status") and shelf.events == ["scheme", "show"], shelf.events)
     t.stop(daemon)
-    systemd.leave()
+    t.ok("the shelf hears that the daemon is gone", shelf.f.readline() == b"")

@@ -51,12 +51,17 @@ New:
 
 - `vision_command {"action":"copy","id":"12"}`: puts the text read in a picture on the clipboard, as a new item. Refused
   while image search is off.
-- `attach {"role":"shelf"}`: this connection is the shelf's own (`Peer.own`), and is believed. It now also gets event lines,
-  any time, between replies: `{"event":"show","monitor":"DP-1"}`, `{"event":"toggle","monitor":"DP-1"}`, `{"event":"hide"}`,
-  `{"event":"settings","monitor":"DP-1"}`, `{"event":"changed"}` (history or image results changed: re-query).
-  An event line always has `event`; a reply always has `ok`.
-  `{"event":"scheme","dark":true}` says whether the desktop wants dark: on `attach`, before any other event, and when it
-  changes. Without `dark` the desktop does not say.
+- **The shelf's own channel** (`Peer.own`, `pkg/daemon/own.blood`) has the same lines and is no connection to this socket:
+  the daemon makes a pair of sockets without a name and hands one end to the shelf as its standard input when systemd starts
+  it (`App.start_shelf`: `StartTransientUnit`, the unit is called `yobu-shelf-PID-N.service`). There is one or none, and
+  nothing that a client says makes it the shelf. The shelf takes its end first of all (`Pipe.own`), so that no program it
+  starts gets it. When it hangs up everything that was open there ends (`close_own`); when the daemon does, the shelf closes
+  and leaves, and only what it still had to delete goes to the next daemon over this socket (`delete_late`).
+- On it there are also event lines, any time, between replies: `{"event":"show","monitor":"DP-1"}`,
+  `{"event":"toggle","monitor":"DP-1"}`, `{"event":"hide"}`, `{"event":"settings","monitor":"DP-1"}`, `{"event":"changed"}`
+  (history or image results changed: re-query). An event line always has `event`; a reply always has `ok`.
+  `{"event":"scheme","dark":true}` says whether the desktop wants dark: as the first line of all, and when it changes. Without
+  `dark` the desktop does not say.
 - `theme_add {"id":"12"}` (a copied theme) or `{"value":"TEXT"}`: puts a theme with the user's own, always in Yobu's
   format. The answer is `{"id":"sea","name":"Sea","result":"added"}`. `same`: it is there already, under this id, which may
   be that of a built-in one. `taken`: `id` and `name` are those of another own theme that has the same name (spec 7.1), and
@@ -66,8 +71,10 @@ New:
 - `desktop {"active":true}`: from `yobu ask-portal` (below), whether the desktop wants dark. Without `active` it does not say.
   `{"action":"failed"}`: there was no answer, and the last one holds.
 - `show`, `toggle`, `hide`, `settings`: sent by the CLI and tray. The daemon records the focused window and
-  monitor from Hyprland's socket, then sends the event to the attached shelf. With none attached it asks
-  systemd over D-Bus to start `yobu-ui.service` and delivers the event on `attach`.
+  monitor from Hyprland's socket, then writes the event into the channel. With no shelf there it has systemd start one, and
+  the answer comes when systemd took the job. The event is kept (`Own.told`) until the shelf's next line: if the hang-up comes
+  first, the shelf was on its way out, and another one is started with the same event, once. A `toggle` during that time is a
+  `show`, because nobody has seen anything yet that could be closed.
   `show {"value":"emoji"}` names a source; the event then has its whole name as `source`.
 - `plugins {}`: which plugins there are (`yobu.base.Plugins`). Everybody may ask for that.
 - What only the shelf's own connection may ask for (`OWN_ONLY` in `pkg/daemon/own.blood`, types in `pkg/base/plugin.blood`):
@@ -102,6 +109,10 @@ When that window is a screenshot tool (`shot_tool`), a second question, `j/clien
 the application used last on the tool's workspace as its source, and the title `Screenshot`. It is left out when any window
 there, or the one used last anywhere, is of an excluded application. The selection that a compositor announces right after
 the daemon binds the clipboard is dropped.
+
+A clip that is taken out moves to the top (`App.used`), and SQLite goes through all of its bytes for that. Whoever reads a clip
+of more than 1 MiB from the clipboard gets it first: its row is written (`App.rise`) once they have it, 0.1 s later if nobody
+reads it, and in any case before the next request, the next copy and the end of the daemon.
 
 A direct paste is Hyprland's `send_shortcut` with the code of a key. Hyprland presses it in the first layout of the keymap,
 whichever one is in use, so the daemon reads from the keymap where V is there (`key_of_v`). A V asked for by name can be
