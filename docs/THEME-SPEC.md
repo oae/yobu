@@ -258,7 +258,9 @@ program that shows them shows them all the same: a theme is never refused for it
 
 This section is about themes. Colours that a program has from somewhere else, as Yobu has those that Caelestia makes
 from the wallpaper, are drawn just as they are: 78 % of the canvas on both sides, and of 4.1 only the two lines about
-plugins.
+plugins. For these two the words that have less than they need are mixed with white, on a light `card` with black, in steps of a
+twelfth, `onAccent` with whichever of the two is seen better on `accent`, until they have it; the grounds stay. The colours of the
+theme `yobu` come only where that is not enough.
 
 ### 4.1 Themes can't hide warnings
 
@@ -284,9 +286,10 @@ its dark side if the canvas of the worn side is dark (3.3), else those of its li
 The buttons that delete are the bin on a card and on a theme, and those for what was read in pictures. Most do it at
 once, so nobody may click one without seeing it; `Undo` on a deleted theme counts as a question on a card. The way to the
 themes is the button for the settings and the name of the page Themes in them, under the pointer too. With the names on
-that page it has to be seen, so that a theme whose words have the colour of their ground can be left again. The last two
-lines are for a page and a card that do not exist yet; they hold for the wallpaper's colours, too. A program that
-checks themes should name the lines that are not shown in the theme's own colours.
+that page it has to be seen, so that a theme whose words have the colour of their ground can be left again. "Allowing a plugin" is
+for the page where that is done, and for the cards and the full view of a list; the last line is for the card with what a text
+tool made. Both hold for the wallpaper's colours, too. A program that checks themes should name the lines that are not shown
+in the theme's own colours.
 
 ## 5. Motions
 

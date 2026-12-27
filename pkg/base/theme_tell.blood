@@ -72,12 +72,32 @@ pub fn Colors.alarm(c: Colors) -> u32 { mix(c.card, c.danger, 0.14) }
 
 /// The colours to tell something in: the theme's own, unless its words could not be read then. Then they are those of
 /// Yobu's theme, for the words and for what is behind them. Whoever draws has to use both from here. The wallpaper's
-/// colours are no theme that somebody wrote; but what a plugin may do and what it did has to be read over any wallpaper.
+/// colours are no theme that somebody wrote; but what a plugin may do and what it did has to be read over any wallpaper. There
+/// the words that are too weak move, and the rest stays.
 pub fn Colors.telling(c: Colors, what: Telling) -> Colors {
-    if c.wallpaper && what != .Allow && what != .Change || (c.pairs(what).all { x => contrast(x.0, x.1) >= what.needs() }) { return c }
+    if c.wallpaper && what != .Allow && what != .Change || c.tells(what) { return c }
+    if c.wallpaper { let clear = c.clearer(); if clear.tells(what) { return clear } }
     if luminance(c.canvas) < MIDDLE { return Colors {} }
     let own = built_in("yobu").and_then { move t => t.light }
     if own is .Some(s) { s.colors() } else { Colors {} }
+}
+
+fn Colors.tells(c: Colors, what: Telling) -> bool { c.pairs(what).all { x => contrast(x.0, x.1) >= what.needs() } }
+/// The same colours, with the words as much lighter, on a light ground darker, as it takes to read them on all that is behind them.
+fn Colors.clearer(c: Colors) -> Colors {
+    let to = if luminance(c.card) < MIDDLE { WHITE } else { BLACK }
+    Colors {
+        text: moved(c.text, to, [c.card, c.well, c.raised, c.hover, c.changed()], 0.0), soft: moved(c.soft, to, [c.card, c.raised], 0.0), muted: moved(c.muted, to, [c.card, c.well, c.raised], 0.0)
+        danger: moved(c.danger, to, [c.card], 0.14), accent_text: moved(c.accent_text, to, [c.card, c.changed()], 0.0), on_accent: moved(c.on_accent, ink_on(c.accent), [c.accent, c.accent_lit()], 0.0), ..c
+    }
+}
+/// `own`: so much of the words is mixed into the first ground.
+fn moved(words: u32, to: u32, on: Vec<u32>, own: f64) -> u32 {
+    for step in 0..12u32 {
+        let x = mix(words, to, step.to_f64() / 12.0)
+        if contrast(x, mix(on[0], x, own)) >= 4.5 && (on.all { g => contrast(x, g) >= 4.5 }) { return x }
+    }
+    to
 }
 
 /// What a side of a theme cannot say in its own colours.

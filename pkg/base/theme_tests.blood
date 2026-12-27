@@ -149,10 +149,29 @@ test "themes: the wallpaper's colours are drawn as they are, however weak" {
     for canvas in ["1e2030", "eff1f5"] {
         let c = some(scheme_colors("{ \"colours\": { \"background\": \"$canvas\", \"onSurface\": \"808080\", \"surfaceContainer\": \"808080\", \"error\": \"808080\", \"onPrimary\": \"808080\", \"primary\": \"808080\" } }"))?
         for (what, _) in TELLINGS { if what != .Allow && what != .Change { assert c.telling(what) == c } }
-        // But for these two the wallpaper has no say.
+        // But for these two the wallpaper has no say when its grounds are the reason.
         for what in [Telling.Allow, .Change] { assert c.telling(what) != c && !c.telling(what).wallpaper && luminance(c.telling(what).card) < MIDDLE == luminance(c.canvas) < MIDDLE }
         assert c.panel() == some(parse_color("#${canvas}c7"))? && c.accent_lit() == c.accent
         assert Colors { wallpaper: false, ..c }.telling(.Warning) != c
+    }
+}
+
+test "themes: what has to be read over a wallpaper keeps its colours, and only weak words move" {
+    // Of three that Caelestia has: the error, what is chosen and the quiet words are too weak there, on a light one the error by a hair.
+    for (dark, all) in [
+        (true, ["2e3440", "3b4252", "2e3440", "4c566a", "434c5e", "eceff4", "81a1c1", "d8dee9", "88c0d0", "bf616a", "2e3440"])
+        (true, ["2d353b", "343f44", "232a2e", "475258", "3d484d", "d3c6aa", "a7c080", "9da9a0", "a7c080", "e67e80", "2d353b"])
+        (false, ["eff1f5", "e6e9ef", "ffffff", "ccd0da", "dce0e8", "4c4f69", "5c5f77", "5c5f77", "8839ef", "d20f39", "ffffff"])
+    ] {
+        let names = ["background", "surfaceContainer", "surfaceContainerLowest", "surfaceContainerHighest", "secondaryContainer", "onSurface", "secondary", "onSurfaceVariant", "primary", "error", "onPrimary"]
+        let c = some(scheme_colors("{ \"colours\": { ${std.text.join(["\"${names[i]}\": \"${all[i]}\"" for i in 0..names.len()], ", ")} } }"))?
+        for what in [Telling.Allow, .Change] {
+            let t = c.telling(what)
+            assert !c.tells(what) && t.tells(what) && t.wallpaper && luminance(t.card) < MIDDLE == dark
+            for (was, now) in [(c.canvas, t.canvas), (c.card, t.card), (c.well, t.well), (c.raised, t.raised), (c.hover, t.hover), (c.accent, t.accent), (c.line, t.line)] { assert was == now }
+            // One that can be read stays as it is.
+            if contrast(c.text, c.hover) >= 4.5 && contrast(c.text, c.raised) >= 4.5 && contrast(c.text, c.changed()) >= 4.5 { assert t.text == c.text }
+        }
     }
 }
 
@@ -173,7 +192,7 @@ test "themes: no theme and no wallpaper can hide what a plugin may do or what it
         for what in [Telling.Allow, .Change] {
             let t = c.telling(what)
             for (words, ground) in t.pairs(what) { assert contrast(words, ground) >= 4.5 }
-            if t == c { kept += 1 } else { left += 1; assert t == Colors {} || luminance(c.canvas) >= MIDDLE }
+            if t == c { kept += 1 } else { left += 1; assert t == Colors {} || luminance(c.canvas) >= MIDDLE || t.wallpaper && t.card == c.card && t.accent == c.accent }
         }
     }
     // Both happen, so both were looked at.
