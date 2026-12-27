@@ -4,16 +4,27 @@ namespace yobu.shelf
 /// `terms` are more words to find it by.
 pub struct Page { pub label: str, pub title: str, pub about: str, pub terms: str }
 
-pub const PAGES: [Page; 6] = [
+pub const PAGES: [Page; 8] = [
     Page { label: "General", title: "Shelf position", about: "The screen edge the shelf slides in from.", terms: "edge display" }
     Page { label: "Themes", title: "Themes", about: "The colors of the shelf and of this window.", terms: "appearance wallpaper caelestia json yobu blood ocean ember grove iris" }
-    Page { label: "History", title: "History", about: "How much Yobu keeps. Favorites and collections always stay.", terms: "retention storage budget expiry" }
-    Page { label: "Capture", title: "Capture", about: "The largest size Yobu stores of each kind.", terms: "mime limit exclude binary" }
-    Page { label: "Links", title: "Links", about: "How copied links look, and whether Yobu may look them up.", terms: "url preview metadata network" }
-    Page { label: "Image search", title: "Image search", about: "Finds copied images by the text and the things in them, offline.", terms: "vision ocr detection index" }
+    Page { label: "Plugins", title: "Plugins", about: "What Yobu can do, and what you added.", terms: "extension add folder allow switch" }
+    Page { label: "Clipboard", title: "Clipboard", about: "Keeps what you copy, encrypted on this computer.", terms: "history capture copy retention storage budget expiry limits mime exclude binary" }
+    Page { label: "Image search", title: "Image search", about: "Finds pictures by the text and things in them.", terms: "vision offline analyze copied images copied image files read the text in them recognize the objects in them ocr detection index pp-ocrv5 yolox-nano" }
+    Page { label: "Link previews", title: "Link previews", about: "Shows title and picture of a link. The site sees the visit.", terms: "links url metadata network show the site look up" }
+    Page { label: "Emoji", title: "Emoji", about: "Search emoji and paste them.", terms: "smiley symbols" }
+    Page { label: "Links plugins wrote", title: "Links plugins wrote", about: "A plugin wrote a text with a link to these sites, so Yobu looks none of them up.", terms: "url network" }
 ]
+/// So many of them always stand in the list. The others open from the page Plugins, or when the search finds them.
+pub const LISTED: u64 = 3
 pub const THEMES: u64 = 1
-pub const IMAGES: u64 = 5
+pub const PLUGINS_PAGE: u64 = 2
+pub const CLIPS_PAGE: u64 = 3
+pub const IMAGES_PAGE: u64 = 4
+pub const LINKS_PAGE: u64 = 5
+pub const EMOJI_PAGE: u64 = 6
+pub const WROTE_PAGE: u64 = 7
+/// The page of one plugin, where it is allowed too. It is none of the above: what stands on it is asked for.
+pub const ONE_PAGE: u64 = 8
 
 /// Whether a page has something the words in the search field look for.
 pub fn page_has(page: u64, words: str) -> bool {
@@ -25,8 +36,12 @@ pub fn page_has(page: u64, words: str) -> bool {
     false
 }
 
+/// `Gate` is the heading of a page that opened from another one: with the way back, and with a switch when it has a key.
+/// `Entry` is a row of the page Plugins, `Group` a word over some of them, `Deed` a line with one button, `More` opens what
+/// stands below it, `Words` is a text. `Own` shows what a plugin says of itself, `Chips` a few short names of it, `Part` a
+/// piece of its list.
 @derive(Copy, Eq)
-pub enum Kind { Heading, Edges, Switch, Number, Choice, Apps, Tally, Deeds, Tiles, Broken, Add }
+pub enum Kind { Heading, Edges, Switch, Number, Choice, Apps, Tally, Deeds, Tiles, Broken, Add, Gate, Group, Entry, Deed, More, Words, Own, Chips, Part }
 
 /// One line of a page. `y` counts from the top of the page.
 pub struct Line {
@@ -40,8 +55,10 @@ pub struct Line {
     pub most: u64 = 0
     /// How far one press of a button goes.
     pub step: u64 = 1
-    /// The first theme in a row of them, or which file is none.
+    /// The first theme in a row of them, which file is none, which plugin or site it is, or which piece of a list.
     pub first: u64 = 0
+    /// Short names that stand beside each other.
+    pub names: Vec<str> = []
     pub y: f64 = 0.0
     pub h: f64 = 0.0
 }
@@ -52,9 +69,14 @@ fn number(key: str, label: str, about: str, unit: str, least: u64, most: u64, st
     Line { kind: .Number, key: key.clone(), label: label.clone(), about: about.clone(), unit: unit.clone(), least, most, step, h: tall(about) }
 }
 
-/// Everything on a page from the top down.
+fn gate(key: str) -> Line { Line { kind: .Gate, key: key.clone(), h: 84.0 } }
+/// `unit`: what its button says.
+fn deed(key: str, label: str, about: str, unit: str) -> Line { Line { kind: .Deed, key: key.clone(), label: label.clone(), about: about.clone(), unit: unit.clone(), h: tall(about) } }
+
+/// Everything on a page from the top down, also what stands below "More". Those of the page Plugins and of one plugin are
+/// made where they are known.
 pub fn lines_of(page: u64) -> Vec<Line> {
-    let out: Vec<Line> = [Line { kind: .Heading, h: 76.0 }]
+    let out: Vec<Line> = if page <= PLUGINS_PAGE { [Line { kind: .Heading, h: 76.0 }] } else { [] }
     let more: Vec<Line> = match page {
         0 => [
             Line { kind: .Edges, key: "edge", label: "Shelf edge", h: 124.0 }
@@ -67,32 +89,34 @@ pub fn lines_of(page: u64) -> Vec<Line> {
             choice("motion", "Motion", "How the shelf moves.")
             Line { kind: .Add, label: "Add a theme", about: "Copy one made for Yobu, T3 Code or VS Code, then paste it.", h: 74.0 }
         ]
-        2 => [
+        CLIPS_PAGE => [
+            gate("clipboard")
             number("retention", "Keep items for", "", "days", 1, 3650, 1)
             number("items", "Items to keep", "", "", 1, 100000, 100)
             number("budget", "Space to use", "The oldest items go when there is no more.", "MiB", 16, 8192, 64)
-            number("expiry", "Keep notes about too large items for", "", "hours", 1, 168, 1)
-        ]
-        3 => [
+            Line { kind: .Apps, key: "apps", label: "Ignored applications", about: "One name or ID a line. Nothing copied in them is stored.", h: 206.0 }
+            deed("clear", "Clear history", "Favorites and collections stay.", "Clear history")
+            Line { kind: .More, key: "more", label: "More", about: "The largest size Yobu stores of each kind.", h: 74.0 }
             number("text", "Text", "", "MiB", 1, 0, 1)
             number("image", "Images", "As they are copied, compressed.", "MiB", 1, 0, 1)
             number("uris", "Files and folders", "Their list, not what is in them.", "MiB", 1, 0, 1)
             number("hard", "Any item", "The three above cannot go over it.", "MiB", 1, 32, 1)
-            Line { kind: .Apps, key: "apps", label: "Ignored applications", about: "One name or ID a line. Nothing copied in them is stored.", h: 206.0 }
+            number("expiry", "Keep notes about too large items for", "", "hours", 1, 168, 1)
         ]
-        4 => [
-            switch("raw", "Show the whole address", "")
-            switch("badge", "Show the site", "")
-            switch("network", "Link previews", "Shows title and picture of a link. The site sees the visit.")
-        ]
-        _ => [
-            switch("vision", "Analyze copied images", "")
-            switch("ocr", "Read the text in them", "With PP-OCRv5.")
-            switch("objects", "Recognize the objects in them", "With YOLOX-Nano, 80 kinds of things.")
-            switch("files", "Copied image files too", "One local PNG, JPEG or WebP file at a time.")
+        IMAGES_PAGE => [
+            gate("vision")
+            switch("files", "Copied picture files too", "One local PNG, JPEG or WebP file at a time.")
             Line { kind: .Tally, h: 118.0 }
             Line { kind: .Deeds, h: 68.0 }
         ]
+        LINKS_PAGE => [gate("network"), switch("raw", "Show the whole address", "")]
+        EMOJI_PAGE => [
+            gate(EMOJI)
+            Line { kind: .Choice, key: "tone", label: "Skin tone", about: "For emoji of people and hands.", h: 74.0 }
+            deed("forget", "Forget what I used most", "The emoji you use most stand first. This starts anew.", "Forget")
+        ]
+        WROTE_PAGE => [gate("")]
+        _ => []
     }
     for x in move more { out.push(x) }
     stack(mut out)
@@ -100,9 +124,9 @@ pub fn lines_of(page: u64) -> Vec<Line> {
 }
 
 /// Whether a line does nothing with these settings: the monitor only counts while the shelf does not follow the focus,
-/// and what is looked for in images only while something is.
+/// what is looked for in images only while something is, and images and links only while the clipboard is on.
 fn is_idle(c: yobu.base.Config, key: str) -> bool {
-    match key { "monitor" => c.follow_focused_monitor, "ocr" | "objects" | "files" => !c.vision.on(), _ => false }
+    match key { "monitor" => c.follow_focused_monitor, "files" => !c.image_search(), "raw" | "vision" | "network" => !c.clipboard.enabled, _ => false }
 }
 
 /// What a choice is called.
@@ -134,11 +158,9 @@ pub fn flag(mut c: yobu.base.Config, key: str, to: Option<bool>) -> bool {
         "follow" => put_flag(mut c.follow_focused_monitor, to)
         "paste" => put_flag(mut c.direct_paste, to)
         "raw" => put_flag(mut c.url_preview.show_raw_url, to)
-        "badge" => put_flag(mut c.url_preview.show_site_badge, to)
+        "clipboard" => put_flag(mut c.clipboard.enabled, to)
         "network" => put_flag(mut c.providers.url_preview.network, to)
         "vision" => { if to is .Some(on) { c.vision.turn(on) }; c.vision.on() }
-        "ocr" => put_flag(mut c.vision.ocr_enabled, to)
-        "objects" => put_flag(mut c.vision.object_detection_enabled, to)
         "files" => put_flag(mut c.vision.analyze_local_image_files, to)
         _ => false
     }

@@ -560,6 +560,31 @@ later, with `base_revision`. A change that keeps less history deletes items at t
 first, like network permission, deleting the analysis and restoring the defaults. When another program changed the
 file, the window shows its settings, and says so when a change made in the window was lost by that.
 
+The list at the side has General, Themes and Plugins. The other pages open from a row of the page Plugins or by the
+search, which knows the words of all of them, also the names of settings that went. A page of its own has the way back at
+its head, and Escape takes it. `PAGES` counts them (`prefs_pages.blood`), and `prefs_tests.blood` has a table of every
+setting there ever was, with its page.
+
+**The page Plugins** (`plugins_page.blood`) asks `plugins` when the window opens, when it gets the keyboard, with every
+event `sources`, and when `~/.config/yobu/plugins` or a folder in it changes. That folder is watched only while a page about
+plugins shows. The switches of the clipboard, of image search and of link previews write the settings. Those of plugins ask
+`plugin_switch`, one after the other and each with the `turn` of the answer before; they show at once what was chosen. While
+the clipboard is off, image search and link previews keep their setting and wait.
+
+**Allow** (`allow_page.blood`) is the page of a plugin with two buttons more. What the plugin says of itself stands in a
+box, in the typeface of code, with a sign for each character that cannot be seen; all other words are Yobu's. It has only
+colours of `telling(.Allow)`. "Allow" counts for exactly what was on the screen:
+
+- every line stood in the window whole, in a frame that the compositor has shown. Of a long list the first and the last
+  part have to; what is between them can be read, and "Go on" leads past it;
+- 0.7 s have passed since then, and the button itself was shown as one that can be pressed before the press;
+- it was a click, or the Enter key after Tab had shown its line around the button. The space bar, a held key and a key that
+  comes too early do nothing;
+- since that nothing changed: a new look (the folder changed, the daemon refused, the page was left) starts all of it anew.
+  The same files again are as good as seen, and are allowed with the number of the new look.
+
+A line gets its surface when it first comes into view, and a part of a list gives it back when it is far away.
+
 The page Themes shows what `Themes.load` finds, and reads the folder again when a file in it changes. Pasting a theme and
 deleting one go through the daemon; a deleted one keeps its tile and its file for five seconds, for Undo, or until the
 page is left. It stays when it was chosen, added or changed again in that time: `theme_add` answers `same` and touches

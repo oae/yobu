@@ -1,0 +1,226 @@
+/// How the page Plugins looks, and the page of one plugin. Both have to be read whatever the theme is: every colour here is
+/// one of `page_colors`, and words of a plugin stand in a box, on the page where it is allowed.
+namespace yobu.shelf
+
+/// Where the words of a row start, how much further right a row below another one is, and what its switch and arrow need.
+const ENTRY_X: f64 = 68.0
+const UNDER_ROW: f64 = 56.0
+const SWITCH_W: f64 = 108.0
+/// Where the boxes start, and what stands right of one.
+const OWN_X: f64 = 164.0
+const RIGHT_W: f64 = 100.0
+/// What a plugin says of itself, and the lines of its list.
+const OWN: Type = Type { px: 13.0, mono: true }
+/// How tall one piece of a list is. On every usual scale that is a whole number of pixels, so no line shows between two.
+const PART_H: f64 = 320.0
+
+/// The colours of the page that shows: for one that has to be read, those of the theme only if it can be.
+fn App.page_colors(a: App) -> yobu.base.Colors { if is_about_plugins(a.prefs.built ?? 0) { a.look.theme.telling(.Allow) } else { a.look.theme } }
+
+fn is_below(key: str) -> bool { key == "vision" || key == "network" }
+fn words_type(key: str) -> Type { if key == "says" { ABOUT } else { NOTE } }
+/// The mark of a row. A plugin has the one it chose from Yobu's list.
+fn mark_of(key: str, icon: str) -> str {
+    match key {
+        "clipboard" => "clipboard"
+        "vision" => "image"
+        "network" | "wrote" => "link"
+        "yobu/app.yobu.emoji" => "emoji"
+        _ => if icon == "text" { "text" } else if yobu.base.one_of(yobu.base.ICONS, icon) { "lang-$icon" } else { "plugin" }
+    }
+}
+
+fn App.draw_plugin_line(mut a: App, p: Pen, i: u64, line: Line, r: Rect) -> Vec<Rect> needs { Sys } {
+    let t = a.page_colors()
+    let wide = r.w - IN * 2.0
+    match line.kind {
+        .Gate => a.draw_gate(p, i, line, r, t)
+        .Group => {
+            let l = p.lay(line.label, Type { px: 13.0, weight: 600, color: t.text }, [])
+            p.show(l, IN, r.h - l.h - 9.0)
+            if line.unit != "" {
+                let right = p.lay(line.unit, NOTE.in_color(t.muted), [])
+                p.show(right, r.w - IN - right.w, r.h - right.h - 9.0)
+                right.drop()
+            }
+            l.drop()
+            []
+        }
+        .Words => {
+            let bad = line.key == "bad"
+            let x = if bad { BAD_X } else { 0.0 }
+            if bad { p.mark(mut a.look.icons, "warning", rect(IN, 7.0, 18.0, 18.0), t.danger) }
+            let color = if bad { t.danger } else if line.key == "says" { t.text } else { t.muted }
+            let _ = p.text(line.about, IN + x, 8.0, words_type(line.key).in_color(color).within(wide - x, MANY))
+            []
+        }
+        .Own => { a.draw_own(p, line, r, t); [] }
+        .Chips => {
+            let x = IN
+            for name in line.names { x += a.draw_chip(p, name, line.key, x, (r.h - 32.0) / 2.0, t) + 8.0 }
+            []
+        }
+        .Part => { a.draw_part(p, i, line, r, t); [] }
+        _ => a.draw_entry(p, i, line, r, t)
+    }
+}
+
+/// The way back, the title and the switch, and below them what it is about.
+fn App.draw_gate(a: App, p: Pen, i: u64, line: Line, r: Rect, t: yobu.base.Colors) -> Vec<Rect> needs { Sys } {
+    let (title, about) = a.gate_words(a.prefs.built ?? 0)
+    let back = rect(IN - 9.0, 0.0, 36.0, 36.0)
+    p.fill(back, round(18.0), mix(t.card, t.raised, a.prefs.lit(i, 1)))
+    p.chevron(back.x + 17.0, 18.0, 180.0, t.soft)
+    let switched = a.has_switch(line)
+    p.beside(title, rect(IN + 36.0, 0.0, 0.0, 36.0), 0.0, Type { px: 22.0, weight: 600, color: t.text, width: r.w - IN * 2.0 - 36.0 - if switched { 72.0 } else { 0.0 } })
+    let _ = p.text(about, IN, 44.0, ABOUT.in_color(t.muted).within(r.w - IN * 2.0, MANY))
+    if !switched { return [NO_CELL, back] }
+    let off = is_idle(a.prefs.conf, line.key)
+    let track = rect(r.w - IN - 48.0, 4.0, 48.0, 28.0)
+    let c = if off { faded(t) } else { t }
+    if !off { p.fill(rect(track.x - 4.0, 0.0, 56.0, 36.0), round(18.0), mix(t.card, t.raised, a.prefs.lit(i, 0))) }
+    p.toggle(c, track, a.prefs.pieces[i].on.at)
+    [if off { NO_CELL } else { rect(track.x - 4.0, 0.0, 56.0, 36.0) }, back]
+}
+/// The same colours, closer to the ground: a switch that does nothing now.
+fn faded(t: yobu.base.Colors) -> yobu.base.Colors {
+    let c = t
+    c.raised = mix(t.card, t.raised, 0.45)
+    c.accent = mix(t.card, t.accent, 0.45)
+    c.line = mix(t.card, t.line, 0.45)
+    c.muted = mix(t.card, t.muted, 0.45)
+    c.on_accent = mix(t.card, t.on_accent, 0.45)
+    c
+}
+
+/// A row that opens a page: its mark, name, one line or two about it, the switch and an arrow.
+fn App.draw_entry(mut a: App, p: Pen, i: u64, line: Line, r: Rect, t: yobu.base.Colors) -> Vec<Rect> needs { Sys } {
+    let x = if is_below(line.key) { UNDER_ROW } else { 0.0 }
+    let row = a.row_named(line.key)
+    let opens = a.opens(line)
+    p.fill(rect(IN + x, 0.0, r.w - IN * 2.0 - x, 1.0), round(0.0), alpha(t.line, 0.5))
+    let ground = rect(x, 4.0, r.w - x, r.h - 7.0)
+    if opens { p.fill(ground, round(16.0), mix(t.card, t.raised, 0.6 * a.prefs.lit(i, 1))) }
+    let tile = rect(IN + x, ((r.h - 40.0) / 2.0).round(), 40.0, 40.0)
+    p.fill(tile, round(12.0), t.raised)
+    let (icon, asks) = if row is .Some(w) { (w.icon.clone(), note_of(w).1) } else { ("", line.has_plugin() || line.key == "") }
+    p.mark(mut a.look.icons, mark_of(line.key, icon), tile.inset(10.0), t.soft)
+    let words = rect(ENTRY_X + x, 1.0, r.w - ENTRY_X - x - SWITCH_W, r.h - 1.0)
+    let note = NOTE.in_color(if !asks { t.muted } else if row is .Some(w) && (w.state == "new" || w.state == "ask" || w.changed) { t.accent_text } else { t.danger })
+    p.pair_of(t, if line.has_plugin() || line.key == "" { theirs(line.label) } else { line.label }, line.about, note.within(0.0, 2), words)
+    if opens { p.chevron(r.w - IN - 8.0, r.h / 2.0, 0.0, t.soft) }
+    if !a.has_switch(line) { return [NO_CELL, if opens { ground } else { NO_CELL }] }
+    let track = rect(r.w - IN - 32.0 - 48.0, ((r.h - 27.0) / 2.0).round(), 48.0, 28.0)
+    let cell = rect(track.x - 8.0, track.y - 8.0, 64.0, 44.0)
+    let lit = a.prefs.lit(i, 0)
+    if lit > 0.0 { p.outline(rect(track.x - 3.0, track.y - 3.0, 54.0, 34.0), 17.0, alpha(t.muted, lit), 1.0) }
+    p.toggle(t, track, a.prefs.pieces[i].on.at)
+    [if is_idle(a.prefs.conf, line.key) { NO_CELL } else { cell }, ground]
+}
+
+/// What a plugin says: in a box, in the typeface of code, so that no word of it can pass for one of Yobu's.
+fn Pen.boxed(p: Pen, t: yobu.base.Colors, words: str, box: Rect) needs { Cairo, std.Unsafe } {
+    p.fill(box, round(10.0), t.well)
+    p.outline(box, 10.0, t.line, 1.0)
+    p.save()
+    // Signs piled up on a letter stay in their box too.
+    p.clip(box.inset(1.0), round(9.0))
+    let l = p.lay(theirs(words), OWN.in_color(t.text).within(box.w - 24.0, MANY), [])
+    p.show(l, box.x + 12.0, box.y + (box.h - l.h) / 2.0)
+    l.drop()
+    p.restore()
+}
+/// Whether a line of facts is Yobu's own: which files there are, and their digest.
+fn Line.is_ours(l: Line) -> bool { l.key == "files" || l.key == "digest" }
+fn App.draw_own(a: App, p: Pen, line: Line, r: Rect, t: yobu.base.Colors) needs { Sys } {
+    let _ = p.text(line.label, IN, 12.0, Type { px: 14.0, color: t.soft, width: OWN_X - 12.0 })
+    let most = r.w - IN * 2.0 - OWN_X - if line.unit == "" { 0.0 } else { RIGHT_W }
+    if line.is_ours() {
+        // Below each other with the words in the boxes, but in none: Yobu counted this itself.
+        let _ = p.text(line.about, IN + OWN_X + 12.0, 12.0, OWN.in_color(t.text).within(most - 24.0, MANY))
+        return
+    }
+    let l = p.lay(theirs(line.about), OWN.within(most - 24.0, MANY), [])
+    // One more pixel: a box as wide as its words could break them.
+    let box = rect(IN + OWN_X, 5.0, std.num.min(l.w.ceil() + 25.0, most), r.h - 10.0)
+    l.drop()
+    p.boxed(t, line.about, box)
+    if line.unit != "" { let _ = p.text(line.unit, box.x + box.w + 12.0, 12.0, NOTE.in_color(t.muted)) }
+}
+/// How wide a short name is with what is around it. The names for cards are Yobu's own, but for the plugin's `own`.
+fn App.chip_w(a: App, name: str, what: str) -> f64 needs { Cairo, std.Unsafe } {
+    let l = if what == "names" && name != "own" { lay(a.s.fonts, yobu.base.kind_name(name), NAME, []) } else { lay(a.s.fonts, theirs(a.chip_words(name, what)), OWN, []) }
+    l.drop()
+    l.w.ceil() + 25.0 + if what == "names" { 26.0 } else { 0.0 }
+}
+fn App.chip_words(a: App, name: str, what: str) -> str { if what == "names" && a.prefs.one.look is .Some(l) { l.title.clone() } else { name.clone() } }
+fn App.draw_chip(mut a: App, p: Pen, name: str, what: str, x: f64, y: f64, t: yobu.base.Colors) -> f64 needs { Sys } {
+    let box = rect(x, y, a.chip_w(name, what), 32.0)
+    if what != "names" { p.boxed(t, name, box); return box.w }
+    let ours = name != "own"
+    let icon = if a.row_named(a.prefs.one.name) is .Some(w) { w.icon.clone() } else { "" }
+    if ours { p.fill(box, round(16.0), t.raised); p.beside(yobu.base.kind_name(name), box, 38.0, NAME.in_color(t.text)) } else { p.boxed(t, "", box); p.beside(theirs(a.chip_words(name, what)), box, 38.0, OWN.in_color(t.text)) }
+    p.mark(mut a.look.icons, if ours { yobu.base.kind_mark(name) } else { mark_of("", icon) }, rect(box.x + 12.0, box.y + 7.0, 18.0, 18.0), t.text)
+    box.w
+}
+
+/// A piece of the list, on one ground with the pieces before and after it.
+fn App.draw_part(mut a: App, p: Pen, i: u64, line: Line, r: Rect, t: yobu.base.Colors) needs { Sys } {
+    let last = i + 1 == LINES + a.prefs.lines.len()
+    let k: f64 = if line.first == 0 { 14.0 } else { 0.0 }
+    let low: f64 = if last { 14.0 } else { 0.0 }
+    p.fill(rect(IN, 0.0, r.w - IN * 2.0, r.h), Corners { tl: k, tr: k, br: low, bl: low }, t.well)
+    let above: f64 = if line.first == 0 { PART_PAD } else { 0.0 }
+    let box = rect(IN + 16.0, above, a.prefs.one.list.wide, r.h - above)
+    let tall = a.prefs.one.list.tall()
+    let _ = a.prefs.one.list.draw(p, box, line.first.to_f64() * PART_H + above - PART_PAD)
+    // The next frame moves what is below.
+    if a.prefs.one.list.tall() != tall { a.prefs.dirty = true }
+}
+/// Above the first line of a list and below its last.
+const PART_PAD: f64 = 12.0
+
+/// The buttons below the page of a plugin that can be allowed, and what has to be seen first.
+fn App.draw_verdict(a: App, p: Pen, all: Rect) -> Vec<Rect> needs { Sys } {
+    let t = a.look.theme.telling(.Allow)
+    p.fill(all, round(0.0), t.card)
+    p.fill(rect(IN, 0.0, all.w - IN * 2.0, 1.0), round(0.0), t.line)
+    let y: f64 = 16.0
+    let on = a.prefs.pieces[VERDICT].on.at
+    let l = p.lay("Allow", Type { px: 14.0, weight: 600, color: mix(t.muted, t.on_accent, on) }, [])
+    let go = rect(all.w - IN - (l.w + 44.0).ceil(), y, (l.w + 44.0).ceil(), 40.0)
+    p.fill(go, round(20.0), mix(t.raised, mix(t.accent, t.accent_lit(), a.prefs.lit(VERDICT, ALLOW)), on))
+    p.show(l, go.x + (go.w - l.w) / 2.0, go.y + (go.h - l.h) / 2.0)
+    l.drop()
+    let later = p.button(t, "Not now", go.x - 8.0, y, .Plain, a.prefs.lit(VERDICT, LATER), true)
+    let more = a.prefs.unseen() is .Some(_) && a.prefs.most() > 0.0
+    let rest = if more { p.button(t, "Go on", later.x - 8.0, y, .Plain, a.prefs.lit(VERDICT, REST), true) } else { later }
+    let says = a.prefs.pieces[VERDICT].says.clone()
+    if says.len() > 1 {
+        let words = p.lay(says[1..].clone(), NOTE.in_color(t.muted).within(rest.x - IN - 16.0, 3), [])
+        p.show(words, IN, y + (40.0 - words.h) / 2.0)
+        words.drop()
+    }
+    [later, if a.prefs.can_allow() && on == 1.0 { go } else { NO_CELL }, if more { rest } else { NO_CELL }]
+}
+
+/// The tones that the skin of an emoji can have, as Unicode's own pictures show them.
+const TONES: [u32; 6] = [0xffcb4cff, 0xf7deceff, 0xf3d2a2ff, 0xd5ab88ff, 0xaf7e57ff, 0x7c533eff]
+const TONE_NAMES: [str; 6] = ["Yellow", "Light", "Medium light", "Medium", "Medium dark", "Dark"]
+fn App.draw_tones(a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys } {
+    let t = a.look.theme
+    let line = a.prefs.lines[i - LINES].clone()
+    let left = r.w - IN - 6.0 * 36.0
+    p.pair(t, line.label, line.about, rect(IN, 1.0, left - IN - 16.0, r.h - 1.0))
+    let cells: Vec<Rect> = []
+    for n in 0..TONES.len() {
+        let cell = rect(left + n.to_f64() * 36.0, ((r.h - 35.0) / 2.0).round(), 36.0, 36.0)
+        let on = a.chosen(i, "$n")
+        p.fill(cell, round(18.0), alpha(t.raised, a.prefs.lit(i, n)))
+        p.fill(cell.inset(8.0), round(10.0), TONES[n])
+        p.outline(cell.inset(8.0), 10.0, alpha(t.line, 0.6), 1.0)
+        if on > 0.0 { p.outline(cell.inset(3.0), 15.0, alpha(t.accent, on), 2.0) }
+        cells.push(cell)
+    }
+    cells
+}
