@@ -1,0 +1,33 @@
+/// The shelf's own channel, as the daemon hands it over.
+namespace yobu.shelf
+
+/// What descriptor `fd` of this process is.
+fn behind(fd: i32) -> str needs { std.sys.Fs } { std.sys.Fs.read_link("/proc/self/fd/$fd") ?? "" }
+
+test "the shelf's channel is taken first of all, and no program that the shelf starts has it" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Posix, yobu.wire.Sock, std.Unsafe } {
+        let before = yobu.wire.aside(0)?
+        defer { let _ = Posix.over(before, 0); yobu.wire.shut(before) }
+        let (here, there) = std.os.unix_pair()?
+        let (here, there) = (std.os.into_raw(move here), std.os.into_raw(move there))
+        defer yobu.wire.shut(here)
+        assert Posix.over(there, 0) == 0
+        yobu.wire.shut(there)
+        let channel = behind(0)
+        let own = Pipe.own()
+        assert own.open() && own.fd >= 64 && behind(own.fd) == channel && channel.starts_with("socket:") && behind(0) == "/dev/null"
+        // It lists what it has, on its own two ends.
+        let child = Pipe.start(["/bin/sh", "-c", "for f in /proc/$$$$/fd/*; do readlink $$f; done; echo end"], true)
+        let said = ""
+        let until = std.sys.Clock.now() + 5000000000
+        while !said.contains("end\n") && std.sys.Clock.now() < until {
+            let _ = child.fill()
+            while child.line() is .Some(line) { said.push("$line\n") }
+        }
+        assert said.contains("socket:") && !said.contains(channel)
+        child.close(true)
+        own.close(false)
+        // Whoever has none gets no shelf.
+        assert !Pipe.own().open()
+    }
+}

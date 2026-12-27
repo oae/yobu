@@ -102,9 +102,9 @@ test "a plugin's folder: only plain files of the person, and nothing but what a 
 }
 
 test "strangers: what is kept for Yobu, and names that look like it" {
-    assert stranger(list_card("dev.sample.a", "Kaomoji")) == "" && stranger(list_card("dev.sample.a", "Emoji kitchen")) == "" && stranger(list_card("org.yobu-fans.a", "Fun")) == ""
+    assert stranger(list_card("dev.sample.a", "Kaomoji")) == "" && stranger(list_card("dev.sample.a", "Emoji kitchen")) == "" && stranger(list_card("dev.sample.a", "Clipboard cleaner")) == "" && stranger(list_card("org.yobu-fans.a", "Fun")) == ""
     for id in ["app.yobu", "app.yobu.emoji", "app.yobu.new"] { assert stranger(list_card(id, "Fun")) == "Its id is kept for what comes with Yobu." }
-    for name in ["Emoji", "EMOJI", "emoji ", "E-moji", "Em0ji", "Emoj1", "Ernoji", "\u{415}\u{43c}\u{43e}\u{458}\u{456}", "Émòjî", "\u{1d404}moji", "\u{ff25}moji", "App1ications", "Appl\u{131}cat\u{131}ons"] {
+    for name in ["Emoji", "EMOJI", "emoji ", "E-moji", "Em0ji", "Emoj1", "Ernoji", "\u{415}\u{43c}\u{43e}\u{458}\u{456}", "Émòjî", "\u{1d404}moji", "\u{ff25}moji", "App1ications", "Appl\u{131}cat\u{131}ons", "Clipboard", "Clip board", "C1ipboard", "clips", "Image-search", "Link previews"] {
         assert stranger(list_card("dev.sample.a", name)) != ""
     }
     for by in ["Yobu", "yobu", "The Yobu project", "Y0bu", "\u{403}\u{443}obu Yo.bu", "\u{3a5}\u{43e}bu", "Checked by all", "Verified author"] {
@@ -166,6 +166,11 @@ test "the Plugins page: every state of a folder, and the first of two with one i
                 let l = a.looks_at(name)?
                 assert l.look == 0 && l.flaw != "" && l.size == 0 && a.says_yes(1, 0, l.digest) == CHANGED_PLUGIN && a.store.plugins()?.is_empty()
             }
+            // A processor that the wall does not know: lists only.
+            let tool = tool_card("dev.sample.tool", "Sample tool")
+            let image: Vec<FileBytes> = [FileBytes { name: own_image(), bytes: an_image(1), digest: std.hash.blake3(an_image(1)) }]
+            let (why, old, _) = fit(tool, image, .Weak)
+            assert why == OLD_CPU && old && fit(tool, image, .Holds).0 == ""
             assert a.asks(1, "plugin_look", "\"name\":\"folder/app.yobu.emoji\"").contains("This plugin is not there any more.")
             assert a.asks(1, "plugin_look", "\"name\":\"\"") == "null"
         }
@@ -201,7 +206,7 @@ test "Allow: only what was looked at, once, by the one who looked" {
             a.put("tool", c, [(own_image(), an_image(1))])?
             let folder = "${yobu.base.plugins_dir()}/tool"
             let l = a.looks_at(name)?
-            assert l.look != 0 && l.flaw == "" && l.plugin == 0 && l.from.ends_with("/plugins/tool") && l.buttons == ["Sort it"] && l.says.len() == 3 && l.size == 0 && l.digest.len() == 64
+            assert l.look != 0 && l.flaw == "" && l.plugin == 0 && l.from.ends_with("/plugins/tool") && l.buttons == ["Sort it"] && l.says.len() == 2 && l.size == 0 && l.digest.len() == 64
             // Guessed, for another digest, by somebody else, and for a page that was closed: each try ends the look.
             assert a.says_yes(1, l.look + 1, l.digest) == CHANGED_PLUGIN && a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.nothing()
             let l = a.looks_at(name)?
@@ -222,6 +227,11 @@ test "Allow: only what was looked at, once, by the one who looked" {
             let l = a.looks_at(name)?
             a.peers[1].number = 77
             assert a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.nothing()
+            // One that goes while the folder is still read leaves nothing that anybody could say yes to.
+            assert hears(mut a, 1, "plugin_look", "\"name\":\"$name\"") == "later"
+            a.peers[1].number = 78
+            while a.folder.has_more() { a.read_on() }
+            assert a.looking.look == 0
             a.peers[1].number = 2
 
             // The folder is swapped between the look and the yes: what is kept is what was looked at.
@@ -281,8 +291,13 @@ test "Allow: an update, a switch and a removal each end what was meant before" {
             for method in ["source_data", "entry", "plugin_switch", "plugin_remove", "plugin_option", "plugin_forget"] { assert hears(mut a, 1, method, "$first,\"active\":true,\"value\":\"a\",\"action\":\"copy\"") == CHANGED_PLUGIN }
             let second = a.the_one()?
             assert second != first && hears(mut a, 1, "source_data", second).contains("no list") && hears(mut a, 1, "plugin_switch", "$second,\"active\":true") == "null"
+            // The same when the row is another one and nobody was told.
             let l = a.looks_at(name)?
-            assert a.says_yes(1, l.look, l.digest) == "{\"plugin\":$FIRST,\"turn\":4}" && a.shows()?.sources[1].number == 2 && hears(mut a, 1, "source_data", a.the_one()?) == "{\"size\":12,\"uses\":[],\"tone\":3}"
+            for on in [false, true] { a.store.switch(FIRST, on)? }
+            a.shown.read = false
+            assert l.look != 0 && a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN
+            let l = a.looks_at(name)?
+            assert a.says_yes(1, l.look, l.digest) == "{\"plugin\":$FIRST,\"turn\":6}" && a.shows()?.sources[1].number == 2 && hears(mut a, 1, "source_data", a.the_one()?) == "{\"size\":12,\"uses\":[],\"tone\":3}"
 
             // Three failures in a day. One of an earlier turn is nobody's.
             let now = a.the_one()?
@@ -374,7 +389,10 @@ test "Yobu's own copies: only what is nobody's goes, and a link is no folder" {
             std.sys.Fs.remove("$all/$digest/${own_image()}")?
             std.sys.Fs.write("$all/$digest/${own_image()}", an_image(2))?
             keep_images(images, digest)?
-            assert holds("$all/$digest", images)
+            assert holds("$all/$digest", images) && std.sys.Fs.read("$all/$digest/${own_image()}")? == an_image(1)
+            // What does not come back from the disk as it was written is not kept.
+            let other: Vec<FileBytes> = [FileBytes { name: own_image(), bytes: an_image(1), digest: std.hash.blake3(an_image(2)) }]
+            assert (try keep_images(other, "ef".repeat(32))) is .Err(_) && std.sys.Fs.list(all)?.len() == 1
             clear_away("$all/$digest")
 
             let a = an_app(at)?
