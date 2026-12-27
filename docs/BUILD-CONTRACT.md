@@ -631,6 +631,31 @@ plugins shows. The switches of the clipboard, of image search and of link previe
 `plugin_switch`, one after the other and each with the `turn` of the answer before; they show at once what was chosen. While
 the clipboard is off, image search and link previews keep their setting and wait.
 
+**One plugin among many** (`narrow.blood`, `find.blood`). There is one search, the field of the window. On this page its
+words leave only the rows that show them, and a group only with a row of its own. `Sought` holds the words as they are
+compared: each may stand anywhere in the title, in the line below it or in the last part of the plugin's name, without
+capitals and accents; the whole name counts for words with a "." or "/" in them. What a plugin says of itself (`about`) is
+not on the row and finds nothing. When no row has the words but the page itself is meant by them, all rows stay. From
+another page the words "clipboard" or "emoji" lead to that page and not to its row (`App.best_page`).
+
+- `Installed.rows` has all rows, fitted once for a width (`App.fitted`); `App.narrowed` takes from them what the words and
+  the choice leave, and counts. Every row is as tall as the tallest of all, so nothing changes its height while somebody
+  types. With 60 plugins a letter takes less than 2 ms to its frame.
+- From nine rows on (`MANY_ROWS`) there are the buttons All, On, Off and New (`Pick`). New is each row that asks for something:
+  new, changed, broken, too new for this Yobu, or switched off by Yobu. A button is there when the page has any row for it; its
+  number says how many the words leave. The choice is gone when the window closes or a page is chosen in the list, and is
+  kept on the way back from the page of a row, as the words are.
+- A row that was switched stays (`Installed.kept`) until the words, the choice or the page change.
+- `App.put_in_order`: what somebody added stands with what asks for something first, then by title. That is decided when the
+  page opens and when a plugin is added, never by a switch.
+- What warns stands above all rows, whatever was typed or chosen: that the daemon could not read the folder, and that plugins
+  with code are off.
+- A row that goes gives its surface back with the next frame (`Prefs.gone`), the one that moves the others: a surface that
+  is destroyed is gone from the screen at once.
+- The folders that are watched are those that the daemon reads: the first 64 by name. It says itself when there are more.
+- `Sought` and `App.draw_counts` (names with numbers, one of them chosen) know nothing of plugins, for another list that
+  needs the same.
+
 **Allow** (`allow_page.blood`) is the page of a plugin with two buttons more. What the plugin says of itself stands in a
 box, in the typeface of code, sign by sign (`Type.exact`: no arrow for `->`), with a sign for each character that cannot be
 seen; all other words are Yobu's. It has only

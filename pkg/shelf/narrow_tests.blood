@@ -122,7 +122,12 @@ fn buttons_leave_rows(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     assert o.a.says(o.line("picks")) == "On" && o.shown() == ["clipboard", "vision", EMOJI, "folder/sort", "folder/json", "folder/arab"] && o.numbers() == "12 6 2 5"
     o.pick(2)?
     assert o.shown() == ["network", "folder/words"] && !o.a.prefs.lines[o.line("network") - LINES].below
-    o.pick(3)?
+    // Rows go in the frame that moves the others, never before it: nothing stands in a half-empty page.
+    o.click(Place { piece: o.line("picks"), cell: 3 })?
+    assert o.a.prefs.gone.len() == 3
+    o.frame()?
+    assert o.a.prefs.gone.is_empty()
+    o.rest()?
     // The one that changed is on as well.
     assert o.shown() == ["folder/bad", "folder/clean", "folder/late", "folder/sort", "twice"] && o.groups() == ["Added by you", "What cannot be made secure"]
     // Together with words: the numbers are what these leave, and no button goes or moves.
@@ -179,6 +184,31 @@ fn a_switched_one_stays(dir: str) needs { Sys, std.sys.Clock.TestControl } fails
     o.press(Key { sym: ESCAPE })?
     o.rest()?
     assert o.a.prefs.plugins.pick == .Off && o.shown() == ["clipboard", "network"]
+    // Opened by the keyboard and switched on its page: back here the keyboard is on the row after it.
+    o.press(Key { sym: TAB })?
+    o.press(Key { sym: TAB })?
+    o.press(Key { sym: DOWN })?
+    assert o.a.prefs.focus.piece == o.line("clipboard")
+    o.press(Key { sym: RETURN })?
+    o.rest()?
+    o.a.toggle("clipboard")?
+    o.press(Key { sym: ESCAPE })?
+    o.rest()?
+    assert o.shown() == ["network"] && o.a.prefs.focus == Place { piece: o.line("network"), cell: 1 }
+    // A question that is open stays, with the keyboard, when a plugin comes above it.
+    o.pick(0)?
+    o.turn("network")?
+    let ask = LINES + o.a.prefs.lines.len() + 1
+    o.press(Key { sym: TAB })?
+    let on = o.a.prefs.focus
+    assert o.a.prefs.asking && on.piece == ask
+    o.there.plugins.push(row_of("folder/dev.sample.apple", "An apple", "new", 0))
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    assert o.a.prefs.asking && o.a.prefs.focus == Place { piece: ask + 1, cell: on.cell } && !o.conf.providers.url_preview.network
+    o.click(Place { piece: ask + 1, cell: 1 })?
+    o.rest()?
+    assert !o.a.prefs.asking && o.conf.providers.url_preview.network
 }
 
 fn the_order_is_made_once(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {

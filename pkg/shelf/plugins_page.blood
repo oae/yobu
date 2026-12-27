@@ -93,7 +93,15 @@ fn App.come_to_plugins(mut a: App, page: u64) needs { Sys } {
     let .Some((at, key, by_key)) = a.prefs.left.clone() else { return }
     a.prefs.left = .None
     a.prefs.roll.way.jump(std.num.min(at, a.prefs.most()))
-    for i in 0..a.prefs.lines.len() { if by_key && a.prefs.lines[i].key == key { a.prefs.focus = Place { piece: LINES + i, cell: 1 } } }
+    if !by_key { return }
+    // What was done on its page may have taken the row away from here: then the keyboard is on the next one that is left.
+    let keys = [x.key.clone() for x in a.prefs.plugins.rows]
+    let from = keys.index_of(key) ?? keys.len()
+    for n in from..keys.len() {
+        for i in 0..a.prefs.lines.len() {
+            if a.prefs.lines[i].kind == .Entry && a.prefs.lines[i].key == keys[n] && a.leads(LINES + i, 1) { a.prefs.focus = Place { piece: LINES + i, cell: 1 }; return }
+        }
+    }
 }
 /// The page `was` is left for another one, or with the window.
 fn App.leave_plugins(mut a: App, was: u64) needs { Sys } {
@@ -283,7 +291,8 @@ fn count_of(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { 
 /// What the page Plugins shows of all that is there, in this order. What warns comes first, above all rows.
 fn plugin_rows(there: Option<yobu.base.Plugins>, why: str) -> Vec<Line> {
     let all = there ?? yobu.base.Plugins { plugins: [], sealed: true, hosts: [] }
-    let out: Vec<Line> = [Line { kind: .Heading, h: 76.0 }, Line { kind: .Picks, key: "picks", h: 40.0 }]
+    let warns = why != "" || !all.sealed
+    let out: Vec<Line> = [Line { kind: .Heading, h: 76.0 }, Line { kind: .Picks, key: "picks", h: if warns { 48.0 } else { 40.0 } }]
     if why != "" { out.push(words("bad", why)) }
     if !all.sealed { out.push(words("bad", NO_WALL)) }
     out.push(group("Comes with Yobu", ""))
@@ -429,7 +438,7 @@ fn App.words_changed(mut a: App) needs { Sys } {
         }
         a.prefs.pieces.push(piece)
     }
-    for n in 0..old.len() { if now[n] == 0 { a.s.drop_node(was[n].node) } }
+    for n in 0..old.len() { if now[n] == 0 { a.prefs.gone.push(was[n].node) } }
     for x in kept { a.prefs.pieces.push(Piece { node: x.node, says: x.says.clone() }) }
     if a.prefs.typing.piece != SEARCH { a.drop_field() }
     a.prefs.focus = moved(focus, now, lines.len())
