@@ -860,6 +860,8 @@ def test():
     shelf.act(0, "clear")
     ok("clearing leaves the favourites", [i["id"] for i in shelf.items()] == [note["id"]])
     stop(daemon)
+    late = cli("ask-portal")
+    ok("what the desktop wants is no error when the daemon went meanwhile", late == (0, "", ""), late)
 
     long_texts(code)
     for part in (sources, systemd, allow, made):
