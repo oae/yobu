@@ -58,6 +58,52 @@ fn Spring.settle(mut s: Spring, dt: f64) {
     if (s.at - s.to).abs() < s.near && s.speed.abs() < s.near * w { s.jump(s.to) }
 }
 
+/// A share from 0 to 1 that runs at an even pace, `time` seconds for all of it. Turned around, it goes back from where
+/// it is.
+@derive(Copy)
+pub struct Clock { pub at: f64 = 0.0, pub to: f64 = 0.0, pub time: f64 = 0.1 }
+pub fn Clock.still(c: Clock) -> bool { c.at == c.to }
+pub fn Clock.jump(mut c: Clock, to: f64) { c.at = to; c.to = to }
+pub fn Clock.step(mut c: Clock, dt: f64) {
+    let far = dt / c.time
+    c.at = if c.at < c.to { std.num.min(c.at + far, c.to) } else { std.num.max(c.at - far, c.to) }
+}
+/// Begins and ends softly. What is outside 0 to 1 counts as the end.
+pub fn ease(x: f64) -> f64 { let u = std.num.clamp(x, 0.0, 1.0); u * u * (3.0 - 2.0 * u) }
+/// How far the part between `from` and `to` of a movement is at `x`.
+pub fn ramp(from: f64, to: f64, x: f64) -> f64 { ease((x - from) / (to - from)) }
+
+/// The pace of a motion: times in seconds, sizes in logical pixels.
+@derive(Copy)
+pub struct Pace {
+    /// Above 0 it starts fast and lands long, below it gathers first.
+    pub bias: f64
+    /// The light goes to another card; a secret is uncovered; a card goes; the others move up.
+    pub focus: f64
+    pub reveal: f64
+    pub remove: f64
+    pub shift: f64
+    /// How wide the light on the lip of the shelf is.
+    pub lip: f64
+    /// The way the light runs along the line around a card.
+    pub along: (f64, f64)
+}
+pub fn pace_of(m: yobu.base.Motion) -> Pace {
+    match m {
+        .Yobu => Pace { bias: 0.11, focus: 0.116, reveal: 0.188, remove: 0.128, shift: 0.148, lip: 384.0, along: (1.0, 0.0) }
+        .Blood => Pace { bias: -0.075, focus: 0.166, reveal: 0.294, remove: 0.222, shift: 0.184, lip: 474.0, along: (0.15, 1.0) }
+        .Ocean => Pace { bias: 0.08, focus: 0.152, reveal: 0.246, remove: 0.184, shift: 0.173, lip: 580.0, along: (1.0, 0.0) }
+        .Grove => Pace { bias: 0.025, focus: 0.158, reveal: 0.264, remove: 0.198, shift: 0.182, lip: 446.0, along: (0.71, -0.62) }
+        .Ember => Pace { bias: -0.12, focus: 0.136, reveal: 0.233, remove: 0.167, shift: 0.157, lip: 405.0, along: (0.13, -1.0) }
+        .Iris => Pace { bias: 0.0, focus: 0.16, reveal: 0.26, remove: 0.202, shift: 0.177, lip: 456.0, along: (0.67, 0.67) }
+        .T3Chat => Pace { bias: 0.15, focus: 0.125, reveal: 0.21, remove: 0.155, shift: 0.149, lip: 335.0, along: (0.75, -0.37) }
+    }
+}
+/// How far a movement is after the share `u` of its time.
+pub fn Pace.curve(p: Pace, u: f64) -> f64 { let x = std.num.clamp(u, 0.0, 1.0); ease(x + p.bias * 4.0 * x * (1.0 - x)) }
+/// The shelf comes as `1 - (1 - u)^power`.
+pub fn Pace.power(p: Pace) -> f64 { 2.55 + 3.0 * p.bias }
+
 /// The time each frame is drawn for: whole refresh periods apart, whatever the jitter of the moment we hear that
 /// the compositor asked for it.
 @derive(Copy)

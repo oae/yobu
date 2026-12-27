@@ -1,0 +1,160 @@
+namespace yobu.store
+
+fn digest_text(n: u8) -> str { yobu.base.hex(Vec.filled<u8>(32, n)) }
+fn an_image(name: str, n: u8) -> yobu.base.FileLine { yobu.base.FileLine { name: name.clone(), size: n.to_u64(), digest: digest_text(n) } }
+/// A text tool of a person's own, and a list.
+fn a_tool(id: str) -> Plugin { Plugin { origin: "folder", id: id.clone(), enabled: true, allowed: .Some("It sees the text."), card: "{\"name\":\"$id\"}", digest: digest_text(9) } }
+fn a_list(id: str) -> Plugin { Plugin { number: 1, ..a_tool(id) } }
+fn the(s: Store, plugin: i64) -> Plugin needs { Sqlite } fails { yobu.base.Fault } {
+    for p in s.plugins()? { if p.plugin == plugin { return p.clone() } }
+    fail yobu.base.Fault { why: "there is no such plugin" }
+}
+fn put_in(mut s: Store, p: Plugin) -> (i64, i64) needs { Sqlite } fails { yobu.base.Fault } { s.allow(p, std.bytes.of_str("{}"), .None, [], 100)? }
+
+test "plugins: what was allowed is there with its files, and new files take the place of the old ones" {
+    provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let key: Vec<u8> = Vec.filled(32, 7)
+        let list: Vec<u8> = Vec.filled(700000, 'x')
+        {
+            let s = Store.open(dir.join("h.db")?, key)?
+            defer Store.close(move s)
+            assert s.plugins()?.is_empty() && s.plugin_files(1)? is .None && s.plugin_images(1)?.is_empty()
+            assert s.allow(a_list("dev.sample.words"), std.bytes.of_str("{\"list\":1}"), .Some(list.clone()), [], 100)? == (1, 1)
+            assert s.allow(a_tool("dev.sample.json"), std.bytes.of_str("{\"actions\":1}"), .None, [an_image("x64.img", 2), an_image("arm64.img", 1)], 101)? == (2, 1)
+        }
+        let s = Store.open(dir.join("h.db")?, key)?
+        defer Store.close(move s)
+        assert s.plugins()? == [
+            Plugin { plugin: 1, turn: 1, number: 2, allowed_at: .Some(100), ..a_list("dev.sample.words") }
+            Plugin { plugin: 2, turn: 1, allowed_at: .Some(101), ..a_tool("dev.sample.json") }
+        ]
+        assert s.plugin_files(1)? == .Some((std.bytes.of_str("{\"list\":1}"), .Some(list))) && s.plugin_images(1)?.is_empty()
+        assert s.plugin_files(2)? == .Some((std.bytes.of_str("{\"actions\":1}"), .None)) && s.plugin_images(2)? == [an_image("arm64.img", 1), an_image("x64.img", 2)]
+
+        s.told(2)?
+        assert the(s, 2)?.told && the(s, 2)?.turn == 1
+        assert s.failed(2, 1, 90000)? == 1
+        let new = Plugin { enabled: false, allowed: .Some("It sees more."), card: "{}", digest: digest_text(8), ..a_tool("dev.sample.json") }
+        assert s.allow(new, std.bytes.of_str("{\"actions\":2}"), .None, [an_image("x64.img", 3)], 90001)? == (2, 2)
+        // It has something to tell again, and its failures were those of the old files.
+        assert the(s, 2)? == Plugin { plugin: 2, turn: 2, allowed_at: .Some(90001), ..new }
+        assert s.plugin_files(2)? == .Some((std.bytes.of_str("{\"actions\":2}"), .None)) && s.plugin_images(2)? == [an_image("x64.img", 3)] && the(s, 1)?.turn == 1
+    }
+}
+
+test "plugins: an update that fails in between leaves all of the old one" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let (plugin, turn) = s.allow(a_tool("dev.sample.json"), [1], .None, [an_image("x64.img", 1)], 100)?
+        let was = the(s, plugin)?
+        let new = Plugin { card: "{\"new\":1}", ..a_tool("dev.sample.json") }
+        // Twice the same name, and digests that are none.
+        let twice: Vec<yobu.base.FileLine> = [an_image("x64.img", 2), an_image("x64.img", 3)]
+        let short: Vec<yobu.base.FileLine> = [yobu.base.FileLine { digest: "00", ..an_image("x64.img", 2) }]
+        let odd: Vec<yobu.base.FileLine> = [yobu.base.FileLine { digest: "ş".repeat(32), ..an_image("x64.img", 2) }]
+        for images in [twice, short, odd] {
+            assert (try s.allow(new, [2], .Some([3]), images, 200)) is .Err(_)
+            assert the(s, plugin)? == was && turn == 1 && s.plugin_files(plugin)? == .Some(([1u8], .None)) && s.plugin_images(plugin)? == [an_image("x64.img", 1)]
+        }
+        // And nothing at all of one that was not there.
+        assert (try s.allow(a_tool("dev.sample.other"), [2], .None, [yobu.base.FileLine { digest: "", ..an_image("x64.img", 2) }], 200)) is .Err(_)
+        assert s.plugins()?.len() == 1
+    }
+}
+
+test "plugins: an install inherits nothing, and no number means another one" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let (a, _) = put_in(mut s, a_list("dev.sample.words"))?
+        let (b, _) = put_in(mut s, Plugin { origin: digest_text(1), ..a_list("dev.sample.words") })?
+        assert a != b && the(s, a)?.number == 2 && the(s, b)?.number == 3
+        s.set_option(a, "tone", "3")?
+        s.entry_used(a, Vec.filled<u8>(16, 1), 100)?
+        assert s.option(b, "tone")? is .None && s.uses(b)?.is_empty()
+        s.remove_plugin(a)?
+        assert s.plugins()?.len() == 1 && s.plugin_files(a)? is .None && s.option(a, "tone")? is .None && s.uses(a)?.is_empty()
+        assert s.failed(a, 1, 100)? == 0
+        s.switch(a, true)?
+        s.told(a)?
+        let (c, turn) = put_in(mut s, a_list("dev.sample.words"))?
+        assert c > b && turn == 1 && s.option(c, "tone")? is .None && s.uses(c)?.is_empty()
+        // It takes the place that has become free.
+        assert the(s, c)?.number == 2 && the(s, b)?.number == 3
+        // The last one is gone too, and still nobody gets its number.
+        s.remove_plugin(c)?
+        assert put_in(mut s, a_list("dev.sample.words"))?.0 > c
+    }
+}
+
+test "plugins: each has a place of its own, as long as it is a source" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let emoji = s.come("app.yobu.emoji", true, "")?
+        let code = s.come("app.yobu.code", true, "It sees the text of cards.")?
+        let (words, _) = put_in(mut s, a_list("dev.sample.words"))?
+        let (tool, _) = put_in(mut s, a_tool("dev.sample.json"))?
+        assert [p.number for p in s.plugins()?] == [2, 0, 3, 0]
+        // One that is off keeps its place.
+        s.switch(emoji, false)?
+        let (more, _) = put_in(mut s, a_list("dev.sample.more"))?
+        assert the(s, more)?.number == 4 && the(s, emoji)?.number == 2
+        // New files change it only when it becomes something else.
+        assert put_in(mut s, a_list("dev.sample.words"))? == (words, 2) && the(s, words)?.number == 3
+        assert put_in(mut s, a_tool("dev.sample.words"))? == (words, 3) && the(s, words)?.number == 0
+        assert put_in(mut s, a_list("dev.sample.json"))? == (tool, 2) && the(s, tool)?.number == 3
+        // What comes with Yobu is made once, and what the person has chosen stays.
+        assert s.come("app.yobu.emoji", true, "")? == emoji && !the(s, emoji)?.enabled && the(s, emoji)?.turn == 2 && s.plugins()?.len() == 5
+        let c = the(s, code)?
+        assert c.origin == "yobu" && c.enabled && c.told && c.allowed == .Some("It sees the text of cards.") && c.allowed_at is .None && the(s, emoji)?.allowed is .None
+    }
+}
+
+test "plugins: three failures of a day, of the present turn" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let (p, turn) = put_in(mut s, a_tool("dev.sample.json"))?
+        let day = 1000000i64
+        assert [s.failed(p, turn, day)?, s.failed(p, turn, day + 10)?, s.failed(p, turn, day + 86399)?] == [1, 2, 3]
+        // The next day begins with the next failure.
+        assert [s.failed(p, turn, day + 86400)?, s.failed(p, turn, day + 86401)?] == [1, 2] && the(s, p)?.failed_at == day + 86400
+        // Nor does a clock that was set back make a day longer.
+        assert s.failed(p, turn, day)? == 1 && the(s, p)?.failed_at == day
+        assert s.failed(p, turn + 1, day)? == 0 && s.failed(p, turn - 1, day)? == 0 && the(s, p)?.failed == 1
+        // Switched off it still says why, and what comes late from before counts for nothing.
+        assert s.failed(p, turn, day)? == 2
+        s.switch(p, false)?
+        assert the(s, p)?.turn == turn + 1 && !the(s, p)?.enabled && the(s, p)?.failed == 2 && s.failed(p, turn, day)? == 0
+        // Switched off once more it is the same.
+        s.switch(p, false)?
+        assert the(s, p)?.turn == turn + 1
+        s.switch(p, true)?
+        assert the(s, p)?.turn == turn + 2 && the(s, p)?.enabled && the(s, p)?.failed == 0 && s.failed(p, turn + 1, day)? == 0 && s.failed(p, turn + 2, day)? == 1
+    }
+}
+
+test "plugins: options and counts" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let p = s.come("app.yobu.emoji", true, "")?
+        assert s.option(p, "tone")? is .None
+        s.set_option(p, "tone", "3")?
+        s.set_option(p, "tone", "5")?
+        s.set_option(p, "other", "")?
+        assert s.option(p, "tone")? == .Some("5") && s.option(p, "other")? == .Some("") && s.option(p, "Tone")? is .None
+        for (n, now) in [(1u8, 10i64), (2, 11), (2, 12), (3, 13), (4, 14)] { s.entry_used(p, sixteen(Vec.filled<u8>(16, n)), now)? }
+        // The most used first, then the last one.
+        assert [(u.0[0], u.1) for u in s.uses(p)?] == [(2, 2), (4, 1), (3, 1), (1, 1)]
+        assert (try s.entry_used(p, [1, 2, 3], 15)) is .Err(_)
+        s.forget_uses(p)?
+        assert s.uses(p)?.is_empty() && s.option(p, "tone")? == .Some("5") && the(s, p)?.turn == 1
+        // Nothing belongs to a plugin that is not there.
+        assert (try s.set_option(p + 1, "tone", "3")) is .Err(_) && (try s.entry_used(p + 1, Vec.filled<u8>(16, 1), 15)) is .Err(_)
+    }
+}

@@ -1,0 +1,163 @@
+/// What lies over a secret while it rests: a wash of the accent over the card, with room in the middle for the lock and
+/// the words. It is drawn once for all secrets, and its light is the same that runs along an edge when it moves.
+namespace yobu.shelf
+
+/// The size it is drawn for. On a card of another size it is stretched.
+const WASH_W: f64 = 318.0
+const WASH_H: f64 = 268.0
+
+/// `plate` has the colours alone. The others are those of the lock, the words and the dots on it.
+@derive(Copy)
+pub struct Cover { plate: Pen, w: f64, h: f64, lock: u32, words: u32, dots: u32 }
+
+/// Contrast that the lock, the words and the dots have at least: a little more than what text needs.
+const PLAIN_TO_READ: f64 = 4.75
+/// `ink`, or the nearest to it on the way to `end` that can be read on everything between the two brightnesses.
+fn plain_on(ink: u32, end: u32, seen: (f64, f64)) -> Option<u32> {
+    for step in 0..101 {
+        let c = mix(ink, end, step.to_f64() * 0.01)
+        let light = yobu.base.luminance(c)
+        let has = if light > seen.1 { (light + 0.05) / (seen.1 + 0.05) } else if light < seen.0 { (seen.0 + 0.05) / (light + 0.05) } else { 1.0 }
+        if has >= PLAIN_TO_READ { return .Some(c) }
+    }
+    .None
+}
+
+/// Whether a card with `h` for its content has more than its own ground under the lock: the quiet motion has not.
+fn has_wash(m: yobu.base.Motion, h: f64) -> bool { m != .Yobu && h >= WASH_H * 0.5 }
+/// Draws the cover on a card of `w` by `h`, and chooses the colours for what stands on it.
+fn Pen.covered(p: Pen, mut look: Look, w: f64, h: f64) needs { Cairo, std.Unsafe } {
+    let r = inset_of(w, h)
+    let c = p.cover_for(mut look, look.theme, r.w, r.h)
+    p.lay_plate(c.plate, r.x, r.y, 1.0)
+    look.theme.accent_text = c.lock
+    look.theme.text = c.words
+    look.theme.soft = c.dots
+}
+/// The cover in the colours of `t`, drawn when there is none yet.
+fn Pen.cover_for(p: Pen, mut look: Look, t: yobu.base.Colors, w: f64, h: f64) -> Cover needs { Cairo, std.Unsafe } {
+    if look.cover is .Some(c) { if c.w == w && c.h == h && c.plate.scale == p.scale { return c } }
+    look.uncover()
+    let plate = Pen.plate(p.fonts, w, h, p.scale)
+    plate.clip(rect(0.0, 0.0, w, h), round(INSET_ROUND))
+    let light = yobu.base.luminance(t.card) >= yobu.base.MIDDLE
+    plate.save()
+    Cairo.scale(plate.c, w / WASH_W, h / WASH_H)
+    plate.wash(look.motion, t.card, t.accent, light)
+    plate.restore()
+    plate.outline(rect(0.0, 0.0, w, h), INSET_ROUND, alpha(t.accent, 0.29), 1.0)
+    // Where the three stand, with a little room around them.
+    let mid = w / 2.0
+    let top = h / 2.0 - 60.0
+    let end = if light { 0x000000ff } else { WHITE }
+    let lock = plain_on(t.accent_text, end, plate.brightness(rect(mid - 22.0, top - 4.0, 44.0, 52.0)))
+    let words = plain_on(t.text, end, plate.brightness(rect(mid - 100.0, top + 48.0, 200.0, 40.0)))
+    let dots = plain_on(t.soft, end, plate.brightness(rect(mid - 66.0, top + 86.0, 132.0, 26.0)))
+    let made = Cover { plate, w, h, lock: lock ?? 0, words: words ?? 0, dots: dots ?? 0 }
+    if lock is .None || words is .None || dots is .None {
+        // Colours of somebody's own that leave no room for words: one ground under all of them.
+        plate.color(t.card)
+        plate.flood(1.0)
+        let ink = if yobu.base.contrast(WHITE, t.card) >= yobu.base.contrast(0x000000ff, t.card) { WHITE } else { 0x000000ff }
+        made = Cover { plate, w, h, lock: ink, words: ink, dots: ink }
+    }
+    look.cover = .Some(made)
+    made
+}
+/// The next secret needs another one, or there is none any more.
+pub fn Look.uncover(mut look: Look) needs { Cairo } {
+    if look.cover is .Some(c) { c.plate.done() }
+    look.cover = .None
+}
+
+/// Fills what lies above a path of curves, up to the upper end of the cover, with what is the colour now.
+fn Pen.fill_above(p: Pen, w: f64) needs { Cairo } { p.fill_by([(w, -10.0), (-10.0, -10.0)]) }
+
+/// The colours of a motion at rest. `d` is the card, `a` the accent.
+fn Pen.wash(p: Pen, m: yobu.base.Motion, d: u32, a: u32, light: bool) needs { Cairo } {
+    let black = 0x000000ffu32
+    let low = if light { mix(d, a, 0.055) } else { mix(d, black, 0.19) }
+    match m {
+        .Yobu => { p.color(d); p.flood(1.0) }
+        .Ocean => {
+            let deep = if light { mix(d, a, 0.058) } else { mix(d, black, 0.34) }
+            let sea = mix(d, a, if light { 0.125 } else { 0.18 })
+            p.blend((100.0, 0.0), (144.0, 268.0), [(0.0, mix(sea, a, 0.3)), (0.27, sea), (0.85, deep), (1.0, mix(deep, a, 0.074))])
+            p.flood(1.0)
+            p.glow(65.0, -30.0, 215.0, 174.0, mix(a, WHITE, 0.23), if light { 0.2 } else { 0.43 })
+            p.glow(305.0, 300.0, 236.0, 155.0, a, 0.18)
+            p.bend(-6.0, 46.0, [(84.0, 44.0, 108.0, 5.0, 222.0, 21.0), (265.0, 27.0, 287.0, 26.0, 329.0, 20.0)])
+            let path = Cairo.copy_path(p.c)
+            p.blend((0.0, 0.0), (5.0, 48.0), [(0.0, alpha(a, 0.0)), (1.0, alpha(a, 0.41))])
+            p.fill_above(330.0)
+            p.blend((0.0, 0.0), (318.0, 0.0), [(0.0, alpha(WHITE, 0.0)), (0.26, alpha(WHITE, 0.42)), (0.53, alpha(WHITE, 0.03)), (0.82, alpha(a, 0.35)), (1.0, alpha(a, 0.0))])
+            p.trace(path, 1.0)
+            Cairo.path_free(path)
+            p.bend(-1.0, 23.0, [(70.0, 5.0, 131.0, 44.0, 222.0, 26.0), (286.0, 14.0, 298.0, 5.0, 327.0, 5.0)])
+            p.blend((0.0, 0.0), (318.0, 0.0), [(0.0, alpha(d, 0.13)), (0.4, alpha(d, 0.02)), (1.0, alpha(d, 0.25))])
+            p.fill_above(328.0)
+            p.glow(90.0, 29.0, 82.0, 12.0, WHITE, 0.13)
+        }
+        .Blood => {
+            // The light dies into a deep middle.
+            let rim = mix(d, a, if light { 0.45 } else { 0.93 })
+            p.color(mix(d, a, if light { 0.14 } else { 0.24 }))
+            p.flood(1.0)
+            let ends: [(f64, f64); 2] = [(0.0, WASH_H), (WASH_W, 0.0)]
+            for end in ends {
+                p.blend((0.0, 0.0), end, [(0.0, alpha(rim, 0.93)), (0.036, alpha(rim, 0.61)), (0.165, alpha(rim, 0.17)), (0.43, alpha(rim, 0.0)), (0.7, alpha(rim, 0.045)), (0.96, alpha(rim, 0.57)), (1.0, alpha(rim, 0.83))])
+                p.flood(1.0)
+            }
+            p.glow(58.0, 0.0, 192.0, 105.0, a, if light { 0.18 } else { 0.4 })
+            p.glow(235.0, 267.0, 213.0, 66.0, a, if light { 0.19 } else { 0.41 })
+            p.bend(3.0, 9.0, [(39.0, 32.0, 107.0, 78.0, 189.0, 50.0), (230.0, 36.0, 278.0, 13.0, 317.0, 26.0)])
+            p.blend((0.0, 6.0), (0.0, 60.0), [(0.0, alpha(WHITE, 0.0)), (0.84, alpha(a, 0.094)), (1.0, alpha(WHITE, 0.085))])
+            p.fill_by([(319.0, 0.0), (0.0, 0.0)])
+            p.outline(rect(0.5, 0.5, WASH_W - 1.0, WASH_H - 1.0), 13.5, alpha(mix(WHITE, a, 0.46), 0.48), 1.0)
+            p.bend(19.0, 4.0, [(30.0, 2.3, 64.0, 2.5, 82.0, 4.0), (65.0, 4.1, 35.0, 6.5, 19.0, 4.0)])
+            p.color(alpha(WHITE, 0.38))
+            Cairo.fill(p.c)
+        }
+        .Grove => {
+            p.color(low)
+            p.flood(1.0)
+            p.glow(307.0, -20.0, 286.0, 318.0, a, 0.37)
+            p.glow(-50.0, 204.0, 168.0, 230.0, a, 0.23)
+            let bends: [(f64, f64); 2] = [(53.0, 41.0), (96.0, 18.0)]
+            for (x, y) in bends {
+                p.bend(-4.0, 256.0, [(x, y + 94.0, 240.0, y - 41.0, 324.0, -12.0)])
+                p.blend((20.0, 139.0), (270.0, 5.0), [(0.0, alpha(a, 0.06)), (0.57, alpha(a, 0.028)), (1.0, alpha(a, 0.18))])
+                p.fill_by([(325.0, 0.0), (-4.0, 0.0)])
+            }
+            p.glow(283.0, 15.0, 74.0, 58.0, WHITE, 0.1)
+        }
+        .Ember => {
+            p.color(low)
+            p.flood(1.0)
+            p.glow(135.0, 310.0, 282.0, 163.0, a, 0.36)
+            p.glow(119.0, 283.0, 136.0, 71.0, a, 0.58)
+            p.glow(119.0, 276.0, 76.0, 22.0, mix(a, WHITE, 0.72), 0.96)
+            p.glow(255.0, 293.0, 110.0, 128.0, a, 0.22)
+        }
+        .Iris => {
+            p.color(low)
+            p.flood(1.0)
+            p.glow(49.0, 47.0, 186.0, 167.0, a, 0.31)
+            p.glow(252.0, 228.0, 166.0, 163.0, a, 0.26)
+            let arcs: [(f64, f64, f64); 2] = [(168.0, 211.0, 212.0), (123.0, 96.0, 193.0)]
+            for (x, y, r) in arcs {
+                p.round_blend((x, y), r + 43.0, [(0.0, alpha(a, 0.0)), (0.64, alpha(a, 0.0)), (0.795, alpha(a, 0.1)), (0.826, alpha(a, 0.26)), (0.83, alpha(a, 0.025)), (1.0, alpha(a, 0.0))])
+                p.flood(1.0)
+            }
+        }
+        .T3Chat => {
+            p.color(low)
+            p.flood(1.0)
+            p.glow(39.0, 259.0, 231.0, 174.0, a, 0.39)
+            p.glow(291.0, 18.0, 198.0, 167.0, a, 0.28)
+            p.bend(-4.0, 187.0, [(32.0, 214.0, 102.0, 233.0, 153.0, 235.0), (252.0, 239.0, 264.0, 203.0, 344.0, 194.0)])
+            p.blend((31.0, 188.0), (40.0, 270.0), [(0.0, alpha(a, 0.25)), (1.0, alpha(a, 0.03))])
+            p.fill_by([(344.0, 270.0), (-4.0, 270.0)])
+        }
+    }
+}

@@ -27,7 +27,7 @@ pub shareable extern service Sqlite {
     priv fn col_int(st: std.ffi.MutPtr<u8>, i: i32) -> i64 = "sqlite3_column_int64"
     priv fn col_real(st: std.ffi.MutPtr<u8>, i: i32) -> f64 = "sqlite3_column_double"
     priv fn col_type(st: std.ffi.MutPtr<u8>, i: i32) -> i32 = "sqlite3_column_type"
-    priv fn col_text(st: std.ffi.MutPtr<u8>, i: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_text"
+    priv fn col_blob(st: std.ffi.MutPtr<u8>, i: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_blob"
     priv fn col_len(st: std.ffi.MutPtr<u8>, i: i32) -> i32 = "sqlite3_column_bytes"
     priv fn columns(st: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_column_count"
     priv fn value(st: std.ffi.MutPtr<u8>, i: i32) -> std.ffi.MutPtr<u8> = "sqlite3_column_value"
@@ -269,6 +269,7 @@ fn Stmt.again(s: Stmt, id: i64) needs { Sqlite } {
 fn Stmt.int(s: Stmt, i: i32, v: i64) needs { Sqlite } { let _ = Sqlite.bind_int(s.h, i, v) }
 fn Stmt.real(s: Stmt, i: i32, v: f64) needs { Sqlite } { let _ = Sqlite.bind_real(s.h, i, v) }
 fn Stmt.text(s: Stmt, i: i32, v: str) needs { Sqlite } { let _ = Sqlite.bind_text(s.h, i, v, COPY, 1) }
+fn Stmt.key(s: Stmt, i: i32, v: [u8]) needs { Sqlite } { let _ = Sqlite.bind_blob(s.h, i, v, COPY) }
 /// `v` is not copied: it must live until the statement has run.
 fn Stmt.blob(s: Stmt, i: i32, v: [u8]) needs { Sqlite } { let _ = Sqlite.bind_blob(s.h, i, v, 0) }
 
@@ -288,11 +289,13 @@ fn Stmt.done(s: Stmt, d: Db) -> u64 needs { Sqlite } fails { yobu.base.Fault } {
 fn Stmt.int_at(s: Stmt, i: i32) -> i64 needs { Sqlite } { Sqlite.col_int(s.h, i) }
 fn Stmt.real_at(s: Stmt, i: i32) -> f64 needs { Sqlite } { Sqlite.col_real(s.h, i) }
 fn Stmt.is_null(s: Stmt, i: i32) -> bool needs { Sqlite } { Sqlite.col_type(s.h, i) == 5 }
-fn Stmt.text_at(s: Stmt, i: i32) -> str needs { Sqlite } {
-    let .Some(p) = Sqlite.col_text(s.h, i) else { return "" }
+/// Of a text and of a number too, as SQLite writes it.
+fn Stmt.bytes_at(s: Stmt, i: i32) -> Vec<u8> needs { Sqlite } {
+    let .Some(p) = Sqlite.col_blob(s.h, i) else { return [] }
     let n = Sqlite.col_len(s.h, i).to_u64()
     let out: Vec<u8> = Vec.filled(n, 0)
     let _ = Sqlite.copy(mut out.view_of_mut(), p, n)
-    std.text.from_utf8_lossy(out)
+    out
 }
+fn Stmt.text_at(s: Stmt, i: i32) -> str needs { Sqlite } { std.text.from_utf8_lossy(s.bytes_at(i)) }
 fn Stmt.maybe_text(s: Stmt, i: i32) -> Option<str> needs { Sqlite } { if s.is_null(i) { .None } else { .Some(s.text_at(i)) } }

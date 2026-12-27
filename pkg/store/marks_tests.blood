@@ -1,0 +1,118 @@
+namespace yobu.store
+
+fn a_link(url: str) -> yobu.base.Capture { yobu.base.Capture { kind: "url", ..text(url) } }
+fn made(mut s: Store, c: yobu.base.Capture, now: i64) -> i64 needs { Sqlite } fails { yobu.base.Fault } { s.insert_made(c, yobu.base.Config {}, now, "JSON tools")?.id }
+/// What the list says of the plugin of each clip and of its link, the newest first.
+fn told_of(s: Store) -> Vec<str> needs { Sqlite } fails { yobu.base.Fault } {
+    ["${i.metadata.made ?? "-"}${if i.metadata.quiet == .Some(true) { " quiet" } else { "" }}${if i.actions.any(|x| x.id == "open") { " open" } else { "" }}" for i in s.query("", "", 99, 99)?]
+}
+
+test "marks: what a plugin made says so for good" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let own = add(mut s, text("a"), 1)?
+        assert !s.marked()? && told_of(s)? == ["-"]
+        let r = s.insert_made(text("b"), yobu.base.Config {}, 2, "JSON tools")?
+        assert r.fresh && r.rest == 0 && s.marked()? && told_of(s)? == ["JSON tools", "-"]
+        // Copied again by a person, or made once more by another one.
+        assert add(mut s, text("b"), 3)? == r.id && told_of(s)? == ["JSON tools", "-"]
+        assert s.insert_made(text("b"), yobu.base.Config {}, 4, "Other tools")? == Inserted { id: r.id, fresh: false, rest: 0 } && told_of(s)? == ["Other tools", "-"]
+        // The same text as a clip of the person's: that one is marked, to be on the safe side.
+        assert made(mut s, text("a"), 5)? == own && told_of(s)? == ["JSON tools", "Other tools"]
+        // It goes with its clip, and the next clip does not have it.
+        s.delete(own)?
+        s.delete(r.id)?
+        assert !s.marked()?
+        assert add(mut s, text("a"), 6)? > own && told_of(s)? == ["-"]
+        let _ = made(mut s, text("c"), 7)?
+        s.remove("SELECT id,size $LOOSE", [])?
+        assert !s.marked()? && s.counts()?.items == 0
+    }
+}
+
+test "marks: a long text of a plugin is covered until it is judged, and it all comes at once or not at all" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let long = "word ".repeat(40000)
+        let r = s.insert_made(text(long), yobu.base.Config {}, 2, "JSON tools")?
+        assert r.rest > 0 && s.waiting()? == [r.id] && told_of(s)? == ["JSON tools"]
+        let small = yobu.base.Config { max_unpinned_items: 1, ..yobu.base.Config {} }
+        assert s.insert_made(text("next"), small, 3, "JSON tools")?.fresh && s.counts()?.items == 1 && told_of(s)? == ["JSON tools"]
+        // Without a place for the mark there is no clip either.
+        s.db.exec("DROP TABLE clip_made")?
+        assert (try s.insert_made(text("last"), yobu.base.Config {}, 4, "JSON tools")) is .Err(_) && s.counts()?.items == 1
+    }
+}
+
+test "marks: links that a plugin wrote are neither looked up nor opened, however they come back" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let long = "https://known.test/${"x".repeat(1181)}?q=needle"
+        for (i, url) in [(1i64, "https://known.test/a?q=needle"), (2, "https://KNOWN.test/a?q=needle#there"), (3, "https://known.test/b"), (4, "https://evil.test/anything"), (5, "https://www.evil.test/"), (6, long.clone()), (7, "${long}s")] { let _ = add(mut s, a_link(url), i)? }
+        assert told_of(s)? == ["- open", "- open", "- open", "- open", "- open", "- open", "- open"]
+        s.remember([(yobu.base.link_key("https://known.test/a?q=needle"), "known.test"), (yobu.base.link_key(long), "known.test"), (yobu.base.link_key(long), "known.test")])?
+        assert s.marked()? && told_of(s)? == ["- open", "- quiet", "- open", "- open", "- open", "- quiet", "- quiet"]
+        s.remember_hosts(["evil.test", "evil.test"], "JSON tools", 50)?
+        s.remember_hosts(["evil.test", "bad.test"], "Other tools", 60)?
+        assert told_of(s)? == ["- open", "- quiet", "- open", "- quiet", "- open", "- quiet", "- quiet"]
+        assert s.hosts()? == [yobu.base.Host { host: "bad.test", name: "Other tools", since: 60000 }, yobu.base.Host { host: "evil.test", name: "JSON tools", since: 50000 }]
+        assert s.quiet("https://evil.test/", "evil.test")? && s.quiet("https://known.test/a?q=needle", "known.test")? && !s.quiet("https://known.test/", "known.test")? && !s.quiet("", "")?
+        for (id, url, quiet) in [(1i64, "https://known.test/a?q=needle", true), (3, "https://known.test/b", false), (4, " https://evil.test/anything\n", true), (6, long.clone(), true), (7, "${long}s", false)] { assert s.silent(id, url)? == quiet }
+        // A clip that only has the kind of text has nothing to open, and no other kind is asked about.
+        let words = made(mut s, text("https://evil.test is a site"), 8)?
+        let link = made(mut s, a_link("https://fine.test/"), 9)?
+        assert told_of(s)?[0..2] == ["JSON tools quiet", "JSON tools"] && s.silent(link, "https://fine.test/")? && s.silent(words, "https://fine.test/")?
+        // The person takes one off: with it go the addresses there, but not what the clips are.
+        s.forget_host("evil.test")?
+        s.forget_host("known.test")?
+        assert [h.host.clone() for h in s.hosts()?] == ["bad.test"] && told_of(s)? == ["JSON tools quiet", "JSON tools", "- open", "- open", "- open", "- open", "- open", "- open", "- open"]
+        // What is a plugin's stays that when the plugin and the clip are gone.
+        s.remove("SELECT id,size $LOOSE", [])?
+        assert s.marked()? && s.quiet("https://bad.test/x", "bad.test")?
+    }
+}
+
+test "marks: another history learns the sites and addresses of this one" {
+    provide { Sqlite } {
+        let (a, b) = (Store.memory("")?, Store.memory("")?)
+        defer { Store.close(move a); Store.close(move b) }
+        a.remember([(yobu.base.link_key("https://known.test/a"), "known.test"), (yobu.base.link_key("https://known.test/b"), "known.test")])?
+        a.remember_hosts(["evil.test", "bad.test"], "JSON tools", 50)?
+        b.remember_hosts(["evil.test"], "Other tools", 40)?
+        b.learn(a)?
+        assert b.quiet("https://known.test/a", "")?
+        assert b.quiet("https://known.test/b", "")?
+        assert b.quiet("", "bad.test")?
+        assert [h.name.clone() for h in b.hosts()?] == ["JSON tools", "Other tools"]
+    }
+}
+
+test "search: the kinds that there are, and nothing of pictures when nobody looks into them" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        assert s.kinds()?.is_empty()
+        let words = add(mut s, text("a lantern"), 1)?
+        let picture = add(mut s, image("p"), 2)?
+        let _ = add(mut s, oversize(9), 3)?
+        assert s.kinds()? == ["text", "image"]
+        s.set_favorite(words, true, 4)?
+        let _ = add(mut s, a_link("https://a.test/"), 5)?
+        assert s.kinds()? == ["favorite", "text", "url", "image"]
+        s.delete(words)?
+        assert s.kinds()? == ["url", "image"]
+        let _ = add(mut s, text("a lantern"), 6)?
+        let _ = s.vision_enqueue(picture, "capture", 7)?
+        let .Some(j) = s.vision_next(0)? else { fail yobu.base.Fault { why: "no job" } }
+        assert s.vision_finish(result(picture, j.revision, "lantern", [seen("lamp", 0.9, 1)]), 8)?
+        for (query, on, off) in [("lantern", 2u64, 1u64), ("ocr:lantern", 1, 0), ("object:lamp", 1, 0), ("lamp", 1, 0), ("", 4, 4)] {
+            assert s.look(query, "", 99, 9, true)?.len() == on
+            let items = s.look(query, "", 99, 9, false)?
+            assert items.len() == off && items.all(|i| i.metadata.vision is .None)
+        }
+        assert s.query("", "image", 99, 9)?[0].metadata.vision is .Some(v) && v.has_text && v.labels.len() == 1
+    }
+}
