@@ -336,6 +336,48 @@ fn the_search_shows_what_it_found(dir: str) needs { Sys, std.sys.Clock.TestContr
     }
 }
 
+/// A copied text and a half-written character belong to the field they were begun in.
+fn late_text_for_a_field(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    let root = o.a.prefs.root
+    o.a.turn_to(CLIPS_PAGE)?
+    o.rest()?
+    o.a.s.focus = root
+    o.a.s.ime = 4000
+    o.a.s.kinds.insert(4000, .Ime)
+    let apps = Place { piece: o.line("apps") }
+    let was = o.a.prefs.conf.capture.excluded_apps.clone()
+    assert apps.piece != 0
+    // Where the caret goes meanwhile, the first field again too.
+    for to in [Place { piece: SEARCH }, NOWHERE, apps] { for what in ["paste", "character", "half"] {
+        o.a.enter_field(apps)?
+        o.a.prefs.field.set("one")
+        o.frame()?
+        o.a.deaf = false
+        let told = o.a.s.ime_told
+        assert told > 0 && o.a.s.ime_on
+        match what {
+            "paste" => { o.a.prefs.pasting = apps; o.a.fetched_for = o.a.here(.Settings) }
+            _ => { o.a.take_prefs(.Preedit { text: "ha" })?; assert o.a.prefs.field.half == "ha" }
+        }
+        o.a.leave_field()?
+        if to != NOWHERE { o.a.enter_field(to)? }
+        assert o.a.prefs.field.half == "" || to == NOWHERE
+        o.frame()?
+        let words = o.a.prefs.field.text.clone()
+        match what {
+            "paste" => o.a.pasted("late")?
+            "character" => { let old: Vec<Input> = [.Commit { text: "late" }]; for e in old { o.a.take_prefs(e)? } }
+            // It had not heard of the change yet.
+            _ => assert o.a.s.ime_from != told && o.a.s.ime_from.wrapping_sub(told) < 0x7fffffff
+        }
+        assert o.a.prefs.query == "" && o.a.prefs.conf.capture.excluded_apps == was && (to == NOWHERE || o.a.prefs.field.text == words)
+        // From the next moment on it counts.
+        o.a.deaf = false
+        if to.piece == SEARCH { o.a.take_prefs(.Commit { text: "x" })?; assert o.a.prefs.query == "x"; o.a.leave_field()?; o.a.find("") }
+    } }
+}
+
 /// With a scale like 1.6 the compositor shows the last row of a drawing twice: there is nothing in it, and what stands above ends
 /// at a whole pixel.
 fn the_ends_are_sharp(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
@@ -396,7 +438,7 @@ fn keys_lead_to_every_row(dir: str) needs { Sys, std.sys.Clock.TestControl } fai
     assert o.a.prefs.focus.piece == RESET && seen == 8
 }
 
-enum Scene { Finds, Sharp, Keys, States, Switch, Below, Clear, More }
+enum Scene { Late, Finds, Sharp, Keys, States, Switch, Below, Clear, More }
 fn at_home(which: Scene) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -404,6 +446,7 @@ fn at_home(which: Scene) needs { Sys } fails { std.sys.IoError, std.os.Errno, st
     let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
     provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
         match which {
+            .Late => late_text_for_a_field(dir)?
             .Finds => the_search_shows_what_it_found(dir)?
             .Sharp => the_ends_are_sharp(dir)?
             .Keys => keys_lead_to_every_row(dir)?
@@ -438,4 +481,7 @@ test "the page that shows is one that the search found" {
 }
 test "buttons and fields of the settings end sharply on a screen with a scale like 1.6" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.Sharp)? }
+}
+test "what comes late for a field of the settings lands in no other one" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.Late)? }
 }
