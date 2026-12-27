@@ -29,9 +29,24 @@ session=(env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME HOME=/tmp/hom
 grep -q 'systemctl --user restart yobu.service' /tmp/asked
 /tmp/home/.local/bin/yobu --version
 [[ $(stat -c %a /tmp/home/.config/yobu/config.toml) == 600 ]]
+# One that cannot end changes nothing, and tells nobody anything.
+files() { find /tmp/home -type f -printf '%p %T@\n' | sort; }
+before=$(files) said=$(wc -l </tmp/asked)
+mv assets/yobu-tray.svg /tmp/
+if "${session[@]}" ./install.sh; then echo "installed without all of its files"; exit 1; fi
+mv /tmp/yobu-tray.svg assets/
+[[ $(files) == "$before" && $(wc -l </tmp/asked) == "$said" ]]
+# The settings of an older version are kept once for the way back to it.
+kept=/tmp/home/.config/yobu/config.toml.before-plugins
+[[ ! -e $kept ]]
+for days in 7 8; do
+  printf 'retention_days = %s\n' "$days" >/tmp/home/.config/yobu/config.toml
+  "${session[@]}" ./install.sh
+  [[ $(stat -c %a "$kept") == 600 && $(cat "$kept") == "retention_days = 7" ]]
+done
 "${session[@]}" /tmp/home/.local/bin/yobu ui-config >/dev/null
 "${session[@]}" ./uninstall.sh
-left=$(find /tmp/home -type f ! -name config.toml ! -name hypr-user.lua)
+left=$(find /tmp/home -type f ! -name 'config.toml*' ! -name hypr-user.lua)
 [[ -z $left ]] || { echo "left behind: $left"; exit 1; }
 
 [[ $archive == *x86_64 && -e /etc/arch-release ]] || exit 0
