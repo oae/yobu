@@ -1,18 +1,22 @@
 /// The shelf's own channel: how the shelf is started, what it is told, and what only it may ask for.
+///
+/// The daemon makes the channel itself, a pair of sockets without a name, and hands one end to the shelf as its standard
+/// input when systemd starts it. So there is one shelf or none, and nobody has to be asked who they are: a command, a helper
+/// or a plugin has no way to get such an end.
 namespace yobu.daemon
 
-/// A deadline of its own: the shelf that was asked for is late.
-const AT_SHELF: u64 = 3
 const NO_SHELF: str = "Yobu UI did not accept the command"
 const SYSTEMD: To = To { dest: "org.freedesktop.systemd1", path: "/org/freedesktop/systemd1", iface: "org.freedesktop.systemd1.Manager" }
 
-/// What is known of a shelf that is still starting.
 struct Own {
-    /// An event for it, and when to give up on it.
-    pending: Option<yobu.base.Event> = .None
-    pending_until: u64 = 0
-    /// D-Bus calls that start it, each with the client that waits for it.
-    starts: Vec<(u32, u64)> = []
+    /// What the shelf was told to show, until it says something. If it leaves without a word it was on its way out already,
+    /// and another one is started with it, once.
+    told: Option<yobu.base.Event> = .None
+    again: bool = false
+    /// Calls that start one: that of D-Bus, the client that waits for it, or 0, and the shelf's own number.
+    starts: Vec<(u32, u64, u64)> = []
+    /// How many there were, for their names.
+    count: u64 = 0
 }
 
 /// What only the shelf may ask for. For all of it a person has clicked or pressed a key on what Yobu drew.
@@ -46,91 +50,150 @@ fn App.own_request(mut a: App, i: u64, method: str, p: yobu.base.Params) -> Answ
     .Data(data)
 }
 
-/// A connection says that it is the shelf, and is believed.
-fn App.attach(mut a: App, i: u64, p: yobu.base.Params) fails { yobu.base.Fault } {
-    if p.role != "shelf" { fail yobu.base.Fault { why: "unknown role" } }
-    a.peers[i].own = true
-    a.peers[i].out.push(std.bytes.of_str("${std.json.encode(a.scheme())}\n"))
+/// The shelf's place among the clients, or how many there are.
+fn App.own_peer(a: App) -> u64 {
+    for i in 0..a.peers.len() { if a.peers[i].own && !a.peers[i].ended { return i } }
+    a.peers.len()
 }
 
-/// The shelf is gone, and all that it had open with it.
-fn App.own_left(mut a: App) needs { Sys } {
+/// What the shelf had open goes with it.
+fn App.close_own(mut a: App) needs { Sys } {
     a.quiet_until = 0
     a.cover()
     a.drop_looks()
     a.made_drop()
 }
 
-/// Sends an event to the shelf that attached last. `false` when there is none.
-fn App.tell(mut a: App, e: yobu.base.Event) -> bool {
-    for back in 0..a.peers.len() {
-        let i = a.peers.len() - 1 - back
-        if !a.peers[i].own || a.peers[i].ended { continue }
-        // One that stopped reading does not grow a queue here: it asks again when it wakes.
-        if a.peers[i].out.len() < 32 { a.peers[i].out.push(std.bytes.of_str("${std.json.encode(e)}\n")) }
-        return true
-    }
-    false
+/// The shelf with this number is gone.
+fn App.own_left(mut a: App, number: u64) needs { Sys } {
+    a.close_own()
+    // As long as systemd has not said whether it started that one, nobody knows why.
+    if !a.own.starts.any(|s| s.2 == number) { a.start_again() }
 }
 
-/// What the shelf was started for, right behind the first answer it gets.
-fn App.tell_late(mut a: App, i: u64) needs { std.sys.Clock } {
-    if a.peers[i].own && a.own.pending is .Some(ev) {
-        if std.sys.Clock.now() < a.own.pending_until { a.peers[i].out.push(std.bytes.of_str("${std.json.encode(ev)}\n")) }
-        a.own.pending = .None
-    }
+/// Starts another shelf for what the last one was told and never saw.
+fn App.start_again(mut a: App) needs { Sys } {
+    let .Some(e) = std.mem.take(mut a.own.told) else { return }
+    if a.own.again { say("the shelf ended without a word"); return }
+    a.own.again = true
+    a.start_shelf(e, 0) catch { yobu.base.Fault { why } => say(why) }
+}
+
+/// Sends an event to the shelf. `false` when there is none.
+fn App.tell(mut a: App, e: yobu.base.Event) -> bool {
+    let i = a.own_peer()
+    if i == a.peers.len() { return false }
+    // One that stopped reading does not grow a queue here: it asks again when it wakes.
+    if a.peers[i].out.len() < 32 { a.peers[i].out.push(std.bytes.of_str("${std.json.encode(e)}\n")) }
+    true
 }
 
 /// Passes `method` to the shelf, for `show` with the name of a source or "". `false` when it is only starting now and `number`
 /// gets its answer later.
 fn App.shelf(mut a: App, method: str, source: str, number: u64) -> bool needs { Sys } fails { yobu.base.Fault } {
     let e = yobu.base.Event { event: method.clone() }
-    if method == "hide" { let _ = a.tell(e); return true }
+    if method == "hide" { a.own.told = .None; let _ = a.tell(e); return true }
     if method == "show" && source != "" { e.source = a.source_called(source)? }
+    // Nobody has seen what it was told last: who presses the keys again wants to see the shelf, not to close it.
+    if method == "toggle" && a.own.told is .Some(_) { e.event = "show" }
     a.calm_until = std.sys.Clock.now() + 400 * MS
     a.focus = (active_window() ?? .None) ?? Win.default()
     e.monitor = focused_monitor()
     a.shelf_opens()
-    if a.tell(e) { return true }
-    a.own.pending = .Some(e)
-    a.own.pending_until = std.sys.Clock.now() + 10 * SECOND
-    a.start_shelf(number) catch { _ => { a.own.pending = .None; fail yobu.base.Fault { why: NO_SHELF } } }
+    a.own.again = false
+    if a.tell(e) { a.own.told = .Some(e); return true }
+    a.start_shelf(e, number)?
     false
 }
 
 /// Asked for by the tray or by Hyprland's shortcut: nobody waits for the answer.
 fn App.toggle_shelf(mut a: App) needs { Sys } { let _ = a.shelf("toggle", "", 0) catch { yobu.base.Fault { why } => { say(why); false } } }
 
-fn App.start_shelf(mut a: App, number: u64) needs { Sys } fails { yobu.base.Fault } {
+/// Has systemd start the shelf with one end of a new channel, on which `e` waits for it already.
+fn App.start_shelf(mut a: App, e: yobu.base.Event, number: u64) needs { Sys } fails { yobu.base.Fault } {
     if a.bus.sock < 0 { fail yobu.base.Fault { why: NO_SHELF } }
+    if !a.bus.hands_on { fail yobu.base.Fault { why: "This session bus cannot hand the shelf its channel" } }
+    let (here, there) = std.os.unix_pair() catch { _ => fail yobu.base.Fault { why: NO_SHELF } }
+    let fd = std.os.into_raw(move here)
+    let its = std.os.into_raw(move there)
+    defer yobu.wire.shut(its)
+    errdefer yobu.wire.shut(fd)
+    yobu.wire.nonblock(fd) catch { _ => fail yobu.base.Fault { why: NO_SHELF } }
+    a.own.count += 1
+    let unit = shelf_unit("yobu-shelf-${yobu.wire.me()}-${a.own.count}.service", std.path.normalize(yobu.base.sibling("yobu-shelf")))
+    let serial = a.bus.call_with(SYSTEMD, "StartTransientUnit", "ssa(sv)a(sa(sv))", unit.view_of(), its)?
+    a.own.starts.push((serial, number, a.number))
+    a.own.told = .Some(e.clone())
+    // One that has hung up and still waits for an answer.
+    for i in 0..a.peers.len() { if a.peers[i].own { a.peers[i].own = false; a.close_own() } }
+    let first = std.bytes.of_str("${std.json.encode(a.scheme())}\n")
+    a.peers.push(Peer { fd, number: a.number, own: true, out: [first, std.bytes.of_str("${std.json.encode(e)}\n")] })
+    a.number += 1
+    a.watch(fd, PEER, false)
+}
+
+fn put_prop_head(mut b: std.bytes.Bytes, name: str, sig: str) { pad(mut b, 8); put_str(mut b, name); put_sig(mut b, sig) }
+fn put_text_prop(mut b: std.bytes.Bytes, name: str, v: str) { put_prop_head(mut b, name, "s"); put_str(mut b, v) }
+fn put_units_prop(mut b: std.bytes.Bytes, name: str, units: Vec<str>) {
+    put_prop_head(mut b, name, "as")
+    let all = begin_array(mut b, 4)
+    for u in units { put_str(mut b, u) }
+    end_array(mut b, all)
+}
+
+/// The shelf as a service of its own: what systemd is told of it. It is gone when it ends, and nothing starts it again:
+/// another one could do nothing without its channel.
+fn shelf_unit(name: str, program: str) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
-    put_str(mut b, "yobu-ui.service")
+    put_str(mut b, name)
     put_str(mut b, "replace")
-    let serial = a.bus.call(SYSTEMD, "StartUnit", "ss", b.view_of())?
-    a.own.starts.push((serial, number))
-    a.timers.set(AT_SHELF, .Some(std.sys.Clock.now() + SECOND))
+    let props = begin_array(mut b, 8)
+    put_text_prop(mut b, "Description", "Yobu clipboard shelf")
+    put_text_prop(mut b, "CollectMode", "inactive-or-failed")
+    put_units_prop(mut b, "PartOf", ["graphical-session.target"])
+    put_units_prop(mut b, "After", ["graphical-session.target", "yobu.service"])
+    // A browser that "open link" started has a scope of its own. One that did not get it lives in this unit and must outlive
+    // the shelf. There is no LimitCORE for the same reason: it would inherit it, and the shelf allows no core dump by itself.
+    put_text_prop(mut b, "KillMode", "process")
+    // The clips it shows never reach a swap device.
+    put_prop_head(mut b, "MemorySwapMax", "t")
+    pad(mut b, 8)
+    b.push_u64_le(0)
+    put_prop_head(mut b, "StandardInputFileDescriptor", "h")
+    put_number(mut b, 0)
+    put_prop_head(mut b, "ExecStart", "a(sasb)")
+    let starts = begin_array(mut b, 8)
+    put_str(mut b, program)
+    let words = begin_array(mut b, 4)
+    put_str(mut b, "yobu-shelf")
+    end_array(mut b, words)
+    put_number(mut b, 0)
+    end_array(mut b, starts)
+    end_array(mut b, props)
+    // No other units.
+    let _ = begin_array(mut b, 8)
+    b
 }
 
 /// Whether `m` is what systemd says to a start of the shelf.
-fn App.shelf_job(mut a: App, m: Msg) -> bool needs { std.sys.Clock } {
+fn App.shelf_job(mut a: App, m: Msg) -> bool needs { Sys } {
     for i in 0..a.own.starts.len() {
         if a.own.starts[i].0 != m.reply_to { continue }
-        let who = a.own.starts.swap_remove(i) ?? (0, 0)
-        if m.kind == ERROR { a.own.pending = .None; a.answer_later(who.1, "", NO_SHELF) } else { a.answer_later(who.1, "null", "") }
+        let (_, who, shelf) = a.own.starts.swap_remove(i) ?? (0, 0, 0)
+        if m.kind != ERROR {
+            a.answer_later(who, "null", "")
+            if !a.peers.any(|q| q.number == shelf) { a.start_again() }
+            return true
+        }
+        if who == 0 { say(NO_SHELF) }
+        a.answer_later(who, "", NO_SHELF)
+        // Nobody has the other end of its channel.
+        a.own.told = .None
+        for k in 0..a.peers.len() { if a.peers[k].number == shelf { a.part(k); break } }
         return true
     }
     false
 }
 
 /// The bus is gone, and with it the answers of systemd.
-fn App.no_shelf(mut a: App) needs { std.sys.Clock } { for s in std.mem.take(mut a.own.starts) { a.answer_later(s.1, "", NO_SHELF) } }
-
-/// Whether this deadline is one of the shelf's. A second later nobody attached: the unit was just stopping, so it is asked for
-/// once more.
-fn App.own_deadline(mut a: App, slot: u64) -> bool needs { Sys } {
-    if slot != AT_SHELF { return false }
-    if a.own.pending is .None { return true }
-    if std.sys.Clock.now() >= a.own.pending_until { a.own.pending = .None; return true }
-    a.start_shelf(0) ?? ()
-    true
-}
+fn App.no_shelf(mut a: App) { for s in std.mem.take(mut a.own.starts) { a.answer_later(s.1, "", NO_SHELF) } }

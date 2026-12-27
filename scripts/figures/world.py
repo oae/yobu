@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import calm, clips, wayland
 
 RUN, SCREEN, HZ = "/tmp/run", "FIGURES", 165
-SOCKET, MARK = RUN + "/yobu/control.sock", "YOBU_FIGURES"
+SOCKET, DOOR, MARK = RUN + "/yobu/control.sock", "/tmp/door", "YOBU_FIGURES"
 KEYS = [38, 50, 30, 25, 31, 46]  # l m a p s c
 PICTURES = [30, 25]  # a and p find pictures that the shelf has not shown yet and that fade in, the others text and code
 BACKSPACE = 14
@@ -162,44 +162,99 @@ def point(screen, x, y):
 
 
 def systemd():
-    """Stands in for the systemd of the person: StartUnit starts the shelf of the program that is being measured."""
+    """Stands in for the systemd of the person: starts the shelf of the program that is being measured, with the channel that newer programs give it.
+    While this script waits at the door, it gets that channel instead."""
     from gi.repository import Gio, GLib
     node = Gio.DBusNodeInfo.new_for_xml('<node><interface name="org.freedesktop.systemd1.Manager"><method name="StartUnit"><arg type="s" direction="in"/>'
-                                        '<arg type="s" direction="in"/><arg type="o" direction="out"/></method></interface></node>')
+                                        '<arg type="s" direction="in"/><arg type="o" direction="out"/></method><method name="StartTransientUnit"><arg type="s" direction="in"/>'
+                                        '<arg type="s" direction="in"/><arg type="a(sv)" direction="in"/><arg type="a(sa(sv))" direction="in"/><arg type="o" direction="out"/></method></interface></node>')
 
     def call(bus, sender, path, name, method, args, answer):
         program, env = json.load(open("/tmp/shelf.json"))
-        if args[0] == "yobu-ui.service":
-            shelf = subprocess.Popen([program], env=env, stdout=LOG, stderr=LOG)
+        own = None
+        if method == "StartTransientUnit":
+            given = dict(args.unpack()[2])
+            own = answer.get_message().get_unix_fd_list().get(given["StandardInputFileDescriptor"])
+            open("/tmp/channel", "w").write(str(os.fstat(own).st_ino))
+        if own and os.path.exists(DOOR):
+            with socket.socket(socket.AF_UNIX) as s:
+                s.connect(DOOR)
+                socket.send_fds(s, [b"x"], [own])
+        elif own and given["ExecStart"] == [(program, ["yobu-shelf"], False)] or args[0] == "yobu-ui.service":
+            shelf = subprocess.Popen([program], env=env, stdin=own, stdout=LOG, stderr=LOG)
             threading.Thread(target=shelf.wait, daemon=True).start()
         else:
             fault(f"{args[0]} is asked for, which is not started here: what it costs is missing in the figures")
+        if own:
+            os.close(own)
         answer.return_value(GLib.Variant("(o)", ("/org/freedesktop/systemd1/job/1",)))
 
     Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.systemd1", 0, lambda bus, _: bus.register_object("/org/freedesktop/systemd1", node.interfaces[0], call), None, None)
     GLib.MainLoop().run()
 
 
+def channel():
+    """The shelf's own channel, for this script instead of a shelf."""
+    with socket.socket(socket.AF_UNIX) as door:
+        door.bind(DOOR)
+        door.listen()
+        door.settimeout(60)
+        once("show")
+        with door.accept()[0] as s:
+            fd = socket.recv_fds(s, 1, 1)[1][0]
+        os.remove(DOOR)
+    return socket.socket(fileno=fd)
+
+
+def handed_on(shelf):
+    """What the shelf has started and what has its channel too, over which permissions are given. It should be nothing."""
+    own = int(open("/tmp/channel").read())
+
+    def has(p, fds=range(200)):
+        of = os.pidfd_open(p)
+        copies = [fd for fd in (libc.syscall(438, of, n, 0) for n in fds) if fd >= 0]  # pidfd_getfd
+        found = any(os.fstat(fd).st_ino == own for fd in copies)
+        for fd in copies + [of]:
+            os.close(fd)
+        return found
+    if not has(shelf) or has(shelf, [0]):
+        fault("the shelf has its channel in the wrong place")
+    helpers = [p for p in alive() if int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[1]) == shelf]
+    if not helpers:
+        fault("the open shelf has started nothing")
+    return [name_of(p) for p in helpers if has(p)]
+
+
 # Yobu.
 class Line:
-    """A connection to the daemon."""
+    """A connection to the daemon. `shelf`: the one that is told when something changes."""
 
-    def __init__(self, attach=False):
-        self.s = socket.socket(socket.AF_UNIX)
-        self.s.settimeout(60)
+    def __init__(self, shelf=False):
+        self.take(socket.socket(socket.AF_UNIX))
         self.s.connect(SOCKET)
-        self.f = self.s.makefile("rb")
-        if attach:
-            self.ask("attach", role="shelf")
+        # Older programs believe whoever says that he is the shelf. The others have one channel for it.
+        if shelf and not self.reply("attach", role="shelf")["ok"]:
+            self.close()
+            self.take(channel())
+            self.ask("status")
+
+    def take(self, s):
+        self.s = s
+        self.s.settimeout(60)
+        self.f = s.makefile("rb")
 
     def raw(self, method, **params):
         self.s.sendall(json.dumps({"method": method, "params": params}).encode() + b"\n")
         return self.f.readline()
 
-    def ask(self, method, **params):
+    def reply(self, method, **params):
         got = json.loads(self.raw(method, **params))
         while "event" in got:
             got = json.loads(self.f.readline())
+        return got
+
+    def ask(self, method, **params):
+        got = self.reply(method, **params)
         if not got["ok"]:
             sys.exit(f"the daemon refuses {method}: {got['error']}")
         return got["data"]
@@ -402,7 +457,7 @@ def fill(name, history):
     screen = world()
     what = {"small": clips.small, "big": clips.big}[history]()
     y = Yobu(name, history)
-    line = Line(attach=True)
+    line = Line(shelf=True)
     for mime, data in what:
         copy(screen, line, mime, data)
     if history == "big":
@@ -553,7 +608,7 @@ def big(y, round_):
 
 def paste(y, screen, what, pictures):
     """Two pictures of 5 MB put back on the clipboard in turn, until their last byte has arrived."""
-    line, ids = Line(attach=True), []
+    line, ids = Line(shelf=True), []
     for data in pictures:
         copy(screen, line, "image/png", data)
         ids.append(y.line.ask("query", query="", limit=1)["items"][0]["id"])
@@ -590,7 +645,7 @@ def paste(y, screen, what, pictures):
 
 def hundred(y, screen):
     """Processor time of all of Yobu for 100 copied texts, until nothing is left to do."""
-    line, last = Line(attach=True), " ".join(clips.WORDS)
+    line, last = Line(shelf=True), " ".join(clips.WORDS)
     y.quiet()
 
     def copies():
@@ -644,6 +699,8 @@ def rest(name, how, starts, minute):
         opened = memory()
         if "yobu-shelf" not in opened[2]:
             sys.exit("the shelf does not come")
+        if os.path.exists("/tmp/channel") and (whose := handed_on(y.shelf())):
+            fault(f"the shelf's channel is open in {', '.join(whose)} too")
         y.toggle()
         if i >= 0:
             tell(name, how + " waiting", waiting)

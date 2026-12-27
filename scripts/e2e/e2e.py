@@ -57,15 +57,30 @@ def offered():
 
 
 class Shelf:
-    """The shelf's side of the control socket."""
+    """The shelf's side of its channel, or with `attach=False` that of anybody on the control socket. There is one shelf at a time."""
 
-    def __init__(self, attach=True):
-        self.s = (systemd.channel if attach else systemd.dial)(RUN + "/yobu/control.sock")
-        self.s.settimeout(8)
+    def __init__(self, attach=True, end=None):
+        self.seen = set()
+        if attach and not end:
+            self.open()
+        else:
+            self.take(end or systemd.dial(RUN + "/yobu/control.sock"))
+
+    def take(self, end):
+        end.settimeout(8)
         # `wants` is what the desktop wanted, each time it was said: dark, not dark, or None for neither.
-        self.f, self.events, self.wants, self.seen = self.s.makefile("rb"), [], [], set()
-        if attach:
-            systemd.greet(self)
+        self.s, self.f, self.events, self.wants = end, end.makefile("rb"), [], []
+
+    def open(self):
+        """Another shelf in the place of this one."""
+        if hasattr(self, "s"):
+            self.close()
+        self.take(systemd.channel(RUN + "/yobu/control.sock"))
+        systemd.greet(self)
+
+    def close(self):
+        self.f.close()
+        self.s.close()
 
     def line(self):
         got = json.loads(self.f.readline())
@@ -380,17 +395,16 @@ def pasting(shelf, note, image, secret):
         """The answer to a paste, when another program copies `text` or clears the clipboard between Yobu's copy and its keys."""
         for _ in range(20):
             copy("somewhere to start from")
-            front[0], other, got = "some.app", Shelf(), []
+            front[0], got = "some.app", []
             pressed.clear()
             cli("show")
-            paste = threading.Thread(target=lambda: got.append(other.reply("action", id=item["id"], action="paste")))
+            paste = threading.Thread(target=lambda: got.append(shelf.reply("action", id=item["id"], action="paste")))
             paste.start()
             while OURS not in offered():
                 pass
             copy(text, None, *(how if text else ["--clear"]))
             late = time.monotonic() - focused[0] > 0.025
             paste.join()
-            other.s.close()
             if not late:
                 return got[0]
         fail("the other program copies in time")
@@ -543,27 +557,27 @@ def portal(wants, moods):
 
 def desktop(shelf):
     """Whether the desktop wants light or dark."""
-    ok("without a portal the desktop does not say", Shelf().wants == [None] and Shelf().events == ["scheme"])
+    ok("without a portal the desktop does not say", shelf.wants == [None], shelf.wants)
     ok("and none is started for somebody who does not follow it", not os.path.exists("/tmp/portal-wanted"))
     settle(shelf, lambda c: c["theme"].update(mode="desktop"))
     until("but for somebody who does", lambda: os.path.exists("/tmp/portal-wanted"))
-    last = Shelf()
 
     def told():
         """What the open shelf is told next."""
-        n = len(last.wants)
-        while len(last.wants) == n:
-            last.line()
-        return last.wants[n]
+        n = len(shelf.wants)
+        while len(shelf.wants) == n:
+            shelf.line()
+        return shelf.wants[n]
     # Slower than any other answer from the bus is waited for.
     moods = [3.5, 3.5]
     change, asked = portal(1, moods)
     ok("a portal that comes later is asked, and may take its time", told() is True and set(asked) == {("org.freedesktop.appearance", "color-scheme")}, asked)
     change(2)
     ok("the shelf hears of a change", told() is False)
-    ok("a new one hears it at once", Shelf().wants == [False])
+    shelf.open()
+    ok("a new one hears it at once", shelf.wants == [False])
     time.sleep(0.2)
-    last, before = Shelf(), len(asked)
+    before = len(asked)
     change(2)
     until("a signal without news", lambda: len(asked) == before + 1)
     change(2, ("org.freedesktop.appearance", "contrast"))
@@ -576,7 +590,8 @@ def desktop(shelf):
     moods[:] = [-0.1]
     change(1)
     time.sleep(0.4)
-    ok("an error is no answer: the last one holds", len(asked) == before + 4 and Shelf().wants == [False], asked)
+    shelf.open()
+    ok("an error is no answer: the last one holds", len(asked) == before + 4 and shelf.wants == [False], asked)
     moods[:] = [-0.4]
     change(1)
     time.sleep(0.2)
@@ -602,10 +617,10 @@ def secret_pictures(shelf, card, known):
     ok("a secret that is shown has one", os.path.exists(path))
     shelf.ask("vision_activity", active=False)
     ok("until the shelf closes", not os.path.exists(path))
-    other, path = Shelf(), card(known)["path"]
-    other.f.close()
-    other.s.close()
+    path = card(known)["path"]
+    shelf.close()
     until("or is gone", lambda: not os.path.exists(path), 2)
+    shelf.open()
     shelf.act(late["id"], "delete")
 
 
@@ -689,6 +704,8 @@ def test():
     for name in ["show", "toggle", "settings", "hide"]:
         ok(f"yobu {name}", cli(name)[0] == 0)
         shelf.event(name)
+        # As it does when it comes. Until then nobody has seen it, and the next key does not close it.
+        shelf.ask("status")
 
     # By its time the shelf tells a clip that was deleted and copied again from the one it still has to delete.
     copy("copied before the keyring was there")
@@ -799,7 +816,7 @@ def test():
     again = shelf.items()
     ok("everything is still there", again == kept and shelf.items("needle")[0]["title"] == "My needle", [(a, b) for a, b in zip(kept, again) if a != b] or (len(kept), len(again)))
     ok("with the same key", keyring("lookup") == key)
-    until("what the desktop wants is asked again", lambda: Shelf().wants == [False])
+    until("what the desktop wants is asked again", lambda: shelf.open() or shelf.wants == [False])
     ok("once", len(questions) == 1, questions)
     ok("the text found in pictures as well", [i["id"] for i in shelf.items("ocr:krill")] == [file["id"]] and shelf.bytes(program["id"])[1] == code.encode())
     ok("previews do not outlive the daemon", not os.path.exists(RUN + "/yobu/previews") and not os.path.exists(pages))
@@ -1015,7 +1032,7 @@ def damaged_history():
     shelf = Shelf()
     full = lambda: open("/tmp/daemon.log").read().count("\nyobu: the disk is full")
     copy(written("Walnuts on a full disk"), "image/png")
-    until("a picture is copied while there is room", lambda: len(shelf.items(kind="image")) == 2)
+    until("a picture is copied and taken by the lens while there is room", lambda: len(shelf.items(kind="image")) == 2 and shelf.ask("vision_command", action="status")["running"])
     def fill():
         # As much as there is: the daemon may take some of it meanwhile.
         room, file = os.statvfs("/tmp/small"), os.open("/tmp/small/full", os.O_WRONLY | os.O_CREAT, 0o600)

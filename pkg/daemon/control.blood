@@ -8,7 +8,7 @@ pub struct Peer {
     /// What still has to be written, and how much of the first piece already was.
     pub out: Vec<Vec<u8>> = []
     pub at: u64 = 0
-    /// The channel of the shelf, the only one that may ask for what `own_request` has.
+    /// The channel of the shelf, the only one that may ask for what `own_request` has. Only `start_shelf` sets it.
     pub own: bool = false
     /// An answer is still being worked on: later requests wait.
     pub busy: bool = false
@@ -91,6 +91,7 @@ fn next_line(mut p: Peer) -> Option<str> {
 
 fn App.work(mut a: App, i: u64) needs { Sys } {
     while next_line(mut a.peers[i]) is .Some(line) {
+        if a.peers[i].own { a.own.told = .None }
         match try a.answer(i, line) {
             .Ok(.Data(d)) => a.reply(i, d, [], "")
             .Ok(.Raw(d, bytes)) => a.reply(i, d, bytes, "")
@@ -102,18 +103,17 @@ fn App.work(mut a: App, i: u64) needs { Sys } {
 }
 
 /// Puts an answer behind what still has to be written: its line, and right after it the bytes that belong to it.
-fn App.reply(mut a: App, i: u64, data: str, move bytes: Vec<u8>, error: str) needs { std.sys.Clock } {
+fn App.reply(mut a: App, i: u64, data: str, move bytes: Vec<u8>, error: str) {
     let r = yobu.base.Reply { ok: error == "", data: data.clone(), error: if error == "" { .None } else { .Some(error.clone()) } }
     a.peers[i].out.push(std.bytes.of_str("${std.json.encode(r)}\n"))
     if !bytes.is_empty() { a.peers[i].out.push(bytes) }
-    a.tell_late(i)
 }
 
 /// The answer to a request that was put off. An empty `error` means it went well.
-fn App.answer_later(mut a: App, number: u64, data: str, error: str) needs { std.sys.Clock } { a.answer_raw(number, data, [], error) }
+fn App.answer_later(mut a: App, number: u64, data: str, error: str) { a.answer_raw(number, data, [], error) }
 
 /// The same with bytes that follow the answer, which are left out after a failure.
-fn App.answer_raw(mut a: App, number: u64, data: str, move bytes: Vec<u8>, error: str) needs { std.sys.Clock } {
+fn App.answer_raw(mut a: App, number: u64, data: str, move bytes: Vec<u8>, error: str) {
     for i in 0..a.peers.len() {
         if a.peers[i].number != number { continue }
         a.peers[i].busy = false
@@ -177,7 +177,7 @@ fn App.part(mut a: App, i: u64) needs { Sys } {
     a.timers.set(FD_SLOTS + p.fd.to_u64(), .None)
     yobu.wire.shut(p.fd)
     if p.worker { a.lens_left = true }
-    if p.own { a.own_left() }
+    if p.own { a.own_left(p.number) }
     if p.work is .Some(w) { a.job_lost(w) }
 }
 
@@ -257,7 +257,6 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
             "{\"active\":$on}"
         }
         "status" => a.status()?
-        "attach" => { a.attach(i, p)?; "null" }
         "show" | "toggle" | "hide" | "settings" => { if a.shelf(method, p.value ?? "", a.peers[i].number)? { "null" } else { return .Later } }
         "plugins" => return a.plugins_page(i)?
         "desktop" => { if p.action == FAILED { a.asked_desktop() } else { a.desktop_wants(p.active) }; "null" }

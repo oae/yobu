@@ -12,6 +12,7 @@ TRACKED_HYPR="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/h
 LIVE_VARS="$CONFIG_HOME/caelestia/hypr-vars.lua"
 TRACKED_VARS="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/hypr-vars.lua"
 
+# yobu-ui.service is from an older version. The shelf leaves with the daemon.
 systemctl --user disable --now yobu-ui.service yobu.service 2>/dev/null || true
 
 for script in integrate-hyprland:"$LIVE_HYPR" integrate-hyprland:"$TRACKED_HYPR" integrate-hypr-vars:"$LIVE_VARS" integrate-hypr-vars:"$TRACKED_VARS"; do

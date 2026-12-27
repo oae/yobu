@@ -4,6 +4,7 @@ namespace yobu.wire
 
 pub shareable extern service Sock {
     priv fn malloc(n: u64) -> Option<std.ffi.MutPtr<u8>> = "malloc"
+    priv fn free(p: std.ffi.MutPtr<u8>) = "free"
     priv fn put(dst: std.ffi.MutPtr<u8>, @ptr src: [u8], n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
     priv fn take(@ptr mut dst: [u8], src: std.ffi.MutPtr<u8>, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
     priv fn sendmsg(fd: i32, msg: std.ffi.MutPtr<u8>, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg"
@@ -76,6 +77,17 @@ fn send(b: Block, sock: i32, bytes: [u8], fds: [i32]) -> u64 needs { Sock, std.U
     Sock.sendmsg(sock, b.p, MSG_NOSIGNAL)?.to_u64()
 }
 
+/// Sends all of `bytes`, and with the first of them `fd`, which the caller still owns.
+pub fn send_with(sock: i32, bytes: [u8], fd: i32) needs { Sock, std.Unsafe } fails { std.os.Errno } {
+    let .Some(b) = Block.open() else { fail std.os.Errno { code: std.os.ENOMEM } }
+    defer Sock.free(b.p)
+    let at = send(b, sock, bytes, [fd])?
+    while at < bytes.len() {
+        let n = send(b, sock, bytes[at..], [])?
+        at += n
+    }
+}
+
 /// Appends what arrived to `out` and its descriptors to `fds`. 0 means the other side is gone.
 fn recv(b: Block, sock: i32, mut out: std.bytes.Bytes, mut fds: Vec<i32>) -> u64 needs { Sock, std.Unsafe } fails { std.os.Errno } {
     arm(b, BUF, CTL_LEN)
@@ -99,6 +111,9 @@ fn recv(b: Block, sock: i32, mut out: std.bytes.Bytes, mut fds: Vec<i32>) -> u64
 pub fn shut(fd: i32) needs { std.os.Libc } { std.os.close(std.os.from_raw(fd)) ?? () }
 
 pub fn nonblock(fd: i32) needs { Sock } fails { std.os.Errno } { let _ = Sock.fcntl(fd, 4, std.os.O_NONBLOCK)? }
+
+/// Another descriptor for what `fd` is, out of the way of 0, 1 and 2, that no program started from here gets.
+pub fn aside(fd: i32) -> i32 needs { Sock } fails { std.os.Errno } { Sock.fcntl(fd, 1030, 64)? }
 
 /// `(read end, write end)`, both close-on-exec.
 pub fn pipe() -> (i32, i32) needs { Sock } fails { std.os.Errno } {
