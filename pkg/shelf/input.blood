@@ -3,7 +3,7 @@ namespace yobu.shelf
 
 /// What is under the pointer.
 @derive(Copy, Eq)
-pub enum Spotted { Nothing, Card(u64), Offer(u64, u64), Deed(u64), Tab(u64), Search, Settings, Close, Page(u64), Way(u64) }
+pub enum Spotted { Nothing, Card(u64), Offer(u64, u64), Deed(u64), Tab(u64), Search, Settings, Close, Page(u64), Way(u64), Source(u64), Full(u64), Made(u64) }
 
 @derive(Copy)
 pub struct Hand {
@@ -41,6 +41,7 @@ pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
         .Focus { root: _, on: _ } => {}
         // Keys may be for the settings window.
         .Press { key } => if a.s.focus == a.root { a.press(key)? }
+        .Release { key: _ } => {}
         .Commit { text } => if a.s.focus == a.root && a.typing { a.query.half = ""; a.query.insert(text); a.asked_other() }
         .Preedit { text } => if a.s.focus == a.root && a.typing { a.query.half = text.clone(); a.stale.search = true; a.dirty = true }
         .Move { root, x, y } => if root == a.root { a.moved(x, y) }
@@ -56,6 +57,8 @@ pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
 fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
     if !a.open || !a.ready || x < 0.0 { return .Nothing }
     if a.report.open { return .Page(a.report_at(x, y)) }
+    if a.full.open { return .Full(a.full_at(x, y)) }
+    if a.made_at(x, y) is .Some(n) { return .Made(n) }
     if a.field_at().has(x, y) { return .Search }
     let (bx, by) = a.buttons_at()
     for which in [Spotted.Settings, Spotted.Close] { let r = button_rect(which); if rect(bx + r.x, by, r.w, r.h).has(x, y) { return which } }
@@ -175,6 +178,9 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
         .Close => if a.prefs.root == 0 { a.hide() }
         .Page(n) => a.press_page(n)?
         .Way(i) => a.go_way(i)
+        .Source(i) => a.go_source(i)?
+        .Full(n) => a.click_full(n)?
+        .Made(n) => a.click_made(n)?
         _ => {}
     }
 }
@@ -195,6 +201,7 @@ fn App.wheel(mut a: App, x: f64, y: f64, steps: f64) needs { std.sys.Clock } {
     let by = if x.abs() > y.abs() { x } else { y }
     a.hand.quiet = false
     if a.report.open { a.roll_page(if steps != 0.0 { steps * 60.0 } else { by }); return }
+    if a.full.open { a.roll_full(if steps != 0.0 { steps * 60.0 } else { by }); return }
     if steps == 0.0 { a.pull(by); return }
     // About one card a notch, from where the row is going already.
     a.roll_to(a.scroll.to + steps * a.spot.pitch())
@@ -215,6 +222,7 @@ pub fn App.type_on(mut a: App, on: bool) needs { std.sys.Clock } {
 /// The search text is another: ask for its items.
 fn App.asked_other(mut a: App) needs { Sys } {
     a.peek_at("")
+    a.drop_made()
     a.talk.other = true
     a.talk.many = PAGE
     a.type_on(a.typing)
@@ -224,6 +232,7 @@ fn App.asked_other(mut a: App) needs { Sys } {
 pub fn App.choose_tab(mut a: App, tab: u64) needs { Sys } {
     if a.tab == tab { return }
     a.peek_at("")
+    a.drop_made()
     a.tab = tab
     a.stale.tabs = true
     a.glow_to(false)
@@ -299,7 +308,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         }
         return
     }
-    if a.press_answer(k)? { return }
+    if a.press_full(k)? || a.press_made(k)? || a.press_answer(k)? { return }
     let n = a.shown.len()
     if k.sym == ESCAPE { a.hide(); return }
     if k.sym == TAB || k.sym == BACK_TAB {
@@ -377,7 +386,7 @@ fn App.type_key(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         .Moved => a.type_on(true)
         .Copy => a.s.give(a.query.picked())
         .Cut => { a.s.give(a.query.picked()); a.query.insert(""); a.asked_other() }
-        .Paste => a.s.fetch()?
+        .Paste => a.fetch_for(.Search)?
         .No => {}
     }
 }

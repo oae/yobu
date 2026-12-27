@@ -3,7 +3,15 @@ namespace yobu.shelf
 
 /// What a request to the daemon was for; its answers come in the same order.
 @derive(Copy, Eq)
-pub enum Want { Nothing, Query, Back, Act, Open, Details, Scan, Settings, Save, Tally, Count, Added, Removed, Offered, Mine, Kept }
+pub enum Want {
+    Nothing, Query, Back, Act, Open, Details, Scan, Settings, Save, Tally, Count, Added, Removed, Offered, Mine, Kept
+    /// `sources`, and `source_data` with a list behind its answer.
+    Sources, Source
+    /// `plugins`, what changes one of them, `plugin_look` with a list behind its answer, `plugin_allow`.
+    Plugins, Plugin, Look, Allowed
+    /// `run`, and `run_result` with two texts behind its answer. The end of one is an `Act`, and so is `entry`.
+    Run, Result
+}
 
 @derive(Copy, Eq)
 enum Stand { Asked, Ready, Failed }
@@ -19,6 +27,8 @@ pub struct Gone { pub item: yobu.base.Item, pub at: u64, pub until: u64 }
 pub struct Talk {
     pub daemon: Pipe = Pipe {}
     pub wants: Vec<Want> = []
+    /// An answer whose bytes are still on their way, and how many they are.
+    priv owed: Option<(Want, yobu.base.Reply, u64)> = .None
     pub dial_at: Option<u64> = .None
     /// A query is on its way; `stale` when its answer will be of no use any more.
     pub asking: bool = false
@@ -54,6 +64,7 @@ const MOST: u64 = 1000
 pub fn App.dial(mut a: App) -> bool needs { Sys } {
     if a.talk.daemon.open() { return true }
     a.talk.wants.clear()
+    a.talk.owed = .None
     a.talk.asking = false
     a.talk.daemon = Pipe.dial(yobu.base.socket_path())
     if !a.talk.daemon.open() { return false }
@@ -137,7 +148,16 @@ pub fn App.tell_active(mut a: App, on: bool) needs { Sys } {
 /// Reads what the daemon said. False when it is gone.
 pub fn App.hear(mut a: App) -> bool needs { Sys } fails { std.os.Errno } {
     let alive = a.talk.daemon.fill()
-    while a.talk.daemon.line() is .Some(line) {
+    loop {
+        if a.talk.owed is .Some(o) {
+            let .Some(bytes) = a.talk.daemon.bytes(o.2) else { break }
+            let want = o.0
+            let r = o.1.clone()
+            a.talk.owed = .None
+            a.answer_bytes(want, r, bytes)?
+            continue
+        }
+        let .Some(line) = a.talk.daemon.line() else { break }
         if line.starts_with(r#"{"event""#) {
             let e = std.json.decode<yobu.base.Event>(line) catch { std.json.Bad { .. } => continue }
             a.obey(e)?
@@ -145,11 +165,20 @@ pub fn App.hear(mut a: App) -> bool needs { Sys } fails { std.os.Errno } {
         }
         let want = if a.talk.wants.len() > 0 { a.talk.wants.remove(0) ?? Want.Nothing } else { Want.Nothing }
         let r = std.json.decode<yobu.base.Reply>(line) catch { std.json.Bad { .. } => yobu.base.Reply { ok: false, error: .Some("Invalid response from the Yobu daemon") } }
+        if want == .Source || want == .Look || want == .Result {
+            // Without the number nobody knows where the next line begins.
+            let .Some(n) = bytes_behind(want, r) else { alive = false; break }
+            a.talk.owed = .Some((want, r, n))
+            continue
+        }
         a.answer(want, r)?
     }
     if !alive {
         a.talk.daemon.close(false)
         a.talk.wants.clear()
+        a.talk.owed = .None
+        a.leave_here()
+        a.drop_made()
         a.talk.asking = false
         // A daemon that starts again clears its previews.
         a.talk.drop_previews()
@@ -158,15 +187,39 @@ pub fn App.hear(mut a: App) -> bool needs { Sys } fails { std.os.Errno } {
     alive
 }
 
+/// How many raw bytes follow the line of such an answer. None when it does not say.
+fn bytes_behind(want: Want, r: yobu.base.Reply) -> Option<u64> {
+    if !r.ok { return .Some(0) }
+    match want {
+        .Source => .Some((try std.json.decode<yobu.base.SourceData>(r.data)).ok()?.size)
+        .Look => .Some((try std.json.decode<yobu.base.PluginLook>(r.data)).ok()?.size)
+        .Result => {
+            let x = (try std.json.decode<yobu.base.RunResult>(r.data)).ok()?
+            .Some(std.u64.saturating_add(x.original, x.size))
+        }
+        _ => .Some(0)
+    }
+}
+fn App.answer_bytes(mut a: App, want: Want, r: yobu.base.Reply, bytes: std.bytes.Bytes) needs { Sys } fails { std.os.Errno } {
+    match want {
+        .Source => a.source_came(r, bytes)?
+        .Look => a.look_came(r, bytes)?
+        .Result => a.made_came(r, bytes)?
+        _ => {}
+    }
+}
+
 fn App.obey(mut a: App, e: yobu.base.Event) needs { Sys } fails { std.os.Errno } {
     let now = std.sys.Clock.now()
     match e.event {
-        "show" => a.show(e.monitor, now)?
+        "show" => { a.show(e.monitor, now)?; a.go_named(e.source)? }
         "toggle" => if a.open && !a.unasked { a.hide() } else { a.show(e.monitor, now)? }
         "hide" => a.hide()
         "settings" => { a.show(e.monitor, now)?; a.open_prefs()? }
         "changed" => if a.open { a.ask(); a.look_back() }
         "scheme" => { a.desktop = e.dark; a.dress()? }
+        "sources" => { a.sources_changed(); a.plugins_changed() }
+        "ran" => a.made_ran(e.run ?? 0)?
         _ => {}
     }
 }
@@ -227,7 +280,12 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
         }
         .Settings | .Save | .Tally | .Count | .Added | .Removed => a.answer_prefs(want, r)?
         .Offered | .Mine | .Kept => a.answer_offer(want, r)?
-        .Nothing => {}
+        .Sources => a.sources_came(r)?
+        .Plugins => a.plugins_came(r)?
+        .Plugin => a.plugin_done(r)?
+        .Allowed => a.allowed(r)?
+        .Run => a.made_began(r)?
+        .Nothing | .Source | .Look | .Result => {}
     }
 }
 pub fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }

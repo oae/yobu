@@ -30,6 +30,8 @@ too, and is never installed.
 
 One JSON object per line each way: `{"method":"x","params":{..}}` then `{"ok":true,"data":..,"error":null}`.
 A connection may send several requests; replies come in order. Request lines are capped at 1 MiB.
+Raw bytes that belong to an answer come right behind its line, before any event (`answer_raw`, `Pipe.bytes`), and the line
+says how many they are: `payload`, `source_data`, `plugin_look`, `run_result`, `job_next`. A refusal has none.
 There is room for 64 connections: when they are all taken a new one replaces the oldest that waits for nothing.
 One that does not take its answer within a minute is let go.
 CLI output stays what it is today (checklist items 3 to 15): the reply's `data` as one compact line.

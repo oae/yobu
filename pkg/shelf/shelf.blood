@@ -37,6 +37,10 @@ pub struct Parts {
     pub banner: Node = Node {}
     pub note: Node = Node {}
     pub report: Node = Node {}
+    /// The result of a text tool among the cards, its menu, and the full view.
+    pub made: Node = Node {}
+    pub menu: Node = Node {}
+    pub full: Node = Node {}
 }
 
 /// Parts to draw again with the next frame.
@@ -156,6 +160,16 @@ pub struct App {
 
     pub report: Report = Report {}
     pub prefs: Prefs = Prefs {}
+
+    /// What can fill the row, and which of it does. Until there is a list the clipboard is all, and `sources` is empty.
+    pub sources: Vec<Source> = []
+    pub src: u64 = 0
+    /// Counts the openings of the shelf, so that what was asked for in one does not come in at the next.
+    pub opening: u64 = 0
+    /// Where the clipboard's text that is on its way belongs.
+    pub fetched_for: Where = Where {}
+    pub full: Full = Full {}
+    pub made: Made = Made {}
 }
 
 /// The settings that count now: the ones being tried out, or the saved ones.
@@ -197,6 +211,8 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     if a.root != 0 && !same { a.tear_down() }
     if a.open && a.root != 0 { a.attend(); return }
     a.unasked = false
+    a.leave_here()
+    a.opening += 1
     a.open = true
     a.typing = false
     a.query.set("")
@@ -215,6 +231,7 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
         // As if opened anew: the first tab, its first card, and no sheet over them.
         a.talk.other = true
         if a.report.open { a.close_report() }
+        a.close_full()
         a.glow_to(false)
         a.dirty = true
     }
@@ -274,8 +291,9 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     a.ring_was.node = a.s.node(root)
     a.ring.node = a.s.node(root)
     a.parts = Parts {
-        key: a.s.node(root), bar: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
-        buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
+        made: a.s.node(root), key: a.s.node(root), bar: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
+        buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), menu: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
+        full: a.s.node(root)
     }
     a.s.ground(root, 0)?
     a.ready = true
@@ -334,6 +352,9 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
 /// Slides the shelf out. Clicks and keys go to what is behind it from this moment.
 pub fn App.hide(mut a: App) needs { Sys } {
     if !a.open { return }
+    a.leave_here()
+    a.drop_made()
+    a.close_full()
     a.open = false
     a.blink_at = .None
     a.really_delete(0xffffffffffffffff)
@@ -359,7 +380,7 @@ fn App.drop_parts(mut a: App) {
     let panel = a.panel
     if panel.sub != 0 { a.s.leave(mut panel) }
     a.panel = panel
-    for n in [p.key, p.bar, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.note, p.report] { a.s.drop_node(n) }
+    for n in [p.made, p.key, p.bar, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.menu, p.note, p.report, p.full] { a.s.drop_node(n) }
     a.slots = []
     a.tab_at.clear()
     for n in [a.ring.node, a.ring_was.node, a.edge] { a.s.drop_node(n) }
@@ -398,6 +419,8 @@ fn App.forget(mut a: App) needs { Sys } {
     a.note = ""
     a.note_show.jump(0.0)
     a.report = Report {}
+    a.full = Full {}
+    a.made = Made {}
     a.look.icons = Icons.open(a.look.icons.scale)
     a.peek_at("")
     a.talk.drop_previews()
@@ -411,7 +434,7 @@ fn App.forget(mut a: App) needs { Sys } {
 fn App.still(a: App) -> bool {
     for s in [a.reveal, a.scroll, a.ring.show, a.ring_was.show, a.hot_show, a.note_show, a.glow_x, a.glow_y, a.report.show] { if !s.still() { return false } }
     for s in a.slots { if !s.still() { return false } }
-    a.empty.still()
+    a.empty.still() && a.full.still() && a.made.still()
 }
 
 /// Prepares one frame, when the compositor is ready for one and something moves.
@@ -451,6 +474,8 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.glow_x.step(dt)
     a.glow_y.step(dt)
     a.report.show.step(dt)
+    a.step_full(dt)
+    a.step_made(dt)
     for x in mut a.slots { x.step(dt) }
     // Not before the third: Hyprland gives a window that has only just come the wrong place of the pointer.
     if a.open && !a.unasked && a.prefs.root == 0 && a.frames > 2 && !a.s.holding() { a.s.hold(a.root) }
@@ -477,9 +502,10 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     let row = if p.side { rect(EVERYWHERE.x, p.list.y + dy, EVERYWHERE.w, p.body.y + p.body.h - p.list.y - 2.0) } else { rect(p.body.x + dx, EVERYWHERE.y, p.body.w, EVERYWHERE.h) }
     // The row steps back while a sheet lies over it.
     let part = fade
-    let fade = fade * (1.0 - 0.6 * a.report.show.at)
+    let sheet = std.num.max(a.report.show.at, a.full.show.at)
+    let fade = fade * (1.0 - 0.6 * sheet)
     // No key goes to a shelf that only says something: none of its cards is the chosen one.
-    let marked = if a.unasked { 0.0 } else { part * (1.0 - a.report.show.at) }
+    let marked = if a.unasked { 0.0 } else { part * (1.0 - sheet) }
     for i in 0..a.slots.len() { a.lay_card(i, dx, dy, fade, row)? }
 
     let t = a.look.theme
@@ -507,8 +533,10 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     let _ = a.s.place(mut bar, bx + dx, by + dy, 1.0, lit, row)
     a.parts.bar = bar
 
+    a.lay_made(dx, dy, fade, row)?
     a.lay_head(dx, dy, fade)?
     a.lay_rest(dx, dy, part)?
+    a.lay_full(dx, dy, part)?
 }
 /// Places a part that stands still on the panel. False: draw it again first, see `Stage.place`.
 pub fn App.put(mut a: App, mut n: Node, x: f64, y: f64, alpha: f64) -> bool { a.s.place(mut n, x, y, 1.0, alpha, EVERYWHERE) }

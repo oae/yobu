@@ -787,7 +787,36 @@ fn it_says_so_and_goes(dir: str) needs { Sys, std.sys.Clock.TestControl } fails 
     } }
 }
 
-enum Trial { Anew, Again, Marked, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked }
+/// Raw bytes come right behind some answers, in pieces. Whatever is in them, the next answer begins after the last one.
+fn bytes_come_behind(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    let list = "a\nb {\"ok\":true,\"data\":null,\"error\":null}\n{\"event\":\"hide\"}\nc"
+    let done = std.json.encode(yobu.base.Reply { ok: true, data: std.json.encode(yobu.base.SourceData { size: list.len(), uses: [], tone: 0 }) })
+    let refused = std.json.encode(yobu.base.Reply { ok: false, error: .Some("a made-up reason") })
+    let texts = std.json.encode(yobu.base.Reply { ok: true, data: std.json.encode(yobu.base.RunResult { run: 1, title: "", label: "", original: 3, size: 4, sensitive: false, hosts: [] }) })
+    let all = std.bytes.of_str("$done\n$list$refused\n$texts\nabcdefg$refused\n")
+    // One byte at a time, and all at once. An answer that says no has none behind it.
+    for piece in [1u64, 5, all.len()] {
+        d.a.talk.asking = false
+        d.a.talk.wants = [.Source, .Look, .Result, .Act]
+        d.a.note = ""
+        let at: u64 = 0
+        while at < all.len() {
+            assert d.a.note == "" && d.a.open
+            let end = std.num.min(at + piece, all.len())
+            let _ = std.os.Libc.write(d.ends[1], all.view_range(at, end))?
+            assert d.a.hear()?
+            at = end
+        }
+        assert d.a.note == "A made-up reason" && d.a.open && d.a.talk.wants == [.Query]
+    }
+    // Without their number the rest of the line of answers has no meaning.
+    d.a.talk.wants = [.Source]
+    let _ = std.os.Libc.write(d.ends[1], std.bytes.of_str("{\"ok\":true,\"data\":{},\"error\":null}\n").view_of())?
+    assert !d.a.hear()? && !d.a.talk.daemon.open() && d.a.talk.wants.is_empty()
+}
+
+enum Trial { Bytes, Anew, Again, Marked, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
@@ -796,6 +825,7 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
     let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
     provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
         match which {
+            .Bytes => bytes_come_behind(dir)?
             .Anew => covered_while_drawn_anew(dir)?
             .Again => covered_again(dir)?
             .Marked => marked_late(dir)?
@@ -812,6 +842,9 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Refused => it_says_so_and_goes(dir)?
         }
     }
+}
+test "an answer with bytes behind it, however it arrives, is told from the next one" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Bytes)? }
 }
 test "a covered clip stays covered while the whole row is drawn anew" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Anew)? }
