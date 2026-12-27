@@ -14,12 +14,13 @@ const ALL: Rect = Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 }
 
 const NAME: Type = Type { px: 15.0, weight: 500 }
 const NOTE: Type = Type { px: 13.0 }
+const ABOUT: Type = Type { px: 15.0 }
 
 /// The part of the window a page scrolls in.
 fn Prefs.view(p: Prefs) -> Rect {
     let x = EDGE + NAV_W + 28.0 - IN
     // A very wide window does not pull a line and its switch apart.
-    rect(x, BODY, std.num.clamp(p.w - x - EDGE + IN, 40.0, 800.0), std.num.max(p.h - BODY, 40.0))
+    rect(x, BODY, std.num.clamp(p.w - x - EDGE + IN, 40.0, 800.0), std.num.max(p.h - BODY - p.verdict_h(), 40.0))
 }
 fn Prefs.page_h(p: Prefs) -> f64 {
     let n = p.lines.len()
@@ -28,10 +29,16 @@ fn Prefs.page_h(p: Prefs) -> f64 {
 fn Prefs.most(p: Prefs) -> f64 { std.num.max(p.page_h() - p.view().h, 0.0) }
 /// Which entry of the list a page is, when the search shows it.
 fn Prefs.nav_place(p: Prefs, page: u64) -> Option<u64> {
-    if !p.found[page] { return .None }
+    if page >= PAGES.len() || !p.found[page] { return .None }
     let n: u64 = 0
     for i in 0..page { if p.found[i] { n += 1 } }
     .Some(n)
+}
+/// Whether there is room below the list of pages for something `h` tall at the foot of the window.
+fn Prefs.room_for(p: Prefs, h: f64) -> bool {
+    let n: u64 = 0
+    for x in p.found { if x { n += 1 } }
+    p.h > BODY + NAV_STEP * n.to_f64() + h + 16.0
 }
 
 /// Where a piece is now, where it may show, and how much of it shines through.
@@ -43,8 +50,7 @@ fn Prefs.spot(p: Prefs, i: u64) -> (Rect, Rect, f64) {
         return (rect(((p.w - w) / 2.0).round(), ((p.h - p.ask_h) / 2.0).round() + (1.0 - p.ask_show.at) * 12.0, w, p.ask_h), ALL, p.ask_show.at)
     }
     if i >= LINES {
-        let l = p.lines[i - LINES].clone()
-        return (rect(v.x, v.y + l.y - p.roll.way.at + (1.0 - p.turn.at) * 10.0, v.w, l.h), v, p.turn.at * if p.is_off(i) { 0.45 } else { 1.0 })
+        return (rect(v.x, v.y + p.lines[i - LINES].y - p.roll.way.at + (1.0 - p.turn.at) * 10.0, v.w, p.lines[i - LINES].h), v, p.turn.at * p.shade(i))
     }
     if i >= NAV && i < CLOSE {
         let n = p.nav_place(i - NAV)
@@ -52,14 +58,16 @@ fn Prefs.spot(p: Prefs, i: u64) -> (Rect, Rect, f64) {
     }
     match i {
         TITLE => (rect(EDGE, 20.0, NAV_W, 44.0), ALL, 1.0)
-        GLOW => (rect(EDGE, BODY + p.glide.at, NAV_W, NAV_H), ALL, if p.nav_place(p.page) is .Some(_) { 1.0 } else { 0.0 })
+        PANEL => (rect(v.x - 8.0, v.y - 8.0, v.w + 16.0, p.h - v.y + 8.0), ALL, if p.told && p.built == .Some(p.page) { 1.0 } else { 0.0 })
+        GLOW => (rect(EDGE, BODY + p.glide.at, NAV_W, NAV_H), ALL, if p.nav_place(p.home()) is .Some(_) { 1.0 } else { 0.0 })
         // Its cross, not its box, ends where the page does.
         CLOSE => (rect(p.w - EDGE - 32.0, 20.0, 44.0, 44.0), ALL, 1.0)
         SEARCH => (rect(p.w - EDGE - 40.0 - FIND_W, 20.0, FIND_W, 44.0), ALL, 1.0)
-        BANNER => (rect(EDGE, p.h - 16.0 - NAV_H - p.error_h, NAV_W, p.error_h), ALL, if p.h > BODY + NAV_STEP * PAGES.len().to_f64() + NAV_H + p.error_h + 16.0 { 1.0 } else { 0.0 })
-        RESET => (rect(EDGE, p.h - 16.0 - NAV_H, NAV_W, NAV_H), ALL, if p.h > BODY + NAV_STEP * PAGES.len().to_f64() + NAV_H + 16.0 { 1.0 } else { 0.0 })
+        BANNER => (rect(EDGE, p.h - 16.0 - NAV_H - p.error_h, NAV_W, p.error_h), ALL, if p.room_for(NAV_H + p.error_h) { 1.0 } else { 0.0 })
+        RESET => (rect(EDGE, p.h - 16.0 - NAV_H, NAV_W, NAV_H), ALL, if p.room_for(NAV_H) { 1.0 } else { 0.0 })
         // It comes in softly, and goes at once.
-        BARE => (rect(EDGE, BODY, NAV_W, NAV_STEP * PAGES.len().to_f64()), ALL, if p.found.contains(true) { 0.0 } else { p.pieces[i].on.at })
+        VERDICT => (rect(v.x, v.y + v.h, v.w, p.verdict_h()), ALL, if p.verdict_h() > 0.0 { p.turn.at } else { 0.0 })
+        BARE => (rect(EDGE, BODY, NAV_W, NAV_STEP * 6.0), ALL, if p.found.contains(true) { 0.0 } else { p.pieces[i].on.at })
         _ => {
             let all = std.num.max(p.page_h(), 1.0)
             (rect(v.x + v.w + 3.0, v.y + p.roll.way.at / all * v.h, 4.0, std.num.max(v.h * v.h / all, 30.0).round()), rect(v.x, v.y, v.w + IN, v.h - 4.0), if p.most() == 0.0 { 0.0 } else { 1.0 })
@@ -72,7 +80,7 @@ fn App.measure(mut a: App) needs { Sys } {
     let error = lay(a.s.fonts, a.prefs.error, ERROR, [])
     a.prefs.error_h = if a.prefs.error == "" { 26.0 } else { (error.h + 32.0).ceil() }
     error.drop()
-    let words = lay(a.s.fonts, question(a.prefs.ask, a.prefs.gallery.taken).1, question_type(a.prefs.w), [])
+    let words = lay(a.s.fonts, a.question_now().1, question_type(a.prefs.w), [])
     a.prefs.ask_h = (words.h + 154.0).ceil()
     words.drop()
 }
@@ -98,6 +106,25 @@ fn Rect.meets(a: Rect, b: Rect) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && 
 fn App.lay_piece(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
     let (r, within, alpha) = a.prefs.spot(i)
     let n = a.prefs.pieces[i].node
+    if n.surface == 0 {
+        if alpha == 0.0 || !r.meets(within) { return }
+        n = a.s.node(a.prefs.root)
+        a.prefs.pieces[i].node = n
+        a.prefs.pieces[i].stale = true
+        // A new one lies above all others, but a question stays above it.
+        for q in LINES + a.prefs.lines.len()..a.prefs.pieces.len() {
+            if q <= i { continue }
+            a.s.drop_node(a.prefs.pieces[q].node)
+            a.prefs.pieces[q].node = a.s.node(a.prefs.root)
+            a.prefs.pieces[q].stale = true
+        }
+    }
+    // A piece of a long list is given back when it is far away.
+    if a.prefs.kind(i) == .Part && (r.y > within.y + within.h * 3.0 || r.y + r.h < within.y - within.h * 2.0) {
+        a.s.drop_node(n)
+        a.prefs.pieces[i].node = Node {}
+        return
+    }
     if alpha > 0.0 && r.meets(within) && (a.prefs.pieces[i].stale || n.w != r.w || n.h != r.h) { a.draw_piece(i, r)?; n = a.prefs.pieces[i].node }
     if !a.s.place(mut n, r.x, r.y, 1.0, alpha, within) {
         a.draw_piece(i, r)?
@@ -122,6 +149,8 @@ fn App.draw_piece(mut a: App, i: u64, r: Rect) needs { Sys } fails { std.os.Errn
     else {
         match i {
             TITLE => { let l = p.lay("Yobu settings", Type { px: 22.0, weight: 600, color: t.text }, []); p.show(l, 0.0, (r.h - l.h) / 2.0); l.drop() }
+            PANEL => p.fill(all, top(24.0), a.page_colors().card)
+            VERDICT => cells = a.draw_verdict(p, all)
             GLOW => p.fill(all, round(22.0), t.hover)
             CLOSE => {
                 let lit = a.prefs.lit(i, 0)
@@ -148,7 +177,9 @@ fn App.draw_piece(mut a: App, i: u64, r: Rect) needs { Sys } fails { std.os.Errn
     let tiles = a.prefs.kind(i) == .Tiles
     if a.prefs.focus.piece == i && a.prefs.focus.cell < cells.len() && !(tiles && a.prefs.focus.cell % PARTS == TILE) {
         let on = cells[a.prefs.focus.cell]
-        p.outline(on, std.num.min(on.h / 2.0, 16.0), if tiles || a.prefs.kind(i).is_choice() { t.text } else { t.accent }, 2.0)
+        let k = a.prefs.kind(i)
+        // Around a word in the bright colour that one would not be seen.
+        p.outline(on, std.num.min(on.h / 2.0, if k == .Deed || i == VERDICT { 20.0 } else { 16.0 }), if tiles || k.is_choice() || i == VERDICT { a.page_colors().text } else { a.page_colors().accent }, 2.0)
     }
     let n = a.prefs.pieces[i].node
     a.s.finish(k, mut n, r.w, r.h)
@@ -173,15 +204,27 @@ fn App.draw_nav(mut a: App, p: Pen, i: u64, all: Rect) needs { Sys } {
 fn Pen.pair(p: Pen, t: yobu.base.Colors, first: str, second: str, r: Rect) needs { Cairo, std.Unsafe } { p.pair_of(t, first, second, NOTE.in_color(t.muted), r) }
 fn Pen.pair_of(p: Pen, t: yobu.base.Colors, first: str, second: str, small: Type, r: Rect) needs { Cairo, std.Unsafe } {
     let width = std.num.max(r.w, 20.0)
-    let a = p.lay(first, Type { px: NAME.px, weight: NAME.weight, color: t.text, width }, [])
+    let a = p.lay(first, Type { px: NAME.px, weight: NAME.weight, color: t.text, width, middle: small.middle }, [])
     if second == "" { p.show(a, r.x, r.y + (r.h - a.h) / 2.0); a.drop(); return }
     let b = p.lay(second, small.within(width, small.lines), [])
-    let y = r.y + (r.h - a.h - 3.0 - b.h) / 2.0
-    p.show(a, r.x, y)
-    p.show(b, r.x, y + a.h + 3.0)
+    // Letters of other scripts are higher. The lines stay where they are in the other rows.
+    let (name_h, name_base) = p.usual(Type { px: NAME.px, weight: NAME.weight })
+    let (note_h, note_base) = p.usual(small)
+    let y = r.y + (r.h - name_h - 3.0 - if b.h < note_h * 1.6 { note_h } else { b.h }) / 2.0
+    p.show(a, r.x, y + name_base - a.base())
+    p.show(b, r.x, y + name_h + 3.0 + note_base - b.base())
     a.drop()
     b.drop()
 }
+/// How high a line in our own letters is, and where it stands in that.
+fn Pen.usual(p: Pen, t: Type) -> (f64, f64) needs { Cairo, std.Unsafe } {
+    let l = p.lay("Ag", Type { px: t.px, weight: t.weight, mono: t.mono }, [])
+    let got = (l.h, l.base())
+    l.drop()
+    got
+}
+/// Where the first line of a text stands, from its top.
+fn Text.base(l: Text) -> f64 needs { Cairo } { Cairo.text_base(l.l).to_f64() / PANGO * l.k }
 
 /// The fan of the empty shelf in small, and that no page has what is searched for.
 fn App.draw_bare(mut a: App, p: Pen, r: Rect, at: f64) needs { Sys } {
@@ -245,16 +288,19 @@ fn Pen.button(p: Pen, t: yobu.base.Colors, words: str, right: f64, y: f64, tone:
 const NO_CELL: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 
 fn App.draw_line(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys } {
-    let t = a.look.theme
+    let t = a.page_colors()
     let line = a.prefs.lines[i - LINES].clone()
     let says = a.prefs.pieces[i].says.clone()
     let words = rect(IN, 1.0, r.w - IN * 2.0, r.h - 1.0)
+    let own = line.kind == .Entry || line.kind == .Gate || line.kind == .Group || line.kind == .Words || line.kind == .Own || line.kind == .Chips || line.kind == .Part
+    if own { return a.draw_plugin_line(p, i, line, r) }
     if line.kind != .Heading && line.kind != .Edges && line.kind != .Deeds && line.kind != .Tiles { p.fill(rect(IN, 0.0, words.w, 1.0), round(0.0), alpha(t.line, 0.5)) }
     match line.kind {
         .Heading => {
-            let page = PAGES[a.prefs.page]
-            let _ = p.text(page.title, IN, 0.0, Type { px: 22.0, weight: 600, color: t.text, width: words.w })
-            let _ = p.text(page.about, IN, 34.0, Type { px: 15.0, color: t.muted, width: words.w })
+            let c = a.page_colors()
+            let page = PAGES[a.prefs.built ?? 0]
+            let _ = p.text(page.title, IN, 0.0, Type { px: 22.0, weight: 600, color: c.text, width: words.w })
+            let _ = p.text(page.about, IN, 34.0, ABOUT.in_color(c.muted).within(words.w, 4))
             []
         }
         .Edges => a.draw_edges(p, i, words)
@@ -263,15 +309,28 @@ fn App.draw_line(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys }
             let ground = rect(0.0, 4.0, r.w, r.h - 7.0)
             p.fill(ground, round(16.0), alpha(t.raised, 0.6 * a.prefs.lit(i, 0)))
             p.pair(t, line.label, line.about, rect(IN, 1.0, words.w - 72.0, r.h - 1.0))
-            let track = rect(r.w - IN - 48.0, (r.h - 27.0) / 2.0, 48.0, 28.0)
-            p.fill(track, round(14.0), mix(t.raised, t.accent, on))
-            p.outline(track, 14.0, alpha(t.line, 1.0 - on), 1.0)
-            let size = 16.0 + 4.0 * on
-            p.fill(rect(track.x + 14.0 + 20.0 * on - size / 2.0, track.y + 14.0 - size / 2.0, size, size), round(size / 2.0), mix(t.muted, t.on_accent, on))
+            p.toggle(t, rect(r.w - IN - 48.0, (r.h - 27.0) / 2.0, 48.0, 28.0), on)
+            [ground]
+        }
+        .Deed => {
+            let y = ((r.h - 39.0) / 2.0).round()
+            let done = line.key == "forget" && a.prefs.plugins.forgot
+            let button = p.button(t, if done { "Forgotten" } else { line.unit }, r.w - IN, y, if line.key == "clear" || line.key == "remove" { .Danger } else { .Plain }, a.prefs.lit(i, 0), !done)
+            // The end of a site's name says whose it is.
+            let small = NOTE.in_color(t.muted).within(0.0, FEW)
+            small.middle = line.key == "host"
+            p.pair_of(t, line.label, line.about, small, rect(IN, 1.0, button.x - IN - 16.0, r.h - 1.0))
+            [if done { NO_CELL } else { button }]
+        }
+        .More => {
+            let ground = rect(0.0, 4.0, r.w, r.h - 7.0)
+            p.fill(ground, round(16.0), alpha(t.raised, 0.6 * a.prefs.lit(i, 0)))
+            p.pair(t, line.label, line.about, rect(IN, 1.0, words.w - 72.0, r.h - 1.0))
+            p.chevron(r.w - IN - 24.0, r.h / 2.0, 90.0 - 180.0 * a.prefs.pieces[i].on.at, t.soft)
             [ground]
         }
         .Number => a.draw_number(p, i, r)
-        .Choice => a.draw_chips(p, i, r, a.choices(line.key))
+        .Choice => if line.key == "tone" { a.draw_tones(p, i, r) } else { a.draw_chips(p, i, r, a.choices(line.key)) }
         .Apps => a.draw_apps(p, i, r)
         .Tiles => a.draw_tiles(p, i, r)
         .Add => a.draw_add(p, i, r)
@@ -293,12 +352,29 @@ fn App.draw_line(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys }
         }
         .Deeds => {
             let idle = says != "busy"
-            let wipe = p.button(t, "Delete analysis", r.w - IN, 14.0, .Danger, a.prefs.lit(i, 2), idle)
+            let on = a.prefs.conf.image_search()
+            let wipe = p.button(t, "Delete what was found", r.w - IN, 14.0, .Danger, a.prefs.lit(i, 2), idle)
             let stop = p.button(t, "Cancel queue", wipe.x - 8.0, 14.0, .Plain, a.prefs.lit(i, 1), says == "queued")
-            let redo = p.button(t, "Analyze all again", stop.x - 8.0, 14.0, .Plain, a.prefs.lit(i, 0), idle)
-            [if idle { redo } else { NO_CELL }, if says == "queued" { stop } else { NO_CELL }, if idle { wipe } else { NO_CELL }]
+            let redo = p.button(t, "Analyze again", stop.x - 8.0, 14.0, .Plain, a.prefs.lit(i, 0), idle && on)
+            [if idle && on { redo } else { NO_CELL }, if says == "queued" { stop } else { NO_CELL }, if idle { wipe } else { NO_CELL }]
         }
+        _ => []
     }
+}
+/// A switch that is so far on.
+fn Pen.toggle(p: Pen, t: yobu.base.Colors, track: Rect, on: f64) needs { Cairo } {
+    p.fill(track, round(14.0), mix(t.raised, t.accent, on))
+    p.outline(track, 14.0, alpha(t.line, 1.0 - on), 1.0)
+    let size = 16.0 + 4.0 * on
+    p.fill(rect(track.x + 14.0 + 20.0 * on - size / 2.0, track.y + 14.0 - size / 2.0, size, size), round(size / 2.0), mix(t.muted, t.on_accent, on))
+}
+/// An angle with its middle at `x`, `y`: at 0 degrees it points to the right.
+fn Pen.chevron(p: Pen, x: f64, y: f64, degrees: f64, color: u32) needs { Cairo } {
+    p.save()
+    p.move_by(x, y)
+    p.turn(degrees)
+    p.line([(-2.5, -5.0), (2.5, 0.0), (-2.5, 5.0)], color, 2.0)
+    p.restore()
 }
 
 /// How far value `n` of a choice is chosen: the light goes from the old one to the new one.
@@ -464,26 +540,30 @@ fn App.field_hit(a: App) -> u64 needs { Cairo, std.Unsafe } {
 }
 
 const ASK_W: f64 = 480.0
-/// Title, text and the words that do it. `name` is the theme's: it stands in the text, which has the room for a long one.
+/// Title, text and the words that do it. `name` is that of the theme, or where the folder of the plugin is: it stands in the
+/// text, which has the room for a long one.
 fn question(ask: Ask, name: str) -> (str, str, str) {
     match ask {
+        .Clear => ("Clear the history?", "Everything you copied is deleted and cannot be brought back. Favorites and collections stay.", "Clear history")
+        .Remove => ("Remove this plugin?", "Yobu deletes its own copy of the plugin and what you chose for it. Your folder stays where it is: $name", "Remove")
         .Taken => ("This name is taken", "You already have a theme called “$name”, and the new one looks different. Replace the old one, or keep both? The new one then gets a number.", "Keep both")
-        .Wipe => ("Delete all image analysis?", "The text and the objects found in your images are deleted, and search no longer finds images by them. The images themselves stay.", "Delete analysis")
+        .Wipe => ("Delete all image analysis?", "The text and the objects found in your images are deleted, and search no longer finds images by them. The images themselves stay.", "Delete what was found")
         .Network => ("Look links up on the network?", "Yobu will ask the sites of the links you copy for their title and picture, over HTTPS and at public addresses only. Nothing else you copy leaves this computer.", "Allow")
         .Less => ("Keep less of the history?", "Items beyond the new limits are deleted now and cannot be brought back. Favorites and collections stay.", "Delete older items")
-        .Defaults => ("Restore all defaults?", "Every setting goes back to how Yobu came, the ignored applications too. Items beyond the default limits are deleted: more than 30 days old, 1000 items or 256 MiB. Favorites and collections stay.", "Restore defaults")
+        .Defaults => ("Restore all defaults?", "Every setting goes back to how Yobu came, the ignored applications too. Items beyond the default limits are deleted: more than 30 days old, 1000 items or 256 MiB. Favorites, collections and plugins stay.", "Restore defaults")
     }
 }
+fn App.question_now(a: App) -> (str, str, str) { question(a.prefs.ask, if a.prefs.ask == .Remove { a.one_folder() } else { a.prefs.gallery.taken.clone() }) }
 fn question_type(w: f64) -> Type { Type { px: 15.0, leading: 1.1, width: std.num.max(std.num.min(ASK_W, w - 64.0) - 48.0, 40.0), lines: 8 } }
 fn App.draw_question(a: App, p: Pen, all: Rect) -> Vec<Rect> needs { Sys } {
     let t = a.look.theme.telling(.Question)
-    let (title, text, yes) = question(a.prefs.ask, a.prefs.gallery.taken)
+    let (title, text, yes) = a.question_now()
     let card = LINES + a.prefs.lines.len() + 1
     p.fill(all, round(26.0), t.pane)
     p.outline(all, 26.0, t.line, 1.0)
     let _ = p.text(title, 24.0, 22.0, Type { px: 20.0, weight: 600, color: t.text, width: all.w - 48.0 })
     let _ = p.text(text, 24.0, 62.0, question_type(a.prefs.w).in_color(t.muted))
-    let go = p.button(t, yes, all.w - 24.0, all.h - 64.0, if a.prefs.ask == .Wipe || a.prefs.ask == .Less { .Danger } else { .Filled }, a.prefs.lit(card, if a.prefs.ask == .Taken { 2 } else { 1 }), true)
+    let go = p.button(t, yes, all.w - 24.0, all.h - 64.0, if a.prefs.ask == .Wipe || a.prefs.ask == .Less || a.prefs.ask == .Clear || a.prefs.ask == .Remove { .Danger } else { .Filled }, a.prefs.lit(card, if a.prefs.ask == .Taken { 2 } else { 1 }), true)
     if a.prefs.ask != .Taken { return [p.button(t, "Cancel", go.x - 8.0, go.y, .Plain, a.prefs.lit(card, 0), true), go] }
     let other = p.button(t, "Replace", go.x - 8.0, go.y, .Plain, a.prefs.lit(card, 1), true)
     [p.button(t, "Cancel", other.x - 8.0, go.y, .Plain, a.prefs.lit(card, 0), true), other, go]

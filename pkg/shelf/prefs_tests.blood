@@ -10,18 +10,66 @@ fn line_named(page: u64, key: str) -> Line {
     Line { kind: .Heading }
 }
 
-test "the window has a piece for every page" { assert CLOSE == NAV + PAGES.len() }
+test "the window has a piece for every page" { assert CLOSE == NAV + PAGES.len() && ONE_PAGE == PAGES.len() && LISTED <= PLUGINS_PAGE + 1 }
 
 test "the search looks at names, descriptions and other words, in any case" {
-    assert(found("") == [0, 1, 2, 3, 4, 5])
-    assert(found("  ") == [0, 1, 2, 3, 4, 5])
-    assert(found("network") == [4])
-    assert(found("wallpaper") == [1])
-    assert(found("Ignored app") == [3])
-    assert(found("THEME") == [1])
-    assert(found(" storage ") == [2])
-    assert(found("yolox") == [5])
+    assert(found("") == [0, 1, 2, 3, 4, 5, 6, 7])
+    assert(found("  ").len() == PAGES.len())
+    assert(found("The site sees") == [LINKS_PAGE])
+    assert(found("wallpaper") == [THEMES])
+    assert(found("Ignored app") == [CLIPS_PAGE])
+    assert(found("THEME") == [THEMES])
+    assert(found(" storage ") == [CLIPS_PAGE])
+    assert(found("retention") == [CLIPS_PAGE])
+    assert(found("yolox") == [IMAGES_PAGE])
+    assert(found("skin tone") == [EMOJI_PAGE])
     assert(found("よ").len() == 0)
+}
+
+/// What the settings had before there were plugins: the words of its line, the page it is on now, and its key. Two lines and
+/// their switches went: what they say stays in the file and is obeyed.
+const BEFORE: [(str, u64, str); 18] = [
+    ("Shelf edge", 0, "edge"), ("Follow the focused monitor", 0, "follow"), ("Monitor", 0, "monitor"), ("Direct paste", 0, "paste")
+    ("Light or dark", THEMES, "mode"), ("Motion", THEMES, "motion")
+    ("Keep items for", CLIPS_PAGE, "retention"), ("Items to keep", CLIPS_PAGE, "items"), ("Space to use", CLIPS_PAGE, "budget"), ("Keep notes about too large items for", CLIPS_PAGE, "expiry")
+    ("Text", CLIPS_PAGE, "text"), ("Images", CLIPS_PAGE, "image"), ("Files and folders", CLIPS_PAGE, "uris"), ("Any item", CLIPS_PAGE, "hard"), ("Ignored applications", CLIPS_PAGE, "apps")
+    ("Show the whole address", LINKS_PAGE, "raw"), ("Analyze copied images", IMAGES_PAGE, "vision"), ("Copied image files", IMAGES_PAGE, "files")
+]
+test "every setting of before is found by its old words, and changes what it changed" {
+    for (words, page, key) in BEFORE {
+        assert found(words).contains(page)
+        assert line_named(page, key).key == key
+    }
+    // The names of the pages that are gone lead to where their lines are.
+    for (words, page) in [("History", CLIPS_PAGE), ("Capture", CLIPS_PAGE), ("Links", LINKS_PAGE), ("Image search", IMAGES_PAGE), ("Link previews", LINKS_PAGE), ("Read the text in them", IMAGES_PAGE), ("Recognize the objects", IMAGES_PAGE), ("Show the site", LINKS_PAGE)] { assert found(words).contains(page) }
+    let c = yobu.base.Config {}
+    c.follow_focused_monitor = !c.follow_focused_monitor
+    c.direct_paste = !c.direct_paste
+    c.url_preview.show_raw_url = !c.url_preview.show_raw_url
+    c.vision.analyze_local_image_files = !c.vision.analyze_local_image_files
+    c.providers.url_preview.network = !c.providers.url_preview.network
+    c.clipboard.enabled = !c.clipboard.enabled
+    c.edge = "left"
+    c.monitor = "made-up"
+    c.theme.mode = "light"
+    c.theme.motion = "yobu"
+    c.retention_days = 7
+    c.max_unpinned_items = 70
+    c.soft_budget_mib = 77
+    c.oversize_expiry_hours = 17
+    c.capture.event_hard_limit_mib = 20
+    c.capture.text_limit_mib = 11
+    c.capture.image_limit_mib = 12
+    c.capture.uri_list_limit_mib = 13
+    let d = yobu.base.Config {}
+    for key in ["follow", "paste", "raw", "files", "network", "clipboard"] { let was = flag(mut d, key, .None); let _ = flag(mut d, key, .Some(!was)) }
+    for (key, to) in [("edge", "left"), ("monitor", "made-up"), ("mode", "light"), ("motion", "yobu")] { let _ = word(mut d, key, .Some(to.clone())) }
+    for (key, to) in [("retention", 7u64), ("items", 70), ("budget", 77), ("expiry", 17), ("hard", 20), ("text", 11), ("image", 12), ("uris", 13)] { line_named(CLIPS_PAGE, key).set_number(mut d, to) }
+    assert c == d
+}
+
+test "what stands below More is found, and unfolds it" {
+    assert more_has("any item") && more_has("too large") && !more_has("Keep items for") && !more_has("") && !more_has(" ")
 }
 
 test "a search that no page answers says what may help" {
@@ -43,24 +91,24 @@ test "a number is read from the start of what was typed" {
 
 test "numbers stay inside the bounds of their line" {
     let c = yobu.base.Config {}
-    let days = line_named(2, "retention")
+    let days = line_named(CLIPS_PAGE, "retention")
     days.set_number(mut c, 0)
     assert(c.retention_days == 1)
     days.set_number(mut c, 4000)
     assert(c.retention_days == 3650 && days.number(mut c) == 3650)
-    line_named(2, "budget").set_number(mut c, 3)
+    line_named(CLIPS_PAGE, "budget").set_number(mut c, 3)
     assert(c.soft_budget_mib == 16)
-    line_named(3, "text").set_number(mut c, 500)
+    line_named(CLIPS_PAGE, "text").set_number(mut c, 500)
     assert(c.capture.text_limit_mib == 32)
 }
 
 test "a lower hard limit takes the other limits with it" {
     let c = yobu.base.Config {}
-    let hard = line_named(3, "hard")
+    let hard = line_named(CLIPS_PAGE, "hard")
     c.capture.capture_once_hard_limit_mib = 8
     hard.set_number(mut c, 2)
     assert(c.capture.image_limit_mib == 2 && c.capture.text_limit_mib == 2 && c.capture.uri_list_limit_mib == 1)
-    line_named(3, "image").set_number(mut c, 25)
+    line_named(CLIPS_PAGE, "image").set_number(mut c, 25)
     assert(c.capture.image_limit_mib == 2)
     hard.set_number(mut c, 32)
     // Raised again, the others stay; the limit for a single capture may not be below it.
@@ -70,12 +118,12 @@ test "a lower hard limit takes the other limits with it" {
 
 test "the buttons go to whole steps" {
     let c = yobu.base.Config {}
-    let items = line_named(2, "items")
+    let items = line_named(CLIPS_PAGE, "items")
     assert items.next(1000, true) == 1100 && items.next(1000, false) == 900
     assert items.next(1042, true) == 1100 && items.next(1042, false) == 1000
     items.set_number(mut c, items.next(100, false))
     assert c.max_unpinned_items == 1
-    let days = line_named(2, "retention")
+    let days = line_named(CLIPS_PAGE, "retention")
     assert days.next(30, true) == 31 && days.next(30, false) == 29 && days.next(0, false) == 0
 }
 
@@ -106,9 +154,13 @@ test "every line on every page reads and changes a setting of its own" {
             y = x.y
             let c = yobu.base.Config {}
             match x.kind {
-                .Switch => { let was = flag(mut c, x.key, .None); let _ = flag(mut c, x.key, .Some(!was)) }
+                .Switch | .Gate => { if x.key == "" || x.key == EMOJI { continue }; let was = flag(mut c, x.key, .None); let _ = flag(mut c, x.key, .Some(!was)) }
                 .Number => { let was = x.number(mut c); x.set_number(mut c, was - 1) }
-                .Choice | .Edges => { let _ = word(mut c, x.key, .Some("other")) }
+                .Choice | .Edges => {
+                    // That of the emoji is the plugin's.
+                    if x.key == "tone" { continue }
+                    let _ = word(mut c, x.key, .Some("other"))
+                }
                 _ => continue
             }
             // The smallest limit cannot go lower.
@@ -117,22 +169,33 @@ test "every line on every page reads and changes a setting of its own" {
             changed.push(c)
         }
     }
-    assert(changed.len() == 20)
+    assert(changed.len() == 18)
 }
 
 test "image search has one switch: on when something is looked for, and switched on it looks for something" {
     let c = yobu.base.Config {}
-    let _ = flag(mut c, "ocr", .Some(false))
+    c.vision.ocr_enabled = false
     assert flag(mut c, "vision", .None)
-    let _ = flag(mut c, "objects", .Some(false))
+    c.vision.object_detection_enabled = false
     assert !flag(mut c, "vision", .None) && c.vision.enabled
     // Nothing is looked for now, so there is nothing to choose.
-    for key in ["ocr", "objects", "files"] { assert is_idle(c, key) && !is_idle(yobu.base.Config {}, key) }
+    assert is_idle(c, "files") && !is_idle(yobu.base.Config {}, "files")
     let now = flag(mut c, "vision", .Some(true))
     assert now && c == yobu.base.Config {}
-    // What was chosen of the two stays.
-    let _ = flag(mut c, "ocr", .Some(false))
+    // What somebody chose of the two in the file stays.
+    c.vision.ocr_enabled = false
     for on in [false, true] { let is = flag(mut c, "vision", .Some(on)); assert is == on && !c.vision.ocr_enabled && c.vision.object_detection_enabled }
+}
+
+test "without the clipboard its two parts wait, and keep what was chosen" {
+    let c = yobu.base.Config {}
+    let _ = flag(mut c, "network", .Some(true))
+    let _ = flag(mut c, "clipboard", .Some(false))
+    for key in ["vision", "network", "files", "raw"] { assert is_idle(c, key) }
+    for key in ["retention", "clipboard", "apps", "clear"] { assert !is_idle(c, key) }
+    assert flag(mut c, "network", .None) && flag(mut c, "vision", .None) && !c.link_previews() && !c.image_search()
+    let _ = flag(mut c, "clipboard", .Some(true))
+    assert c.link_previews() && c.image_search()
 }
 
 test "the text of a box moves only when the caret would leave it" {
