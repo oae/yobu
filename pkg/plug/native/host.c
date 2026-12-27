@@ -54,7 +54,7 @@ static _Noreturn void refuse(void) { _exit(NO_WALL); }
 static void manifest(const struct begin *d, const uint8_t *in, size_t name, size_t n) {
     static uint8_t out[8 * KB];
     size_t k = plug_manifest(in + name, n, out, sizeof out);
-    d->say(d, k ? 'T' : 'F', out, k);
+    d->say(d, k > 1 ? 'T' : k ? 'N' : 'F', out, k > 1 ? k : 0);       // N: it is for a newer Yobu
 }
 
 // ---------------------------------------------------------------- the image

@@ -1,36 +1,36 @@
 /// plugin.json as strangers write it. Everything here is made up.
 namespace yobu.plug
 
-/// What the daemon would get, with a bar behind every text and the counts as numbers; `no` when it is refused.
+/// What the daemon would get, with a bar behind every text and the counts as numbers; `no` when it is refused, `newer` when
+/// it is for a Yobu that knows more.
 priv fn fields(json: str) -> str {
     let out: [u8; 8192] = [0; 8192]
     let raw = std.bytes.of_str(json)
     let got = try { read_manifest(raw.view_of(), mut out)? } catch { BadManifest {} => 0, std.json.Bad { .. } => 0, std.Malformed { .. } => 0 }
-    if got == 0 { return "no" }
+    if got < 2 { return if got == 0 { "no" } else { "newer" } }
     let s = ""
     let at: u64 = 0
     for _ in 0..6 { s.push(text_at(out, mut at)) }
-    let n = out[at]
-    s.push("$n:")
+    let does = out[at]
+    s.push("$does:")
     at += 1
-    for _ in 0..n {
-        s.push(text_at(out, mut at))
-        s.push(text_at(out, mut at))
-        let kinds = out[at]
-        s.push("$kinds:")
-        at += 1
-        for _ in 0..kinds { s.push(text_at(out, mut at)) }
+    match does {
+        1 => s.push(text_at(out, mut at))
+        2 => {
+            let n = out[at]
+            s.push("$n:")
+            at += 1
+            for _ in 0..n { for _ in 0..2 { s.push(text_at(out, mut at)) }; s.push(all_at(out, mut at)) }
+        }
+        _ => for _ in 0..2 { s.push(all_at(out, mut at)) }
     }
-    // The kinds of clips it has a look for, then its names with their marks. Nothing for one that has none.
-    let looks = ""
-    for each in [1u64, 2] {
-        let n = out[at]
-        looks.push("$n:")
-        at += 1
-        for _ in 0..n.to_u64() * each { looks.push(text_at(out, mut at)) }
-    }
-    if looks != "0:0:" { s.push(looks) }
     if at == got { s } else { "not all of it" }
+}
+priv fn all_at(out: [u8], mut at: u64) -> str {
+    let s = "${out[at]}:"
+    at += 1
+    for _ in 0..out[at - 1] { s.push(text_at(out, mut at)) }
+    s
 }
 
 priv fn text_at(out: [u8], mut at: u64) -> str {
@@ -40,17 +40,18 @@ priv fn text_at(out: [u8], mut at: u64) -> str {
 }
 
 const HEAD: str = "{\"yobu\":1,\"id\":\"dev.sample.json\",\"name\":\"JSON tools\",\"by\":\"Sample\",\"version\":\"1.0.0\",\"about\":\"Formats.\""
-const LOOKS: str = "\"door\":1,\"looks\":{\"for\":[\"text\",\"code\"],\"names\":[{\"name\":\"Shopping list\",\"mark\":\"text\"}]}"
+const LOOKS: str = "\"door\":1,\"looks\":{\"for\":[\"text\",\"code\"],\"names\":[\"code/json\",\"own\"]}"
 const ACTIONS: str = "\"door\":1,\"actions\":[{\"id\":\"format\",\"label\":\"Format JSON\",\"for\":[\"code\",\"text\"]}]"
 
 test "manifest: its fields come out in a fixed order" {
-    let want = "dev.sample.json|JSON tools|Sample|1.0.0|Formats.||1:format|Format JSON|2:code|text|"
+    let want = "dev.sample.json|JSON tools|Sample|1.0.0|Formats.||2:1:format|Format JSON|2:code|text|"
     assert fields("$HEAD,$ACTIONS}") == want
     assert fields("  { \"about\" : \"Formats.\" , $ACTIONS , \"version\":\"1.0.0\",\"by\":\"Sample\",\"name\":\"JSON tools\",\"id\":\"dev.sample.json\", \"yobu\" : 1 }\n") == want
-    assert fields("$HEAD,\"list\":\"items.tsv\"}") == "dev.sample.json|JSON tools|Sample|1.0.0|Formats.|items.tsv|0:"
-    assert fields("$HEAD,$LOOKS}") == "dev.sample.json|JSON tools|Sample|1.0.0|Formats.||0:2:text|code|1:Shopping list|text|"
+    assert fields("$HEAD,\"list\":\"items.tsv\"}") == "dev.sample.json|JSON tools|Sample|1.0.0|Formats.||1:items.tsv|"
+    assert fields("$HEAD,\"icon\":\"json\",\"list\":\"items.tsv\"}") == "dev.sample.json|JSON tools|Sample|1.0.0|Formats.|json|1:items.tsv|"
+    assert fields("$HEAD,$LOOKS}") == "dev.sample.json|JSON tools|Sample|1.0.0|Formats.||3:2:text|code|2:code/json|own|"
     let two = "\"door\":1,\"actions\":[{\"for\":[\"text\"],\"id\":\"a\",\"label\":\"A\"},{\"id\":\"b\",\"label\":\"B\",\"for\":[]}]"
-    assert fields("$HEAD,$two}") == "dev.sample.json|JSON tools|Sample|1.0.0|Formats.||2:a|A|1:text|b|B|0:"
+    assert fields("$HEAD,$two}") == "dev.sample.json|JSON tools|Sample|1.0.0|Formats.||2:2:a|A|1:text|b|B|0:"
 }
 
 priv fn by(name: str) -> str { fields("$HEAD,$ACTIONS}".replace("\"Sample\"", name)) }
@@ -63,11 +64,11 @@ test "manifest: escapes become the characters they stand for" {
 test "manifest: what is not known, missing, doubled or of another kind is refused" {
     let whole = "$HEAD,$ACTIONS}"
     for (cut, with) in [
-        ("\"yobu\":1,", ""), ("\"yobu\":1", "\"yobu\":2"), ("\"yobu\":1", "\"yobu\":1.5"), ("\"yobu\":1", "\"yobu\":\"1\""), ("\"by\":\"Sample\",", "")
+        ("\"yobu\":1,", ""), ("\"yobu\":1", "\"yobu\":0"), ("\"yobu\":1", "\"yobu\":-2"), ("\"yobu\":1", "\"yobu\":1.5"), ("\"yobu\":1", "\"yobu\":\"1\""), ("\"by\":\"Sample\",", "")
         ("\"by\"", "\"id\""), ("\"by\"", "\"By\""), ("\"by\"", "\"b\\u0079\""), ("\"by\":\"Sample\"", "\"by\":\"Sample\",\"by\":\"Other\"")
         ("\"by\":\"Sample\"", "\"by\":\"Sample\",\"native\":\"links\""), ("\"by\":\"Sample\"", "\"by\":\"Sample\",\"list\":\"a.tsv\"")
         ("\"by\":\"Sample\"", "\"by\":\"Sample\",\"looks\":{\"for\":[],\"names\":[]}")
-        ("\"door\":1,", ""), ("\"door\":1", "\"door\":2"), ("\"door\":1", "\"door\":true"), (",$ACTIONS", ",\"door\":1"), (",$ACTIONS", ",\"list\":\"a.tsv\",\"door\":1")
+        ("\"door\":1,", ""), ("\"door\":1", "\"door\":0"), ("\"door\":1", "\"door\":null"), ("\"door\":1", "\"door\":true"), (",$ACTIONS", ",\"door\":1"), (",$ACTIONS", ",\"list\":\"a.tsv\",\"door\":1")
         (",$ACTIONS", ""), ("\"id\":\"format\"", "\"id\":\"format\",\"id\":\"x\""), ("\"for\":[", "\"run\":["), ("[\"code\",\"text\"]", "\"code\"")
         ("[\"code\",\"text\"]", "[1]"), ("\"actions\":[", "\"actions\":[7,"), ("\"actions\":[", "\"actions\":[null,"), ("}]}", "}],}"), ("}]}", "}]}}")
         ("}]}", "}]} {}"), ("}]}", "}]"), ("{\"yobu\"", "[{\"yobu\""), ("{\"yobu\"", "\u{feff}{\"yobu\""), ("\"version\":", "// a\n\"version\":")
@@ -75,14 +76,24 @@ test "manifest: what is not known, missing, doubled or of another kind is refuse
         assert whole.contains(cut) && fields(whole.replace(cut, with)) == "no"
     }
     for (cut, with) in [
-        ("\"door\":1,", ""), ("\"for\":", "\"kinds\":"), ("\"mark\":\"text\"", "\"mark\":1"), (",\"mark\":\"text\"", ""), ("{\"name\"", "{\"color\":1,\"name\"")
-        ("[{\"name\"", "[[],{\"name\""), ("\"names\":[", "\"names\":[],\"names\":["), ("\"looks\":{", "\"looks\":{\"code\":\"\","), ("\"looks\":{", "\"looks\":[{")
+        ("\"door\":1,", ""), ("\"for\":", "\"kinds\":"), ("\"own\"", "1"), ("\"own\"", "{\"name\":\"Shopping list\",\"mark\":\"text\"}"), ("[\"code/json\"", "[[],\"code/json\"")
+        ("\"names\":[", "\"names\":[],\"names\":["), ("\"looks\":{", "\"looks\":{\"code\":\"\","), ("\"looks\":{", "\"looks\":[{")
     ] {
         let whole = "$HEAD,$LOOKS}"
         assert whole.contains(cut) && fields(whole.replace(cut, with)) == "no"
     }
     for bad in ["", "null", "{}", "[]", "7", "\"\"", "{\"yobu\":1}"] { assert fields(bad) == "no" }
     assert fields("[".repeat(4096)) == "no" && fields("$HEAD,\"actions\":${"[".repeat(2000)}") == "no"
+}
+
+test "manifest: one for a newer Yobu is not a broken one" {
+    let whole = "$HEAD,$ACTIONS}"
+    for (cut, with) in [
+        ("\"yobu\":1", "\"yobu\":2"), ("\"yobu\":1", "\"yobu\":2,\"native\":[1,{}]"), ("\"yobu\":1,\"id\"", "\"yobu\":20,\"names\""), ("\"door\":1", "\"door\":2"), (ACTIONS, "\"door\":3,\"looks\":7")
+        (ACTIONS, "\"apps\":true"), (ACTIONS, "\"mcp\":{}"), (ACTIONS, "\"needs\":[],\"command\":{\"run\":\"a\"}"), (ACTIONS, "\"secret\":{}")
+    ] { assert whole.contains(cut) && fields(whole.replace(cut, with)) == "newer" }
+    // But it has to be JSON, and to say so with a number.
+    for bad in ["{\"yobu\":2", "{\"yobu\":2}}", "{\"yobu\":2,}", "{\"yobu\":\"2\"}", "{\"yobu\":2.5}", "{\"door\":2}"] { assert fields(bad) == "no" }
 }
 
 priv fn kinds(n: u64) -> str { fields("$HEAD,\"door\":1,\"actions\":[{\"id\":\"a\",\"label\":\"A\",\"for\":[${"\"t\",".repeat(n - 1)}\"t\"]}]}") }

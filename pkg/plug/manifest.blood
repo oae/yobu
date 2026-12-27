@@ -5,6 +5,9 @@ namespace yobu.plug
 @derive(Copy)
 pub struct BadManifest {}
 
+/// In place of a length: it is for a newer Yobu. No answer is this short.
+const NEWER: u64 = 1
+
 /// Where the next field goes.
 @derive(Copy)
 struct Out { at: u64 = 0 }
@@ -69,56 +72,65 @@ fn count_one(mut out: [u8], at: u64) fails { BadManifest } {
     out[at] += 1
 }
 
-/// The answer has these texts first, `list` empty when there is code. Then comes how many actions there are, and of each
-/// its id, its label and the kinds of clips it is for. Then the kinds of clips that the plugin has a look for, how many
-/// names it may give them, and of each the name and the mark.
-const TEXTS: [str; 6] = ["id", "name", "by", "version", "about", "list"]
-const ALWAYS: u32 = 0b1011111
-const HAS_LIST: u32 = 0b100000
+/// The answer has these texts first, `icon` empty when there is none. Then comes a byte that says what the plugin can do,
+/// one of three, and what that has of its own.
+const TEXTS: [str; 6] = ["id", "name", "by", "version", "about", "icon"]
+const ALWAYS: u32 = 0b1111111
+const HAS_ICON: u32 = 0b100000
 const HAS_DOOR: u32 = 0b10000000
-const HAS_ACTIONS: u32 = 0b100000000
-const HAS_LOOKS: u32 = 0b1000000000
+const HAS_LIST: u32 = 0b100000000
+const HAS_ACTIONS: u32 = 0b1000000000
+const HAS_LOOKS: u32 = 0b10000000000
+/// What plugins of a later Yobu can do.
+const LATER: [str; 4] = ["apps", "command", "mcp", "secret"]
+
+/// Whether it was written for a Yobu that knows more than this one. Of such a file nothing else is looked at.
+fn is_newer(whole: std.json.Cursor) -> bool fails { BadManifest, std.json.Bad } {
+    let is = whole.field("yobu")?.as_u64()?
+    if is == 0 { fail BadManifest {} }
+    if is > 1 || whole.u64_or("door", 1)? > 1 { return true }
+    for what in LATER { if whole.get_field(what)? is .Some(_) { return true } }
+    false
+}
 
 fn read_manifest(json: [u8], mut out: [u8]) -> u64 fails { BadManifest, std.json.Bad, std.Malformed } {
     let whole = std.json.Cursor.new(json)
     let end = std.json.Cursor.new(json)
     end.skip_value()?
     if !end.at_end() { fail BadManifest {} }
-    let seen = keys_of(whole, ["id", "name", "by", "version", "about", "list", "yobu", "door", "actions", "looks"])?
+    if is_newer(whole)? { return NEWER }
+    let seen = keys_of(whole, ["id", "name", "by", "version", "about", "icon", "yobu", "door", "list", "actions", "looks"])?
+    let does = seen | HAS_ICON
     // One plugin can do one thing. Code says which door it was made for.
-    if seen != ALWAYS | HAS_LIST && seen != ALWAYS | HAS_DOOR | HAS_ACTIONS && seen != ALWAYS | HAS_DOOR | HAS_LOOKS { fail BadManifest {} }
-    if whole.field("yobu")?.as_u64()? != 1 || seen & HAS_DOOR != 0 && whole.field("door")?.as_u64()? != 1 { fail BadManifest {} }
+    if does != ALWAYS | HAS_LIST && does != ALWAYS | HAS_DOOR | HAS_ACTIONS && does != ALWAYS | HAS_DOOR | HAS_LOOKS { fail BadManifest {} }
+    if seen & HAS_DOOR != 0 && whole.field("door")?.as_u64()? != 1 { fail BadManifest {} }
     let o = Out {}
     for t in TEXTS {
-        if t == "list" && seen & HAS_LIST == 0 { put_text(mut o, mut out, [])? } else { put_text(mut o, mut out, whole.field(t)?.as_str_raw()?)? }
+        if t == "icon" && seen & HAS_ICON == 0 { put_text(mut o, mut out, [])? } else { put_text(mut o, mut out, whole.field(t)?.as_str_raw()?)? }
     }
+    if seen & HAS_LIST != 0 { put(mut o, mut out, 1)?; put_text(mut o, mut out, whole.field("list")?.as_str_raw()?)? }
+    if seen & HAS_ACTIONS != 0 { put(mut o, mut out, 2)?; put_actions(mut o, mut out, whole.field("actions")?)? }
+    if seen & HAS_LOOKS != 0 { put(mut o, mut out, 3)?; put_looks(mut o, mut out, whole.field("looks")?)? }
+    o.at
+}
+
+/// How many there are, and of each its id, its label and the kinds of clips it is for.
+fn put_actions(mut o: Out, mut out: [u8], of: std.json.Cursor) fails { BadManifest, std.json.Bad, std.Malformed } {
     let count = o.at
     put(mut o, mut out, 0)?
-    if seen & HAS_ACTIONS != 0 {
-        let all = whole.field("actions")?
-        while all.next_elem()? is .Some(a) {
-            if keys_of(a, ["id", "label", "for"])? != 0b111 { fail BadManifest {} }
-            put_text(mut o, mut out, a.field("id")?.as_str_raw()?)?
-            put_text(mut o, mut out, a.field("label")?.as_str_raw()?)?
-            put_all(mut o, mut out, a.field("for")?)?
-            count_one(mut out, count)?
-        }
-    }
-    if seen & HAS_LOOKS == 0 {
-        for _ in 0..2 { put(mut o, mut out, 0)? }
-        return o.at
-    }
-    let looks = whole.field("looks")?
-    if keys_of(looks, ["for", "names"])? != 0b11 { fail BadManifest {} }
-    put_all(mut o, mut out, looks.field("for")?)?
-    let count = o.at
-    put(mut o, mut out, 0)?
-    let all = looks.field("names")?
-    while all.next_elem()? is .Some(n) {
-        if keys_of(n, ["name", "mark"])? != 0b11 { fail BadManifest {} }
-        put_text(mut o, mut out, n.field("name")?.as_str_raw()?)?
-        put_text(mut o, mut out, n.field("mark")?.as_str_raw()?)?
+    let all = of
+    while all.next_elem()? is .Some(a) {
+        if keys_of(a, ["id", "label", "for"])? != 0b111 { fail BadManifest {} }
+        put_text(mut o, mut out, a.field("id")?.as_str_raw()?)?
+        put_text(mut o, mut out, a.field("label")?.as_str_raw()?)?
+        put_all(mut o, mut out, a.field("for")?)?
         count_one(mut out, count)?
     }
-    o.at
+}
+
+/// Which clips it has a look for, then the names it may give them.
+fn put_looks(mut o: Out, mut out: [u8], of: std.json.Cursor) fails { BadManifest, std.json.Bad, std.Malformed } {
+    if keys_of(of, ["for", "names"])? != 0b11 { fail BadManifest {} }
+    put_all(mut o, mut out, of.field("for")?)?
+    put_all(mut o, mut out, of.field("names")?)?
 }

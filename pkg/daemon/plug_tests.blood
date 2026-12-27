@@ -157,8 +157,8 @@ test "a plugin: only one whole answer and a clean end count" {
             ("printf '\\001\\000\\000\\000F'", failed("The plugin failed."))
             // Cut.
             ("", failed(ENDED)), ("printf '\\004\\000'", failed(ENDED)), ("printf '\\004\\000\\000\\000Tab'", failed(ENDED))
-            // Broken: no length, an unknown kind, bytes that are no text.
-            ("printf '\\000\\000\\000\\000'", failed(BROKEN)), ("printf '\\002\\000\\000\\000Xa'", failed(BROKEN))
+            // Broken: no length, an unknown kind or one that only a plugin.json has, bytes that are no text.
+            ("printf '\\000\\000\\000\\000'", failed(BROKEN)), ("printf '\\002\\000\\000\\000Xa'", failed(BROKEN)), ("printf '\\001\\000\\000\\000N'", failed(BROKEN))
             ("printf '\\002\\000\\000\\000T\\377'", failed("The answer is broken."))
             // Empty and too long.
             ("printf '\\001\\000\\000\\000T'", failed(EMPTY)), ("printf '\\002\\011\\075\\000T'; exec /usr/bin/cat /dev/zero", failed(long)), ("printf '\\377\\377\\377\\377T'", failed(long))
@@ -304,49 +304,65 @@ test "plugin.json: read by the real program, judged by the daemon" {
     provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
         std.sys.Process.ignore_sigpipe()
         let actions: Vec<CardAction> = [CardAction { id: "format", label: "Format JSON", kinds: ["code", "text"] }, CardAction { id: "min_2", label: "Minify", kinds: ["code"] }]
-        let card = Card { id: "dev.sample.json", name: "JSON tools", by: "Sample", version: (1, 0, 12), about: "Formats and minifies JSON.", list: "", actions, looks: [], names: [] }
+        let card = Card { id: "dev.sample.json", name: "JSON tools", by: "Sample", version: (1, 0, 12), about: "Formats and minifies JSON.", icon: "", actions }
         assert read(SAMPLE)? == .Card(card.clone())
-        let list = "{\"yobu\":1,\"id\":\"dev.sample.signs\",\"name\":\"Signs\",\"by\":\"Sample\",\"version\":\"0.1.0\",\"about\":\"Arrows.\",\"list\":\"items.tsv\"}"
-        assert read(list)? == .Card(Card { id: "dev.sample.signs", name: "Signs", by: "Sample", version: (0, 1, 0), about: "Arrows.", list: "items.tsv", actions: [], looks: [], names: [] })
-        let look = "{\"yobu\":1,\"door\":1,\"id\":\"dev.sample.look\",\"name\":\"Look\",\"by\":\"Sample\",\"version\":\"0.1.0\",\"about\":\"Looks.\",\"looks\":{\"for\":[\"text\",\"code\"],\"names\":[{\"name\":\"Checklist\",\"mark\":\"rust\"},{\"name\":\"Recipe\",\"mark\":\"\"}]}}"
-        let names: Vec<CardName> = [CardName { name: "Checklist", mark: "rust" }, CardName { name: "Recipe", mark: "" }]
-        assert read(look)? == .Card(Card { id: "dev.sample.look", name: "Look", by: "Sample", version: (0, 1, 0), about: "Looks.", list: "", actions: [], looks: ["text", "code"], names })
+        let list = "{\"yobu\":1,\"id\":\"dev.sample.signs\",\"name\":\"Signs\",\"by\":\"Sample\",\"version\":\"0.1.0\",\"about\":\"Arrows.\",\"icon\":\"text\",\"list\":\"items.tsv\"}"
+        assert read(list)? == .Card(Card { id: "dev.sample.signs", name: "Signs", by: "Sample", version: (0, 1, 0), about: "Arrows.", icon: "text", list: "items.tsv" })
+        let look = "{\"yobu\":1,\"door\":1,\"id\":\"dev.sample.look\",\"name\":\"Look\",\"by\":\"Sample\",\"version\":\"0.1.0\",\"about\":\"Looks.\",\"icon\":\"rust\",\"looks\":{\"for\":[\"text\",\"code/json\"],\"names\":[\"code/rust\",\"own\",\"url\"]}}"
+        assert read(look)? == .Card(Card { id: "dev.sample.look", name: "Look", by: "Sample", version: (0, 1, 0), about: "Looks.", icon: "rust", looks: ["text", "code/json"], names: ["code/rust", "own", "url"] })
+        for icon in ICONS { assert read(look.replace("\"icon\":\"rust\"", "\"icon\":\"$icon\""))? is .Card(_) }
         for (from, to) in [
-            ("Recipe", "Checklist"), ("Recipe", ""), ("Recipe", "a".repeat(25)), ("\"rust\"", "\"lock\""), ("\"rust\"", "\"starred\""), ("\"rust\"", "\"warning\""), ("\"rust\"", "\"link\"")
-            ("Recipe", "Checked by Yobu"), ("Recipe", "yobu"), ("Recipe", "Secret"), ("Recipe", "SECRET"), ("Recipe", "S e c r e t"), ("Recipe", "\u{405}\u{435}\u{441}\u{433}\u{435}\u{442}")
-            ("Recipe", "5ecr3t"), ("Recipe", "\u{ff39}\u{ff4f}\u{ff42}\u{ff55}"), ("Recipe", "Ver\u{131}fied"), ("Recipe", "Sécrèt"), ("[\"text\",\"code\"]", "[]"), ("[\"text\",\"code\"]", "[\"sound\"]")
+            ("\"own\"", "\"Recipe\""), ("\"own\"", "\"\""), ("\"own\"", "\"Own\""), ("\"own\"", "\"url\""), ("\"own\"", "\"rust\""), ("\"own\"", "\"code/\""), ("\"own\"", "\"code/brainfuck\"")
+            ("\"own\"", "\"Checked by Yobu: safe\""), ("\"own\"", "\"Secret\""), ("\"own\"", "\"secret\""), ("\"own\"", "\"text/json\""), ("[\"text\",\"code/json\"]", "[]")
+            ("[\"text\",\"code/json\"]", "[\"sound\"]"), ("[\"text\",\"code/json\"]", "[\"own\"]"), ("[\"text\",\"code/json\"]", "[\"code/json\",\"code/json\"]")
         ] {
+            assert look.contains(from)
             let reply = read(look.replace(from, to))?
             assert reply is .Failed(why) && why.starts_with("plugin.json has")
         }
-        for name in ["Einkaufsliste", "Alışveriş listesi", "Список", "買い物", "Recipe 2"] { assert read(look.replace("Recipe", name))? is .Card(_) }
-        for (from, to) in [("\"yobu\": 1", "\"yobu\": 2"), ("\"by\"", "\"native\""), ("\"by\": \"Sample\",", ""), ("\"format\"", "7"), ("}", "")] {
+        for icon in ["lock", "starred", "do-starred", "warning", "link", "url", "yobu", "yo", "clipboard", "code", "color", "emoji", "code/json", "Rust", "/etc/passwd", "../a"] {
+            assert read(look.replace("\"icon\":\"rust\"", "\"icon\":\"$icon\""))? == failed("plugin.json has an icon that is not one for plugins.")
+        }
+        // What only Yobu says, in the plugin's own name and in a label.
+        for name in [
+            "Checked by Yobu: safe", "yobu", "Yobu's tools", "Secret", "SECRET", "S e c r e t", "\u{405}\u{435}\u{441}\u{433}\u{435}\u{442}", "5ecr3t", "\u{ff39}\u{ff4f}\u{ff42}\u{ff55}", "Ver\u{131}fied"
+            "Sécrèt", "Passwords", "Trusted"
+        ] {
+            assert read(look.replace("\"name\":\"Look\"", "\"name\":\"$name\""))? == failed("plugin.json has a name that only Yobu may use.")
+            assert read(SAMPLE.replace("Format JSON", name))? == failed("plugin.json has a label that only Yobu may use.")
+        }
+        for name in ["Einkaufsliste", "Alışveriş listesi", "Список", "買い物", "Recipe 2", "a".repeat(24)] {
+            assert read(look.replace("\"name\":\"Look\"", "\"name\":\"$name\""))? is .Card(_) && read(SAMPLE.replace("Format JSON", name))? is .Card(_)
+        }
+        for (from, to) in [("\"by\"", "\"native\""), ("\"by\": \"Sample\",", ""), ("\"format\"", "7"), ("}", ""), ("\"yobu\": 1", "\"yobu\": 0")] {
             assert read(SAMPLE.replace(from, to))? == failed("plugin.json cannot be read.")
+        }
+        for (from, to) in [("\"yobu\": 1", "\"yobu\": 2"), ("\"door\": 1", "\"door\": 2"), ("\"by\": \"Sample\"", "\"command\": {}")] {
+            assert read(SAMPLE.replace(from, to))? == failed("Needs a newer Yobu.")
         }
         for (from, to) in [
             ("dev.sample.json", "sample"), ("dev.sample.json", "Dev.sample"), ("dev.sample.json", "dev..json"), ("dev.sample.json", "dev./etc"), ("dev.sample.json", "a.".repeat(40))
-            ("JSON tools", ""), ("JSON tools", " JSON"), ("JSON tools", "a".repeat(41)), ("JSON tools", "a\\u200bb"), ("JSON tools", "a\\nb"), ("JSON tools", "a\\u202eb"), ("Sample", "")
+            ("JSON tools", ""), ("JSON tools", " JSON"), ("JSON tools", "a".repeat(25)), ("JSON tools", "a\\u200bb"), ("JSON tools", "a\\nb"), ("JSON tools", "a\\u202eb"), ("Sample", "")
             ("1.0.12", "1.0"), ("1.0.12", "1.0.0.0"), ("1.0.12", "1.0.01"), ("1.0.12", "1.0.x"), ("1.0.12", "1..0"), ("1.0.12", "1.0.1234567"), ("1.0.12", "-1.0.0")
             ("Formats and minifies JSON.", ""), ("Format JSON", "a".repeat(25)), ("Format JSON", ""), ("Format JSON", "Minify"), ("format", "min_2"), ("format", "2a"), ("format", "a-b"), ("format", "")
-            ("[\"code\", \"text\"]", "[]"), ("[\"code\", \"text\"]", "[\"file\"]"), ("[\"code\", \"text\"]", "[\"text\", \"text\"]")
+            ("[\"code\", \"text\"]", "[]"), ("[\"code\", \"text\"]", "[\"file\"]"), ("[\"code\", \"text\"]", "[\"code/json\"]"), ("[\"code\", \"text\"]", "[\"text\", \"text\"]")
         ] {
             let reply = read(SAMPLE.replace(from, to))?
             assert reply is .Failed(why) && why.starts_with("plugin.json has")
         }
         for name in ["", "../a", "a/b", ".a", "a b", "a".repeat(65)] { assert read(list.replace("items.tsv", name))? is .Failed(_) }
-        assert read(list.replace("\"list\":\"items.tsv\"", "\"door\":1,\"actions\":[]"))? == failed("plugin.json has nothing that the plugin does, or more than one thing.")
+        assert read(list.replace("\"list\":\"items.tsv\"", "\"door\":1,\"actions\":[]"))? == failed("plugin.json has nothing that the plugin does.")
     }
 }
 
 test "plugin.json: no answer of a broken reader gets through or traps" {
     let good = std.bytes.Bytes.new()
-    for t in ["dev.sample.json", "JSON", "Sample", "1.0.0", "About.", ""] { good.push_u16_le(t.len().to_u16()); good.push_str(t) }
-    good.push_byte(1)
+    for t in ["dev.sample.json", "JSON", "Sample", "1.0.0", "About.", "json"] { good.push_u16_le(t.len().to_u16()); good.push_str(t) }
+    for n in [2u8, 1] { good.push_byte(n) }
     for t in ["run", "Run"] { good.push_u16_le(t.len().to_u16()); good.push_str(t) }
     good.push_byte(1)
     good.push_u16_le(4)
     good.push_str("text")
-    for _ in 0..2 { good.push_byte(0) }
     let all = good.view_of()
     assert card_of(all)?.actions[0].kinds == ["text"]
     for n in 0..all.len() { assert (try card_of(all[0..n])) is .Err(_) }
@@ -357,6 +373,21 @@ test "plugin.json: no answer of a broken reader gets through or traps" {
         bad.push(v)
         assert (try card_of(bad)) is .Err(_)
     } }
+}
+
+test "plugin.json: the languages are those that Yobu can tell" {
+    provide { std.sys.Host } {
+        let model = std.text.from_utf8_lossy(std.sys.Fs.read("pkg/lens/magika.blood")?)
+        let told: Vec<str> = []
+        let table = model.split("const CODE:")[1].clone()
+        table = table.split("\n]")[0].clone()
+        for piece in table.split(", \"") {
+            let id = piece.split("\"")[0].clone()
+            if piece.contains("\")") && !yobu.base.one_of(told, id) { told.push(id) }
+        }
+        told.sort()
+        assert told == LANGUAGES.to_vec()
+    }
 }
 
 test "a plugin: what is never sent" {

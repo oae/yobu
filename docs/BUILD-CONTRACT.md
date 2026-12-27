@@ -137,9 +137,12 @@ is `Done`. A turn never waits and does two milliseconds of work at the most: an 
 
 - Question: two lengths as u32 LE, then the name of the action and the text. For a `plugin.json` the name is empty.
 - Answer: the length of what follows as u32 LE, `T` and the text, or `F` when the plugin says that it cannot, and exit
-  code 0. Of a `plugin.json` the text is its fields: id, name, by, version, about and list, each with its length in front
-  (u16 LE); a byte that counts the actions, and of each its id, its label, a byte that counts its kinds, and those; the
-  kinds of its looks and the names with their marks in the same way.
+  code 0. Of a `plugin.json` the text is its fields: id, name, by, version, about and icon, each with its length in front
+  (u16 LE), the icon empty when there is none; then a byte that says what the plugin does, and that. 1, a list: its file.
+  2, actions: a byte that counts them, and of each its id, its label, a byte that counts its kinds, and those. 3, looks:
+  the clips they are for, and the names, counted in the same way.
+- `N` instead of `T`: the `plugin.json` has a `yobu` or a `door` above 1, or `apps`, `command`, `mcp` or `secret`. Then
+  nothing else of it was looked at, and the answer is "Needs a newer Yobu."
 - More than one answer, a byte too many, another exit code or two seconds: nothing of it counts.
 - Limits: text 1 MB, answer 4 MB, image 4 MB, 128 MB of memory, 4 MB of stack, one second of work, two seconds in all.
 
