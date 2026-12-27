@@ -85,6 +85,23 @@ test "the clipboard switched off: not a byte of a copy is asked for, and all tha
     }
 }
 
+test "link previews switched off: the pictures of pages go, and those of clips stay" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            for folder in ["previews", "url-previews"] { std.sys.Fs.make_dir_all("${yobu.base.runtime_dir()}/$folder")?; std.sys.write_text("${yobu.base.runtime_dir()}/$folder/1-a", "x")? }
+            for on in [true, false] {
+                configured("[providers.url_preview]\nnetwork = $on\n")?
+                a.refresh()
+                assert a.config.link_previews() == on && exists("url-previews/1-a") == on && exists("previews/1-a")
+            }
+        }
+    }
+}
+
 test "config.toml cannot be read: nothing is copied until it can, and the other settings stay" {
     provide { std.Unsafe, Real } {
         let dir = std.r#test.TempDir.new()?
@@ -127,16 +144,21 @@ test "the key comes while the clipboard is off: nothing goes into the history fi
                 let kept = saved(key)?
                 defer yobu.store.Store.close(move kept)
                 let _ = kept_before(mut kept, "a lantern on the pier ".repeat(2000), 0)?
+                let .Some(c) = taken("image/png", b"\x89PNG\r\n\x1a\nrest", 99) else { return assert false }
+                assert kept.vision_enqueue(kept.insert(c, yobu.base.Config {}, wall_seconds())?.id, "capture", wall_seconds())?
             }
             let a = an_app(dir.path())?
             defer no_app(move a)
             configured(IS_OFF)?
             a.refresh()
             a.unlock(key)
-            assert !a.store.memory_only() && a.store.counts()?.items == 1 && a.fresh.is_empty() && a.unjudged.is_empty() && !a.vision_due
+            assert !a.store.memory_only() && a.store.counts()?.items == 2 && a.fresh.is_empty() && a.unjudged.is_empty() && !a.vision_due
+            // A file that had to be mended is looked through anew, but not now.
+            a.unsure()?
+            assert a.fresh.is_empty() && a.unjudged.is_empty()
             configured("")?
             a.refresh()
-            assert a.fresh == [(1, 0)] && a.store.counts()?.items == 1
+            assert a.fresh == [(1, 0)] && a.vision_due && a.store.counts()?.items == 2
         }
     }
 }
@@ -148,15 +170,19 @@ test "the key comes late: what plugins made and wrote until then is known in the
         provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
             let a = an_app(dir.path())?
             defer no_app(move a)
+            // No plugin has written the link in here, as far as is known. But there is a history file, which nobody can ask yet:
+            // until then no link is opened or looked up.
+            yobu.base.secure_dir(yobu.base.data_dir())?
+            for there in [false, true] {
+                if there { std.sys.write_text(database_path(), "")? }
+                let told = hears(mut a, 0, "query", "")
+                assert told.contains("https://page.test") && told.contains("\"quiet\":true") == there && told.contains("\"open\"") != there
+            }
+            std.sys.Fs.remove(database_path())?
             let .Some(c) = taken(TEXT, std.bytes.of_str("https://made.test/a"), 99) else { return assert false }
             let _ = a.take_in(c, wall_seconds(), .Some("Clean link"))?
             a.store.remember([(yobu.base.link_key("https://page.test/"), "page.test")])?
             a.store.remember_hosts(["other.test"], "Clean link", 5)?
-            // There is a history file, which nobody can ask yet: no link in here is opened or looked up.
-            yobu.base.secure_dir(yobu.base.data_dir())?
-            std.sys.write_text(database_path(), "")?
-            assert hears(mut a, 0, "query", "").contains("\"quiet\":true") && !hears(mut a, 0, "query", "").contains("\"open\"")
-            std.sys.Fs.remove(database_path())?
 
             a.unlock(Vec.filled<u8>(32, 7))
             let items = a.store.query("", "", 9, wall_seconds())?
