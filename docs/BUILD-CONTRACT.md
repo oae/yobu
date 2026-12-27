@@ -72,8 +72,8 @@ New:
   not know to `App.own_request`, whose first line refuses, so one that is added there cannot be forgotten. None of them, nor
   `plugins`, does anything yet: the error is "Not built yet".
 - With `[clipboard] enabled = false` the error of `query`, `payload`, `url_source`, `vision_details`, `run`, `run_result`, of
-  `action` but for `delete` and `clear`, of `vision_command` but for a `clear` of everything, and of `run_end` but for `drop`
-  is "The clipboard is switched off." (`App.withheld`, asked before everything else), and `job_next` answers null. `status`
+  `action` but for `delete` and `clear`, of `vision_command` but for a `clear` of everything, of `run_end` but for `drop`, and
+  of `theme_add` with the id of a clip is "The clipboard is switched off." (`App.withheld`, asked before everything else), and `job_next` answers null. `status`
   says `"clipboard":false`.
 - `payload {"id":"12"}`: the reply line's `data` is `{"mime":..,"size":N,"created":..}`, then exactly N raw bytes.
 - `job_next {}`: for `yobu-lens`. `data` is null (nothing to do: exit) or

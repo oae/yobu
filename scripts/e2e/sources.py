@@ -23,7 +23,7 @@ def test(t):
 
     switch(False)
     of_clips = [("query", {}), ("payload", {"id": clip}), ("url_source", {"id": clip}), ("vision_details", {"id": clip}), ("vision_command", {"action": "reindex"}),
-                ("vision_command", {"action": "clear", "id": clip})] + [("action", {"id": clip, "action": a}) for a in ["copy", "paste", "open", "favorite"]]
+                ("vision_command", {"action": "clear", "id": clip}), ("theme_add", {"id": clip})] + [("action", {"id": clip, "action": a}) for a in ["copy", "paste", "open", "favorite"]]
     for who in (shelf, plain):
         for method, params in of_clips:
             t.ok(f"no clip is had with {method} while it is off", who.refused(method, **params) == OFF, params)
