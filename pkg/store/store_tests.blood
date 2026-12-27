@@ -505,6 +505,37 @@ test "a history from before there were plugins opens with all it has" {
     }
 }
 
+test "an older history gets its new tables, whatever page of it is damaged" {
+    provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("h.db")?
+        let key: Vec<u8> = Vec.filled(32, 7)
+        {
+            let s = Store.open(path, key)?
+            defer Store.close(move s)
+            for i in 10..34i64 { let _ = add(mut s, sample(i), i)? }
+            for table in PLUGIN_TABLES { s.db.exec("DROP TABLE $table")? }
+            s.db.exec("DROP TABLE clip_covered")?
+            // Where something was, there are free pages. SQLite takes new ones from there, and has to read some for that.
+            for id in 1..13i64 { s.delete(id)? }
+        }
+        let good = std.sys.Fs.read(path)?
+        let (closed, free) = (0u64, 0u64)
+        for page in 1..good.len() / 4096 {
+            let _ = hurt(path, good, [page])?
+            let s = Store.open(path, key) catch { yobu.base.Fault { .. } => { closed += 1; continue } }
+            defer Store.close(move s)
+            let ready = s.sound()
+            let loss = s.mend(false) catch { yobu.base.Fault { .. } => { closed += 1; continue } }
+            if !ready { free += 1; assert !loss.any() }
+            assert s.sound() && tables(s)?.len() == 19 && s.query("", "", 99, 99)?.len() == 12 - loss.gone && intact(s)? == 12 - s.gone.len()
+        }
+        // Without one of three no table is found at all. On four others opening it had to write something.
+        assert (closed, free) == (3, 4)
+    }
+}
+
 test "plugins outlive a damaged page, but nobody guesses what was allowed" {
     provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
         let dir = std.r#test.TempDir.new()?
@@ -580,6 +611,8 @@ test "a damaged page costs the clips on it, and nothing more once the history ha
                     continue
                 } }
                 let cards = s.query("", "", 99, 99)?
+                // There never was a plugin here that could have lost anything.
+                assert !loss.plugins && !loss.links
                 assert s.sound() && s.counts()?.items == cards.len() && loss.gone + loss.bare == s.gone.len() && s.gone.len() <= 4 && cards.len() == 24 - loss.gone
                 gone += loss.gone
                 bare += loss.bare

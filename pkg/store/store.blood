@@ -296,7 +296,20 @@ pub fn Store.open(path: str, key: [u8]) -> Store needs { Sqlite, std.sys.Fs } fa
 }
 
 fn Store.of(path: str, key: [u8]) -> Store needs { Sqlite } fails { yobu.base.Fault } {
-    Store { db: Db.start(path, key)?, memory: false, why: .None, path: path.clone(), key: key.to_vec(), top: 0, gone: [], wide: false }
+    let db = match try Db.start(path, key) {
+        .Ok(db) => db
+        .Err(f) => {
+            if f.why != DAMAGED { fail f }
+            // One of its free pages is damaged, and the tables that an older file lacks would go there. All that is in it can
+            // still be read: it opens as one that is not `sound`, and so gets a new file.
+            let db = Db.look(path, key)?
+            errdefer Db.close(move db)
+            let _ = db.numbers("SELECT count(*) FROM sqlite_schema")?
+            db.lacks = true
+            db
+        }
+    }
+    Store { db, memory: false, why: .None, path: path.clone(), key: key.to_vec(), top: 0, gone: [], wide: false }
 }
 
 /// Makes the file if it is not there. Only its owner may read it.
@@ -500,6 +513,7 @@ fn Store.fill(mut s: Store, path: str, bare: bool) -> (Loss, Vec<i64>) needs { S
 /// The part of `fill` about plugins; `here` are the clips of the new file. A plugin is allowed with all that belongs to it or
 /// not at all: one whose row or files cannot be read goes, and comes back as a new one that has to be allowed.
 fn Store.fill_plugins(mut s: Store, to: Db, here: Vec<i64>, mut loss: Loss) needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } {
+    if s.db.older_than("plugins") { return }
     let (ids, known) = s.every(["SELECT plugin FROM plugins INDEXED BY sqlite_autoindex_plugins_1", "SELECT plugin FROM plugins NOT INDEXED"])?
     let gone = s.pour(to, "plugins", 13, ["SELECT * FROM plugins NOT INDEXED WHERE plugin=?1"], ids, ANY)?.gone
     for (table, width) in [("plugin_files", 3u64), ("plugin_images", 4)] {
@@ -575,6 +589,7 @@ struct Torn { torn: Vec<i64> = [], gone: Vec<i64> = [] }
 fn Store.pour(mut s: Store, to: Db, table: str, width: u64, ways: Vec<str>, ids: Vec<i64>, most: u64) -> Torn needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { yobu.base.Fault } {
     let into = to.prepare("INSERT OR IGNORE INTO $table VALUES(?${",?".repeat(width - 1)})")?
     defer Stmt.close(move into)
+    if s.db.older_than(table) { return Torn {} }
     let out = Torn { torn: ids.clone() }
     let tries: u64 = 0
     loop {
@@ -617,7 +632,8 @@ fn Store.pour(mut s: Store, to: Db, table: str, width: u64, ways: Vec<str>, ids:
 /// Gives the file at `new` the place of the old one, which is kept aside with `keep`.
 fn Store.move_to(mut s: Store, new: str, keep: bool) needs { Sqlite, std.sys.Fs } fails { yobu.base.Fault } {
     // The old log has to be gone first: SQLite would take it for that of the new file.
-    s.again()?
+    s.look_again()?
+    s.db.tidy(true)
     if s.db.numbers("PRAGMA wal_checkpoint(TRUNCATE)")? != [0] { fail fault(5) }
     Db.close(std.mem.replace(mut s.db, Db.open(":memory:")?))
     if std.sys.Fs.exists("${s.path}-wal") ?? true { fail fault(5) }
