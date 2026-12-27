@@ -52,9 +52,10 @@ fi
 put 755 build/yobu-shelf "$LIB_HOME/yobu-shelf"
 put 755 build/yobu-lens "$LIB_HOME/yobu-lens"
 put 755 build/yobu-link "$LIB_HOME/yobu-link"
-for file in "$PROJECT_ROOT"/assets/plugins/*/*; do
-    file=${file#"$PROJECT_ROOT/assets/"}
-    put 644 "assets/$file" "$LIB_HOME/$file"
+put 755 build/yobu-plug "$LIB_HOME/yobu-plug"
+for file in "$PROJECT_ROOT"/build/plugins/*/*; do
+    file=${file#"$PROJECT_ROOT/build/"}
+    put 644 "build/$file" "$LIB_HOME/$file"
 done
 put 755 build/yobu "$HOME/.local/bin/yobu"
 put 644 systemd/yobu.service "$UNIT_DIR/yobu.service"

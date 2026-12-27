@@ -18,13 +18,15 @@ const HELP: str = """
       theme COMMAND                        list, use, add, show, check, remove: `yobu theme --help` says more
       config | ui-config                   where the settings are, and what they say
       plugins | plugin-call ID METHOD [PARAMS]
+      plugin new DIR [look]                start a plugin of your own: actions for texts, or a look for cards
+      plugin build [DIR] [--to DIR]        make the files that Yobu runs, in DIR/build
       url-preview ID
     """
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random } {
     provide {
         yobu.wire.Sock, yobu.base.Posix, yobu.store.Sqlite, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.Poll.Live
-        std.sys.Signals.Live
+        std.sys.Signals.Live, Kit
     } {
         let words = std.os.args()
         // The settings portal does not answer a locked program. This one holds nothing to lock up.
@@ -85,7 +87,7 @@ fn covered(line: str) -> str fails { std.json.Bad } {
     "$out${line[from..line.len()]}"
 }
 
-fn command(move a: Vec<str>) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
+fn command(move a: Vec<str>) -> u8 needs { Sys, std.sys.Signals, Kit } fails { yobu.base.Fault } {
     if a.is_empty() { return usage() }
     if a[0] == ASK_PORTAL { ask_portal(a.len() == 2 && a[1] == START)?; return 0 }
     if a[0] == "theme" { return theme(move a)? }
@@ -93,6 +95,7 @@ fn command(move a: Vec<str>) -> u8 needs { Sys, std.sys.Signals } fails { yobu.b
     let limit = option(mut a, "limit")
     let value = option(mut a, "value")
     let minutes = option(mut a, "minutes")
+    let to = option(mut a, "to")
     let secrets = flag(mut a, "secrets")
     for x in a { if x == "--help" || x == "-h" || a[0] == "help" { print(HELP); return 0 } }
     let name = a[0].clone()
@@ -128,6 +131,12 @@ fn command(move a: Vec<str>) -> u8 needs { Sys, std.sys.Signals } fails { yobu.b
         return 0
     }
     if name == "url-preview" && n == 2 { return url_preview(a[1])? }
+    if name == "plugin" && (n == 3 || n == 4 && a[3] == "look") && a[1] == "new" { new_plugin(a[2], n == 4)?; return 0 }
+    if name == "plugin" && (n == 2 || n == 3) && a[1] == "build" {
+        let dir = if n == 3 { a[2].clone() } else { "." }
+        build_plugin(dir, to ?? "$dir/build")?
+        return 0
+    }
     if name == "plugin-call" && (n == 3 || n == 4) {
         plugins_on()?
         let params = if n == 4 { a[3].clone() } else { "{}" }
@@ -200,7 +209,7 @@ fn list_plugins() needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio } 
 fn doctor() -> u8 needs { Sys } fails { yobu.base.Fault } {
     let whole = true
     for tool in ["bwrap", "prlimit", "curl", "xdg-open"] { if !line(tool, std.sys.which(tool, .BinaryOnly) is .Some(_)) { whole = false } }
-    for part in ["yobu-shelf", "yobu-lens", "yobu-link"] { if !line(part, std.sys.Fs.exists(yobu.base.sibling(part)) ?? false) { whole = false } }
+    for part in ["yobu-shelf", "yobu-lens", "yobu-link", "yobu-plug"] { if !line(part, std.sys.Fs.exists(yobu.base.sibling(part)) ?? false) { whole = false } }
     let status = yobu.base.ask("status", .None) ?? ""
     let warning = std.json.Cursor.new(status).str_or("warning", "") ?? ""
     if status == "" { whole = line("daemon", false) } else {

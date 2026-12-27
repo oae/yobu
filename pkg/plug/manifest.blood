@@ -1,0 +1,136 @@
+/// plugin.json, read behind the wall: the daemon gets its fields in a fixed order and never sees the JSON. Here it is
+/// only taken apart. Whether an id, a label or a version makes sense is for the daemon to say.
+namespace yobu.plug
+
+@derive(Copy)
+pub struct BadManifest {}
+
+/// In place of a length: it is for a newer Yobu. No answer is this short.
+const NEWER: u64 = 1
+
+/// Where the next field goes.
+@derive(Copy)
+struct Out { at: u64 = 0 }
+
+fn put(mut o: Out, mut out: [u8], b: u8) fails { BadManifest } {
+    if o.at >= out.len() { fail BadManifest {} }
+    out[o.at] = b
+    o.at += 1
+}
+
+/// A length of two bytes, then the text that `raw` stands for: what is between the quotes of a JSON string that was
+/// checked already.
+fn put_text(mut o: Out, mut out: [u8], raw: [u8]) fails { BadManifest, std.Malformed } {
+    let start = o.at
+    put(mut o, mut out, 0)?
+    put(mut o, mut out, 0)?
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] != '\\' { put(mut o, mut out, raw[i])?; i += 1; continue }
+        let e = std.json.decode_escape_at(raw, i, .Reject) ?? return fail BadManifest {}
+        let wide = std.bytes.encode_utf8_at(mut out, o.at, e.cp)?
+        o.at += wide
+        i = e.next
+    }
+    let n = o.at - start - 2
+    out[start] = (n & 0xff).to_u8()
+    out[start + 1] = (n >> 8).to_u8()
+}
+
+fn same(s: str, b: [u8]) -> bool {
+    if s.len() != b.len() { return false }
+    for i in 0..b.len() { if s.byte(i) != b[i] { return false } }
+    true
+}
+
+/// Which of `keys` the object has, as bits. A name that is not among them, or that comes twice, is refused.
+fn keys_of(of: std.json.Cursor, keys: [str]) -> u32 fails { BadManifest, std.json.Bad } {
+    let seen: u32 = 0
+    let c = of
+    while c.next_field()? is .Some(f) {
+        let bit: u32 = 0
+        for i in 0..keys.len() { if same(keys[i], f.key_raw) { bit = 1 << i.to_u32() } }
+        if bit == 0 || seen & bit != 0 { fail BadManifest {} }
+        seen |= bit
+    }
+    seen
+}
+
+/// A count, then so many texts.
+fn put_all(mut o: Out, mut out: [u8], of: std.json.Cursor) fails { BadManifest, std.json.Bad, std.Malformed } {
+    let count = o.at
+    put(mut o, mut out, 0)?
+    let list = of
+    while list.next_elem()? is .Some(t) {
+        put_text(mut o, mut out, t.as_str_raw()?)?
+        count_one(mut out, count)?
+    }
+}
+
+fn count_one(mut out: [u8], at: u64) fails { BadManifest } {
+    if out[at] == 255 { fail BadManifest {} }
+    out[at] += 1
+}
+
+/// The answer has these texts first, `icon` empty when there is none. Then comes a byte that says what the plugin can do,
+/// one of three, and what that has of its own.
+const TEXTS: [str; 6] = ["id", "name", "by", "version", "about", "icon"]
+const ALWAYS: u32 = 0b1111111
+const HAS_ICON: u32 = 0b100000
+const HAS_DOOR: u32 = 0b10000000
+const HAS_LIST: u32 = 0b100000000
+const HAS_ACTIONS: u32 = 0b1000000000
+const HAS_LOOKS: u32 = 0b10000000000
+/// What plugins of a later Yobu can do.
+const LATER: [str; 4] = ["apps", "command", "mcp", "secret"]
+
+/// Whether it was written for a Yobu that knows more than this one. Of such a file nothing else is looked at.
+fn is_newer(whole: std.json.Cursor) -> bool fails { BadManifest, std.json.Bad } {
+    let is = whole.field("yobu")?.as_u64()?
+    if is == 0 { fail BadManifest {} }
+    if is > 1 || whole.u64_or("door", 1)? > 1 { return true }
+    for what in LATER { if whole.get_field(what)? is .Some(_) { return true } }
+    false
+}
+
+fn read_manifest(json: [u8], mut out: [u8]) -> u64 fails { BadManifest, std.json.Bad, std.Malformed } {
+    let whole = std.json.Cursor.new(json)
+    let end = std.json.Cursor.new(json)
+    end.skip_value()?
+    if !end.at_end() { fail BadManifest {} }
+    if is_newer(whole)? { return NEWER }
+    let seen = keys_of(whole, ["id", "name", "by", "version", "about", "icon", "yobu", "door", "list", "actions", "looks"])?
+    let does = seen | HAS_ICON
+    // One plugin can do one thing. Code says which door it was made for.
+    if does != ALWAYS | HAS_LIST && does != ALWAYS | HAS_DOOR | HAS_ACTIONS && does != ALWAYS | HAS_DOOR | HAS_LOOKS { fail BadManifest {} }
+    if seen & HAS_DOOR != 0 && whole.field("door")?.as_u64()? != 1 { fail BadManifest {} }
+    let o = Out {}
+    for t in TEXTS {
+        if t == "icon" && seen & HAS_ICON == 0 { put_text(mut o, mut out, [])? } else { put_text(mut o, mut out, whole.field(t)?.as_str_raw()?)? }
+    }
+    if seen & HAS_LIST != 0 { put(mut o, mut out, 1)?; put_text(mut o, mut out, whole.field("list")?.as_str_raw()?)? }
+    if seen & HAS_ACTIONS != 0 { put(mut o, mut out, 2)?; put_actions(mut o, mut out, whole.field("actions")?)? }
+    if seen & HAS_LOOKS != 0 { put(mut o, mut out, 3)?; put_looks(mut o, mut out, whole.field("looks")?)? }
+    o.at
+}
+
+/// How many there are, and of each its id, its label and the kinds of clips it is for.
+fn put_actions(mut o: Out, mut out: [u8], of: std.json.Cursor) fails { BadManifest, std.json.Bad, std.Malformed } {
+    let count = o.at
+    put(mut o, mut out, 0)?
+    let all = of
+    while all.next_elem()? is .Some(a) {
+        if keys_of(a, ["id", "label", "for"])? != 0b111 { fail BadManifest {} }
+        put_text(mut o, mut out, a.field("id")?.as_str_raw()?)?
+        put_text(mut o, mut out, a.field("label")?.as_str_raw()?)?
+        put_all(mut o, mut out, a.field("for")?)?
+        count_one(mut out, count)?
+    }
+}
+
+/// Which clips it has a look for, then the names it may give them.
+fn put_looks(mut o: Out, mut out: [u8], of: std.json.Cursor) fails { BadManifest, std.json.Bad, std.Malformed } {
+    if keys_of(of, ["for", "names"])? != 0b11 { fail BadManifest {} }
+    put_all(mut o, mut out, of.field("for")?)?
+    put_all(mut o, mut out, of.field("names")?)?
+}

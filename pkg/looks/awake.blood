@@ -1,0 +1,206 @@
+/// A plugin for cards, awake while the shelf is open: started after its first frame, asked for the cards that come into
+/// view, ended with it. A question and its answer lie in shared memory, one byte in a pipe says that something is there.
+/// The shelf never maps that memory: it writes the question and reads the answer once, into memory of its own, and only
+/// then looks at it. Everything that is not as agreed ends the process, and then there are no looks until the shelf is
+/// opened again. Nothing here waits longer than it is told to, and nothing at all for the end of the process.
+namespace yobu.looks
+
+extern service Bell {
+    fn wait(@ptr mut fds: [u64], n: u64, @ptr time: [i64], mask: u64) -> i32 = "ppoll"
+    fn clock(which: i32, @ptr mut time: [i64]) -> i32 = "clock_gettime"
+}
+pub bundle Awakes = { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.Clock, Bell }
+
+/// The two pieces of shared memory, as native/last.h has them. Each begins with a number and a length.
+const QUESTION_ROOM: u64 = 131072
+const ANSWER_ROOM: u64 = 65536
+/// So long an answer may take by the clock. How long it may work is for `yobu-plug` to say.
+const PATIENCE: u64 = 1_000_000_000
+/// So long it may work between an answer and the next question. Then nobody has asked it for anything.
+const REST: i64 = 100_000
+
+pub struct Awake {
+    /// 0 when it was ended.
+    priv pid: i32 = 0
+    /// The process itself, -1 when nothing is left of it.
+    priv child: i32 = -1
+    /// How long it had worked when its last answer came, in nanoseconds of the processor.
+    priv worked: i64 = 0
+    /// Where it hears the bell, and its own. `hears` is only kept so that ringing it never ends the shelf.
+    priv rings: i32 = -1
+    priv hears: i32 = -1
+    priv bell: i32 = -1
+    priv question: i32 = -1
+    priv answer: i32 = -1
+    /// How many names its plugin.json has.
+    priv names: u64
+    /// Its wall is up.
+    priv up: bool = false
+    /// The number of the last question, that question while its answer is awaited, and when it was asked.
+    priv number: u32 = 0
+    priv due: Option<Question> = .None
+    priv asked: u64 = 0
+}
+
+pub enum Heard {
+    /// Nothing yet, or nothing was asked.
+    Nothing
+    /// One look for each card, in the order of the question.
+    Looks(Vec<Look>)
+    /// The process has ended or was ended. It stays like that.
+    Gone
+}
+
+/// Starts `program`, which is `yobu-plug`, with the file of a plugin that has this BLAKE3 digest. That takes the shelf an
+/// eighth of a millisecond; it can be asked at once.
+pub fn Awake.start(program: str, image: str, digest: str, names: u64) -> Awake needs { Awakes } fails { yobu.base.Fault } {
+    let no = yobu.base.Fault { why: "The plugin could not be started." }
+    let a = Awake { names }
+    let its_bell: i32 = -1
+    let pid: Option<i32> = try {
+        let (hears, rings) = yobu.wire.pipe()?
+        a.hears = hears
+        a.rings = rings
+        let (bell, its) = yobu.wire.pipe()?
+        a.bell = bell
+        its_bell = its
+        yobu.wire.nonblock(a.bell)?
+        // One that does not listen is not waited for either.
+        yobu.wire.nonblock(a.rings)?
+        a.question = yobu.wire.memory(QUESTION_ROOM)?
+        a.answer = yobu.wire.memory(ANSWER_ROOM)?
+        // Of the six these two are the last, so their numbers are above 5 and none is overwritten before its turn.
+        spawn(program, image, digest, [(a.hears, 0), (its_bell, 1), (a.question, 4), (a.answer, 5)])?
+    }
+    if its_bell >= 0 { yobu.wire.shut(its_bell) }
+    let .Some(pid) = pid else { a.end(); fail no }
+    a.pid = pid
+    a.child = yobu.wire.hold(pid) catch {
+        // Nobody else knows of it yet, so the number is still its own.
+        std.os.Errno { .. } => { let _ = std.sys.ProcSys.kill(pid, 9); a.end(); fail no }
+    }
+    a
+}
+
+fn spawn(program: str, image: str, digest: str, fds: [(i32, i32)]) -> i32 needs { yobu.wire.Sock, std.sys.ProcSys } fails { std.os.Errno } {
+    let acts = std.sys.SpawnActions { words: [0; 12] }
+    let _ = std.sys.ProcSys.actions_init(mut acts)
+    for (ours, its) in fds { let _ = std.sys.ProcSys.actions_dup(mut acts, ours, its) }
+    let _ = std.sys.ProcSys.actions_open(mut acts, 2, "/dev/null", std.os.O_WRONLY, 0)
+    let _ = std.sys.ProcSys.actions_open(mut acts, 3, image, std.os.O_RDONLY | std.os.O_NONBLOCK, 0)
+    let pid = std.sys.SpawnPid { value: 0 }
+    // posix_spawn answers its failure, it does not leave it in errno.
+    let code = try std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(acts), .None, ["yobu-plug", "awake", digest.clone(), "${yobu.wire.me()}"], [])
+    let _ = std.sys.ProcSys.actions_destroy(mut acts)
+    let code = code?
+    if code != 0 || pid.value <= 0 { fail std.os.Errno { code } }
+    pid.value
+}
+
+/// Its bell, for the shelf's loop: call `hear` when there is something to read. -1 when it is gone.
+pub fn Awake.bell(a: Awake) -> i32 { a.bell }
+pub fn Awake.is_gone(a: Awake) -> bool { a.pid == 0 }
+/// Until when `hear` wants to be called again, if an answer is awaited.
+pub fn Awake.until(a: Awake) -> Option<u64> { if a.due is .Some(_) { .Some(a.asked + PATIENCE) } else { .None } }
+
+/// How long it has worked so far. A process has a clock whose number is made of its own (CPUCLOCK_SCHED).
+fn Awake.work(a: Awake) -> i64 needs { Bell } {
+    let time: [i64; 2] = [0; 2]
+    let _ = Bell.clock((-a.pid - 1) * 8 + 2, mut time)
+    time[0] * 1_000_000_000 + time[1]
+}
+
+/// Asks about some cards. `false`: it is gone, or still has to answer the last question. A question at a time: so no
+/// answer can be taken for that of another one.
+pub fn Awake.ask(mut a: Awake, move q: Question) -> bool needs { Awakes } {
+    if a.pid == 0 || a.due is .Some(_) || q.is_empty() { return false }
+    // One that works when nobody has asked measures time or keeps the computer awake.
+    if a.number > 0 && a.work() - a.worked > REST { a.end(); return false }
+    a.number = a.number.wrapping_add(1)
+    // Its number, its length, and with that begins the question: how many cards.
+    let head = std.bytes.Bytes.with_capacity(12)
+    head.push_u32_le(a.number)
+    head.push_u32_le(q.bytes.len().to_u32() + 4)
+    head.push_u32_le(q.texts.len().to_u32())
+    let went: Option<bool> = try {
+        let n = std.os.FdAtSys.pwrite(a.question, q.bytes.view_of(), 12)?.to_u64() + std.os.FdAtSys.pwrite(a.question, head.view_of(), 0)?.to_u64()
+        n == q.bytes.len() + 12 && std.os.FdAtSys.write(a.rings, b"?")? == 1
+    }
+    if went != .Some(true) { a.end(); return false }
+    a.due = .Some(q)
+    a.asked = std.sys.Clock.now()
+    true
+}
+
+/// Looks whether there is an answer, and does not wait.
+pub fn Awake.hear(mut a: Awake) -> Heard needs { Awakes } {
+    if a.pid == 0 { return .Gone }
+    // One byte says that the wall is up, one that the answer is there. A byte more than that is a lie.
+    let got: [u8; 3] = [0; 3]
+    let n: u64 = match try std.os.FdAtSys.read(a.bell, mut got) {
+        .Ok(n) => if n > 0 { n.to_u64() } else { a.end(); return .Gone }
+        .Err(e) => {
+            if e.code != std.os.EAGAIN && e.code != std.os.EINTR || a.due is .Some(_) && std.sys.Clock.now() > a.asked + PATIENCE { a.end(); return .Gone }
+            return .Nothing
+        }
+    }
+    let rung = n
+    if !a.up {
+        if got[0] != 'W' { a.end(); return .Gone }
+        a.up = true
+        rung -= 1
+    }
+    if rung == 0 { return .Nothing }
+    let .Some(q) = std.mem.take(mut a.due) else { a.end(); return .Gone }
+    let looks: Option<Vec<Look>> = if rung == 1 { a.read(q) } else { .None }
+    match move looks {
+        .Some(looks) => { a.worked = a.work(); .Looks(looks) }
+        .None => { a.end(); .Gone }
+    }
+}
+
+/// The one copy of the answer, checked.
+fn Awake.read(a: Awake, q: Question) -> Option<Vec<Look>> needs { std.os.FdAtSys } {
+    let head: [u8; 8] = [0; 8]
+    let got = std.os.FdAtSys.pread(a.answer, mut head, 0) ?? 0
+    let n = std.bytes.load_u32_le(head, 4).to_u64()
+    if got != 8 || std.bytes.load_u32_le(head, 0) != a.number || n > ANSWER_ROOM - 8 { return .None }
+    let b: Vec<u8> = Vec.filled(n, 0)
+    if n > 0 && (std.os.FdAtSys.pread(a.answer, mut b, 8) ?? 0).to_u64() != n { return .None }
+    looks_of(q, b, a.names)
+}
+
+/// Waits for the answer, but at most for `time` nanoseconds.
+pub fn Awake.wait(mut a: Awake, time: u64) -> Heard needs { Awakes } {
+    let until = std.sys.Clock.now() + time
+    loop {
+        let heard = a.hear()
+        let .Some(late) = a.until() else { return heard }
+        let now = std.sys.Clock.now()
+        if now >= until { return heard }
+        // struct pollfd: the descriptor, then POLLIN.
+        let fds: [u64; 1] = [a.bell.to_u64() | 1 << 32]
+        let more = std.num.min(until, late + 1).saturating_sub(now)
+        let _ = Bell.wait(mut fds, 1, [(more / 1_000_000_000).to_i64(), (more % 1_000_000_000).to_i64()], 0)
+    }
+}
+
+/// Ends it, and does not wait for that: there are no more looks from now on, and `is_collected` says when nothing is left.
+pub fn Awake.end(mut a: Awake) needs { Awakes } {
+    if a.child >= 0 { yobu.wire.kill(a.child) }
+    a.pid = 0
+    for fd in [a.rings, a.hears, a.bell, a.question, a.answer] { if fd >= 0 { yobu.wire.shut(fd) } }
+    a.rings = -1
+    a.hears = -1
+    a.bell = -1
+    a.question = -1
+    a.answer = -1
+    a.due = .None
+}
+
+/// Whether nothing is left of a process that has ended. The kernel keeps its number until somebody has asked this, so ask
+/// when there is time.
+pub fn Awake.is_collected(mut a: Awake) -> bool needs { yobu.wire.Sock, std.os.Libc } {
+    if a.child >= 0 && yobu.wire.is_gone(a.child) { yobu.wire.shut(a.child); a.child = -1 }
+    a.child < 0
+}

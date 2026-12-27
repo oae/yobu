@@ -1,0 +1,259 @@
+/// `yobu plugin new` and `yobu plugin build`: the kit for people who write plugins. It turns a folder with Blood code
+/// into plugin.json and an image for each processor. An image has no system call in it and needs no library; what it is
+/// allowed to do is not decided here, but by the wall of `yobu-plug`, whoever has built it.
+/// Only text in Blood is taken, so that everybody can build it again and see that it is the same.
+namespace yobu.daemon
+
+pub extern service Kit {
+    /// The files of kit/, in the order of kit.c.
+    priv fn file(i: i32, mut len: u64) -> std.ffi.Ptr<u8> = "kit_file"
+}
+
+/// The files of a sample, in the order of kit.c.
+const SAMPLE_FILES: [str; 5] = ["plugin.json", "main.blood", "main_tests.blood", "door.blood", "package.blood"]
+const CLANG_FILE: i32 = 0
+const IMAGE_FILE: i32 = 1
+const TOOL_FILES: i32 = 2
+const LOOK_FILES: i32 = 7
+
+fn kit_text(i: i32) -> str needs { Kit, std.Unsafe } {
+    let n: u64 = 0
+    let at = Kit.file(i, mut n)
+    let b = std.bytes.Bytes.with_capacity(n)
+    for k in 0..n { b.push_byte(at.read_at(k)) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+/// A folder with a sample that works, to be changed.
+fn new_plugin(dir: str, look: bool) needs { Sys, Kit } fails { yobu.base.Fault } {
+    if std.sys.Fs.exists(dir) ?? true { fail fault("$dir is there already.") }
+    let bad = fault("$dir cannot be written.")
+    std.sys.Fs.make_dir_all(dir) catch { _ => fail bad }
+    for i in 0..SAMPLE_FILES.len() {
+        let text = kit_text((if look { LOOK_FILES } else { TOOL_FILES }) + i.to_i32())
+        std.sys.Fs.write("$dir/${SAMPLE_FILES[i]}", std.bytes.of_str(text)) catch { _ => fail bad }
+    }
+    std.sys.Fs.write("$dir/.gitignore", b"/build/\n/.blood/\n".to_vec()) catch { _ => fail bad }
+    print("$dir is a plugin. Its code is in main.blood, what Yobu shows of it in plugin.json.\n  cd $dir && blood test\n  yobu plugin build $dir")
+}
+
+// What goes in.
+
+/// So long a file of code may be.
+const SOURCE: u64 = 1 << 20
+
+/// The files with code of a folder, or a sentence about the first thing that does not belong there.
+fn sources_of(dir: str, package: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { yobu.base.Fault } {
+    let list = std.sys.Fs.list(dir) catch { _ => fail fault("$dir cannot be read.") }
+    list.sort_by_key(|f| f.name.clone())
+    let all: Vec<(str, str)> = []
+    for f in list {
+        let name = f.name.clone()
+        // Not a part of the plugin: nothing of these gets into the image.
+        if name.starts_with(".") || name == "build" || name == "plugin.json" || name.ends_with(".md") || name.starts_with("LICENSE") { continue }
+        if f.kind != .File { fail fault("$name is not a plain file. All code of a plugin is in one folder.") }
+        if !name.ends_with(".blood") {
+            fail fault("$name is not Blood. A plugin has no C, no assembler, no libraries and no files that cannot be read as text: others must be able to build it again.")
+        }
+        let raw = std.sys.Fs.read_regular_bounded_nofollow("$dir/$name", SOURCE) catch { _ => fail fault("$name cannot be read, or is longer than 1 MB.") }
+        let text = std.text.from_utf8_slice(raw.view_of()) catch { std.Malformed { .. } => fail fault("$name is not text.") }
+        for c in text.chars() {
+            if c != '\n' && c != '\t' && yobu.base.unseen(c) || yobu.base.turning(c) { fail fault("$name has a character that cannot be seen. Write it as \\u{${std.text.fmt_hex_u64(c.to_u64(), 1)}} instead.") }
+        }
+        if name == "door.blood" { continue }
+        if name == "workspace.blood" || name == "package.blood" && text != package {
+            fail fault("$name is not the one of the kit. A plugin has no other packages and no options for the compiler or the linker.")
+        }
+        if name != "package.blood" { all.push((name, text)) }
+    }
+    if !all.any(|f| f.0 == "main.blood") { fail fault("$dir has no main.blood.") }
+    all
+}
+
+/// door.blood with what plugin.json says. What of it gets here is a name of a function or out of lists of Yobu's.
+fn door_of(card: Card) -> str needs { Kit, std.Unsafe } {
+    let look = card.actions.is_empty()
+    let text = kit_text((if look { LOOK_FILES } else { TOOL_FILES }) + 3)
+    let new = ""
+    for a in card.actions { new.push("        \"${a.id}\" => try ${a.id}(text)\n") }
+    if look {
+        let names: Vec<str> = []
+        for n in card.names { names.push("\"$n\"") }
+        new = "const NAMES: [str; ${names.len()}] = [${std.text.join(names, ", ")}]\n"
+    }
+    // The lines of the sample that say the same for the sample.
+    let out = ""
+    let put = false
+    for line in text.lines() {
+        if !(if look { line.starts_with("const NAMES") } else { line.contains("=> try ") }) { out.push("$line\n") }
+        else if !put { out.push(new); put = true }
+    }
+    out
+}
+
+// What comes out.
+
+/// A kind of processor: its name here, its number in an ELF file, what clang calls it, the oldest one that will do, and
+/// what other systems keep for themselves there.
+struct Cpu { name: str, elf: u32, target: str, oldest: str, leave: str }
+const CPUS: [Cpu; 2] = [
+    Cpu { name: "x64", elf: 62, target: "x86_64-linux-gnu", oldest: "-march=x86-64-v3", leave: "-mno-red-zone" }
+    Cpu { name: "arm64", elf: 183, target: "aarch64-linux-gnu", oldest: "-march=armv8.2-a", leave: "-ffixed-x18" }
+]
+/// Of an image, in memory and in the file. macOS and some Linux on ARM have pages of this size.
+const PAGE: u64 = 16384
+const IMAGE: u64 = 4 << 20
+
+fn u16_of(b: [u8], at: u64) -> u64 fails { yobu.base.Fault } { if b.len() < 2 || at > b.len() - 2 { fail fault(NO_IMAGE) }; std.bytes.load_u16_le(b, at).to_u64() }
+fn u32_of(b: [u8], at: u64) -> u64 fails { yobu.base.Fault } { if b.len() < 4 || at > b.len() - 4 { fail fault(NO_IMAGE) }; std.bytes.load_u32_le(b, at).to_u64() }
+fn u64_of(b: [u8], at: u64) -> u64 fails { yobu.base.Fault } { if b.len() < 8 || at > b.len() - 8 { fail fault(NO_IMAGE) }; std.bytes.load_u64_le(b, at) }
+const NO_IMAGE: str = "The linker made something that is not a plugin."
+
+/// Turns the file of the linker into an image: a page that says what is where, then the memory as it is to be, without the
+/// zeros at its end. All that is left to do when it is loaded is to add its address to a few numbers.
+fn pack(elf: [u8], cpu: Cpu) -> Vec<u8> fails { yobu.base.Fault } {
+    if elf.len() < 64 || elf[0..4] != b"\x7fELF" || u16_of(elf, 18)? != cpu.elf.to_u64() { fail fault(NO_IMAGE) }
+    let entry = u64_of(elf, 24)?
+    let parts = u64_of(elf, 32)?
+    let memory = std.bytes.Bytes.new()
+    memory.resize(2 * IMAGE, 0)
+    let (code, data, end, dynamic) = (0u64, 0u64, 0u64, 0u64)
+    for i in 0..u16_of(elf, 56)? {
+        let at = parts + i * 56
+        let (from, to, size, room) = (u64_of(elf, at + 8)?, u64_of(elf, at + 16)?, u64_of(elf, at + 32)?, u64_of(elf, at + 40)?)
+        match u32_of(elf, at)? {
+            1 => {
+                if size > room || room > IMAGE || to > IMAGE || from > elf.len() || size > elf.len() - from { fail fault(NO_IMAGE) }
+                memory.copy_from_slice(to, elf, from, size)
+                match u32_of(elf, at + 4)? {
+                    4 => {}
+                    5 => { if code != 0 { fail fault(NO_IMAGE) }; code = to }
+                    6 => { if data == 0 { data = to } }
+                    _ => fail fault(NO_IMAGE)
+                }
+                end = std.num.max(end, to + room)
+            }
+            2 => dynamic = to
+            // What a thread has for itself, or a program that is to load it.
+            7 | 3 => fail fault(NO_IMAGE)
+            _ => {}
+        }
+    }
+    let end = (end + PAGE - 1) / PAGE * PAGE
+    if code == 0 || data <= code || dynamic == 0 || entry < code || entry >= data || (code | data) % PAGE != 0 { fail fault(NO_IMAGE) }
+    let (table, places) = (0u64, 0u64)
+    let at = dynamic
+    while u64_of(memory.view_of(), at)? != 0 {
+        let value = u64_of(memory.view_of(), at + 8)?
+        match u64_of(memory.view_of(), at)? {
+            7 => table = value
+            8 => places = value / 24
+            // Libraries, calls that are looked up later, and code that runs before the door is opened.
+            1 | 2 | 12 | 25 => fail fault(NO_IMAGE)
+            _ => {}
+        }
+        at += 16
+    }
+    if places > PAGE / 4 - 8 { fail fault(NO_IMAGE) }
+    let relative: u64 = if cpu.elf == 62 { 8 } else { 1027 }
+    let head = std.bytes.Bytes.with_capacity(PAGE)
+    for i in 0..places {
+        let at = table + i * 24
+        let place = u64_of(memory.view_of(), at)?
+        if u64_of(memory.view_of(), at + 8)? != relative || place < data || place > end - 8 { fail fault(NO_IMAGE) }
+        memory.copy_within(place, at + 16, 8)
+        head.push_u32_le(place.to_u32())
+    }
+    let travels = end
+    while travels > data && memory.view_of()[travels - 1] == 0 { travels -= 1 }
+    if PAGE + travels > IMAGE { fail fault("The plugin is larger than 4 MB.") }
+    let out = std.bytes.Bytes.with_capacity(PAGE + travels)
+    out.push_str("YPI2")
+    for n in [cpu.elf.to_u64(), entry, code, data, travels, end, places] { out.push_u32_le(n.to_u32()) }
+    out.push_bytes(head.view_of())
+    out.resize(PAGE, 0)
+    out.push_bytes(memory.view_range(0, travels))
+    out.into_vec()
+}
+
+/// Runs a tool in a folder with nothing of this environment but where to find programs. What it says is only shown when
+/// it fails.
+fn tool(dir: str, name: str, args: [str], more: [str]) -> str needs { Sys } fails { yobu.base.Fault } {
+    let c = std.sys.command(name)
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.in_dir(mut c, dir)
+    let env: Vec<str> = ["PATH=${std.sys.Env.var_non_empty("PATH") ?? "/usr/bin"}", "HOME=${std.sys.Env.var_non_empty("HOME") ?? dir}"]
+    for m in more { env.push(m.clone()) }
+    c.env = .Some(env)
+    let out = std.sys.Process.run_status(c) catch { _ => fail fault("$name is missing. A plugin is built with Blood 0.0.22, clang and lld.") }
+    if out.status is .Code(0) { return out.stdout }
+    std.sys.Stdio.eprintln("${out.stdout}${out.stderr}".trim())
+    fail fault("$name found something wrong with the plugin.")
+}
+
+/// Asks `yobu-plug` what is in a plugin.json.
+fn read_card(json: [u8]) -> Card needs { Sys } fails { yobu.base.Fault } {
+    let no = fault("yobu-plug did not answer.")
+    let poll = std.sys.Poll.open() catch { _ => fail no }
+    defer std.sys.Poll.close(mut poll) ?? ()
+    let r = Run.start(yobu.base.sibling("yobu-plug"), Ask.card(json)?, mut poll, std.sys.Token { raw: 1 }, std.sys.Clock.now())?
+    let timers = std.sys.TimerHeap.new()
+    let ready: Vec<std.sys.PollEvent> = []
+    loop {
+        match r.turn(mut poll, std.sys.Clock.now()) {
+            .Wait(at) => timers.set(0, .Some(at))
+            .Done(.Card(card)) => return card
+            .Done(.Failed(why)) => fail fault(why)
+            .Done(_) => fail no
+        }
+        let _ = std.sys.Poll.wait_timers(mut poll, mut timers, mut ready, .None) catch { _ => fail no }
+    }
+}
+
+/// Makes `out` with plugin.json and an image for each processor from the plugin in `dir`.
+fn build_plugin(dir: str, out: str) needs { Sys, Kit } fails { yobu.base.Fault } {
+    let json = std.sys.Fs.read_regular_bounded("$dir/plugin.json", PLUG_JSON) catch { _ => fail fault("$dir has no plugin.json, or one that is longer than 4 KB.") }
+    let card = read_card(json.view_of())?
+    if card.list != "" { fail fault("This plugin is a list. Nothing in it has to be built.") }
+    let name = if card.actions.is_empty() { "look" } else { "tool" }
+    let package = kit_text((if card.actions.is_empty() { LOOK_FILES } else { TOOL_FILES }) + 4)
+    let sources = sources_of(dir, package)?
+    if !tool("/", "blood", ["--version"], [])?.starts_with("blood 0.0.22 ") { fail fault("A plugin is built with Blood 0.0.22, no other version.") }
+
+    let work = "${std.sys.temp_dir()}/yobu-build-${yobu.base.hex(yobu.base.random_bytes(8)?)}"
+    std.sys.Fs.create_dir_mode(work, 0o700) catch { _ => fail fault("There is no room for the build.") }
+    defer std.sys.Fs.remove_tree(work) ?? ()
+    let made: Vec<(str, Vec<u8>)> = [("plugin.json", json.into_vec())]
+    try {
+        std.sys.Fs.create_dir_mode("$work/$name", 0o700)?
+        for (file, text) in [
+            ("workspace.blood", "Workspace { members: [\"$name\"], toolchain: \"0.0.22\" }\n"), ("image.c", kit_text(IMAGE_FILE))
+            ("$name/package.blood", package), ("$name/door.blood", door_of(card))
+        ] { std.sys.Fs.write("$work/$file", std.bytes.of_str(text))? }
+        for (file, text) in sources { std.sys.Fs.write("$work/$name/$file", std.bytes.of_str(text))? }
+        let clang = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$work/clang"), .CreateNew, 0o700)?
+        let wrote = try std.sys.Fs.write_all(clang, std.bytes.of_str(kit_text(CLANG_FILE)).view_of())
+        std.sys.Fs.close_quiet(move clang)
+        wrote?
+    } catch { std.sys.IoError { .. } => fail fault("There is no room for the build.") }
+    // Another name of clang, for systems where the version belongs to it.
+    let clang = std.sys.Env.var_non_empty("BLOOD_CC") ?? "clang"
+    for cpu in CPUS {
+        let _ = tool(work, "blood", ["build", name.clone(), "--emit", "staticlib", "--target", "linux-${cpu.name}", "-o", "plugin.a"], [
+            "BLOOD_QUERY_V2_COLD=1", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_LIBLLVM=0", "BLOOD_CC=$work/clang", "YOBU_CLANG=$clang"
+        ])?
+        let _ = tool(work, clang, [
+            "--no-default-config", "--target=${cpu.target}", cpu.oldest.clone(), cpu.leave.clone(), "-std=gnu17", "-O2", "-fPIC", "-ffreestanding", "-fno-stack-protector"
+            "-fno-asynchronous-unwind-tables", "-fvisibility=hidden", "-Wall", "-Wextra", "-Werror", "image.c", "plugin.a", "-shared", "-nostdlib", "-fuse-ld=lld"
+            "-Wl,-Bsymbolic,--gc-sections,--build-id=none,-s,--exclude-libs,ALL,--no-eh-frame-hdr", "-Wl,-z,defs,-z,separate-loadable-segments,-z,max-page-size=$PAGE"
+            "-Wl,-e,yobu_image", "-o", "plugin.elf"
+        ], [])?
+        let elf = std.sys.Fs.read("$work/plugin.elf") catch { _ => fail fault(NO_IMAGE) }
+        made.push(("${cpu.name}.img", pack(elf, cpu)?))
+    }
+    std.sys.Fs.make_dir_all(out) catch { _ => fail fault("$out cannot be written.") }
+    for (file, bytes) in made {
+        std.sys.Fs.write_atomic("$out/$file", bytes) catch { _ => fail fault("$out cannot be written.") }
+        print("$out/$file  ${bytes.len()} bytes")
+    }
+}

@@ -1,0 +1,84 @@
+/// The door: whether what a plugin made of a text is let in. It looks at one piece in each turn of the daemon's loop, so
+/// no answer holds that up, whatever the plugin put into it. `yobu.base.let_in` is the same rule in one go; the hosts of
+/// links, which it finds too, nobody looks for here yet.
+namespace yobu.daemon
+
+/// So many bytes are looked at in one turn. That is a third of a millisecond of work, and 1.7 for the worst that there is.
+const LOOK: u64 = 131072
+
+/// How often each character was met. It takes 256 places for each group of 256 that one of them is from: a megabyte at
+/// the most, whatever comes, and finding a place takes the same time for each.
+struct Tally { group: Vec<u16>, n: Vec<u32> }
+fn Tally.place(mut t: Tally, c: u32) -> u64 {
+    if t.group.is_empty() { t.group = Vec.filled(0x1100, 0) }
+    let g = (c >> 8).to_u64()
+    if t.group[g] == 0 {
+        t.n.append_move(Vec.filled(256, 0))
+        t.group[g] = (t.n.len() / 256).to_u16()
+    }
+    (t.group[g].to_u64() - 1) * 256 + (c & 255).to_u64()
+}
+
+/// An answer that is being looked at.
+struct Door {
+    original: str
+    answer: str
+    /// Up to here the answer was looked at, and the original counted. That is only done for an answer with a character
+    /// that cannot be seen.
+    at: u64 = 0
+    counted: u64 = 0
+    odd: bool = false
+    /// Something in the answer can be seen.
+    shows: bool = false
+    /// How many more of each character that cannot be seen the answer may have.
+    left: Tally = Tally { group: [], n: [] }
+}
+
+/// Starts to look at what a plugin made of `original`. All failures are sentences of Yobu's own.
+fn Door.new(move original: str, bytes: [u8]) -> Door fails { yobu.base.Fault } {
+    if bytes.len() > yobu.base.PLUG_ANSWER { fail fault("The answer is too long.") }
+    let answer = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail fault("The answer is broken.") }
+    Door { original, answer }
+}
+
+/// Moves `at` to the next character that cannot be seen, or behind `to`. Line breaks and tabs are always allowed, so it
+/// goes past them.
+fn next_unseen(t: str, mut at: u64, to: u64, mut shows: bool) -> Option<std.text.Decoded> {
+    while at < to {
+        let b = t.byte(at)
+        if b > ' ' && b < 0x7f { shows = true; at += 1; continue }
+        if b == ' ' || b == '\n' || b == '\t' || b == '\r' && at + 1 < t.len() && t.byte(at + 1) == '\n' { at += 1; continue }
+        let d = std.text.decode_char_bounded(t, at, t.len())
+        if yobu.base.unseen(d.c) { return .Some(d) }
+        shows = true
+        at += d.len
+    }
+    .None
+}
+
+/// Looks at the next piece. When all is seen it is the answer, and the hosts of its links that the original did not have.
+fn Door.turn(mut d: Door) -> Option<(str, Vec<str>)> fails { yobu.base.Fault } {
+    if d.odd && d.counted < d.original.len() {
+        let to = std.num.min(d.counted + LOOK, d.original.len())
+        let any = false
+        while next_unseen(d.original, mut d.counted, to, mut any) is .Some(c) {
+            let i = d.left.place(c.c)
+            d.left.n[i] += 1
+            d.counted += c.len
+        }
+        return .None
+    }
+    let to = std.num.min(d.at + LOOK, d.answer.len())
+    while next_unseen(d.answer, mut d.at, to, mut d.shows) is .Some(c) {
+        if yobu.base.turning(c.c) { fail fault("The answer has characters that turn the direction of writing.") }
+        // The first one. What the original has of them comes first, then it goes on from here.
+        if !d.odd { d.odd = true; return .None }
+        let i = d.left.place(c.c)
+        if d.left.n[i] == 0 { fail fault("The answer has new characters that cannot be seen.") }
+        d.left.n[i] -= 1
+        d.at += c.len
+    }
+    if d.at < d.answer.len() { return .None }
+    if !d.shows { fail fault("The answer is empty.") }
+    .Some((std.mem.take(mut d.answer), []))
+}

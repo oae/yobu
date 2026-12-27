@@ -826,6 +826,36 @@ test "a long text is covered until it is judged to its end, and stays so if ther
     }
 }
 
+test "what only `clip_covered` hides is hidden for all who ask for a clip" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let cfg = yobu.base.Config {}
+        // One with its secret at the end, one that is not judged yet, a link and a picture, both found by a newer detector.
+        let long = s.insert(text("${"word ".repeat(9000)} password: made-up-9"), cfg, 1)?
+        s.cover(long.id)?
+        let waits = s.insert(yobu.base.Capture { kind: "code", ..text("line ".repeat(9000)) }, cfg, 2)?
+        assert long.rest > 0 && waits.rest > 0 && s.waiting()? == [waits.id]
+        let link = add(mut s, yobu.base.Capture { kind: "url", ..text("https://page.test/?key=made-up") }, 3)?
+        let shot = add(mut s, image("made up"), 4)?
+        s.cover(link)?
+        s.cover(shot)?
+        let own = s.db.numbers("SELECT id FROM clips WHERE sensitive<>0")?
+        assert own.is_empty()
+        for id in [long.id, waits.id, link, shot] {
+            assert covered(s, id) && !s.plain(id)? && s.payload(id)? is .Some(st) && st.sensitive
+            assert !s.classify(id, id, "d", "rust", 0.5, "Rust snippet")? && !s.vision_enqueue(id, "manual", 5)?
+        }
+        for (words, kind, id) in [("word", "", long.id), ("line", "code", waits.id), ("page", "url", link)] {
+            let found = s.query(words, kind, 9, 5)?
+            assert found.len() == 1 && found[0].id == "$id" && found[0].sensitive && found[0].metadata.theme is .None
+        }
+        assert s.unjudged(1)? == .Some([]) && s.vision_reindex(true, 5)? == 0 && s.vision_status()?.eligible == 0
+        // Judged to its end it is free; one with a secret never is.
+        assert s.harmless(waits.id)? == 2 && !covered(s, waits.id) && s.plain(waits.id)? && s.harmless(long.id)? == 0 && covered(s, long.id)
+    }
+}
+
 /// The query of the older program on the same rows, word for word but for `c.id DESC`: it left the order within a second open.
 fn today(s: Store, query: str, limit: i64, now: i64) -> Vec<str> needs { Sqlite } fails { yobu.base.Fault } {
     let columns = "c.id,c.mime,c.kind,c.title,c.preview,c.size,c.created_at,c.source_id,c.source_name,c.source_icon,c.source_confidence,c.favorite,c.sensitive,c.placeholder,cc.language"

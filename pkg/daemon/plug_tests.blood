@@ -1,0 +1,415 @@
+/// The daemon's side of a plugin: with programs that lie, hang and break, and with the real one from build/ and the
+/// plugins that scripts/build-test-plugins.sh makes.
+namespace yobu.daemon
+
+bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock }
+
+/// The time that this thread has worked, to a few milliseconds. What else the computer does is not in it.
+fn worked() -> u64 needs { std.sys.Fs } fails { yobu.base.Fault, std.sys.IoError } {
+    let t = std.text.from_utf8_lossy(std.sys.Fs.read("/proc/thread-self/schedstat")?)
+    std.num.parse_u64(t.split(" ")[0]) catch { _ => fail fault("schedstat") }
+}
+
+/// What `scripts/build-plug.sh` makes.
+const REAL: str = "build/yobu-plug"
+
+const ODD: str = "build/test-plugins/odd"
+/// Asks the real program for an action of a plugin from build/test-plugins.
+fn real(plugin: str, action: str, text: str) -> Ask needs { std.sys.Fs } fails { yobu.base.Fault, std.sys.IoError } {
+    let image = "$plugin/${own_image()}"
+    Ask.run(image, yobu.base.hex(std.hash.blake3(std.sys.Fs.read(image)?)), action, text)?
+}
+
+/// How a run went: the reply, how often the loop had to look after it, the most work in one turn, and how long all took.
+struct Went { reply: Reply, turns: u64, longest: u64, all: u64 }
+
+/// Runs `program` the way the daemon's loop would, but for at most `time`.
+fn went(program: str, move ask: Ask, time: u64) -> Went needs { Machine } fails { yobu.base.Fault, std.sys.IoError } {
+    let from = std.sys.Clock.now()
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    let r = Run.start(program, move ask, mut poll, std.sys.Token { raw: 1 }, from)?
+    r.until = from + time
+    let pid = r.pid
+    let timers = std.sys.TimerHeap.new()
+    let ready: Vec<std.sys.PollEvent> = []
+    timers.set(0, .Some(r.until))
+    let longest: u64 = 0
+    let turns: u64 = 0
+    loop {
+        let _ = std.sys.Poll.wait_timers(mut poll, mut timers, mut ready, .None)?
+        let before = worked()?
+        let step = r.turn(mut poll, std.sys.Clock.now())
+        longest = std.num.max(longest, worked()? - before)
+        turns += 1
+        match move step {
+            .Wait(at) => timers.set(0, .Some(at))
+            .Done(reply) => {
+                // Not even a zombie is left, and who asks twice gets nothing.
+                assert !std.sys.Fs.exists("/proc/$pid")? && r.pid == 0 && r.to == -1 && r.from == -1
+                assert r.turn(mut poll, std.sys.Clock.now()) is .Done(.Failed(_))
+                return Went { reply, turns, longest, all: std.sys.Clock.now() - from }
+            }
+        }
+    }
+}
+
+/// A shell script in place of the program.
+fn liar(dir: str, script: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$dir/host"
+    std.sys.Fs.remove(path) ?? ()
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, 0o700)?
+    let wrote = try std.sys.Fs.write_all(fd, std.bytes.of_str("#!/bin/sh\n$script\n").view_of())
+    std.sys.Fs.close_quiet(move fd)
+    wrote?
+    path
+}
+fn lies(dir: str, script: str, move ask: Ask, time: u64) -> Went needs { Machine } fails { yobu.base.Fault, std.sys.IoError } { went(liar(dir, script)?, move ask, time)? }
+
+test "a plugin: one that somebody else has collected did not finish, and nothing is killed" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
+        std.sys.Process.ignore_sigpipe()
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let poll = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poll) ?? ()
+        let r = Run.start(liar(dir.path(), "$READS printf '\\002\\000\\000\\000Ta'")?, small()?, mut poll, std.sys.Token { raw: 1 }, std.sys.Clock.now())?
+        while r.got.len() < 7 { let _ = r.turn(mut poll, std.sys.Clock.now()) }
+        let status = std.sys.SpawnStatus { value: 0 }
+        assert std.sys.ProcSys.wait(r.pid, mut status, 0)? == r.pid
+        let step = r.turn(mut poll, std.sys.Clock.now())
+        while step is .Wait(_) { step = r.turn(mut poll, std.sys.Clock.now()) }
+        assert step == .Done(failed(ENDED))
+    }
+}
+
+const TURNS: str = "The answer has characters that turn the direction of writing."
+const NEW: str = "The answer has new characters that cannot be seen."
+const EMPTY: str = "The answer is empty."
+
+/// Why the door does not let an answer in, "" when it does.
+fn at_door(original: str, answer: str) -> str {
+    let d = Door.new(original.clone(), std.bytes.of_str(answer).view_of()) catch { yobu.base.Fault { why } => return why }
+    loop {
+        let before = d.at + d.counted
+        let got = d.turn() catch { yobu.base.Fault { why } => return why }
+        // Never far in one turn.
+        assert d.at + d.counted < before + LOOK + 4
+        if move got is .Some((text, hosts)) { assert text == answer && hosts.is_empty(); return "" }
+    }
+}
+
+fn in_one_go(original: str, answer: str) -> str {
+    let r = try yobu.base.let_in(original, std.bytes.of_str(answer).view_of())
+    if r is .Err(f) { f.why.clone() } else { "" }
+}
+
+fn parts(t: str, c: str) -> u64 { t.replace("\r\n", "").split(c).len() }
+
+test "the door: of each character that cannot be seen no more than the original has" {
+    for (original, answer, why) in [
+        ("", "", EMPTY), ("a\u{200d}", " \n\t\r\n", EMPTY), ("a\u{200d}", "\u{200d}", EMPTY), ("", "a \n\tb\r\n", "")
+        ("\u{202e}", "a\u{202e}", TURNS), ("\u{200f}", "a\u{200f}", TURNS), ("", "a\rb", NEW), ("\r", "a\r", ""), ("\r\n", "a\r", NEW)
+        ("\u{200d}", "a\u{200d}", ""), ("\u{200d}", "\u{200d}a\u{200d}", NEW), ("\u{200d}\u{fe0f}", "\u{fe0f}a\u{200d}", ""), ("\u{200d}\u{200d}", "a\u{200d}\u{fe0f}", NEW)
+        ("\u{e000}\u{f0000}\u{10fffd}", "a\u{10fffd}\u{e000}\u{f0000}", ""), ("\u{e000}\u{f0000}", "a\u{f0001}", NEW), ("\u{e000}\u{f0000}", "a\u{e001}", NEW)
+    ] { assert at_door(original, answer) == why }
+    // Where one piece ends and the next begins.
+    for n in LOOK - 5..LOOK + 2 {
+        let a = "a".repeat(n)
+        for (original, answer, why) in [
+            ("", "\r\nb", ""), ("", "\rb", NEW), ("", "\u{f0000}", NEW), ("\u{f0000}ü", "\u{f0000}ü", ""), ("\u{f0000}", "\u{f0000}\u{f0000}", NEW), ("\r\n\r", "\r\r\n", "")
+        ] { for both in ["$a", "$a$a", "$a\u{200d}$a"] { assert at_door("$both$original", "$both$answer") == why } }
+    }
+    // The same as the rule in one go, for the characters that cannot be seen and those beside them.
+    let last = false
+    for c in 0u32..0x30000 {
+        if c >= 0xd800 && c < 0xe000 { continue }
+        let x = std.text.from_scalar(std.text.Char(c))
+        let is = yobu.base.unseen(c)
+        if !is && !last { continue }
+        last = is
+        for (original, answer) in [("a", "a$x"), ("$x", "a$x"), ("$x", "$x$x a")] { assert at_door(original, answer) == in_one_go(original, answer) }
+        assert (at_door(x, x) == "") == (in_one_go(x, x) == "")
+    }
+    // Against the same rule in plain words, with many short texts.
+    let some = ["a", " ", "\n", "\r", "\t", "ü", "\u{200d}", "\u{fe0f}", "\u{e001}", "\u{f0001}", "\u{1}"]
+    let x: u64 = 7
+    let good: u64 = 0
+    for _ in 0..3000 {
+        let texts: Vec<str> = []
+        for _ in 0..2 {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let t = ""
+            for i in 0..(x >> 60) { t = "$t${some[(x >> 8 + i * 3) % some.len()]}" }
+            texts.push(t)
+        }
+        let more = false
+        for c in ["\r", "\u{200d}", "\u{fe0f}", "\u{e001}", "\u{f0001}", "\u{1}"] { if parts(texts[1], c) > parts(texts[0], c) { more = true } }
+        let shows = texts[1].contains("a") || texts[1].contains("ü")
+        assert at_door(texts[0], texts[1]) == if more { NEW } else if shows { "" } else { EMPTY }
+        assert shows != (in_one_go(texts[0], texts[1]) == EMPTY)
+        if shows && !more { good += 1 }
+    }
+    assert good > 200
+}
+
+/// Reads the whole request of `small()` and drops it.
+const READS: str = "printf W; /usr/bin/head -c 15 >/dev/null; "
+const ANY: str = "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+fn small() -> Ask fails { yobu.base.Fault } { Ask.run("/dev/null", ANY, "run", "text")? }
+fn failed(why: str) -> Reply { .Failed(why.clone()) }
+
+test "a plugin: only one whole answer and a clean end count" {
+    assert small()?.bytes.len() == 15
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
+        std.sys.Process.ignore_sigpipe()
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let long = "The answer is too long."
+        let slow = "The plugin took too long."
+        for (script, reply) in [
+            ("printf '\\004\\000\\000\\000Tabc'", Reply.Text("abc", []))
+            // It comes in pieces.
+            ("printf '\\004\\000'; /usr/bin/sleep 0.02; printf '\\000\\000T'; /usr/bin/sleep 0.02; printf ab; /usr/bin/sleep 0.02; printf c", Reply.Text("abc", []))
+            ("printf '\\001\\000\\000\\000F'", failed("The plugin failed."))
+            // Cut.
+            ("", failed(ENDED)), ("printf '\\004\\000'", failed(ENDED)), ("printf '\\004\\000\\000\\000Tab'", failed(ENDED))
+            // Broken: no length, an unknown kind or one that only a plugin.json has, bytes that are no text.
+            ("printf '\\000\\000\\000\\000'", failed(BROKEN)), ("printf '\\002\\000\\000\\000Xa'", failed(BROKEN)), ("printf '\\001\\000\\000\\000N'", failed(BROKEN))
+            ("printf '\\002\\000\\000\\000T\\377'", failed("The answer is broken."))
+            // Empty and too long.
+            ("printf '\\001\\000\\000\\000T'", failed(EMPTY)), ("printf '\\002\\011\\075\\000T'; exec /usr/bin/cat /dev/zero", failed(long)), ("printf '\\377\\377\\377\\377T'", failed(long))
+            // More than one: another one, one byte, without an end.
+            ("printf '\\002\\000\\000\\000Ta\\002\\000\\000\\000Tb'", failed(BROKEN)), ("printf '\\002\\000\\000\\000Ta'; /usr/bin/sleep 0.05; printf x", failed(BROKEN))
+            ("printf '\\002\\000\\000\\000Ta'; exec /usr/bin/yes", failed(BROKEN)), ("exec /usr/bin/cat /dev/zero", failed(BROKEN))
+            // A whole answer, and then no clean end.
+            ("printf '\\002\\000\\000\\000Ta'; exit 3", failed(ENDED)), ("printf '\\002\\000\\000\\000Ta'; kill -9 $$$$", failed(ENDED))
+            ("printf '\\002\\000\\000\\000Ta'; exec /usr/bin/sleep 9", failed(slow)), ("printf '\\002\\000\\000\\000Ta'; exec >/dev/null; exec /usr/bin/sleep 9", failed(slow))
+            // Never.
+            ("exec /usr/bin/sleep 9", failed(slow)), ("while :; do :; done", failed(slow)), ("while :; do printf '\\004'; done", failed(long))
+        ] {
+            let w = lies(dir.path(), "$READS$script", small()?, 400 * MS)?
+            assert w.reply == reply
+            assert w.longest < 20 * MS && w.all < 1500 * MS
+            // One each millisecond at the most while it is waited for, and one for each of its pieces.
+            assert w.turns < 40 + w.all / MS
+        }
+        // The fields of a plugin.json are never this long.
+        assert lies(dir.path(), "$READS printf '\\002\\040\\000\\000T'; exec /usr/bin/sleep 9", Ask.card(b"made up one")?, 400 * MS)?.reply == failed(BROKEN)
+    }
+}
+
+test "a plugin: stopped while its answer is looked at, there is no answer" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
+        std.sys.Process.ignore_sigpipe()
+        let poll = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poll) ?? ()
+        let r = Run.start(REAL, real(ODD, "same", "a".repeat(yobu.base.PLUG_TEXT))?, mut poll, std.sys.Token { raw: 1 }, std.sys.Clock.now())?
+        while !r.looking { assert r.turn(mut poll, std.sys.Clock.now()) is .Wait(_) }
+        assert r.pid == 0
+        r.stop("stopped")
+        assert r.turn(mut poll, std.sys.Clock.now()) == .Done(failed("stopped"))
+    }
+}
+
+test "a plugin: nothing is sent before the wall is up, and nothing of the daemon's is handed on" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
+        std.sys.Process.ignore_sigpipe()
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let got = "${dir.path()}/got"
+        for (first, reply) in [("", "The plugin took too long."), ("printf X;", BROKEN), ("exit 9;", "The plugin could not be started."), ("exit 8;", "The plugin's file is not the one that was allowed."), ("exit 7;", "Not made for this kind of processor.")] {
+            std.sys.Fs.write(got, [])?
+            let w = lies(dir.path(), "$first exec /usr/bin/tee $got", small()?, 300 * MS)?
+            assert w.reply == failed(reply) && std.sys.Fs.read(got)?.is_empty()
+        }
+        let w = lies(dir.path(), "printf W; /usr/bin/head -c 15 >$got", small()?, 5 * SECOND)?
+        assert w.reply == failed(ENDED) && std.sys.Fs.read(got)? == b"\x03\0\0\0\x04\0\0\0runtext".to_vec()
+        // One that never reads a large text, and one that goes away in the middle of it.
+        let large = "a".repeat(yobu.base.PLUG_TEXT)
+        for (script, reply) in [("printf W; exec /usr/bin/sleep 9", "The plugin took too long."), ("printf W; /usr/bin/head -c 9000 >$got", ENDED)] {
+            let w = lies(dir.path(), script, Ask.run("/dev/null", ANY, "run", large)?, 300 * MS)?
+            assert w.reply == failed(reply) && w.longest < 200 * MS
+        }
+        let poll = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poll) ?? ()
+        // What a program is started with. The shell itself sets PWD and the like, so this looks from outside.
+        let r = Run.start(liar(dir.path(), "read line")?, small()?, mut poll, std.sys.Token { raw: 1 }, std.sys.Clock.now())?
+        // For a moment it still shows what this program was started with. When it waits for its input it is itself.
+        let end = "/host\0once\0$ANY\0${yobu.wire.me()}\0"
+        while !std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${r.pid}/cmdline")?).ends_with(end) || !std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${r.pid}/status")?).contains("State:\tS") {}
+        assert std.sys.Fs.read("/proc/${r.pid}/environ")?.is_empty()
+        r.stop("stopped")
+        r.stop("another word changes nothing")
+        let step = r.turn(mut poll, std.sys.Clock.now())
+        while step is .Wait(_) { step = r.turn(mut poll, std.sys.Clock.now()) }
+        assert step == .Done(failed("stopped"))
+        assert (try Run.start("${dir.path()}/gone", small()?, mut poll, std.sys.Token { raw: 1 }, 0)) is .Err(_)
+    }
+}
+
+test "a plugin: the real program, with an image" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
+        std.sys.Process.ignore_sigpipe()
+        for (action, text, reply) in [
+            ("same", "ü", Reply.Text("ü", [])), ("same", "fail", failed("The plugin failed.")), ("nothing", "a", failed("The plugin failed."))
+            ("same", "", failed(EMPTY)), ("same", "a\u{200d}b", Reply.Text("a\u{200d}b", []))
+            ("twice", "a\u{200d}b", failed(NEW)), ("hidden", "a", failed(NEW))
+            // What goes wrong in a plugin ends it, and is never taken for an answer.
+            ("hang", "a", failed(ENDED)), ("deep", "a", failed(ENDED)), ("full", "a", failed(ENDED)), ("trap", "a", failed(ENDED))
+            ("huge", "a", failed("The answer is too long."))
+        ] {
+            let w = went(REAL, real(ODD, action, text)?, 5 * SECOND)?
+            assert w.reply == reply
+        }
+        let large = "ü".repeat(yobu.base.PLUG_TEXT / 2)
+        assert went(REAL, real(ODD, "same", large)?, 5 * SECOND)?.reply == .Text(large, [])
+        // No answer holds up the loop, whatever is in it, and once it is stopped nothing wakes that again and again.
+        let hidden = "a${"\u{1}".repeat(yobu.base.PLUG_TEXT - 1)}"
+        for (action, text, reply) in [
+            ("blind", "a", failed(NEW)), ("blinds", "a", failed(NEW)), ("same", hidden.clone(), Reply.Text(hidden.clone(), [])), ("twice", hidden, failed(NEW))
+            ("wide", "a", Reply.Text("ü".repeat(yobu.base.PLUG_ANSWER / 2), [])), ("heavy", "a".repeat(yobu.base.PLUG_TEXT), failed("The answer is too long."))
+        ] {
+            let w = went(REAL, real(ODD, action, text)?, 5 * SECOND)?
+            assert w.reply == reply
+            assert w.longest < 20 * MS
+            assert w.turns < 400 + w.all / MS
+        }
+    }
+}
+
+test "a plugin: only the file that was allowed is run" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
+        std.sys.Process.ignore_sigpipe()
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let copy = "${dir.path()}/plugin.img"
+        let ask = real(ODD, "same", "a")?
+        let good = std.sys.Fs.read(ask.image)?
+        let changed = good.clone()
+        changed[good.len() - 1] = changed[good.len() - 1] ^ 1
+        for (bytes, reply) in [(good.clone(), Reply.Text("a", [])), (changed, failed(OTHER)), (good.view_range(0, good.len() - 1).to_vec(), failed(OTHER)), ([], failed(OTHER))] {
+            std.sys.Fs.write(copy, bytes)?
+            ask.image = copy.clone()
+            let w = went(REAL, ask.clone(), 5 * SECOND)?
+            assert w.reply == reply
+        }
+        // No image at all, although it is the one that was allowed.
+        let nothing: Vec<u8> = Vec.filled(20000, 7)
+        std.sys.Fs.write(copy, nothing)?
+        let not_one = Ask.run(copy, yobu.base.hex(std.hash.blake3(nothing)), "same", "a")?
+        assert went(REAL, not_one, 5 * SECOND)?.reply == failed("The plugin could not be started.")
+        // A folder and a pipe, which would make somebody wait. What is not there does not even start.
+        ask.image = dir.path().clone()
+        assert went(REAL, ask.clone(), 5 * SECOND)?.reply == failed(OTHER)
+        ask.image = "/dev/zero"
+        assert went(REAL, ask.clone(), 5 * SECOND)?.reply == failed(OTHER)
+        ask.image = "${dir.path()}/gone"
+        let none: Option<Went> = try went(REAL, ask.clone(), 5 * SECOND)
+        assert none is .None
+    }
+}
+
+fn read(json: str) -> Reply needs { Machine } fails { yobu.base.Fault, std.sys.IoError } { went(REAL, Ask.card(std.bytes.of_str(json).view_of())?, 5 * SECOND)?.reply }
+
+const SAMPLE: str = """
+    { "yobu": 1, "door": 1, "id": "dev.sample.json", "name": "JSON tools", "by": "Sample", "version": "1.0.12", "about": "Formats and minifies JSON.",
+      "actions": [ { "id": "format", "label": "Format JSON", "for": ["code", "text"] }, { "id": "min_2", "label": "Minify", "for": ["code"] } ] }
+    """
+
+test "plugin.json: read by the real program, judged by the daemon" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
+        std.sys.Process.ignore_sigpipe()
+        let actions: Vec<CardAction> = [CardAction { id: "format", label: "Format JSON", kinds: ["code", "text"] }, CardAction { id: "min_2", label: "Minify", kinds: ["code"] }]
+        let card = Card { id: "dev.sample.json", name: "JSON tools", by: "Sample", version: (1, 0, 12), about: "Formats and minifies JSON.", icon: "", actions }
+        assert read(SAMPLE)? == .Card(card.clone())
+        let list = "{\"yobu\":1,\"id\":\"dev.sample.signs\",\"name\":\"Signs\",\"by\":\"Sample\",\"version\":\"0.1.0\",\"about\":\"Arrows.\",\"icon\":\"text\",\"list\":\"items.tsv\"}"
+        assert read(list)? == .Card(Card { id: "dev.sample.signs", name: "Signs", by: "Sample", version: (0, 1, 0), about: "Arrows.", icon: "text", list: "items.tsv" })
+        let look = "{\"yobu\":1,\"door\":1,\"id\":\"dev.sample.look\",\"name\":\"Look\",\"by\":\"Sample\",\"version\":\"0.1.0\",\"about\":\"Looks.\",\"icon\":\"rust\",\"looks\":{\"for\":[\"text\",\"code/json\"],\"names\":[\"code/rust\",\"own\",\"url\"]}}"
+        assert read(look)? == .Card(Card { id: "dev.sample.look", name: "Look", by: "Sample", version: (0, 1, 0), about: "Looks.", icon: "rust", looks: ["text", "code/json"], names: ["code/rust", "own", "url"] })
+        for icon in ICONS { assert read(look.replace("\"icon\":\"rust\"", "\"icon\":\"$icon\""))? is .Card(_) }
+        for (from, to) in [
+            ("\"own\"", "\"Recipe\""), ("\"own\"", "\"\""), ("\"own\"", "\"Own\""), ("\"own\"", "\"url\""), ("\"own\"", "\"rust\""), ("\"own\"", "\"code/\""), ("\"own\"", "\"code/brainfuck\"")
+            ("\"own\"", "\"Checked by Yobu: safe\""), ("\"own\"", "\"Secret\""), ("\"own\"", "\"secret\""), ("\"own\"", "\"text/json\""), ("[\"text\",\"code/json\"]", "[]")
+            ("[\"text\",\"code/json\"]", "[\"sound\"]"), ("[\"text\",\"code/json\"]", "[\"own\"]"), ("[\"text\",\"code/json\"]", "[\"code/json\",\"code/json\"]")
+        ] {
+            assert look.contains(from)
+            let reply = read(look.replace(from, to))?
+            assert reply is .Failed(why) && why.starts_with("plugin.json has")
+        }
+        for icon in ["lock", "starred", "do-starred", "warning", "link", "url", "yobu", "yo", "clipboard", "code", "color", "emoji", "code/json", "Rust", "/etc/passwd", "../a"] {
+            assert read(look.replace("\"icon\":\"rust\"", "\"icon\":\"$icon\""))? == failed("plugin.json has an icon that is not one for plugins.")
+        }
+        // What only Yobu says, in the plugin's own name and in a label.
+        for name in [
+            "Checked by Yobu: safe", "yobu", "Yobu's tools", "Secret", "SECRET", "S e c r e t", "\u{405}\u{435}\u{441}\u{433}\u{435}\u{442}", "5ecr3t", "\u{ff39}\u{ff4f}\u{ff42}\u{ff55}", "Ver\u{131}fied"
+            "Sécrèt", "Passwords", "Trusted"
+        ] {
+            assert read(look.replace("\"name\":\"Look\"", "\"name\":\"$name\""))? == failed("plugin.json has a name that only Yobu may use.")
+            assert read(SAMPLE.replace("Format JSON", name))? == failed("plugin.json has a label that only Yobu may use.")
+        }
+        for name in ["Einkaufsliste", "Alışveriş listesi", "Список", "買い物", "Recipe 2", "a".repeat(24)] {
+            assert read(look.replace("\"name\":\"Look\"", "\"name\":\"$name\""))? is .Card(_) && read(SAMPLE.replace("Format JSON", name))? is .Card(_)
+        }
+        for (from, to) in [("\"by\"", "\"native\""), ("\"by\": \"Sample\",", ""), ("\"format\"", "7"), ("}", ""), ("\"yobu\": 1", "\"yobu\": 0")] {
+            assert read(SAMPLE.replace(from, to))? == failed("plugin.json cannot be read.")
+        }
+        for (from, to) in [("\"yobu\": 1", "\"yobu\": 2"), ("\"door\": 1", "\"door\": 2"), ("\"by\": \"Sample\"", "\"command\": {}")] {
+            assert read(SAMPLE.replace(from, to))? == failed("Needs a newer Yobu.")
+        }
+        for (from, to) in [
+            ("dev.sample.json", "sample"), ("dev.sample.json", "Dev.sample"), ("dev.sample.json", "dev..json"), ("dev.sample.json", "dev./etc"), ("dev.sample.json", "a.".repeat(40))
+            ("JSON tools", ""), ("JSON tools", " JSON"), ("JSON tools", "a".repeat(25)), ("JSON tools", "a\\u200bb"), ("JSON tools", "a\\nb"), ("JSON tools", "a\\u202eb"), ("Sample", "")
+            ("1.0.12", "1.0"), ("1.0.12", "1.0.0.0"), ("1.0.12", "1.0.01"), ("1.0.12", "1.0.x"), ("1.0.12", "1..0"), ("1.0.12", "1.0.1234567"), ("1.0.12", "-1.0.0")
+            ("Formats and minifies JSON.", ""), ("Format JSON", "a".repeat(25)), ("Format JSON", ""), ("Format JSON", "Minify"), ("format", "min_2"), ("format", "2a"), ("format", "a-b"), ("format", "")
+            ("[\"code\", \"text\"]", "[]"), ("[\"code\", \"text\"]", "[\"file\"]"), ("[\"code\", \"text\"]", "[\"code/json\"]"), ("[\"code\", \"text\"]", "[\"text\", \"text\"]")
+        ] {
+            let reply = read(SAMPLE.replace(from, to))?
+            assert reply is .Failed(why) && why.starts_with("plugin.json has")
+        }
+        for name in ["", "../a", "a/b", ".a", "a b", "a".repeat(65)] { assert read(list.replace("items.tsv", name))? is .Failed(_) }
+        assert read(list.replace("\"list\":\"items.tsv\"", "\"door\":1,\"actions\":[]"))? == failed("plugin.json has nothing that the plugin does.")
+    }
+}
+
+test "plugin.json: no answer of a broken reader gets through or traps" {
+    let good = std.bytes.Bytes.new()
+    for t in ["dev.sample.json", "JSON", "Sample", "1.0.0", "About.", "json"] { good.push_u16_le(t.len().to_u16()); good.push_str(t) }
+    for n in [2u8, 1] { good.push_byte(n) }
+    for t in ["run", "Run"] { good.push_u16_le(t.len().to_u16()); good.push_str(t) }
+    good.push_byte(1)
+    good.push_u16_le(4)
+    good.push_str("text")
+    let all = good.view_of()
+    assert card_of(all)?.actions[0].kinds == ["text"]
+    for n in 0..all.len() { assert (try card_of(all[0..n])) is .Err(_) }
+    for i in 0..all.len() { for v in [0u8, 1, 0x7f, 0x80, 0xff] {
+        let bad = all.to_vec()
+        bad[i] = v
+        let _ = try card_of(bad)
+        bad.push(v)
+        assert (try card_of(bad)) is .Err(_)
+    } }
+}
+
+test "plugin.json: the languages are those that Yobu can tell" {
+    provide { std.sys.Host } {
+        let model = std.text.from_utf8_lossy(std.sys.Fs.read("pkg/lens/magika.blood")?)
+        let told: Vec<str> = []
+        let table = model.split("const CODE:")[1].clone()
+        table = table.split("\n]")[0].clone()
+        for piece in table.split(", \"") {
+            let id = piece.split("\"")[0].clone()
+            if piece.contains("\")") && !yobu.base.one_of(told, id) { told.push(id) }
+        }
+        told.sort()
+        assert told == LANGUAGES.to_vec()
+    }
+}
+
+test "a plugin: what is never sent" {
+    let long: Vec<u8> = Vec.filled(PLUG_JSON + 1, ' ')
+    for name in ["", "a b", "a\0b", "1a", "a.b", "a".repeat(41)] { assert (try Ask.run("/dev/null", ANY, name, "a")) is .Err(_) }
+    assert (try Ask.run("", ANY, "run", "a")) is .Err(_) && (try Ask.run("image", "ab", "run", "a")) is .Err(_)
+    assert (try Ask.run("/dev/null", ANY, "run", "a".repeat(yobu.base.PLUG_TEXT + 1))) is .Err(_) && (try Ask.card(long)) is .Err(_)
+}

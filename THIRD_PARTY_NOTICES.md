@@ -12,6 +12,9 @@ Yobu's programs include the following components:
   3-Clause, with the third-party parts its licence file lists. See `pkg/lens/models/LICENSE-ncnn.txt` (or `NCNN.txt`
   in the installed copy). GCC's C++ runtime is linked with it under the GCC
   Runtime Library Exception.
+- **The GNU C Library** (in `yobu-plug`, which is one static program; the others
+  use the system's) - Copyright (C) Free Software Foundation, Inc.,
+  LGPL-2.1-or-later, passed on here under Yobu's own GPL-3.0-or-later.
 - **Magika's `standard_v3_3` model** - Copyright Google LLC and Magika
   contributors, licensed under Apache-2.0. See
   `docs/licenses/MAGIKA-APACHE-2.0.txt` (or the license file installed beside

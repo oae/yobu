@@ -12,13 +12,15 @@ cairo/pango/fontconfig/xkbcommon (`shelf`). Nothing else.
 | `yobu-shelf` | `yobu.shelf` | from open until 60 s after close | decode images, read the database |
 | `yobu-lens` | `yobu.lens` | while there is a job | touch the network |
 | `yobu-link` | `yobu.link` | one URL | anything but HTTPS metadata |
+| `yobu-plug` | `yobu.plug` | one action of a plugin, or while the shelf is open | anything but read 0, write 1, end |
 
-Libraries: `yobu.base` (types, config, protocol, safe files), `yobu.wire` (Wayland wire client),
-`yobu.store` (SQLCipher). Installed to `~/.local/bin/yobu` and `~/.local/lib/yobu/yobu-*`; a program
-finds its siblings next to its own `/proc/self/exe` first, then in `../lib/yobu`.
+Libraries: `yobu.base` (types, config, protocol, safe files), `yobu.wire` (Wayland wire client), `yobu.store`
+(SQLCipher), `yobu.looks` (a plugin for cards that stays awake; nothing uses it yet). Installed to `~/.local/bin/yobu` and
+`~/.local/lib/yobu/yobu-*`; a program finds its siblings next to its own `/proc/self/exe` first, then in `../lib/yobu`.
 
-Plugins that come with Yobu are in `assets/plugins/<name>/` and get installed to `plugins/<name>/` beside the siblings,
-so `yobu.base.sibling("plugins/emoji/items.tsv")` finds them.
+Plugins that come with Yobu are in `assets/plugins/<name>/`. `scripts/build.sh` puts them into `build/plugins`, and from
+there they get installed to `plugins/<name>/` beside the siblings, so `yobu.base.sibling("plugins/emoji/items.tsv")` finds
+them in both places. What the tests start is in `build/test-plugins`, hostile images too, and is never installed.
 
 ## Control socket: `$XDG_RUNTIME_DIR/yobu/control.sock` (0600, directory 0700, peer uid checked)
 
@@ -185,10 +187,104 @@ What a plugin without code offers. `docs/LISTS.md` has the format for authors, `
 - `pkg/base/built.blood` has every emoji that Unicode builds with characters that cannot be seen. `scripts/make-emoji.py`
   writes it together with the list, so both are of the same Unicode version.
 
+## Plugins: `yobu-plug`
+
+A plugin is an **image**: machine code made from Blood, without a system call in it and without a library. The same
+program lays every image, whoever made it, and it has three forms:
+
+| Command | For | In and out |
+|---|---|---|
+| `yobu-plug STARTER` | a `plugin.json`; reading one is a part of the program and needs no image | as `once` |
+| `yobu-plug once DIGEST STARTER` | an action, a new process each time | descriptor 0 the question, 1 the answer, 3 the image |
+| `yobu-plug awake DIGEST STARTER` | looks of cards, one process while the shelf is open | 0 and 1 the bell, 3 the image, 4 and 5 shared memory: 128 KB for the question, 64 KB for the answer |
+
+`STARTER` is the number of the process that starts it.
+
+**The order of a start is part of the wall** (`native/host.c`, then `native/last.c`), and the first instruction of the
+image is the last step:
+
+1. Nobody may trace or dump it, it can never get more rights, and its limits are set. 0 and 1 have to be pipes: it may
+   read from the one and write to the other, whatever that is.
+2. The processor must have all that images are built for (x86-64-v3, Armv8.2), else it exits with 7.
+3. The image is copied into memory that nobody can change any more, whatever happens to the file.
+4. The BLAKE3 digest *of that copy* must be `DIGEST`, else it exits with 8.
+5. The copy is laid in its place. What comes before its code can only be read, its code can never be written, its data
+   never be run. All the memory that it will ever have is set aside, with nothing below the stack.
+6. Every descriptor from 2 on is closed. Every signal does what it does in a new program and none is held back, whatever
+   the starter had; but the five of a crash get a handler that ends the process, on a stack of its own, from its beginning
+   each time. The kernel forgets the places in the C library that it writes to.
+7. It asks to be killed when whoever started it ends, and only then looks whether that is still `STARTER`.
+8. Landlock, with every right that the kernel knows; `plug.py` says when the kernel or its header knows a newer one. A
+   second thread, which Landlock would leave out, ends the process before that. The processor's own clock is off, too, on
+   ARM from Linux 6.12 on.
+9. Everything else is given back, from the first address to the last: this program, the C library, the first stack, the
+   pages where the kernel shows the time. What stays is one page with `last.c`, which therefore may call nothing outside
+   of itself.
+10. The wall. Behind it are three calls: read descriptor 0, write descriptor 1, end.
+11. It says `W`, and only then somebody may ask. When the question is there the image is called, with four words, a stack,
+    and every other register empty, the vector ones too.
+
+A step that fails ends it with 9. A crash of the image ends it with 1, as no answer does, and the kernel's log says nothing
+of it; a forbidden call is a line there. No digest is asked for anywhere else, so who starts it says what may run. A limit
+ends the process, so no plugin sees one.
+
+`YOBU_QUIET=1 scripts/build-plug.sh` builds one that also gets a core of its own while it runs, and a processor that does
+not guess for it. That is off, because it costs time. The core: when others compute, every third click waits for more than
+2 ms, up to 44 ms. No guessing: 0.03 ms for each click, and a third more work with a text of 1 MB.
+
+**Once** (`Run` in `pkg/daemon/plug.blood`): with an empty environment and two pipes, which `Run` watches and closes
+itself. The loop calls `Run.turn` when the token given to `Run.start` is ready and at the time that `Wait` names, until it
+is `Done`. A turn never waits and does two milliseconds of work at the most: an answer goes through the door
+(`door.blood`) in pieces. The daemon takes nothing apart that a plugin wrote.
+
+- Question: two lengths as u32 LE, then the name of the action and the text. For a `plugin.json` the name is empty.
+- Answer: the length of what follows as u32 LE, `T` and the text, or `F` when the plugin says that it cannot, and exit
+  code 0. Of a `plugin.json` the text is its fields: id, name, by, version, about and icon, each with its length in front
+  (u16 LE), the icon empty when there is none; then a byte that says what the plugin does, and that. 1, a list: its file.
+  2, actions: a byte that counts them, and of each its id, its label, a byte that counts its kinds, and those. 3, looks:
+  the clips they are for, and the names, counted in the same way.
+- `N` instead of `T`: the `plugin.json` has a `yobu` or a `door` above 1, or `apps`, `command`, `mcp` or `secret`. Then
+  nothing else of it was looked at, and the answer is "Needs a newer Yobu."
+- More than one answer, a byte too many, another exit code or two seconds: nothing of it counts.
+- Limits: text 1 MB, answer 4 MB, image 4 MB, 128 MB of memory, 4 MB of stack, one second of work, two seconds in all.
+
+**Awake** (`Awake` in `pkg/looks/awake.blood`, called by nobody yet): each piece of shared memory begins with the
+number of the question and a length, and a byte in the pipe says that something is there. The shelf writes the question
+and reads the answer once, into memory of its own; it never maps that memory.
+
+- Question: how many cards, and of each its kind, language and text, each with its length in front.
+- **An answer holds numbers only**, all of them u32 LE: how many cards, and of each which of the names in `plugin.json` it
+  gets, one colour (`0x1RRGGBB`) or 0, how many parts, and the parts: from | to << 13 | role << 26. So a plugin cannot
+  change a letter or a space of what a card shows.
+- One question at a time, each with its own number. A bell that nobody asked for, a second one, another number, a part
+  out of order or through the middle of a letter, or a second without an answer end the process.
+- Limits: 24 cards of 1,200 letters, 300 parts each, 32 MB of memory, two seconds of work for its whole life.
+- It may remember what it saw, until it ends.
+- **Nobody waits for it.** The bell does not block, and `Awake.end` kills and comes back; `is_collected` says when nothing
+  of the process is left. The shelf holds it by a descriptor, because it collects its children in more than one place and
+  their numbers come back. The shared memory is new for each process and cannot be made shorter.
+- Between its answer and the next question it may work for 0.1 ms, which the shelf reads from the clock that the processor
+  keeps for each process. More than that ends it: it would measure time, or keep the computer awake.
+
+**The image**: a first page of 16,384 bytes with `YPI2` and seven u32 LE (the processor as ELF counts them, where it
+begins, where its code and its data begin, how many bytes follow, how much memory it takes, how many places) and the
+places, where an address stands in the data. Behind it the bytes as they lie in memory. All that a loader does is to put
+them there and add the address to the places, so there is one image for Intel and AMD and one for ARM. Neither names a
+system; each other system will need its own wall first.
+
+**The kit** (`kit/`, `pkg/daemon/kit.blood`): `yobu plugin build` lets Blood translate the code, links it with
+`kit/image.c`, which says "there is none" to everything that Blood's runtime asks a system for, and packs the result.
+The files of the kit are inside `yobu`. `door.blood` is written anew from `plugin.json` each time. `kit/clang` stands
+between Blood and clang and takes three things out of what Blood wrote; it says which.
+
+`scripts/e2e/plug.py` tries all this with `scripts/e2e/hostile.c`, an image that knows how the program is built.
+
 ## Rules for the code
 
 - Toolchain is pinned to 0.0.22. Every gate uses `BLOOD_QUERY_V2_COLD=1` (stale-object bug #2519) and
-  `BLOOD_TOOLCHAIN_AUTO=0`: `blood check`, `blood lint`, `blood test`, `blood build`, all four.
+  `BLOOD_TOOLCHAIN_AUTO=0`: `blood check`, `blood lint`, `blood test`, `blood build`, all four. The tests of the
+  daemon and of `yobu.looks` start the real `build/yobu-plug` with the plugins in `build/test-plugins`: `scripts/build.sh` and
+  `scripts/build-test-plugins.sh` come first.
 - `main` has no `fails`: handle every failure. An uncaught failure prints its contents to the journal.
   Never put clipboard text, search text, paths, titles or keys in a failure value or a log line.
 - A trap ends the process. Bound every size and index that comes from outside; use `.get`, `std.num.clamp`,
@@ -288,9 +384,10 @@ next attempt is ten minutes later; otherwise, or when `App.surely` still cannot 
 
 A clip is hidden if `clips.sensitive` is set **or** its id is in `clip_covered`: every new SQL that tells secrets apart has to
 ask for both. The second is for what is known only after a clip came, because changing its own row walks and writes the whole
-content, 15 ms for 4 MB. `App.rescan` judges long texts in pieces (`piece_sensitive`, `next_piece`), new ones back to back,
-the history with a tenth of the time. When a page of `clip_covered` is damaged nobody knows what it covered: every text waits
-again then, and a picture without a result stays covered.
+content, 15 ms for 4 MB. Whoever hands the text of a clip to a plugin or looks its link up asks `Store.plain` right before.
+`App.rescan` judges long texts in pieces (`piece_sensitive`, `next_piece`), new ones back to back, the history with a tenth
+of the time. When a page of `clip_covered` is damaged nobody knows what it covered: every text waits again then, and a
+picture without a result stays covered.
 
 ## Opening links
 
