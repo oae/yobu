@@ -1,0 +1,56 @@
+/// What a key means in the few frames in which the row is another one already and the old cards are still to see.
+namespace yobu.shelf
+
+/// The list is replaced in the frame after a letter that left nothing: its lines are used again, and the cards on the screen are not
+/// those that the lines are now.
+fn replaced_when_empty(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_signs(dir, SOME[0])?
+    d.a.cfg.direct_paste = false
+    for how in ["enter", "digit", "click"] { for frames in [0u64, 1] {
+        d.a.ask_list(2, "")
+        d.hand_over(SOME[0])?
+        d.a.query.set("")
+        d.a.asked_other()
+        d.a.type_on(false)
+        let _ = d.rest()?
+        d.wait(1)
+        assert d.a.shown.len() == 8 && d.a.items[0].preview == "fox"
+        d.a.query.set("nothing has these words")
+        d.a.asked_other()
+        assert d.a.shown.is_empty()
+        for _ in 0..frames { d.frame()? }
+        d.a.query.set("")
+        d.a.ask_list(2, "")
+        d.hand_over(SOME[1])?
+        d.a.ask()
+        assert d.a.shown.len() == 6 && d.a.items[0].preview == "owl"
+        let _ = d.entry_said()
+        match how {
+            "enter" => d.press(Key { sym: ENTER })?
+            "digit" => d.press(Key { sym: 0x31, ctrl: true })?
+            _ => { let (x, y) = d.a.spot.card(0.0); d.tap((x + 60.0, y + 90.0))? }
+        }
+        let did = d.entry_said()
+        if did != "" { note("$how after $frames frames did $did"); assert false }
+        // Once the new cards are there they are meant.
+        let _ = d.rest()?
+        d.press(Key { sym: ENTER })?
+        assert d.entry_said() == "8 1 paste owl;"
+    } }
+}
+
+/// Runs one of them in a folder and with a clock of its own.
+fn meant(which: u32) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which {
+            _ => replaced_when_empty(dir)?
+        }
+    }
+}
+test "a key for the cards of a list that was replaced does nothing, also when the row was empty meanwhile" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { meant(0)? }
+}
