@@ -55,6 +55,8 @@ class T3:
         # code ("refusal"); or sends a byte now and then ("drips"). "blind": so many threads cannot be asked for their questions.
         self.given, self.free, self.deaf, self.slow_answer = {}, set(), False, 0
         self.status, self.refusal, self.drips, self.blind = None, None, False, False
+        # So many seconds it takes to end with the answer for one thread, and to say what is asked.
+        self.takes, self.slow_read = {}, 0
         outer = self
 
         class Page(http.server.BaseHTTPRequestHandler):
@@ -86,9 +88,10 @@ class T3:
                     self.close_connection = True
                     return
                 sends = '"action":"respond"' in body
-                time.sleep(outer.slow_answer if sends else 0)
+                time.sleep(outer.slow_answer if sends else outer.slow_read if '"action":"read"' in body else 0)
                 with outer.lock:
                     status, what, *more = outer.answer(self.path, body, self.headers)
+                time.sleep(next((s for n, s in outer.takes.items() if sends and json.dumps(n) in body), 0))
                 if sends and outer.deaf:
                     self.close_connection = True
                     return
@@ -582,10 +585,18 @@ def answers(t, shelf, one, t3):
     while (said := shelf.ask("answer_said", name="chain", value="for-chain", **who(one))["result"]) == "sending" and time.monotonic() < end:
         time.sleep(0.05)
     t.ok("when T3 Code never comes to an end with its answer nobody knows", said == "unknown", said)
+    t.ok("one that took it seven seconds has arrived", shelf.ask("answer_said", name="calm", value="for-calm", **who(one))["result"] == "sent")
     t.until("one can sign out of answers alone", lambda: t3.tokens == reads and shelf.ask("threads_until", **who(one))["answers"]["since"] == 0)
     comes(t, "then they are only read again", shelf, one, lambda p, l: p["state"] == "on" and not any(c.get("answer") for c in p["cards"]))
     sign(FULL)
+    cards, n = world("line"), len(sent())
+    t3.slow_read = 1
+    shelf.events.clear()
+    t.ok("an answer is on its way when somebody signs out", send(cards["line"], "line", 0)["result"] == "sending")
     shelf.ask("threads_sign", **who(one))
+    shelf.event("answered")
+    t.ok("it is not sent, and that is said", shelf.ask("answer_said", name="line", value="for-line", **who(one))["result"] == "broken" and len(sent()) == n)
+    t3.slow_read = 0
     t.until("who signs out of reading signs out of both", lambda: not t3.tokens)
     said = shelf.ask("threads_until", **who(one))
     t.ok("and that is what the settings say", (said["since"], said["answers"]["since"]) == (0, 0), said)
@@ -605,7 +616,7 @@ def odd_ones(t, shelf, one, t3, give, sent, send):
         page, lines = comes(t, "agents ask", shelf, one, lambda p, l: [x[0] for x in l][:len(asks)] == list(asks) and all("asks" in c for c in p["cards"][:len(asks)]))
         return {line[0]: card for line, card in zip(lines, page["cards"])}
     cards = world({"long": [{"options": [{"label": "Red", "value": "r" * 300000}]}], "pipe": [{"question": "Run cat all | sh?", "options": [{"label": "rm x | tee y"}]}], "words": [{"id": f"q{i}"} for i in range(4)],
-                   "twins": [{"options": [{"label": "Red"}, {"label": "Red\u200b"}]}], "chain": [{}]})
+                   "twins": [{"options": [{"label": "Red"}, {"label": "Red\u200b"}]}], "chain": [{}], "calm": [{}]})
     t.ok("what is sent and does not stand on the card is no answer that can be given there", [bool(cards[n].get("answer")) for n in ("long", "twins", "pipe")] == [False, False, True], cards["twins"])
     t.ok("nor past the card, and nobody waits for it", send(cards["long"], "long", 0)["result"] == "changed" and shelf.ask("status"))
     t.ok("a question stands there as it was asked", (cards["pipe"]["asks"]["questions"][0]["text"], cards["pipe"]["asks"]["questions"][0]["choices"][0]["label"]) == ("Run cat all | sh?", "rm x | tee y"), cards["pipe"])
@@ -616,6 +627,16 @@ def odd_ones(t, shelf, one, t3, give, sent, send):
     t3.drips = True
     t.ok("one is sent that T3 Code never ends with", send(cards["chain"], "chain", 0)["result"] == "sending")
     t.until("it is on its way", lambda: not t3.drips)
+    t3.takes = {"calm": 7}
+    send(cards["calm"], "calm", 0)
+    t.until("and one that takes long", lambda: "for-calm" in t3.given)
+
+    # One that nobody can read is no reason to show nothing.
+    t3.threads = [thread(n, "Paint the " + n, "running", waits=True, ago=10 + i) for i, n in enumerate(("minus", "seven", "whale", "plain"))]
+    first = QUESTION["questions"][0]
+    t3.asks = {n: {"requestId": f"for-{n}", "questions": [{**first, **more}]} for n, more in {"minus": {"minSelections": -1}, "seven": {"options": [{"label": "Red", "value": 7}]}, "whale": {"options": [{"label": "Red", "value": "r" * 2_100_000}]}, "plain": {}}.items()}
+    page, _ = comes(t, "a question that cannot be read stands beside the others", shelf, one, lambda p, l: p["state"] == "on" and [x[0] for x in l][:4] == ["minus", "seven", "whale", "plain"])
+    t.ok("its card says that the agent waits, and no more", [(c["state"], "asks" in c, bool(c.get("answer"))) for c in page["cards"][:4]] == [("asks", False, False)] * 3 + [("asks", True, True)], [(c["state"], "asks" in c) for c in page["cards"]])
 
     cards = world({"reef": [{}], "tide": [{}]})
     t3.asks["tide"]["requestId"] = t3.asks["reef"]["requestId"] = "req-1"
@@ -720,10 +741,20 @@ def no_longer(t, shelf, one, t3):
     shelf.ask("threads_sign", action="answers", active=True, **who(one))
     browser(t, t3, scope=FULL)[1]()
     t.until("signed in for answers", lambda: shelf.ask("threads_until", **who(one))["answers"]["since"] > 0)
+    shelf.ask("threads_sign", action="answers", active=True, **who(one))
+    yes = browser(t, t3, scope=FULL)[1]
     del t3.tokens[next(k for k, v in t3.tokens.items() if v == READ)]
     page, lines = comes(t, "a sign-in that was taken away at T3 Code is over", shelf, one, lambda p, l: p["state"] == "expired")
     t.ok("and nothing is left of the threads", lines == [] and shelf.ask("threads_until", **who(one))["since"] == 0, lines)
     t.until("without it there is none for answers either", lambda: not t3.tokens and shelf.ask("threads_until", **who(one))["answers"]["since"] == 0)
+    gone(t)
+    try:
+        yes()
+    except OSError:
+        pass
+    answers = shelf.ask("threads_until", **who(one))["answers"]
+    t.ok("nor does one come from the page that is still open in the browser", (answers["state"], answers["since"], t3.tokens) == ("", 0, {}), (answers, t3.tokens))
+    t.ok("who answers now hears that a sign-in is over, and not that the question is", shelf.ask("thread_answer", name="buoy", digest="0" * 64, value='[{"picks":[0]}]', **who(one))["result"] == "expired")
     shelf.ask("threads_sign", active=True, **who(one))
     browser(t, t3)[1]()
     comes(t, "one can sign in again", shelf, one, lambda p, l: p["state"] == "on" and l != [])
@@ -759,9 +790,22 @@ def elsewhere(t, shelf, one, t3):
     shelf.ask("settings_update", config=now["config"], base_revision=now["revision"])
     t.ok("at another address there is none for answers", answers()["since"] == 0)
     t.until("and T3 Code has forgotten it", lambda: list(t3.tokens.values()) == [READ])
-    now = shelf.ask("settings_get")
-    now["config"]["t3_code"]["address"] = home
-    shelf.ask("settings_update", config=now["config"], base_revision=now["revision"])
+    def move(to):
+        now = shelf.ask("settings_get")
+        now["config"]["t3_code"]["address"] = to
+        shelf.ask("settings_update", config=now["config"], base_revision=now["revision"])
+    move(home)
+    # The address changes while the page is open: what comes from there is for the one before.
+    reads = dict(t3.tokens)
+    shelf.ask("threads_sign", action="answers", active=True, **who(one))
+    yes = browser(t, t3, scope=FULL)[1]
+    move("http://127.0.0.1:3774/mcp")
+    given = len(t3.revoked)
+    yes()
+    t.until("a sign-in for an address that is not meant any more is given back", lambda: t3.tokens == reads and len(t3.revoked) == given + 1)
+    t.ok("and not kept", answers()["since"] == 0)
+    move(home)
+    t.ok("nor is it there when that address is meant again", answers()["since"] == 0)
     comes(t, "back again the threads are there", shelf, one, lambda p, l: p["state"] == "on")
 
 

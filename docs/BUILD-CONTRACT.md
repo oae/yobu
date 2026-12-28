@@ -212,7 +212,7 @@ who listens.
   The request is never repeated, also not when the connection was closed: after `going` every end but a clear one is `unknown`, and to a
   question with that result the daemon takes no other answer until it ends. `outcome` says what is clear: "sent" is a result with status 200,
   and 400 to 499 is a refusal. After `invalid_request` the question is read once more: only when it is gone it was answered elsewhere. systemd ends
-  the program after 20 s (`ANSWER_LIMIT`), whatever holds it up.
+  the program after 20 s (`ANSWER_LIMIT`), whatever holds it up; for this one call `yobu-link` itself waits as long (`Wire.wait`).
 - **The daemon never waits for the socket pair.** It is non-blocking before the first line is written, and that has at most `ASK_LINE` bytes.
   `all_shown` refuses a question with longer names or values than `PART_NAMES`, which stand on no card.
 - `threads` looks every 2 s and says something only when it is another. The words of a search come over the same channel. After `off` it goes on
@@ -220,17 +220,20 @@ who listens.
 - **The first list may be `partial`**: only those that somebody works on. The daemon keeps the others that it had, and shows none before it
   has had all once or hears with `more` that they could not be fetched.
 - A question that cannot be read at one look stays as it was at the last one (`asked_in`): somebody may be writing at it. Only when T3 Code says that
-  it is gone it goes.
+  it is gone it goes. One that makes no sense here, or is too large (`ASKED`), leaves the thread waiting without its words and spoils nothing else.
 - **No sign-in is left that nobody has.** `signin` gives a new one back unless the daemon says that it is kept. One that is given up goes to the
   option `signout` before `signout` starts, and leaves it when that says `over`; what is still there is tried again once at each opening. Where nobody could
   try again (`last`, and what `signin` gives back itself) `yobu-link` goes on for five minutes.
 
 The sign-in for answers lies in the option `answering` (`answer.blood`); without one that reads there is none: signing out of reading ends both, and so
-does the end of the one that reads. One that T3 Code refuses, or for another address than the one in `config.toml`, is given back as well.
+does the end of the one that reads. One that T3 Code refuses, or for another address than the one in `config.toml`, is given back as well. A sign-in that comes from the browser
+counts only if what it was begun with is still so: the install, the address, and for answers the one that reads.
 A question is known by its thread and its id together: two threads can call theirs the same.
 On the shelf the question is open on its card (`App.quiz`). While it is, the keyboard and the pointer are for it alone and the row stands
 still. Enter counts only for what stood in a frame that was shown (`Quiz.stood`), and not in the 0.4 s after a step unless something was given
 since (`quiz_meant`), nor while an input method still has letters. What was given is kept until the shelf closes, unless it was sent.
+An answer on its way (`Flight`) has it for longer: what was not sent, or may not have arrived, is said also when the card or the shelf is closed
+(`untold`; the shelf comes back for it), and what was not sent is still on the card at the next opening.
 
 In the daemon `threads.blood` keeps what came, in memory alone, and has the plugin put it in order (`threads_question`: title, project and
 `STATE;MINUTES` of each). It answers with their numbers alone: a project may be called anything, so it is never a heading. One plugin for
@@ -241,7 +244,7 @@ threads can be on (`only_one`). On the shelf's channel:
 | `source_data` | `threads`: a `ThreadsPage` with the state, until when the sign-in counts, and the cards; the list is id, title and project. `active`: the shelf is open; only then T3 Code is asked |
 | `threads_sign` | `active` true begins a sign-in, false gives it up, without it Yobu signs out; with `action` "answers" the one for answers |
 | `thread_answer` | `name` is the thread, `digest` that of the question on the card, `value` a `Given` for each part; `active`: also if it looks like a password. Says an `AnswerSaid`; with `before` it is about an answer given earlier, and this one goes nowhere |
-| `answer_said` | `name` is the thread, `value` the id of its question: what became of the answer |
+| `answer_said` | `name` is the thread, `value` the id of its question: what became of the answer; also when the plugin is off meanwhile, which stops one that is not sent yet |
 | `threads_again` | after `off`, `other` or `broken` |
 | `threads_until` | a `SignedIn` for the settings: since when, until when, the state, and whether T3 Code still counts one that was given up |
 | `threads_find`, `threads_found` | words for the messages, and which threads have them |

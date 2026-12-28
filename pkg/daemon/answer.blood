@@ -21,6 +21,8 @@ struct Answering {
     fd: i32 = -1
     plugin: i64 = 0
     turn: i64 = 0
+    /// The address that it was begun with.
+    at: str = ""
     inbox: std.bytes.Bytes = std.bytes.Bytes.new()
     /// How the last sign-in ended when it did not work, or "signing".
     state: str = ""
@@ -44,6 +46,7 @@ fn App.answers_sign(mut a: App, one: yobu.store.Plugin, on: Option<bool>) needs 
         a.back_again(one.plugin)
         let fd = a.link_apart("signin", yobu.base.LinkAsk { at: a.config.t3_code.address.clone(), name: ANSWER_NAME, answers: true })?
         a.answering.fd = fd
+        a.answering.at = a.config.t3_code.address.clone()
         a.answering.state = "signing"
         a.watch(fd, LINK, false)
     }
@@ -82,7 +85,8 @@ fn App.answers_said(mut a: App, s: yobu.base.LinkSays) needs { Sys } {
     let .Some(it) = s.signed else { a.answers_fault(s.fault); return }
     let (plugin, turn) = (a.answering.plugin, a.answering.turn)
     let new = SignIn { at: a.config.t3_code.address.clone(), token: it.token.clone(), until: it.until, who: it.who.clone(), since: wall_seconds(), full: it.full }
-    let there = a.is_on(plugin, turn)
+    // While the browser was open the plugin, the sign-in for reading or the address may have gone. Nobody would see that this one is there.
+    let there = a.is_on(plugin, turn) && new.at == a.answering.at && (a.signed(plugin) ?? .None) is .Some(_)
     let old = a.stored_as(plugin, ANSWERING) ?? .None
     let kept = there && (try a.store.set_option(plugin, ANSWERING, std.json.encode(new))) is .Ok(_)
     // Without this word `yobu-link` gives it back itself.
@@ -117,7 +121,8 @@ fn App.thread_answer(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails
     let given = std.json.decode<Vec<yobu.base.Given>>(p.value ?? "") catch { std.json.Bad { .. } => fail fault("invalid request") }
     let its: Option<yobu.base.Thread> = a.threads.all.find(|t| t.id == p.name)
     let asks: Option<yobu.base.Asked> = if its is .Some(t) { t.asks.clone() } else { .None }
-    let .Some(q) = asks else { return said_so("answered") }
+    // Whoever does not see the threads does not know whether it is still asked.
+    let .Some(q) = asks else { return said_so(if a.threads.state == "on" { "answered" } else if a.signed(one.plugin)? is .None { "expired" } else { "broken" }) }
     // It is looked at again here, however long the shelf has shown it.
     if tidy_question(q).digest() != p.digest || !all_shown(q) { return said_so("changed") }
     let was = a.answer_to(p.name, q.request)
@@ -132,11 +137,9 @@ fn App.thread_answer(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails
     said_so("sending")
 }
 fn said_so(result: str) -> str { std.json.encode(yobu.base.AnswerSaid { result: result.clone() }) }
-/// `name`: the thread, `value`: the id of its question that was answered here.
-fn App.answer_said(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails { yobu.base.Fault } {
-    let _ = a.source_meant(p, .Threads)?
-    said_so(a.answer_to(p.name, p.value ?? ""))
-}
+/// `name`: the thread, `value`: the id of its question that was answered here. Also when the plugin is off or gone meanwhile: the person
+/// still has to hear it.
+fn App.answer_said(a: App, p: yobu.base.Params) -> str { said_so(a.answer_to(p.name, p.value ?? "")) }
 /// Whether the shelf shows every word of it, tells its choices apart, and can answer it.
 fn all_shown(q: yobu.base.Asked) -> bool {
     q.request.len() <= PART_NAMES && q.can_answer() && tidy_question(q).can_answer() && q.questions.all(|x| {
@@ -184,8 +187,7 @@ fn App.answer_over(mut a: App, i: u64, why: str) needs { Sys } {
     let s = a.answering.sends.remove(i) catch { std.NotFound { .. } => return }
     a.forget(s.fd)
     let result = if why == "sent" || yobu.base.one_of(yobu.base.FAULTS, why) || yobu.base.one_of(yobu.base.UNSENT, why) { why.clone() } else if s.going { "unknown" } else { "broken" }
-    if a.answering.said.len() >= RESULTS { let _ = a.answering.said.remove(0) ?? ("", "", "") }
-    a.answering.said.push((s.thread.clone(), s.request.clone(), result.clone()))
+    a.note_result(s, result)
     if result == "expired" {
         a.over_with(s.plugin, ANSWERING, s.token)
         if a.answering.fd < 0 && !a.can_send(s.plugin) { a.answering.plugin = s.plugin; a.answering.state = "expired" }
@@ -195,11 +197,17 @@ fn App.answer_over(mut a: App, i: u64, why: str) needs { Sys } {
     // Its card says so at once, and not only after the next look.
     if a.threads.plugin == s.plugin { a.threads_order() }
 }
+fn App.note_result(mut a: App, s: Sending, result: str) {
+    if a.answering.said.len() >= RESULTS { let _ = a.answering.said.remove(0) ?? ("", "", "") }
+    a.answering.said.push((s.thread.clone(), s.request.clone(), result.clone()))
+}
 /// The plugin is off, gone or another one. What is sent already cannot be taken back; everything else is not sent.
 fn App.answers_stop(mut a: App, plugin: i64) needs { Sys } {
     if a.answering.plugin == plugin { a.answers_end(); a.answering.state = "" }
-    for s in a.answering.sends { if s.plugin == plugin && !s.going { a.forget(s.fd) } }
+    let some = false
+    for s in a.answering.sends.clone() { if s.plugin == plugin && !s.going { a.forget(s.fd); a.note_result(s, "broken"); some = true } }
     a.answering.sends.retain(|s| s.plugin != plugin || s.going)
+    if some { let _ = a.tell(yobu.base.Event { event: "answered" }) }
 }
 
 /// A thread as it is after what was sent: T3 Code may still show the question for a moment.

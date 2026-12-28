@@ -30,8 +30,8 @@ pub fn local(url: str) -> Local fails { yobu.base.Fault } {
 pub struct Said { pub status: u32, pub session: str = "", pub json: bool = false, pub body: Vec<u8> = [] }
 
 /// One connection, kept as long as the server keeps it. `who`: who has to be at the other end, "" to take whoever it is, which is
-/// what stands in `is` then.
-pub struct Wire { to: Local, who: str = "", is: str = "", fd: i32 = -1 }
+/// what stands in `is` then. `patience`: so many seconds it waits for each piece of an answer.
+pub struct Wire { to: Local, who: str = "", is: str = "", fd: i32 = -1, patience: i64 = 5 }
 
 const HEAD: u64 = 16384
 
@@ -43,13 +43,17 @@ pub fn Wire.shut(mut w: Wire) needs { std.sys.Net } {
 /// Connects, and looks who is there.
 fn Wire.dial(mut w: Wire) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
     let fd = std.sys.Net.connect(w.to.addr, .Some(std.os.Timespec { sec: 1, nsec: 0 })) catch { _ => fail yobu.base.Fault { why: "off" } }
-    for way in [20i32, 21] { let _ = yobu.base.Posix.timeout(fd.borrow().raw_fd(), 1, way, [5, 0], 16) }
     let mine = std.sys.Net.local_port(fd) ?? 0
     // It was about to end, or takes nobody on: that is as if it were not there, and the next look tries again.
     let .Some(there) = at_the_end(w.to.port, mine) else { std.sys.Net.close(move fd) ?? (); fail yobu.base.Fault { why: "off" } }
     if there == "" || w.who != "" && !same_program(w.who, there) { std.sys.Net.close(move fd) ?? (); fail yobu.base.Fault { why: "other" } }
     w.is = there
     w.fd = std.os.into_raw(move fd)
+    w.wait(w.patience)
+}
+fn Wire.wait(mut w: Wire, seconds: i64) needs { yobu.base.Posix } {
+    w.patience = seconds
+    if w.fd >= 0 { for way in [20i32, 21] { let _ = yobu.base.Posix.timeout(w.fd, 1, way, [seconds, 0], 16) } }
 }
 
 /// Sends one request and reads its answer, of at most `most` bytes. A connection that the server gave up meanwhile is made anew, but

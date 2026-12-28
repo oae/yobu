@@ -6,8 +6,11 @@ namespace yobu.link
 const PROTOCOL: str = "2025-06-18"
 /// One answer.
 const ANSWER: u64 = 4_000_000
-/// So many questions are fetched.
+/// So many questions are fetched, and so many bytes of them go to the daemon.
 const ASKING: u64 = 20
+const ASKED: u64 = 1_000_000
+/// So many seconds T3 Code has for an answer. The daemon ends it earlier, after 20 in all.
+const TAKES: i64 = 20
 
 /// `no`: the code with which T3 Code refused the last call, "" when it did not or gave none.
 pub struct Server { wire: Wire, token: str, session: str = "", count: u64 = 0, no: str = "" }
@@ -108,12 +111,17 @@ fn Desk.look(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.b
     let live = d.named(false, 300)?
     let gone = d.live.any(|t| !live.any(|x| x.id == t.id))
     let asked: u64 = 0
+    let size: u64 = 0
     for i in 0..live.len() {
         if live[i].state != "asks" { continue }
         asked += 1
         let known: Option<yobu.base.Asked> = if d.live.find(|x| x.id == live[i].id) is .Some(x) { x.asks.clone() } else { .None }
-        live[i].asks = if asked <= ASKING { d.asked_in(live[i].id, known)? } else { known }
-        if live[i].asks is .None { live[i].state = "permission" }
+        if asked > ASKING { live[i].asks = known; continue }
+        // One that cannot be read here is still one: its card says that somebody waits, and nothing more.
+        let now = d.asked_in(live[i].id, known) catch { std.json.Bad { .. } => continue, _ => ? }
+        let .Some(q) = now else { live[i].state = "permission"; continue }
+        let all = size + bytes_of(q)
+        if all <= ASKED { size = all; live[i].asks = .Some(q) }
     }
     if gone { d.full = false }
     d.live = live
@@ -146,14 +154,21 @@ fn Desk.name_projects(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Cloc
 /// last look, which stands as long as T3 Code gives no answer. Somebody may be writing at it.
 fn Desk.asked_in(mut d: Desk, thread: str, known: Option<yobu.base.Asked>) -> Option<yobu.base.Asked> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
     let id = std.json.encode(thread)
-    let all = d.server.call("t3_pending_request", "{\"action\":\"list\",\"threadId\":$id}") catch { yobu.base.Fault { why } => { if why != "broken" { fail yobu.base.Fault { why } }; return if why_not(d.server.no) == "answered" { .None } else { known.clone() } } }
+    let all = d.server.call("t3_pending_request", "{\"action\":\"list\",\"threadId\":$id}") catch { yobu.base.Fault { why } => { if why != "broken" { fail yobu.base.Fault { why } }; return if why_not(d.server.no) == "answered" { .None } else if known is .Some(_) { known.clone() } else { fail unreadable() } } }
     let list = std.json.Cursor.new(all).field("requestIds")?
     let .Some(first) = list.next_elem()? else { return .None }
     let request = first.as_str()?
     // It may have been answered in this moment.
-    let one = d.server.call("t3_pending_request", "{\"action\":\"read\",\"threadId\":$id,\"requestId\":${std.json.encode(request)}}") catch { yobu.base.Fault { why } => { if why != "broken" { fail yobu.base.Fault { why } }; return if why_not(d.server.no) == "answered" { .None } else { known.clone() } } }
+    let one = d.server.call("t3_pending_request", "{\"action\":\"read\",\"threadId\":$id,\"requestId\":${std.json.encode(request)}}") catch { yobu.base.Fault { why } => { if why != "broken" { fail yobu.base.Fault { why } }; return if why_not(d.server.no) == "answered" { .None } else if known is .Some(_) { known.clone() } else { fail unreadable() } } }
     asked_of(one)?
 }
+fn bytes_of(q: yobu.base.Asked) -> u64 {
+    let n = q.request.len()
+    for x in q.questions { n += x.id.len() + x.head.len() + x.text.len() + 200; for c in x.choices { n += c.label.len() + c.about.len() + c.value.len() + 50 } }
+    n
+}
+fn unreadable() -> std.json.Bad { std.json.Bad { at: 0, field: .None, expected: "a question", found: .Missing } }
+/// None: nothing is asked with words.
 fn asked_of(json: [u8]) -> Option<yobu.base.Asked> fails { std.json.Bad } {
     let c = std.json.Cursor.new(json)
     let out = yobu.base.Asked { request: c.str_or("requestId", "")?, questions: [] }
@@ -169,7 +184,8 @@ fn asked_of(json: [u8]) -> Option<yobu.base.Asked> fails { std.json.Bad } {
         }
         out.questions.push(one)
     }
-    if out.request == "" || out.questions.is_empty() || out.questions.len() > 10 || out.questions.any(|q| q.id == "" || q.choices.len() > 50) { return .None }
+    if out.request == "" || out.questions.is_empty() { return .None }
+    if out.questions.len() > 10 || out.questions.any(|q| q.id == "" || q.choices.len() > 50) { fail unreadable() }
     .Some(out)
 }
 
@@ -235,7 +251,9 @@ fn Server.answer(mut s: Server, ask: yobu.base.LinkAsk, chan: std.os.Fd) needs {
     s.count += 1
     let body = "{\"jsonrpc\":\"2.0\",\"id\":${s.count},\"method\":\"tools/call\",\"params\":{\"name\":\"t3_pending_request\",\"arguments\":{\"action\":\"respond\",\"threadId\":${std.json.encode(ask.thread)},\"requestId\":${std.json.encode(ask.request)},\"answers\":${ask.given}}}}"
     tell(chan, yobu.base.LinkSays { going: true })?
+    s.wire.wait(TAKES)
     let said = s.send(body, false) catch { yobu.base.Fault { why } => fail yobu.base.Fault { why: if why == "expired" { why } else { "unknown" } } }
+    s.wire.wait(5)
     match outcome(said, s.count) {
         "sent" => {}
         // It was answered elsewhere, or T3 Code does not like this answer: only the first of them is the end of the question.

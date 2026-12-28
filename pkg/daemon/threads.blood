@@ -24,6 +24,8 @@ struct Agents {
     /// Our end of the channel to `yobu-link`, -1 without one, whether it is there for a sign-in, and what came of a line.
     fd: i32 = -1
     signing: bool = false
+    /// The address that the sign-in was begun with.
+    at: str = ""
     /// The sign-in that this one was started with.
     token: str = ""
     inbox: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -238,7 +240,9 @@ fn App.link_fault(mut a: App, why: str) needs { Sys } {
     // Such a sign-in will never count again.
     if why == "expired" && !signing {
         a.over_with(a.threads.plugin, "signin", a.threads.token)
-        // Without it no question is seen, so the one for answers goes as well.
+        // Without it no question is seen, so the one for answers goes as well, also one that is just being made.
+        a.answers_end()
+        a.answering.state = ""
         a.answers_out(a.threads.plugin) ?? ()
         a.threads_anew(a.threads.plugin, a.threads.turn, why)
     }
@@ -266,6 +270,7 @@ fn App.threads_sign(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.
         let .Ok(fd) = got else { a.threads.state = "broken"; a.threads_told(); fail fault(NO_T3) }
         a.threads.fd = fd
         a.threads.signing = true
+        a.threads.at = a.config.t3_code.address.clone()
         a.watch(a.threads.fd, LINK, false)
     }
     a.threads_told()
@@ -284,10 +289,10 @@ fn App.open_there(mut a: App, url: str) -> bool needs { Sys } {
 fn App.sign_done(mut a: App, it: yobu.base.Signed) needs { Sys } {
     let (plugin, turn) = (a.threads.plugin, a.threads.turn)
     let s = SignIn { at: a.config.t3_code.address.clone(), token: it.token.clone(), until: it.until, who: it.who.clone(), since: wall_seconds() }
-    // The install may be gone meanwhile, or another one.
+    // The install may be gone meanwhile, or another one, and so may the address.
     let there = a.is_on(plugin, turn)
     let old = a.stored_as(plugin, "signin") ?? .None
-    let kept = there && (try a.store.set_option(plugin, "signin", std.json.encode(s))) is .Ok(_)
+    let kept = there && s.at == a.threads.at && (try a.store.set_option(plugin, "signin", std.json.encode(s))) is .Ok(_)
     // Without this word `yobu-link` gives it back itself: there is none that nobody has.
     if kept { keep_word(a.threads.fd) }
     a.threads_anew(plugin, turn, if kept { "waiting" } else { "broken" })

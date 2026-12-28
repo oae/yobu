@@ -3,7 +3,7 @@
 ///
 /// Nothing is chosen from the start, and nothing is sent by a key that is held down, or that was pressed before the question, all the
 /// answers or the warning had stood in a frame that the compositor has shown. What was given stays as long as the shelf is open,
-/// also when somebody goes back to the card.
+/// also when somebody goes back to the card, and longer while nobody knows whether it was sent.
 namespace yobu.shelf
 
 /// The answer to one part of the question. `mine`: the words in `field` are the answer, and the choices do not count.
@@ -12,8 +12,8 @@ struct Draft { picks: Vec<u32> = [], field: Field = Field { many_lines: true }, 
 @derive(Copy, Eq)
 enum Phase { Ask, Check, Secret, Over }
 /// An answer on its way: the question that it is for, and in few words what it says. `before`: it was given earlier, and what somebody
-/// has just tried to send went nowhere.
-struct Flight { plugin: i64, turn: i64, thread: str, request: str, digest: str, words: str, before: bool = false }
+/// has just tried to send went nowhere. `drafts`: what was given, until it is known that it has arrived.
+struct Flight { plugin: i64, turn: i64, thread: str, request: str, digest: str, words: str, drafts: Vec<Draft>, before: bool = false }
 /// Which of them something was asked about, or was sent for.
 pub struct Asking { thread: str, request: str, asked: bool }
 
@@ -181,6 +181,7 @@ fn App.open_quiz(mut a: App, id: str) -> bool needs { Sys } fails { std.os.Errno
     a.hand.dragging = false
     for s in mut a.slots { s.press.to = 1.0 }
     if a.quiz.flight(a.quiz.name, a.quiz.asked.request) is .Some(n) {
+        if a.quiz.flying[n].digest == a.quiz.digest { a.quiz.drafts = a.quiz.flying[n].drafts.clone() }
         a.quiz.sent = a.quiz.flying[n].words.clone()
         a.quiz.before = a.quiz.flying[n].before
         a.end_quiz("sending")
@@ -466,7 +467,7 @@ fn App.send_quiz(mut a: App, sure: bool) needs { Sys } {
     let p = yobu.base.Params { plugin: .Some(a.quiz.plugin), turn: .Some(a.quiz.turn), name: a.quiz.name.clone(), digest: a.quiz.digest.clone(), value: .Some(std.json.encode(all)), active: if sure { .Some(true) } else { .None } }
     if !a.send("thread_answer", p, .Answer) { a.end_quiz("gone"); return }
     a.talk.answers.push(Asking { thread: a.quiz.name.clone(), request: a.quiz.asked.request.clone(), asked: false })
-    a.quiz.flying.push(Flight { plugin: a.quiz.plugin, turn: a.quiz.turn, thread: a.quiz.name.clone(), request: a.quiz.asked.request.clone(), digest: a.quiz.digest.clone(), words: a.quiz.sent.clone() })
+    a.quiz.flying.push(Flight { plugin: a.quiz.plugin, turn: a.quiz.turn, thread: a.quiz.name.clone(), request: a.quiz.asked.request.clone(), digest: a.quiz.digest.clone(), words: a.quiz.sent.clone(), drafts: a.quiz.drafts.clone() })
     a.quiz.before = false
     a.end_quiz("sending")
 }
@@ -502,7 +503,19 @@ fn App.answer_ended(mut a: App, thread: str, request: str, said: str) needs { Sy
         if result == "secret" { a.quiz.phase = .Secret; a.turn_quiz() } else { a.end_quiz(result) }
         return
     }
-    // Somebody has gone on. The card says what is not known, and the rest is told.
-    if result == "sent" || result == "unknown" { a.quiz.kept.retain(|x| x.0 != f.thread || x.1 != f.digest) }
-    else if a.open && result != "secret" && result != "answered" { a.tell("Your answer was not sent.")? }
+    // Somebody has gone on, and thinks that it was sent. If that is not so they hear it, also when the shelf is closed: it comes back.
+    a.quiz.kept.retain(|x| x.0 != f.thread || x.1 != f.digest)
+    if result != "sent" && result != "unknown" { a.quiz.kept.push((f.thread.clone(), f.digest.clone(), f.drafts.clone())) }
+    let words = untold(result, f.before)
+    if words == "" { return }
+    if a.open { a.tell(words)? } else { a.complain(words)? }
+}
+/// What has to be said of an answer whose card is closed, "" when all is well.
+fn untold(result: str, before: bool) -> str {
+    match result {
+        "sent" => if before { "An earlier answer was sent. This one was not." } else { "" }
+        "unknown" => if before { "This answer was not sent. Whether an earlier one arrived is unknown." } else { "Your answer may not have arrived. Check the thread." }
+        "answered" => "Your answer was not sent: that question is no longer open."
+        _ => "Your answer was not sent. It is still on the card."
+    }
 }

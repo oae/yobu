@@ -228,7 +228,8 @@ plugins are all plausible.
     one could also start, message and stop agents, and one with "Full access" could change T3 Code's settings and your source control.
     Yobu uses it for one thing: to send the answer that you gave on the card. With it Yobu opens a session, reads that one question again to
     see that it is still the same, sends the answer once, and, when T3 Code refuses it, looks once more whether the question is still there. If the connection breaks
-    or T3 Code has not answered after 20 seconds, Yobu says that nobody knows, and does not send it again. It
+    or T3 Code has not answered after 20 seconds, Yobu says that nobody knows, and does not send it again. If
+    it was not sent and you have closed the shelf, the shelf comes back to say so. Until that is known Yobu's window keeps your answer in memory. Yobu
     never gives an agent a permission. An answer that looks like a password is sent only after a second yes. Your answers are in no file and no log of Yobu;
     T3 Code keeps them in the thread, and the agent hands them to its model. Whoever can read your unlocked history file can also read this sign-in there. "Sign out"
     makes T3 Code forget it. It is also given back when the sign-in for reading ends in any way, when T3 Code does not take it any more, and
