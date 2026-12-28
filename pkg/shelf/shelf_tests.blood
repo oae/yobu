@@ -20,6 +20,8 @@ struct Desk {
     there: Map<u32, u32> = Map.new()
     /// The windows: a commit of one is a frame.
     wins: Map<u32, bool> = Map.new()
+    /// The surfaces with a drawing that no commit has shown yet.
+    due: Map<u32, bool> = Map.new()
     /// The last that the shelf said of the keyboard: whether it may have it.
     keys: bool = false
     /// Where the input method was told that the caret is.
@@ -134,6 +136,11 @@ fn Desk.heed(mut d: Desk) needs { std.os.Libc, Posix } {
                 d.there.insert(on, d.coming.lookup(on) ?? 0)
             }
             (0, 8) => if d.wins.contains(on) { torn = 0 } else if d.there.remove(on) is .Some(n) { if n != 0 { torn = on } }
+            _ => {}
+        }
+        match (said[at + 4], size) {
+            (1, 20) => if on != 0 && word_at(said, at + 8) != 0 { d.due.insert(on, true) }
+            (6, 8) | (0, 8) => { let _ = d.due.remove(on) }
             _ => {}
         }
         // The size of a part. The compositor ends the connection over one that is nothing.
@@ -643,6 +650,33 @@ fn on_another_edge(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { st
     assert d.a.sel == 8 && d.a.slot_at(8) is .Some(_) && d.a.ring.id == d.a.id_at(8) && d.a.ring.node.strength() == OPAQUE
 }
 
+/// The colours change while it closes, in its last frame too: what was drawn is there when it opens again.
+fn colours_change_as_it_goes(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    let path = yobu.base.scheme_path()
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "") ?? ()
+    let last = false
+    for k in 0..30 {
+        d.a.hide()
+        for i in 0..40 {
+            if i == k {
+                std.sys.Fs.write_atomic(path, std.bytes.of_str("{\"colours\":{\"background\":\"${if k % 2 == 0 { "f0f0f0" } else { "101820" }}\"}}").view_of()) ?? ()
+                d.a.dress()?
+            }
+            let there = d.a.root != 0
+            d.frame()?
+            if i == k && there && d.a.root == 0 { last = true }
+        }
+        d.a.s.c.flush()?
+        d.heed()
+        if d.a.root != 0 || !d.due.is_empty() { note("frame $k: ${d.due.len()} drawings were never shown"); assert false }
+        d.a.show("made-up", std.sys.Clock.now())?
+        d.size()?
+        let _ = d.rest()?
+    }
+    assert last
+}
+
 /// Where the pointer is over the left end of button `i` of the empty shelf.
 fn Desk.way(d: Desk, i: u64) -> (f64, f64) {
     let (mid, _, top) = d.a.empty_at()
@@ -1062,6 +1096,43 @@ fn far_places_follow_the_list(dir: str) needs { Sys, std.sys.Clock.TestControl }
     assert d.enter()? == "paste 11"
 }
 
+/// Two rows come soon after each other. Where the first one had more cards than the row before, those were still coming when the
+/// second one came: such a place, in sight, means no card of the second.
+fn empty_places_mean_nothing(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.direct_paste = false
+    let other = dozen()
+    for x in mut other { x.id = "5${x.id}" }
+    let bare: u64 = 0
+    let e = Eyes { last: Shot {} }
+    let few = dozen()
+    few.truncate(2)
+    for frames in 1..12 {
+        d.press(Key { sym: 0x6f, text: "o" })?
+        d.say(few.clone())?
+        d.pass(0.3)?
+        d.press(Key { sym: 0x6f, text: "o" })?
+        d.say(other.clone())?
+        d.hasty = true
+        for _ in 0..frames { d.tick(mut e)? }
+        d.press(Key { sym: 0x6f, text: "o" })?
+        d.say(dozen())?
+        for n in 1u32..10 {
+            let i = (n - 1).to_u64()
+            let there = d.a.card_seen(i)
+            let open = there == "" && d.a.in_sight(d.a.start(i), d.a.seen().scroll)
+            // The row before had two.
+            let end = i >= d.a.seen().many
+            if open && !end { bare += 1 }
+            assert d.digit(n)? == if open || end { "" } else if there == "" { "paste ${d.a.id_at(i)}" } else { "paste $there" }
+        }
+        d.hasty = false
+        d.pass(0.3)?
+        for n in 1u32..10 { let got = d.digit(n)?; if got != "paste ${d.a.id_at((n - 1).to_u64())}" { note("after $frames frames $n: '$got', row ${d.whole_row()}, seen '${d.a.card_seen((n - 1).to_u64())}'"); assert false } }
+    }
+    assert bare > 0
+}
+
 /// Presses the button of the mouse at `x`, `y` for a moment.
 fn Desk.click(mut d: Desk, x: f64, y: f64) -> str needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let root = d.a.root
@@ -1253,7 +1324,7 @@ fn heard(end: i32) -> str needs { Posix } {
     std.text.from_utf8_lossy(part[0..n])
 }
 
-enum Trial { Leaves, Bytes, Anew, Again, Goes, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Button, Refused, Bare, Theme, Asked, Leave }
+enum Trial { Leaves, Bytes, Anew, Again, Goes, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Soon, Late, Button, Refused, Bare, Theme, Asked, Leave }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     // The path of a socket has at most 107 bytes.
@@ -1285,6 +1356,8 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Keys => keys_mean_what_was_drawn(dir)?
             .Click => a_click_means_what_was_drawn(dir)?
             .Far => far_places_follow_the_list(dir)?
+            .Soon => empty_places_mean_nothing(dir)?
+            .Late => colours_change_as_it_goes(dir)?
             .Button => a_button_is_no_card(dir)?
             .Refused => it_says_so_and_goes(dir)?
         }
@@ -1326,6 +1399,9 @@ test "a quick hand moves the row evenly, and no card over another" {
 test "no card passes over another" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Over)? }
 }
+test "colours that change as the shelf closes are there when it opens" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Late)? }
+}
 test "the shelf comes and goes as a whole" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Whole)? }
 }
@@ -1352,6 +1428,9 @@ test "a click means the card or the button that was drawn when the button went d
 }
 test "Ctrl+1 to 9 and Enter mean the list as it is where it is out of sight" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Far)? }
+}
+test "Ctrl+1 to 9 mean nothing where no card had come before the next row did" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Soon)? }
 }
 test "a click where a button of a card stands or comes, and the second click of two, never mean a card" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Button)? }

@@ -533,6 +533,7 @@ fn App.press_prefs(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     if ok { a.keep_number()? }
     if step != 0 && a.prefs.kind(a.prefs.typing.piece) == .Number {
         a.keep_number()?
+        if a.prefs.typing == NOWHERE { return }
         let line = a.prefs.lines[a.prefs.typing.piece - LINES].clone()
         let n = line.number(mut a.prefs.conf)
         line.set_number(mut a.prefs.conf, line.next(n, step < 0))
@@ -577,12 +578,17 @@ fn App.typed(mut a: App) needs { Sys } fails { std.os.Errno } {
         a.try_on()?
     }
 }
+/// The line of the open page that the words mean.
+fn App.found_line(a: App, words: str) -> Option<u64> {
+    let page = a.prefs.page
+    if a.prefs.built != .Some(page) || page == PLUGINS_PAGE || page >= PAGES.len() { .None } else { meant(page, a.prefs.lines, words) }
+}
 /// Has the line that the words mean show, below "More" too. `now`: the page has just been built.
 fn App.show_found(mut a: App, words: str, now: bool) needs { Sys } {
     let page = a.prefs.page
     if words.trim() == "" || a.prefs.built != .Some(page) || page == PLUGINS_PAGE || page >= PAGES.len() { return }
     if page == CLIPS_PAGE && !a.prefs.more && more_has(words) { a.prefs.more = true; a.words_changed() }
-    if meant(page, a.prefs.lines, words) is .Some(i) { a.show_line(LINES + i) } else { a.prefs.roll.way.to = 0.0 }
+    if a.found_line(words) is .Some(i) { a.show_line(LINES + i) } else { a.prefs.roll.way.to = 0.0 }
     if now { a.prefs.roll.way.jump(a.prefs.roll.way.to) }
 }
 /// What may help when no page has `words`. When none has their first letter, fewer of them do not.
@@ -670,6 +676,8 @@ fn App.keep_number(mut a: App) needs { Sys } fails { std.os.Errno } {
     if number_in(a.prefs.field.text) is .Some(n) {
         a.prefs.lines[piece - LINES].set_number(mut a.prefs.conf, n)
         a.try_on()?
+        // Where the page has other lines now, the field has gone with the old ones.
+        if a.prefs.typing.piece != piece { return }
     }
     a.prefs.field.set(a.says(piece))
     a.blink()
@@ -707,6 +715,10 @@ fn App.next_stop(mut a: App, back: bool) needs { Sys } fails { std.os.Errno } {
     let now = if back && !(a.prefs.asking && a.prefs.ask == .Taken) { 0 } else { n - 1 }
     for i in 0..n { if all[i].piece == at.piece && (all[i].cell == at.cell || a.prefs.kind(at.piece).is_choice()) { now = i } }
     a.prefs.plugins.calm = 0
+    // From the words to the line that they mean, which is there to see.
+    if !back && at.piece == SEARCH && a.found_line(a.prefs.query) is .Some(i) {
+        for x in all { if x.piece >= LINES + i && x.piece < LINES + a.prefs.lines.len() { a.focus_on(x)?; return } }
+    }
     a.focus_on(all[(now + if back { n - 1 } else { 1 }) % n])?
 }
 fn App.focus_on(mut a: App, at: Place) needs { Sys } fails { std.os.Errno } {
