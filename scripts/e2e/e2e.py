@@ -419,7 +419,7 @@ def pasting(shelf, note, image, secret):
             paste()
             focus = 'focus({ window = "address:0xa1" })'
             ok(f"{what}: the window gets the keyboard and the pointer goes where nothing lies over it, at once" if floating else f"{what}: it stays when nothing does",
-               steps[:-1] == [[focus]] + [[focus, "cursor.move({ x = 1425, y = 500 })"]] * floating and steps[-1][0].startswith("send_shortcut"), steps)
+               steps[:-1] == [[focus, "window.bring_to_top()", focus]] + [[focus, "cursor.move({ x = 1425, y = 500 })"]] * floating and steps[-1][0].startswith("send_shortcut"), steps)
     windows.clear()
 
     def meanwhile(text, *how, item=note):
