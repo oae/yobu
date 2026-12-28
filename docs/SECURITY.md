@@ -202,7 +202,24 @@ plugins are all plausible.
   change what a card says; it may remember the cards it saw until the shelf closes, and has nobody to tell but that log.
   Between a hostile plugin and you stand the kernel and the processor alone.
   No plugin gets a clip yet. What starts `yobu-plug` so far are Yobu's tests, `yobu doctor`, `yobu plugin build`, and the
-  daemon when it reads a `plugin.json`.
+  daemon when it reads a `plugin.json` or has your applications put in order.
+- **Applications** is off until you have allowed it, also the one that comes with Yobu. The code of such a plugin gets the names,
+  the search words and the kinds of your applications, and answers with up to six headings and a number for each application: its
+  place. It does not get what you use, which windows are open, what you type, or where anything lies, and cannot start anything: Yobu
+  does. What it leaves out stands behind the others, so it cannot hide an application. It can only put them in a bad order.
+- An application's file is text from anywhere. It is read by the daemon, within limits, and no line of it ever gets to a shell: the
+  words go to the program as they are. Only the file that was drawn starts: with the key goes a digest of what the card was made
+  from, the file is read once more, and what has other bytes or lies elsewhere by then starts nothing. A card says when a file in
+  your own folder stands in the place of one of the system ("changed by you"), or is only there: any program that runs as
+  you can put one there, under any name and with any icon.
+- An application is started by your systemd as a service of its own, never by Yobu itself, also when that fails. So it has none of
+  Yobu's limits, and nothing of Yobu's: no descriptor, no variable but the token that lets its window come to the front. Only
+  Yobu's own window can start one; the control socket cannot. What you start does not stand in the log or the journal, unless it
+  fails. How often you start each is kept in the encrypted history file, and Settings forgets it.
+- What is not promised of applications: the digest is that of the file that describes one. The program, a script or its libraries may
+  have changed, and so may its settings, its icon, the terminal it runs in and where programs are looked for. The same bytes at the
+  same path count as the same application. A window can say that it belongs to any application, so Enter can lead to one that only
+  calls itself so. While an application runs, other programs of yours can read its id in the name of its unit.
 - What others wrote about their plugin, its `plugin.json`, is read behind the same wall, never by the daemon itself. A
   plugin without code is a list: nothing of it runs, but it can hold a harmful command to paste. So an entry is pasted only
   after all of it stood on the screen, sign by sign and in the order in which it is pasted, whatever its letters are: on its card,
@@ -256,7 +273,7 @@ plugins are all plausible.
   said there makes anybody the shelf. No program that the shelf starts gets the
   channel, and another program cannot take a copy of it. It is no protection
   from a program that already runs as you: that one could change Yobu's files,
-  or press the keys for you.
+  press the keys for you, or start any program without Yobu.
 - The control socket is mode 0600 in that private runtime directory and checks
   its peer's user ID. The event that tells the shelf to query again carries no
   item ID, MIME label, source, or clipboard content. URL-card labels always
@@ -278,8 +295,8 @@ plugins are all plausible.
   that it may not look at. It runs for a moment, opens neither the history nor
   the clipboard, and only learns whether the desktop is dark. The units of the
   daemon and the shelf keep all of their memory out of swap, and SQLCipher wipes
-  what it frees. A browser that the shelf starts for a link gets a systemd scope
-  of its own, so it is not bound by the unit's limits.
+  what it frees. A browser that is started for a link is a systemd unit of its
+  own, so it is not bound by the limits of Yobu's.
 
 ## Huge and deceptive items
 

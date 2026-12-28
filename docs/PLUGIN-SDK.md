@@ -1,15 +1,15 @@
 # Plugin SDK
 
 A plugin adds one thing to Yobu. What Yobu uses today is a **list** of things to choose from, which has no code and is
-described in [LISTS.md](LISTS.md). This page is about plugins with code: **text tools**, a text goes in and a text comes out, and
-looks for cards.
+described in [LISTS.md](LISTS.md). This page is about plugins with code: **text tools**, a text goes in and a text comes out,
+looks for cards, and **applications**, which puts the applications of the computer in order.
 
-**Yobu does not use plugins with code yet.** The kit builds and tests them, and the wall that they will run behind is there, but no
-card has a button of a tool so far, and no plugin gets a clip. What stands here in the present tense about buttons, answers and
+**Of these Yobu uses only the last one yet.** The kit builds and tests the others, and the wall that they will run behind is there, but
+no card has a button of a tool so far, and no plugin gets a clip. What stands here in the present tense about buttons, answers and
 results is what a tool can count on once they are there.
 
-A tool is written in Blood. It runs as fast as Yobu's own code, and behind a wall: it has no files, no network, no clock and
-no memory of the text before. Yobu does the rest: it draws the button, checks the answer, shows what changed and pastes.
+All are written in Blood. They run as fast as Yobu's own code, and behind a wall: they have no files, no network, no clock and
+no memory of what they saw before. Yobu does the rest: it draws, checks the answer, shows what changed, pastes and starts.
 
 ## From nothing to a button
 
@@ -58,6 +58,7 @@ At most 4 KB. All fields are needed but `icon`, and one that Yobu does not know 
 | `version` | three numbers |
 | `about` | one or two sentences, at most 200 characters |
 | `icon` | may be left out. `text`, or one of the languages that have a mark: `c`, `cpp`, `csharp`, `css`, `dart`, `docker`, `go`, `html`, `java`, `javascript`, `json`, `kotlin`, `lua`, `php`, `powershell`, `python`, `ruby`, `rust`, `shell`, `solidity`, `sql`, `swift`, `typescript`, `vue`, `zig` |
+| `apps` | `true`, in place of `actions`: it puts the applications in order, see below |
 | `actions` | at most 16. `id` is the name of a function, `label` stands on the button and has at most 24 letters, `for` says which clips get it: `text`, `code`, `url`, `color`, `emoji`, `html`, `email`, `phone`, `data-url` |
 
 What is there to be read must be readable: no characters that cannot be seen or that turn the direction of writing, no `id` or
@@ -92,6 +93,33 @@ A look is one function `look` that says which parts of a card get a colour and w
 `looks` in place of `actions`: `for` with kinds and languages, like `code/json`, and `names` with all that it may call a card, kinds
 and languages again, or `own` for the plugin's own name. It sees up to 24 cards at once, each as it is shown. One that goes on
 working after its answer is ended.
+
+## Applications
+
+With `"apps": true` in place of `actions` a plugin fills the row of cards with the applications of the computer. It has one function:
+
+```blood
+pub fn arrange(all: Vec<Installed>) -> Vec<Placed>
+```
+
+| | |
+|---|---|
+| `Installed.name` | its name, in the person's language |
+| `Installed.words` | other words it may be looked for by: what it is in general, and its keywords |
+| `Installed.kinds` | its kinds, like `Network` or `Game`, from the [menu specification](https://specifications.freedesktop.org/menu-spec/latest/category-registry.html) |
+| `Placed.which` | its number in `all`, from 0 |
+| `Placed.group` | the tab it is under, or "" for none. At most six different ones, in the order in which they first come up |
+
+That is all it gets: no path, no icon, not what is used most or which windows are open. Yobu shows the icons and the windows,
+searches, puts what is used most first when somebody types, and starts the chosen one.
+
+- One that is left out stands behind the others, without a heading. So a plugin cannot take one away.
+- A number that is not there or comes twice, a seventh heading, or a heading that a list could not have either: the answer does not
+  count. After three such answers in a day the plugin is switched off.
+- At most 5,000 applications, 1 MB and one second. It is asked at every opening, so be quick: 1 ms is a good measure.
+
+[`plugins/apps`](../plugins/apps) is the one that comes with Yobu, 25 lines with tests. Take a copy of that folder to begin with, and give
+it an `id` and a `name` of your own. Its `door.blood` has the two types; `yobu plugin build` writes that file anew each time.
 
 ## What Yobu refuses in an answer
 
