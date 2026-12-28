@@ -875,53 +875,57 @@ test "a clip that lost its content is still judged by its card" {
     }
 }
 
-test "what was cleared or deleted is out of the file, wherever the damage is" {
-    provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
-        let dir = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        let path = dir.join("h.db")?
-        let key: Vec<u8> = Vec.filled(32, 7)
-        let good = history(path, key)?
-        let pages = good.len() / 4096
-        let refused: Vec<u64> = [0, 0, 0, 0]
-        let kept: u64 = 0
-        let theirs = needed(path, key, good, "SELECT length(hex(payload)) FROM clips NOT INDEXED WHERE id IN (7,11)")?
-        for way in 0..4u64 { for page in 1..pages {
-            // The last way is a file that is too damaged to be mended, and that history had to leave. In half of them the two
-            // that stay can still be read.
-            let _ = hurt(path, good, if way == 3 { [p for p in page..std.num.min(page + 70, pages) if page % 2 == 0 || !theirs.contains(p)] } else { [page] })?
-            {
-                let s = Store.open(path, key) catch { yobu.base.Fault { .. } => continue }
-                defer Store.close(move s)
-                if way == 3 {
-                    if (try s.mend(false)) is .Ok(_) { continue }
-                    s.leave()?
-                    assert s.memory_only() && s.counts()?.items == 0 && add(mut s, text("beside it"), 50)? > 0
-                }
-                let done = try {
-                    if way == 1 { for id in 1..25i64 { if id != 7 && id != 11 { s.delete(id)? } } }
-                    if way == 2 { s.prune(yobu.base.Config { max_unpinned_items: 0 }, 99)? }
-                    if way == 0 || way == 3 { s.clear(true)? }
-                }
-                if done is .Err(f) {
-                    assert way != 0 && damaged(f.why)
-                    let again = try { let _ = s.mend(false)?; for id in 1..25i64 { if id != 7 && id != 11 { s.delete(id)? } } }
-                    if again is .Err(_) { refused[way] += 1; continue }
-                }
-                assert s.counts()?.items <= 2
-            }
-            let s = Store.open(path, key)?
+/// Damages each page of a history in turn, and whatever is taken out of it then is gone from the file: everything (`way` 0), one clip after
+/// the other (1), what is over the limit (2), and everything beside a file that could not be mended (3).
+fn gone_from_the_file(way: u64) needs { Sqlite, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { yobu.base.Fault, std.sys.IoError, std.os.Errno } {
+    let dir = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let path = dir.join("h.db")?
+    let key: Vec<u8> = Vec.filled(32, 7)
+    let good = history(path, key)?
+    let pages = good.len() / 4096
+    let refused: u64 = 0
+    let kept: u64 = 0
+    let theirs = needed(path, key, good, "SELECT length(hex(payload)) FROM clips NOT INDEXED WHERE id IN (7,11)")?
+    for page in 1..pages {
+        // The last way is a file that is too damaged to be mended, and that history had to leave. In half of them the two
+        // that stay can still be read.
+        let _ = hurt(path, good, if way == 3 { [p for p in page..std.num.min(page + 70, pages) if page % 2 == 0 || !theirs.contains(p)] } else { [page] })?
+        {
+            let s = Store.open(path, key) catch { yobu.base.Fault { .. } => continue }
             defer Store.close(move s)
-            for id in s.db.numbers("SELECT id FROM clips NOT INDEXED")? { assert id == 7 || id == 11; if way == 3 { kept += 1 } }
-            // A picture that stays may be waiting to be looked at again.
-            assert s.db.numbers("SELECT clip_id FROM clip_vision NOT INDEXED")?.all(|id| id == 7)
-            for word in ["", "clip", "ocr:lantern"] { assert (s.query(word, "", 99, 99) ?? []).all(|i| i.id == "7" || i.id == "11") }
-            // A file that was written anew is whole.
-            if way == 3 { assert s.db.numbers("PRAGMA cipher_integrity_check")?.is_empty() }
-        } }
-        assert refused[0] == 0 && refused[1] <= 1 && refused[2] <= 1 && refused[3] <= 1 && kept > 10
+            if way == 3 {
+                if (try s.mend(false)) is .Ok(_) { continue }
+                s.leave()?
+                assert s.memory_only() && s.counts()?.items == 0 && add(mut s, text("beside it"), 50)? > 0
+            }
+            let done = try {
+                if way == 1 { for id in 1..25i64 { if id != 7 && id != 11 { s.delete(id)? } } }
+                if way == 2 { s.prune(yobu.base.Config { max_unpinned_items: 0 }, 99)? }
+                if way == 0 || way == 3 { s.clear(true)? }
+            }
+            if done is .Err(f) {
+                assert way != 0 && damaged(f.why)
+                let again = try { let _ = s.mend(false)?; for id in 1..25i64 { if id != 7 && id != 11 { s.delete(id)? } } }
+                if again is .Err(_) { refused += 1; continue }
+            }
+            assert s.counts()?.items <= 2
+        }
+        let s = Store.open(path, key)?
+        defer Store.close(move s)
+        for id in s.db.numbers("SELECT id FROM clips NOT INDEXED")? { assert id == 7 || id == 11; if way == 3 { kept += 1 } }
+        // A picture that stays may be waiting to be looked at again.
+        assert s.db.numbers("SELECT clip_id FROM clip_vision NOT INDEXED")?.all(|id| id == 7)
+        for word in ["", "clip", "ocr:lantern"] { assert (s.query(word, "", 99, 99) ?? []).all(|i| i.id == "7" || i.id == "11") }
+        // A file that was written anew is whole.
+        if way == 3 { assert s.db.numbers("PRAGMA cipher_integrity_check")?.is_empty() }
     }
+    assert refused <= (if way == 0 { 0 } else { 1 }) && (way != 3 || kept > 10)
 }
+test "what was cleared is out of the file, wherever the damage is" { provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } { gone_from_the_file(0)? } }
+test "what was deleted is out of the file, wherever the damage is" { provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } { gone_from_the_file(1)? } }
+test "what grew too old is out of the file, wherever the damage is" { provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } { gone_from_the_file(2)? } }
+test "what was cleared is out of a file that is too damaged to be mended" { provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } { gone_from_the_file(3)? } }
 
 test "a new detector goes through the clips with text once" {
     provide { Sqlite } {
