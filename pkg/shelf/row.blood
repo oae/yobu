@@ -64,6 +64,10 @@ pub struct Slot {
     pub leaving: bool = false
     /// The item has letters whose fonts are still being loaded.
     pub waits: bool = false
+    /// Of an application: what is drawn of it, whether that is what else it `offers`, and where the button is that lies in the card.
+    pub app: Option<yobu.base.AppCard> = .None
+    pub offers: bool = false
+    pub button: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 }
 fn Slot.still(s: Slot) -> bool { s.id == "" || s.off.still() && s.show.still() && s.press.still() && s.over_show.still() }
 /// How much of the card is there.
@@ -109,6 +113,8 @@ fn Slot.free(mut s: Slot) {
     s.marked = false
     s.leaving = false
     s.waits = false
+    s.app = .None
+    s.offers = false
     s.late = false
     s.hop = false
     s.held = false
@@ -275,6 +281,7 @@ fn App.draw_on(mut a: App, i: u64, mut n: Node) -> bool needs { Sys } fails { st
     let w = a.spot.card_w
     let h = a.spot.card_h
     let item = a.items[at].clone()
+    if item.kind == APP { return a.draw_app(i, item, mut n)? }
     item.sensitive = covers(item, a.look.peek)
     item.favorite = item.favorite && !a.grows(item.id)
     let extra: Option<Extra> = if item.sensitive { .None } else { a.preview_of(item) }
@@ -344,6 +351,8 @@ fn App.lay_card(mut a: App, i: u64, dx: f64, dy: f64, fade: f64, row: Rect) need
 pub struct Ring {
     pub node: Node = Node {}
     pub key: Node = Node {}
+    /// The button for what else an application offers.
+    pub more: Node = Node {}
     /// The clip it is for.
     pub id: str = ""
     /// How far the light has gone along the line.
@@ -359,40 +368,55 @@ pub struct Ring {
     pub stale: bool = true
     /// How wide the button is.
     priv wide: f64 = 0.0
+    /// Its card says nothing at the end of its first line, or has no use for `more`. How much of that is there, and whether it is to
+    /// be drawn again.
+    priv bare: bool = false
+    priv plain: bool = true
+    priv offers: f64 = 0.0
+    pub more_stale: bool = true
 }
 /// How far the line around the chosen card is from it.
 const RING_OUT: f64 = CLEAR - 1.0
 fn toward(x: f64, to: f64, by: f64) -> f64 { if x < to { std.num.min(x + by, to) } else { std.num.max(x - by, to) } }
-fn Ring.still(r: Ring) -> bool { let to = r.show.to; r.show.at == to && r.line == to && r.age == to && r.chip == to }
+fn Ring.still(r: Ring) -> bool { let to = r.show.to; r.show.at == to && r.line == to && r.age == r.says() && r.chip == r.says() && r.offers == r.adds() }
+/// How much of what it says is there in the end, and of `more`.
+fn Ring.says(r: Ring) -> f64 { if r.bare { 0.0 } else { r.show.to } }
+fn Ring.adds(r: Ring) -> f64 { if r.plain { 0.0 } else { r.says() } }
 /// `far`: the share of its time that this frame is. `fast`: how many times as fast the line comes.
 fn Ring.step(mut r: Ring, far: f64, fast: f64) {
     if r.still() { return }
-    let on = r.show.to == 1.0
+    let on = r.says() == 1.0
     r.show.at = toward(r.show.at, r.show.to, far)
-    r.line = toward(r.line, r.show.to, far * if on { fast } else { 2.5 })
-    r.age = toward(r.age, r.show.to, far / if on { 0.52 } else { 0.56 })
-    r.chip = toward(r.chip, if on && r.show.at < 0.41 { 0.0 } else { r.show.to }, far / if on { 0.3 } else { 0.19 })
+    r.line = toward(r.line, r.show.to, far * if r.show.to == 1.0 { fast } else { 2.5 })
+    r.age = toward(r.age, r.says(), far / if on { 0.52 } else { 0.56 })
+    let wait = r.show.at < 0.41
+    r.chip = toward(r.chip, if on && wait { 0.0 } else { r.says() }, far / if on { 0.3 } else { 0.19 })
+    r.offers = toward(r.offers, if on && wait { 0.0 } else { r.adds() }, far / if r.adds() == 1.0 { 0.3 } else { 0.19 })
     r.stale = true
 }
 /// It is where it was going.
 fn Ring.settle(mut r: Ring) {
     r.show.jump(r.show.to)
     r.line = r.show.to
-    r.age = r.show.to
-    r.chip = r.show.to
+    r.age = r.says()
+    r.chip = r.says()
+    r.offers = r.adds()
     r.stale = true
 }
 /// The light goes to the card of `id`.
 fn App.light(mut a: App, id: str) {
     let old = std.mem.replace(mut a.ring, Ring {})
     let new = std.mem.replace(mut a.ring_was, Ring {})
-    if new.id != id { new = Ring { node: new.node, key: new.key, id: id.clone(), back: a.place_of(id) < a.place_of(old.id) } }
+    if new.id != id { new = Ring { node: new.node, key: new.key, more: new.more, id: id.clone(), back: a.place_of(id) < a.place_of(old.id) } }
     new.show.to = 1.0
     old.show.to = 0.0
     a.ring = new
     a.ring_was = old
 }
 fn App.step_rings(mut a: App, dt: f64) {
+    let (bare, plain) = a.ring_shows(a.ring.id)
+    a.ring.bare = bare
+    a.ring.plain = plain
     // It comes when its card is nearly there.
     let ready = if a.slot_of(a.ring.id) is .Some(i) { !a.slots[i].late && !a.is_veiled(i) && a.slots[i].off.at.abs() < 0.72 * a.spot.pitch() } else { true }
     let far = dt / a.look.pace.focus
@@ -436,12 +460,16 @@ fn App.lay_ring(mut a: App, mut r: Ring, marked: f64, dx: f64, dy: f64, row: Rec
         r.painted = at
         let _ = a.put_around(mut r.node, i, seen, RING_OUT, dx, dy, row)
     }
-    let .Some(n) = i else { let _ = a.s.place(mut r.key, 0.0, 0.0, 1.0, 0.0, row); return }
+    let .Some(n) = i else { let _ = a.s.place(mut r.key, 0.0, 0.0, 1.0, 0.0, row); let _ = a.s.place(mut r.more, 0.0, 0.0, 1.0, 0.0, row); return }
     let plain = if a.item_at(a.place_of(r.id)) is .Some(at) { !a.items[at].placeholder } else { true }
     let lit = if plain && r.age + r.chip > 0.0 && !a.is_veiled(n) && !a.slots[n].marked { part } else { 0.0 }
     if r.stale && lit > 0.0 { r.stale = false; a.draw_key(mut r)? }
     let (x, y) = a.card_at(n)
     let _ = a.s.place(mut r.key, x + a.spot.card_w - 16.0 - r.key.w + dx, y + 10.0 + dy, 1.0, lit, row)
+    lit *= ease(r.offers)
+    if r.more_stale && lit > 0.0 { r.more_stale = false; a.draw_more(mut r.more, true, a.hand.at == .Acts(a.place_of(r.id)))? }
+    let (fx, fy) = a.foot_at(n, r.more.w)
+    let _ = a.s.place(mut r.more, fx + dx, fy + dy, 1.0, lit, row)
 }
 
 /// The hand on the row. It moves in fewer and larger steps than there are frames, 125 a second or so. The row follows
@@ -523,6 +551,7 @@ pub fn App.pick(mut a: App, index: u64, follow: bool) needs { Cairo, std.sys.Clo
     let id = a.id_at(a.sel)
     if id != a.ring.id { a.light(id) }
     if follow || id != a.next_one { a.next_one = "" }
+    if follow && id != a.launch.id { a.unsay() }
     // A hidden clip shows only while it is chosen.
     if a.look.peek != "" && a.look.peek != id { a.peek_at("") }
     a.still_asks()
@@ -677,7 +706,7 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
     if gone.len() == 1 && how == .Refresh && !quick {
         let i = gone[0]
         let item = old[old_shown[a.slots[i].index]].clone()
-        if a.open && a.reveal.still() && a.in_sight(a.along(i), a.scroll.at - shift) && a.slots[i].drawn && !item.placeholder && a.look.offer.asks != item.id {
+        if item.kind != APP && a.open && a.reveal.still() && a.in_sight(a.along(i), a.scroll.at - shift) && a.slots[i].drawn && !item.placeholder && a.look.offer.asks != item.id {
             a.take_veil(i, Veil { marked: a.ring.id == item.id && a.ring.chip == 1.0, item: .Some(item), go: Clock { to: 1.0, time: a.look.pace.remove } })
         }
     }

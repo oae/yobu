@@ -1,0 +1,476 @@
+/// Applications on the shelf: where everything stands on their cards, and that a key or a click does what the card said and nothing
+/// else. All of them are made up.
+namespace yobu.shelf
+
+const LAUNCHER: str = "yobu/app.yobu.apps"
+fn launcher(turn: i64) -> yobu.base.SourceCard {
+    let c = source_card(9, LAUNCHER, "Applications", 2)
+    c.ability = "apps"
+    c.turn = turn
+    c
+}
+fn app_card(note: str, windows: u32, acts: Vec<str>) -> yobu.base.AppCard {
+    let list: Vec<yobu.base.AppAct> = []
+    for t in acts { list.push(yobu.base.AppAct { id: std.text.ascii_lower_str(t).replace(" ", "-"), title: t.clone() }) }
+    yobu.base.AppCard { note: note.clone(), icon: "", digest: "of $note", own: 0, windows, window: if windows == 1 { "w1" } else { "" }, acts: list }
+}
+/// Its applications: the id, the name, the other words and the heading of each, with the letter `edition` for another list.
+fn harbour(edition: str) -> (str, Vec<yobu.base.AppCard>) {
+    let list = "skyluff$edition\tSkyluff\twebsites browser\tInternet\nnacre\tNacre Mail\tletters\tInternet\nfolia\tFolia Finch\tnotes writing\tWork\nkestrel\tKestrel\tmail contacts\tWork\nimbat\tImbat\tweather\t-\nlowtide\tLowtide\taudio\tSound\n"
+    (list, [
+        app_card("Browse the web", 1, ["New window", "New private window", "Show bookmarks", "Open downloads", "Show history", "Manage profiles"])
+        app_card("Read and write email", 0, ["New message", "Open inbox"]), app_card("Write notes", 2, ["New note"])
+        app_card("Manage contacts", 0, []), app_card("Weather at the coast", 0, []), app_card("Play music", 0, [])
+    ])
+}
+/// The daemon's next answer about the applications, "" for a list that the shelf has.
+fn Desk.apps(mut d: Desk, list: str, digest: str, apps: Vec<yobu.base.AppCard>) needs { Sys } fails { std.os.Errno } {
+    let data = std.json.encode(yobu.base.SourceData { size: list.len(), uses: [], tone: 0, digest: digest.clone(), apps: apps.clone() })
+    let raw = std.bytes.Bytes.new()
+    raw.push_str(list)
+    d.a.answer_bytes(.Source, yobu.base.Reply { ok: true, data }, raw)?
+}
+/// The clipboard and the applications, which are chosen and to see.
+fn Desk.with_apps(dir: str) -> Desk needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    // Some tests need more than one.
+    let own = "$dir/${std.sys.Clock.now()}"
+    std.sys.Fs.make_dir_all(own) ?? ()
+    let d = Desk.open(own)?
+    d.offer([only_clips()[0].card.clone(), launcher(1)], [])?
+    let (list, apps) = harbour("")
+    d.a.enter_source(1, "")?
+    d.apps(list, "one", apps)?
+    let _ = d.rest()?
+    let _ = d.told()
+    d.keys = true
+    d
+}
+/// What the daemon was asked to start since the last time, as `start nacre of Read` with the first word of the digest, and with the
+/// window for `go`.
+fn Desk.told(mut d: Desk) -> str needs { Sys } {
+    let part: [u8; 65536] = [0; 65536]
+    let n = std.num.max(Posix.recv(d.ends[1], mut part, 65536, 0x40) ?? 0, 0).to_u64()
+    let out: Vec<str> = []
+    for line in std.text.from_utf8_lossy(part[0..n]).split("\n") {
+        let r = std.json.decode<yobu.base.Request>(line) catch { std.json.Bad { .. } => continue }
+        if r.params is .Some(p) {
+            if r.method == "start" { out.push("${p.action}${if p.action == "go" { " ${p.value ?? ""}" } else { "" }} ${p.name} ${p.digest}") }
+            if r.method == "action" || r.method == "entry" { out.push(r.method.clone()) }
+        }
+    }
+    std.text.join(out, ", ")
+}
+/// Enter, and what it leads to once the compositor has heard that the keyboard is free.
+fn Desk.go(mut d: Desk, move k: Key) -> str needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    d.press(k)?
+    assert d.told() == ""
+    d.heard()?
+    d.told()
+}
+fn Desk.heard(mut d: Desk) needs { Sys } fails { std.os.Errno } {
+    d.heed()
+    d.a.take(.Heard)?
+}
+/// The daemon has started it, or says why not.
+fn Desk.started(mut d: Desk, why: str) needs { Sys } fails { std.os.Errno } {
+    d.a.answer(.Start, if why == "" { yobu.base.Reply { ok: true } } else { yobu.base.Reply { ok: false, error: .Some(why.clone()) } })?
+}
+fn app_id(line: u32) -> str { "e:9:1:$line" }
+fn Desk.app_slot(d: Desk, line: u32) -> Slot { d.a.slots[d.a.slot_of(app_id(line)) ?? 0].clone() }
+
+test "everything on the card of an application stands where the design has it" {
+    // The middle of the panel at the bottom, and of the tallest one on a side edge.
+    let s = stand(300.0, 368.0, 30.0, false, false, false)
+    assert s.pic.x == 102.0 && s.pic.y == 85.0 && s.pic.w == 96.0 && s.name == 197.0
+    s = stand(424.0, 422.0, 30.0, false, false, false)
+    assert s.pic.y == 112.0 && s.name == 224.0
+    // One line or two, a second button, words about where it comes from: as long as there is room nothing moves.
+    for (h, tall, twice, noted) in [(368.0f64, 60.0f64, false, false), (422.0, 60.0, true, true), (368.0, 30.0, true, false), (320.0, 27.0, true, true)] {
+        let plain = stand(300.0, h, tall, false, false, false)
+        assert stand(300.0, h, tall, twice, noted, false).name == plain.name && plain.name == (h / 2.0 + 1.0).round() + 12.0
+    }
+    // Nothing lies over anything else, at every height, with all that a card can have.
+    for i in 0..243 {
+        let h = 180.0 + i.to_f64()
+        let m = measure(h)
+        for n in 0..16 {
+            let tall = m.line * if n % 2 == 0 { 1.0 } else { m.lines.to_f64() }
+            let (twice, noted, failed) = (n / 2 % 2 == 1, n / 4 % 2 == 1, n / 8 % 2 == 1)
+            let s = stand(300.0, h, tall, twice, noted, failed)
+            assert s.pic.y >= 46.0 - 8.0 && s.pic.w == m.pic
+            let low = s.name + tall
+            if m.beside == 0.0 { assert s.pic.y + s.pic.h + m.air == s.name } else { assert s.name >= 46.0 - 8.0; low = std.num.max(low, s.pic.y + m.pic) }
+            if s.again > 0.0 { assert s.again == s.name + tall + 22.0 && !is_low(h, failed); low = s.again + DEED / 2.0 }
+            if failed { assert s.said >= low; low = s.said + m.said_h }
+            if noted { assert low <= h - m.note - m.note_h / 2.0; low = h - m.note + m.note_h / 2.0 }
+            assert low <= h - FOOT
+        }
+    }
+}
+test "what else an application offers has the rows that there is room for" {
+    assert rows_fit(368.0, false, 9) == 4 && rows_fit(368.0, true, 9) == 3 && rows_fit(422.0, false, 9) == 5 && rows_fit(368.0, false, 2) == 2
+    for i in 0..243 {
+        let h = 180.0 + i.to_f64()
+        for noted in [false, true] {
+            let last = row_rect(300.0, h, rows_fit(h, noted, 99) - 1, true)
+            assert last.y + last.h <= h - FOOT && (!noted || last.y + last.h <= h - measure(h).note - measure(h).note_h / 2.0)
+        }
+    }
+}
+
+/// The groups are the tabs, in one order, with their marks; the field says what it searches.
+fn tabs_and_words(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_apps(dir)?
+    assert names(d.a.tabs) == "All Internet Work Sound" && [t.mark.clone() for t in d.a.tabs] == ["all", "globe", "work", "sound"]
+    assert d.a.shown.len() == 6 && source_mark(d.a.sources[1].card) == "apps" && d.a.field_hint(400.0) == "Search applications"
+    // The largest that fits, and never a part of one.
+    let was = 0u64
+    for w in 40..200 { let s = d.a.field_hint(w.to_f64()); assert yobu.base.one_of(APP_FIELD, s) && s.len() >= was; was = s.len() }
+    let x = d.a.items[4].clone()
+    assert x.title == "Imbat" && x.subtitle == "Applications" && x.icon == "apps" && x.preview == "Weather at the coast"
+    // The name comes before the other words, and the card says by which of those it was found.
+    d.a.query.set("mail")
+    d.a.asked_other()
+    let _ = d.rest()?
+    assert [d.a.items[i].title.clone() for i in d.a.shown] == ["Nacre Mail", "Kestrel"]
+    assert d.a.found_by(d.a.id_at(0), "mail") == "" && d.a.found_by(d.a.id_at(1), "mail") == "mail"
+    // Under a tab it searches there, and says so.
+    d.a.choose_tab(3)
+    let _ = d.rest()?
+    let says = d.a.empty.says ?? says_of_none()
+    assert d.a.shown.is_empty() && says.title == "Nothing found for " && says.hint == ELSEWHERE && says.ways == [ALL_OF_IT, NO_WORDS] && says.marks == ["do-search", "globe", "work"]
+    d.a.choose_tab(0)
+    d.a.query.set("zzz")
+    d.a.asked_other()
+    let _ = d.rest()?
+    let says = d.a.empty.says ?? says_of_none()
+    assert says.ways == [NO_WORDS] && says.word == "zzz"
+}
+
+/// Coming back to the applications the shelf waits for the word that they are still the same, and shows what the answer says.
+fn asked_each_time(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_apps(dir)?
+    let (list, apps) = harbour("")
+    d.a.enter_source(0, "")?
+    d.say(dozen())?
+    let _ = d.rest()?
+    d.a.enter_source(1, "")?
+    // The list is here, and its tabs are; its cards may be others by now.
+    assert d.a.talk.lists.len() == 1 && d.a.talk.lists[0].2 == "one" && d.a.shown.is_empty() && d.a.tabs.len() == 4
+    d.a.query.set("sk")
+    d.a.asked_other()
+    assert d.a.shown.is_empty() && d.a.talk.lists.len() == 1
+    apps[0].windows = 0
+    apps[0].window = ""
+    d.apps("", "one", apps)?
+    let _ = d.rest()?
+    assert d.a.shown.len() == 1 && d.a.meant(app_id(0)) == .Some(Meant { id: app_id(0), digest: "of Browse the web", deed: .Start })
+    // While they are to see the cards change in their place.
+    d.a.query.set("")
+    d.a.asked_other()
+    let _ = d.rest()?
+    d.a.ask_apps(false)
+    assert d.a.talk.lists.len() == 1 && d.a.shown.len() == 6
+    let (_, new) = harbour("")
+    let was = d.seen()
+    d.apps("", "one", new)?
+    for _ in 0..3 { d.frame()? }
+    assert d.seen() == was && d.a.meant(app_id(0)) == .Some(Meant { id: app_id(0), digest: "of Browse the web", deed: .Go("w1") })
+    // An error, a broken answer and one with too few cards change nothing.
+    for n in 0..3 {
+        d.a.ask_list(1, "one")
+        if n == 0 { d.a.answer_bytes(.Source, yobu.base.Reply { ok: false, error: .Some("The plugin took too long.") }, std.bytes.Bytes.new())? } else if n == 1 { d.apps("broken\n", "two", new)? } else { d.apps(list, "two", [new[0].clone()])? }
+        let _ = d.rest()?
+        assert d.a.sources[1].digest == "one" && !d.a.sources[1].old && d.a.shown.len() == 6 && d.seen() == was && d.a.sources[1].apps == new
+    }
+    // An answer that was meant for the list before this one is asked for again.
+    d.a.ask_list(1, "one")
+    d.a.ask_list(1, "one")
+    let (other, more) = harbour("2")
+    d.apps(other, "two", more)?
+    d.apps("", "one", new)?
+    assert d.a.talk.lists.len() == 1 && d.a.talk.lists[0].2 == "two" && d.a.sources[1].apps == more
+    d.apps("", "two", more)?
+    // None at all is an answer too, and nobody asks for ever.
+    d.a.ask_list(1, "two")
+    d.apps("", "none", [])?
+    let _ = d.rest()?
+    let says = d.a.empty.says ?? says_of_none()
+    assert d.a.talk.lists.is_empty() && d.a.shown.is_empty() && names(d.a.tabs) == "All" && says.title == "No applications found" && says.ways.is_empty() && says.marks[0] == "apps"
+    d.a.enter_source(0, "")?
+    d.a.enter_source(1, "")?
+    assert d.a.talk.lists.len() == 1 && d.a.talk.lists[0].2 == "none"
+    d.apps(list, "one", new)?
+    let _ = d.rest()?
+    assert d.a.shown.len() == 6
+}
+
+/// The keyboard is given up before anything is asked to start: the other way round its window stays behind.
+fn keyboard_first(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_apps(dir)?
+    d.a.s.grabs = 1
+    d.a.dirty = true
+    d.frame()?
+    assert d.a.s.holding()
+    d.press(Key { sym: RETURN })?
+    // The compositor has it on its line already, and the daemon knows of nothing.
+    d.heed()
+    assert !d.keys && !d.a.s.holding() && d.told() == "" && d.a.launch.busy && d.a.launch.going
+    d.pass(0.1)?
+    assert d.told() == "" && !d.keys && !d.a.s.holding()
+    d.a.take(.Heard)?
+    assert d.told() == "go w1 skyluff of Browse the web"
+    // It was one word and stays one.
+    d.a.take(.Heard)?
+    assert d.told() == ""
+    d.started("")?
+    assert !d.a.open && d.a.reveal.to < 0.0
+    d.heed()
+    assert !d.keys
+    // Beside the settings, which have the keyboard, nobody waits for it.
+    let d = Desk.with_apps(dir)?
+    d.a.prefs.root = 77
+    d.a.s.focus = 77
+    let box = d.a.box_of(1)
+    d.tap((box.x + 60.0, box.y + 90.0))?
+    assert d.told() == "start nacre of Read and write email"
+    d.started("")?
+    let _ = d.rest()?
+    assert d.a.open && !d.a.launch.busy && d.a.talk.lists.len() == 1
+    d.a.prefs.root = 0
+}
+
+/// A key does what the card said when it was to see, once.
+fn what_the_card_said(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    // The window is gone, there is a second one, or the application is another: the daemon hears what was drawn.
+    for n in 0..3 {
+        let d = Desk.with_apps(dir)?
+        let (_, apps) = harbour("")
+        if n == 0 { apps[0].windows = 0; apps[0].window = "" } else if n == 1 { apps[0].windows = 2; apps[0].window = "" } else { apps[0].digest = "another"; apps[0].window = "w9" }
+        d.a.ask_apps(false)
+        d.apps("", "one", apps)?
+        assert d.go(Key { sym: RETURN })? == "go w1 skyluff of Browse the web"
+    }
+    // Another list came, whose lines are other applications.
+    let d = Desk.with_apps(dir)?
+    let (_, apps) = harbour("")
+    d.a.ask_apps(false)
+    d.apps("nacre\tNacre Mail\tletters\tInternet\nlowtide\tLowtide\taudio\tSound\n", "two", [apps[1].clone(), apps[5].clone()])?
+    d.press(Key { sym: RETURN })?
+    let box = d.a.box_of(0)
+    d.tap((box.x + 60.0, box.y + 90.0))?
+    assert !d.a.launch.busy && d.told() == ""
+    let _ = d.rest()?
+    assert d.go(Key { sym: RETURN })? == "start nacre of Read and write email"
+    // Once: neither a second Enter nor a click starts it again, nor anything else.
+    for k in [RETURN, ENTER, RIGHT, 0x6b] { d.press(Key { sym: k, ctrl: k == 0x6b })? }
+    let box = d.a.box_of(1)
+    d.tap((box.x + 60.0, box.y + 90.0))?
+    d.a.take(.Commit { text: "q" })?
+    d.a.take(.Outside)?
+    assert d.a.open && d.told() == "" && d.a.sel == 0 && d.a.query.text == "" && d.a.acts.id == ""
+    // The button that closes the shelf is still there.
+    let (bx, by) = d.a.buttons_at()
+    let r = button_rect(.Close)
+    d.a.held = Held {}
+    d.tap((bx + r.x + 10.0, by + 10.0))?
+    assert !d.a.open
+    // The answer comes when it is open again: that is for nobody.
+    d.pass(0.05)?
+    d.a.show("made-up", std.sys.Clock.now())?
+    d.started(yobu.base.APP_FAILED)?
+    assert d.a.open && d.a.launch.said == ""
+}
+
+/// The keys of the clipboard do nothing to an application, and Ctrl+Enter starts it once more.
+fn other_keys(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_apps(dir)?
+    for k in [0x31u32, 0x32, 0x63, 0x73, 0x68] { d.press(Key { sym: k, ctrl: true })?; let _ = d.rest()?; assert !d.a.launch.busy && d.told() == "" && d.a.open }
+    d.press(Key { sym: DELETE })?
+    // One that is held down, and one that was rolled away: it comes back first.
+    d.press(Key { sym: RETURN, again: true })?
+    assert !d.a.launch.busy && d.a.shown.len() == 6 && d.a.talk.undo.is_empty()
+    d.size_of(900.0)?
+    let _ = d.rest()?
+    d.a.scroll.jump(d.a.most())
+    d.a.dirty = true
+    let _ = d.rest()?
+    assert !d.a.in_sight(d.a.start(0), d.a.scroll.at) && d.a.sel == 0
+    d.press(Key { sym: RETURN })?
+    assert !d.a.launch.busy
+    let _ = d.rest()?
+    assert d.a.in_sight(d.a.start(0), d.a.scroll.at)
+    assert d.go(Key { sym: RETURN, ctrl: true })? == "start skyluff of Browse the web"
+}
+/// The compositor gives the window another width.
+fn Desk.size_of(mut d: Desk, w: f64) needs { Sys } fails { std.os.Errno } {
+    let got: Vec<Input> = []
+    d.a.s.sized(d.a.root, w, 936.0, mut got)
+    for e in got { d.a.take(e)? }
+}
+
+/// What else it offers: only what was to see is chosen, and all else is for nothing while it shows.
+fn its_actions(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_apps(dir)?
+    let k = Key { sym: 0x6b, ctrl: true }
+    d.a.type_on(true)
+    d.press(k.clone())?
+    assert d.a.acts.id == app_id(0) && !d.a.typing
+    // They are not to see yet.
+    d.press(Key { sym: RETURN })?
+    assert !d.a.launch.busy
+    let _ = d.rest()?
+    assert d.app_slot(0).offers && d.a.seen().offers == app_id(0) && d.a.ring.id == app_id(0) && d.a.ring.chip == 0.0
+    // No letter, tab, digit or number gets to anything else.
+    d.press(Key { sym: 0x71, text: "q" })?
+    for s in [TAB, RIGHT, DELETE, 0x31] { d.press(Key { sym: s, ctrl: s == 0x31 })? }
+    d.a.take(.Commit { text: "q" })?
+    assert d.a.query.text == "" && d.a.sel == 0 && !d.a.typing && d.a.acts.at == 0 && !d.a.launch.busy
+    for _ in 0..4 { d.press(Key { sym: DOWN })?; let _ = d.rest()? }
+    assert d.a.acts.at == 4 && d.a.acts.top == 1
+    d.press(Key { sym: END })?
+    d.press(Key { sym: DOWN })?
+    assert d.a.acts.at == 5 && d.a.acts.top == 2
+    d.press(Key { sym: HOME })?
+    d.press(Key { sym: UP })?
+    let _ = d.rest()?
+    assert d.a.acts.at == 0 && d.a.acts.top == 0
+    d.press(Key { sym: ESCAPE })?
+    assert d.a.open && d.a.acts.id == "" && d.a.typing
+    let _ = d.rest()?
+    assert !d.app_slot(0).offers && d.a.ring.chip == 1.0 && d.a.ring.offers == 1.0
+    d.press(k.clone())?
+    let _ = d.rest()?
+    d.press(Key { sym: DOWN })?
+    let _ = d.rest()?
+    assert d.go(Key { sym: RETURN })? == "do:new-private-window skyluff of Browse the web" && d.a.acts.id == ""
+    d.started(yobu.base.ACTION_FAILED)?
+    assert d.a.launch.said == yobu.base.ACTION_FAILED && d.keys_now()?
+    // An application without any has none to show, and beside the card a click only puts them away.
+    d.a.pick(3, true)
+    let _ = d.rest()?
+    d.press(k.clone())?
+    assert d.a.acts.id == ""
+    let _ = d.did()
+    let box = d.a.box_of(1)
+    // The button at the foot, on a card that is not chosen.
+    d.tap((box.x + box.w - 20.0, box.y + box.h - 20.0))?
+    let _ = d.rest()?
+    assert d.a.acts.id == app_id(1) && d.a.sel == 1 && d.told() == ""
+    // The second click of two is not for what has come below it.
+    d.tap((box.x + box.w - 20.0, box.y + box.h - 20.0))?
+    assert d.a.acts.id == app_id(1)
+    d.wait(1)
+    let other = d.a.box_of(2)
+    d.tap((other.x + 60.0, other.y + 90.0))?
+    assert d.a.acts.id == "" && !d.a.launch.busy && d.told() == "" && d.a.sel == 1
+    d.wait(1)
+    let _ = d.rest()?
+    // With the other button too, and a click on one starts that.
+    let root = d.a.root
+    d.a.take(.Down { root, button: RIGHT_BUTTON, x: other.x + 60.0, y: other.y + 90.0 })?
+    let _ = d.rest()?
+    assert d.a.acts.id == app_id(2) && d.a.sel == 2
+    let row = row_rect(other.w, other.h, 0, false)
+    let box = d.a.box_of(2)
+    d.tap((box.x + 80.0, box.y + row.y + 20.0))?
+    d.heard()?
+    assert d.told() == "do:new-note folia of Write notes"
+}
+/// Whether the shelf may have the keyboard, by the last that it said.
+fn Desk.keys_now(mut d: Desk) -> bool needs { Sys } fails { std.os.Errno } { d.a.s.c.flush()?; d.heed(); d.keys }
+
+/// The card says why nothing has started, until somebody goes on.
+fn why_it_did_not(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_apps(dir)?
+    let (_, apps) = harbour("")
+    for why in [yobu.base.APP_CHANGED, yobu.base.APP_FAILED, yobu.base.WINDOW_GONE, yobu.base.ACTION_FAILED] {
+        assert d.go(Key { sym: RETURN })? == "go w1 skyluff of Browse the web" && !d.keys_now()?
+        d.started(why)?
+        // The keyboard is back, and there is a look at what is there now.
+        assert d.keys_now()? && !d.a.launch.busy && d.a.launch.said == why && d.a.launch.id == app_id(0) && d.a.talk.lists.len() == 1
+        d.apps("", "one", apps)?
+        let _ = d.rest()?
+        assert d.a.launch.said == why && d.a.open && d.a.meant(app_id(0)) is .Some(_)
+    }
+    // Neither time nor the pointer takes it away; another card does.
+    d.a.moved(400.0, 400.0)
+    d.wait(9)
+    let _ = d.rest()?
+    assert d.a.launch.said != ""
+    d.press(Key { sym: RIGHT })?
+    assert d.a.launch.said == "" && d.a.launch.id == ""
+    // With another list the card is found again by what the application is called there, however far down.
+    d.press(Key { sym: LEFT })?
+    let _ = d.rest()?
+    let _ = d.go(Key { sym: RETURN })?
+    d.started(yobu.base.APP_CHANGED)?
+    d.apps("nacre\tNacre Mail\tletters\tInternet\nskyluff\tSkyluff\tbrowser\tInternet\n", "two", [apps[1].clone(), apps[0].clone()])?
+    let _ = d.rest()?
+    assert d.a.launch.id == app_id(1) && d.a.sel == 1 && d.a.launch.said == yobu.base.APP_CHANGED
+    // It is not there any more: then the shelf says it.
+    let _ = d.go(Key { sym: RETURN })?
+    d.started(yobu.base.APP_CHANGED)?
+    d.apps("nacre\tNacre Mail\tletters\tInternet\n", "three", [apps[1].clone()])?
+    let _ = d.rest()?
+    assert d.a.launch.said == "" && d.a.note == yobu.base.APP_CHANGED && d.a.note_show.to == 1.0
+    // Any other reason is for the bar.
+    let _ = d.go(Key { sym: RETURN })?
+    d.started("this plugin cannot do that.")?
+    assert d.a.launch.said == "" && !d.a.launch.busy && d.a.note == "This plugin cannot do that." && d.keys_now()?
+}
+
+/// A card that is too low for all that has to be read before Enter starts nothing.
+fn too_low(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_apps(dir)?
+    d.a.spot.card_h = LOWEST - 1.0
+    d.press(Key { sym: RETURN })?
+    assert !d.a.launch.busy && d.a.note == NO_ROOM
+    d.a.note = ""
+    d.press(Key { sym: 0x6b, ctrl: true })?
+    assert d.a.acts.id == "" && d.a.note == NO_ROOM
+}
+
+/// Runs one of them in a folder and with a clock of its own.
+fn launched(which: u32) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which {
+            0 => tabs_and_words(dir)?
+            1 => asked_each_time(dir)?
+            2 => keyboard_first(dir)?
+            3 => what_the_card_said(dir)?
+            4 => other_keys(dir)?
+            5 => its_actions(dir)?
+            6 => why_it_did_not(dir)?
+            _ => too_low(dir)?
+        }
+    }
+}
+test "applications have their groups as tabs, and are found by their name first" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { launched(0)? }
+}
+test "applications are asked for each time somebody comes to them, and a bad answer changes nothing" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { launched(1)? }
+}
+test "the shelf gives up the keyboard before anything is asked to start" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { launched(2)? }
+}
+test "a key and a click do what the card of an application said, once" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { launched(3)? }
+}
+test "the keys of the clipboard do nothing to an application" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { launched(4)? }
+}
+test "an application shows what else it offers, and only that is chosen then" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { launched(5)? }
+}
+test "the card says why an application did not start, until somebody goes on" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { launched(6)? }
+}
+test "where a card is too low to say everything no application starts" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { launched(7)? }
+}

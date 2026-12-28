@@ -57,6 +57,8 @@ fn App.draw_bar(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale.bar = false
     let .Some(index) = a.hot else { return }
     let .Some(at) = a.item_at(index) else { return }
+    if a.items[at].kind == APP { a.draw_pointed(a.items[at].clone(), index)?; return }
+    a.hinted = false
     let list = deeds(a.items[at], a.look.peek, a.cfg.image_search())
     let t = a.look.worn_by(a.items[at])
     let w = bar_wide(list.len())
@@ -77,29 +79,33 @@ fn App.draw_bar(mut a: App) needs { Sys } fails { std.os.Errno } {
 }
 const KEY: f64 = 26.0
 /// The end of a chosen card's first line: its age, and what Enter does. `chip` is how wide that is.
-struct Strip { age: Text, does: Text, w: f64, chip: f64, t: yobu.base.Colors }
+/// `mark` stands before that, "" for none, on `ground`. `dot`: the room for the one before the age.
+struct Strip { age: Text, does: Text, w: f64, chip: f64, t: yobu.base.Colors, mark: str = "enter", ground: u32, dot: f64 = 0.0 }
 fn Strip.drop(s: Strip) needs { Cairo } { s.age.drop(); s.does.drop() }
 fn App.strip_for(a: App, item: yobu.base.Item) -> Strip needs { Sys } {
+    if item.kind == APP { return a.app_strip(item, true) }
     let t = a.look.worn_by(item)
     let age = lay(a.s.fonts, if is_entry(item) { "" } else { ago(std.num.max(a.look.now - item.created_at, 0)) }, Type { px: 13.0, weight: 500, color: t.muted }, [])
     let does = if a.look.offer.asks == item.id { ANSWERS[a.look.offer.mark].clone() } else if !a.stands_whole(item) { "Show all" } else if a.conf().direct_paste { "Paste" } else { "Copy" }
     let l = lay(a.s.fonts, does, Type { px: 13.0, weight: 600, color: t.on_accent }, [])
     let chip = (8.0 + 15.0 + 5.0 + l.w + 9.0).ceil()
-    Strip { age, does: l, w: (SOFT + age.w + 9.0).ceil() + chip, chip, t }
+    Strip { age, does: l, w: (SOFT + age.w + 9.0).ceil() + chip, chip, t, ground: t.accent }
 }
 /// The age has gone `moved` of the way that makes room for the button, which is there by `lit`. With 0 for both it all
 /// looks as on a card that is not chosen.
 fn Pen.strip(p: Pen, mut icons: Icons, s: Strip, moved: f64, lit: f64) needs { Cairo } {
     let t = s.t
     p.cover(s.w, KEY, t.card)
-    p.show(s.age, s.w - s.age.w - (s.chip + 9.0) * moved, (KEY - s.age.h) / 2.0)
+    let x = s.w - s.age.w - (s.chip + 9.0) * moved
+    p.show(s.age, x, (KEY - s.age.h) / 2.0)
+    if s.dot > 0.0 { p.fill(rect(x - s.dot, KEY / 2.0 - 3.0, 6.0, 6.0), round(3.0), t.accent_text) }
     if lit <= 0.0 { return }
     let r = rect(s.w - s.chip, 1.0, s.chip, KEY - 2.0)
-    p.fill(r, round(8.0), alpha(t.accent, lit))
-    p.mark(mut icons, "enter", rect(r.x + 8.0, 5.5, 15.0, 15.0), alpha(t.on_accent, lit))
+    p.fill(r, round(8.0), alpha(s.ground, lit))
     let l = s.does
+    if s.mark != "" { p.mark(mut icons, s.mark, rect(r.x + 8.0, 5.5, 15.0, 15.0), alpha(l.color, lit)) }
     l.color = alpha(l.color, lit)
-    p.show(l, r.x + 28.0, (KEY - l.h) / 2.0)
+    p.show(l, r.x + if s.mark == "" { 8.0 } else { 28.0 }, (KEY - l.h) / 2.0)
 }
 /// Draws that for the card of a ring.
 fn App.draw_key(mut a: App, mut r: Ring) needs { Sys } fails { std.os.Errno } {
@@ -118,13 +124,14 @@ fn App.foot_at(a: App, i: u64, wide: f64) -> (f64, f64) {
 }
 /// The button of the bar at `x`, `y`, while there is a bar to see.
 fn App.deed_at(a: App, x: f64, y: f64) -> Option<u64> {
-    if a.hot != .Some(a.hot_was) || a.hot_show.at < 0.5 { return .None }
+    if a.hot != .Some(a.hot_was) || a.hot_show.at < 0.5 || a.bar == [MORE] { return .None }
     for i in 0..a.bar.len() { if a.deed_box(i).has(x, y) { return .Some(i) } }
     .None
 }
 /// Whether `x`, `y` is where the card at place `index`, of the clip `id`, has its buttons, also while they do not show.
 fn App.by_deeds(a: App, id: str, index: u64, x: f64, y: f64) -> bool {
     let .Some(at) = a.item_at(a.place_of(id)) else { return false }
+    if a.items[at].kind == APP { return false }
     let box = a.box_of(index)
     let wide = bar_wide(deeds(a.items[at], a.look.peek, a.cfg.image_search()).len()) - SOFT
     rect(box.x + box.w - 7.0 - wide, box.y + box.h - FOOT, wide, FOOT).has(x, y)
@@ -243,12 +250,12 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
         end += l.w + 12.0
         count = .Some(l)
     }
-    a.caret_at = p.search_field(mut a.look.icons, t, mut a.query, rect(lead, 0.0, wide, BAR), a.field_says(), a.typing, end)
+    a.caret_at = p.search_field(mut a.look.icons, t, mut a.query, rect(lead, 0.0, wide, BAR), a.field_hint(wide - FIELD_IN - end), a.typing, end)
     if count is .Some(l) { p.show(l, w - 16.0 - l.w, 22.0 - l.h / 2.0); l.drop() }
     let n = a.parts.search
     a.finish_part(k, mut n, w, BAR)
     a.parts.search = n
-    if a.typing {
+    if a.typing && !a.launch.busy {
         let (x, y) = a.search_at()
         a.s.typing(true, rect(x + a.caret_at.x, y + a.caret_at.y, 2.0, a.caret_at.h))
     }

@@ -27,10 +27,12 @@ pub enum Input {
     Rest { root: u32, moving: bool }
     /// The screens or the scale changed: draw again.
     Screens
+    /// The compositor has done all that was said before `Stage.give_up`.
+    Heard
 }
 
 @derive(Copy)
-enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, Buffer, Scale, Grab, WmBase, XdgSurface, Toplevel, Feedback, Device, Offer, Source }
+enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, Buffer, Scale, Grab, WmBase, XdgSurface, Toplevel, Feedback, Device, Offer, Source, Heard }
 
 pub struct Screen { pub id: u32, priv global: u32, pub name: str = "", pub hz: f64 = 60.0, pub w: f64 = 1920.0, pub h: f64 = 1080.0 }
 
@@ -316,6 +318,7 @@ fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu
             let age = now.to_u32().wrapping_sub(s.c.arg(e, 0)).to_u64()
             if s.sheet_at(root) is .Some(i) { s.sheets[i].waiting = false; s.sheets[i].asked = (if age < 100 { now - age } else { now }) * 1000000; out.push(.Frame { root }) }
         }
+        .Heard => { s.forget(e.obj); out.push(.Heard) }
         .Buffer => {
             if s.slab_of(e.obj) is .Some(i) { s.slabs[i].lent = false }
             // The last ones come back after the window is gone.
@@ -718,6 +721,14 @@ pub fn Stage.listen(mut s: Stage, root: u32, on: bool) {
     s.c.begin(s.sheets[i].role, 4)
     s.c.u32(if on { 2 } else { 0 })
     s.c.end()
+}
+/// The docked window lets go of the keyboard and the pointer now, and not with its next frame. `Heard` comes when that is so.
+pub fn Stage.give_up(mut s: Stage, root: u32) needs { yobu.wire.Sock, std.os.Libc, std.Unsafe } fails { std.os.Errno } {
+    s.release_grab()
+    s.listen(root, false)
+    s.c.plain(root, 6)
+    s.kinds.insert(s.c.sync(), .Heard)
+    s.c.flush()?
 }
 /// The whole window takes clicks again.
 pub fn Stage.take_clicks(mut s: Stage, surface: u32) {
