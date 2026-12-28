@@ -130,3 +130,38 @@ test "every kind and language has a mark that is drawn" {
     for (id, _, _, _) in yobu.base.KINDS { assert mark(yobu.base.kind_mark(id)) != mark("clipboard") }
     for (id, _, _) in yobu.base.LANGUAGES { assert mark(yobu.base.language_mark(id)) != mark("clipboard") }
 }
+
+/// Where the text of a card begins with each letter of `typed` after the first `n`.
+fn begin_with(s: str, typed: str, n: u64, style: Type) -> Vec<u64> needs { Cairo, std.Unsafe, std.sys.Fs, std.sys.Env } {
+    let p = Pen.plate(Fonts.open(), 338.0, 368.0, 1.0)
+    let out = [p.begins(typed[..typed.floor_char_boundary(i)], s, rect(0.0, 0.0, 306.0, 270.0), style) for i in n..typed.len() + 1]
+    p.done()
+    out
+}
+test "the text of a card moves for a word only when it is out of sight, and not with every letter" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Cairo, Posix, std.Unsafe } {
+        let some = "The ferry leaves from the northern pier at nine, and the crew asks everybody to be there a little before. Bring a coat, since the wind on the water is colder than it looks. "
+        // In sight from the start, though not among the first letters.
+        assert begin_with("${some}Then the harbour", "harbour", 1, PLAIN) == [0u64, 0, 0, 0, 0, 0, 0]
+        // Far below. It goes there once, for the first letters that are only there, and begins with a word.
+        let far = "$some$some${some}Lunch is at the harbour, and so is all the rest. $some$some The harbour closes."
+        let got = begin_with(far, "harbour", 1, PLAIN)
+        assert got[0] == 0 && got[6] > 400 && got[6] < far.find("harbour")? && far.byte(got[6] - 1) == ' '
+        let moves: u64 = 0
+        for i in 1..got.len() { if got[i] != got[i - 1] { moves += 1 } }
+        assert moves == 1
+        // A second word changes nothing, whether it is in sight or not.
+        assert begin_with(far, "harbour ferry closes", 7, PLAIN).all(|x| x == got[6])
+        assert begin_with(far, "nowhere", 1, PLAIN)[6] == 0 && begin_with(far, "", 0, PLAIN) == [0u64]
+        // Code begins with a whole line.
+        let line = "    let sum = one + two\n"
+        let code = "$line$line$line$line$line$line$line$line$line$line$line$line$line$line$line$line$line$line$line$line    let harvest = sum\n$line"
+        let there = begin_with(code, "harvest", 1, CODE)
+        assert there[6] == line.len() * 20 && there[1] == there[6] && from_there(code, there[6], true).starts_with("…\n    let harvest")
+        // Whatever the letters are, a text is cut between two of them.
+        let odd = "çığ ışık öğle ünlü çığ ışık öğle ünlü çığ ışık öğle ünlü 🦊🦊🦊🦊🦊🦊🦊🦊🦊🦊🦊🦊🦊🦊🦊🦊🦊🦊"
+        let long = "$odd$odd$odd$odd$odd${odd}harbour"
+        for x in begin_with(long, "harbour", 1, PLAIN) { assert long.is_char_boundary(x) }
+        for x in begin_with(long, "ığ öğle harbour", 1, CODE) { assert long.is_char_boundary(x) }
+    }
+}

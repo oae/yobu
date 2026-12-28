@@ -1037,18 +1037,18 @@ test "what only `clip_covered` hides is hidden for all who ask for a clip" {
     }
 }
 
-/// The query of the older program on the same rows, word for word but for `c.id DESC`: it left the order within a second open.
+/// The query of the older program on the same rows. It left the order within a second open, and put what it found in the order of a rank.
 fn today(s: Store, query: str, limit: i64, now: i64) -> Vec<str> needs { Sqlite } fails { yobu.base.Fault } {
     let columns = "c.id,c.mime,c.kind,c.title,c.preview,c.size,c.created_at,c.source_id,c.source_name,c.source_icon,c.source_confidence,c.favorite,c.sensitive,c.placeholder,cc.language"
     let lower = std.text.ascii_lower_str(query)
-    let (terms, matches) = if lower.starts_with("ocr:") { (query[4..].clone(), "SELECT rowid AS id,rank FROM clip_vision_fts WHERE clip_vision_fts MATCH ('ocr_text : (' || ?1 || ')')") }
-        else if lower.starts_with("object:") { (query[7..].clone(), "SELECT rowid AS id,rank FROM clip_vision_fts WHERE clip_vision_fts MATCH ('object_terms : (' || ?1 || ')')") }
-        else { (query.clone(), "SELECT rowid AS id,rank FROM clips_fts WHERE clips_fts MATCH ?1 UNION ALL SELECT rowid AS id,rank FROM clip_vision_fts WHERE clip_vision_fts MATCH ?1") }
+    let (terms, matches) = if lower.starts_with("ocr:") { (query[4..].clone(), "SELECT rowid AS id FROM clip_vision_fts WHERE clip_vision_fts MATCH ('ocr_text : (' || ?1 || ')')") }
+        else if lower.starts_with("object:") { (query[7..].clone(), "SELECT rowid AS id FROM clip_vision_fts WHERE clip_vision_fts MATCH ('object_terms : (' || ?1 || ')')") }
+        else { (query.clone(), "SELECT rowid AS id FROM clips_fts WHERE clips_fts MATCH ?1 UNION ALL SELECT rowid AS id FROM clip_vision_fts WHERE clip_vision_fts MATCH ?1") }
     let fts = std.text.join(["\"${w.replace("\"", "\"\"")}\"*" for w in terms.split(" ") if w != ""], " AND ")
     let st = s.db.prepare(if query == "" {
         "SELECT $columns FROM clips c LEFT JOIN clip_classifications cc ON cc.clip_id=c.id WHERE c.expires_at IS NULL OR c.expires_at>?2 ORDER BY c.favorite DESC,c.manual_order DESC,c.created_at DESC,c.id DESC LIMIT ?3"
     } else {
-        "WITH matches AS ($matches), ranked AS (SELECT id,min(rank) AS rank FROM matches GROUP BY id) SELECT $columns FROM ranked r JOIN clips c ON c.id=r.id LEFT JOIN clip_classifications cc ON cc.clip_id=c.id WHERE c.expires_at IS NULL OR c.expires_at>?2 ORDER BY c.favorite DESC,r.rank,c.created_at DESC,c.id DESC LIMIT ?3"
+        "SELECT $columns FROM (SELECT DISTINCT id FROM ($matches)) r JOIN clips c ON c.id=r.id LEFT JOIN clip_classifications cc ON cc.clip_id=c.id WHERE c.expires_at IS NULL OR c.expires_at>?2 ORDER BY c.favorite DESC,c.created_at DESC,c.id DESC LIMIT ?3"
     })?
     defer Stmt.close(move st)
     st.text(1, fts)
@@ -1067,7 +1067,7 @@ fn row(i: yobu.base.Item) -> str {
     "${i.id}|${i.subtitle}|${i.kind}|${i.title}|${i.preview}|${i.size}|${i.created_at}|$from|$flags|$language"
 }
 
-test "every search answers the same rows in the same order as the older program" {
+test "every search answers the same rows as the older program, the newest one first" {
     provide { Sqlite } {
         let s = Store.memory("")?
         defer Store.close(move s)
@@ -1075,7 +1075,7 @@ test "every search answers the same rows in the same order as the older program"
         let seed: u64 = 7
         let line = ""
         for i in 0..400i64 {
-            // Every fifth clip says the same as the one before, so that the rank and the time are equal.
+            // Every fifth clip says the same as the one before, so that only its number tells them apart.
             if i % 5 != 4 { line = "" }
             while line.len() < 24 { seed = (seed * 1103515245 + 12345) % 2147483648; line.push(words[(seed / 65536) % words.len()]); line.push(" ") }
             // Five clips share each second.
@@ -1121,6 +1121,28 @@ test "every search answers the same rows in the same order as the older program"
             n += 1
         } }
         assert rows > 2000
+    }
+}
+
+test "a further letter takes clips away, and none of the others change places" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let seed: u64 = 11
+        let words = ["harbour", "harbour", "harvest", "hat", "the", "note", "harp", "hello", "plan"]
+        for i in 0..120i64 {
+            let line = ""
+            for _ in 0..(seed / 65536) % 14 + 1 { seed = (seed * 1103515245 + 12345) % 2147483648; line.push("${words[(seed / 65536) % words.len()]} ") }
+            let id = add(mut s, text("$line$i"), 1000 + i / 3)?
+            if i % 9 == 0 { s.set_favorite(id, true, 2000)? }
+        }
+        let before = [i.id.clone() for i in s.query("", "", 1000, 3000)?]
+        assert before.len() == 120
+        for typed in ["h", "ha", "har", "harb", "harbo", "harbour", "harbour p", "harbour pl"] {
+            let now = [i.id.clone() for i in s.query(typed, "", 1000, 3000)?]
+            assert now.len() > 3 && now == [id.clone() for id in before if yobu.base.one_of(now, id)]
+            before = now
+        }
     }
 }
 

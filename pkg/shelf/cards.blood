@@ -201,16 +201,48 @@ pub fn hits(s: str, words: str, color: u32, ground: u32) -> Vec<Tint> {
     out
 }
 fn Look.marks(l: Look, s: str) -> Vec<Tint> { hits(s, l.words, l.theme.accent_text, mix(l.theme.card, l.theme.accent, 0.16)) }
-/// The text from shortly before the first word found, when that would not show otherwise.
-fn Look.from_hit(l: Look, s: str) -> str {
-    let got = hits(s, l.words, 0, 0)
-    let first = 0xffffffffu32
-    for x in got { first = std.num.min(first, x.from) }
-    if got.len() == 0 || first < 220 { return s.clone() }
-    let at = first.to_u64() - 40
-    while at > 0 && !s.is_char_boundary(at) { at -= 1 }
-    "…${s[at..s.len()].clone()}"
+/// Where the text begins that a card shows: at its start, as long as the words found are in sight from there. Else shortly before the
+/// first of them. So that nothing moves with each letter, it goes on only when the letters typed so far are in sight no more: that is
+/// tried letter by letter here, and nothing has to be remembered. Only the first word that is not in sight counts.
+fn Pen.begins(p: Pen, words: str, s: str, box: Rect, style: Type) -> u64 needs { Cairo, std.Unsafe } {
+    if words == "" { return 0 }
+    let low = std.text.ascii_lower_str(s)
+    for word in words.split(" ") {
+        if word == "" { continue }
+        let .Ok(first) = (try low.find(word)) else { continue }
+        if p.in_sight(s, 0, first + word.len(), box, style) { continue }
+        let from: u64 = 0
+        let n: u64 = 0
+        while n < word.len() {
+            n += std.text.decode_char(word, n).len
+            let at = from + (low[from..].find(word[..n]) ?? return from)
+            if !p.in_sight(s, from, at + n, box, style) { from = shortly_before(s, at, style.mono) }
+        }
+        return from
+    }
+    0
 }
+/// Whether a card that begins at `from` shows what ends at `to`, above the lines that fade.
+fn Pen.in_sight(p: Pen, s: str, from: u64, to: u64, box: Rect, style: Type) -> bool needs { Cairo, std.Unsafe } {
+    // So much is on every card, and so much on none.
+    if to - from < 80 && !s[from..to].contains("\n") { return true }
+    if to - from > 2000 { return false }
+    let t = style
+    t.width = box.w
+    t.tall = box.h + 60.0
+    let l = p.lay(s[from..to], t, [])
+    l.drop()
+    l.h <= box.h - 30.0
+}
+/// Some words before `at`, in code the start of its line.
+fn shortly_before(s: str, at: u64, code: bool) -> u64 {
+    let least = if at > 40 { s.floor_char_boundary(at - 40) } else { 0 }
+    if code { let i = at; while i > 0 && at - i < 200 { if s.byte(i - 1) == '\n' { return i }; i -= 1 }; return least }
+    for i in least..at { if s.byte(i) == ' ' || s.byte(i) == '\n' { return i + 1 } }
+    least
+}
+/// The text from there on.
+fn from_there(s: str, from: u64, code: bool) -> str { if from == 0 { s.clone() } else { "…${if code { "\n" } else { "" }}${s[from..]}" } }
 
 fn shown_path(path: str) -> str needs { std.sys.Env } {
     let home = std.sys.Env.var_non_empty("HOME") ?? "/nonexistent"
@@ -299,8 +331,11 @@ fn Pen.flow(p: Pen, s: str, box: Rect, style: Type, tints: [Tint], ground: u32) 
 /// Prose: a few words large and alone, else a first line that stands by itself over the rest.
 fn Pen.prose(p: Pen, look: Look, s: str, box: Rect) needs { Cairo, std.Unsafe } {
     let t = look.theme
-    let text = look.from_hit(s.trim())
-    if brief(text) {
+    let all = s.trim()
+    // Its first line may stand alone, larger than the rest.
+    let from = p.begins(look.words, all, rect(box.x, box.y, box.w, box.h - 20.0), PLAIN)
+    let text = from_there(all, from, false)
+    if from == 0 && brief(text) {
         let l = p.lay(text, Type { px: 27.0, weight: 500, color: t.text, width: box.w, tall: 220.0, leading: 0.95 }, look.marks(text).view_of())
         let fits = l.h < 114.0
         if fits { p.show(l, box.x, box.y + (box.h - l.h) / 2.0) }
@@ -311,7 +346,7 @@ fn Pen.prose(p: Pen, look: Look, s: str, box: Rect) needs { Cairo, std.Unsafe } 
     let cut = text.find("\n") ?? 0
     let first = text.byte(0)
     // Not the first of a list: `-`, `*`, or the start of a bullet.
-    if cut > 0 && cut <= 90 && first != 45 && first != 42 && !text.starts_with("•") {
+    if from == 0 && cut > 0 && cut <= 90 && first != 45 && first != 42 && !text.starts_with("•") {
         let head = text[0..cut].trim().clone()
         let l = p.lay(head, LEAD.in_color(t.text).within(box.w, 4), look.marks(head).view_of())
         let fits = l.h < 62.0
@@ -381,7 +416,7 @@ fn Pen.body(p: Pen, mut look: Look, item: yobu.base.Item, w: f64, h: f64, extra:
             l.drop()
         }
         "code" => {
-            let words = look.from_hit(item.preview)
+            let words = from_there(item.preview, p.begins(look.words, item.preview, box, CODE), true)
             let tints = highlight(words, language, t)
             // Later ones win: the words searched for show over the colours of the code.
             for x in look.marks(words) { tints.push(x) }

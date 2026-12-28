@@ -163,7 +163,8 @@ network = true
 ```
 
 The plugin **T3 Code threads** shows what your agents work on: which ones wait for you, which ones work, and what they ask. Allow it in the
-settings and sign in once; choose "Read only" on the page that T3 Code opens. Yobu then talks to T3 Code on this computer, nowhere else, and
+settings and sign in once: on the page that T3 Code opens, paste a code from its settings (Sharing & access), and after that choose
+"Read only", because it goes to "Auto" when a code is typed. Yobu then talks to T3 Code on this computer, nowhere else, and
 only while the shelf is open. Enter opens the chosen thread in T3 Code.
 
 You can also answer an agent's question on its card. That is off until you sign in a second time, under "Answer agents from Yobu". T3 Code has
