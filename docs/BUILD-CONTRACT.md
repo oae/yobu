@@ -182,6 +182,9 @@ It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes
 - **One question, one function**: `Config.link_previews(c)`, whether copied links may be looked up, `Config.x_pictures(c)`,
   whether FxTwitter may be asked for the pictures of X posts, and `Config.image_search(c)`, whether copied pictures are
   looked into. Everybody who wants to know asks these.
+- Copied pictures are looked into for text (`vision.ocr_enabled`) and for things (`vision.object_detection_enabled`). The settings
+  have one switch for both: it is on only when both are (`VisionConfig.whole`) and turns on both. With one of them the
+  daemon looks for that, and the line below the name says which it is (`about_page`).
 - Keys of older versions still say what they said: `Config.parse` takes them over, so nothing that somebody switched off
   comes on by an update. The next save takes them out of the file (`LEGACY`). `plugins.enabled` is the exception: it stays
   until the row of Emoji in the history file has it (`had_plugins_off`, and `taken` of `Config.save`).
