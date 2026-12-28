@@ -17,6 +17,8 @@ pub enum Want {
     Start
     /// `threads_found`, `threads_until`.
     Hits, Until
+    /// `thread_answer`, `answer_said`.
+    Answer, Answered
 }
 
 @derive(Copy, Eq)
@@ -76,6 +78,8 @@ pub struct Talk {
     pub lists: Vec<(i64, i64, str)> = []
     /// Which starts of applications wait for their answer.
     pub starts: Vec<u64> = []
+    /// Which questions the answers to `thread_answer` and `answer_said` are about, in their order.
+    pub answers: Vec<str> = []
     /// The settings let links be looked up, and pictures be read.
     pub links_on: bool = true
     pub reads_on: bool = true
@@ -203,7 +207,7 @@ fn App.look_back(mut a: App) needs { Sys } {
 }
 
 /// Asks for the items that match the search text, now or when the answer on its way is in. Those of a list are here.
-pub fn App.ask(mut a: App) needs { Sys } { if a.at_all() { a.ask_all() } else if a.asks_history() { a.ask_history() } else { a.talk.ask_at = .None; a.fill_list(.Refresh) } }
+pub fn App.ask(mut a: App) needs { Sys } { if a.quiz.open { a.quiz.later = true } else if a.at_all() { a.ask_all() } else if a.asks_history() { a.ask_history() } else { a.talk.ask_at = .None; a.fill_list(.Refresh) } }
 /// Asks the daemon for clips.
 fn App.ask_history(mut a: App) needs { Sys } {
     a.talk.ask_at = .None
@@ -263,6 +267,7 @@ pub fn App.hear(mut a: App) -> bool needs { Sys } fails { std.os.Errno } {
         a.talk.wants.clear()
         a.talk.lists.clear()
         a.talk.starts.clear()
+        a.talk.answers.clear()
         a.talk.owed = .None
         a.sources_known = false
         a.leave_here()
@@ -315,6 +320,7 @@ fn App.obey(mut a: App, e: yobu.base.Event) needs { Sys } fails { std.os.Errno }
         "sources" => { a.sources_changed(); a.plugins_changed() }
         "threads" => a.threads_told()
         "threads_found" => a.ask_found()
+        "answered" => a.ask_said()
         "ran" => a.made_ran(e.run ?? 0)?
         _ => {}
     }
@@ -376,6 +382,7 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
         .Start => a.app_started(r)?
         .Hits => a.found_came(r)
         .Until => a.signed_came(r)
+        .Answer | .Answered => a.answer_taken(r)?
         .Nothing | .Source | .Look | .Result => {}
     }
 }

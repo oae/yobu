@@ -3,7 +3,7 @@ namespace yobu.shelf
 
 /// What is under the pointer.
 @derive(Copy, Eq)
-pub enum Spotted { Nothing, Card(u64), Offer(u64, u64), Deed(u64), Tab(u64), Search, Settings, Close, Page(u64), Way(u64), Source(u64), Full(u64), Made(u64), More, Choice(i64), Choose(u64)
+pub enum Spotted { Nothing, Card(u64), Offer(u64, u64), Deed(u64), Tab(u64), Search, Settings, Close, Page(u64), Way(u64), Source(u64), Full(u64), Made(u64), More, Choice(i64), Choose(u64), Quiz(u64)
     /// Of the card of an application at a place: the button for what else it offers, and that which starts it once more. Then one of
     /// what it offers, the way back from there, and the rest of that card.
     Acts(u64), Again(u64), Act(u64), Back, Shut
@@ -31,7 +31,7 @@ const RIGHT_BUTTON: u32 = 273
 pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
     match e {
         .Ready { root, w, h } => if root == a.root { a.furnish(w, h)? }
-        .Frame { root } => if root == a.root { a.flying = false; a.news_seen(); a.full_seen(); a.look_under() }
+        .Frame { root } => if root == a.root { a.flying = false; a.news_seen(); a.full_seen(); a.quiz_seen(); a.look_under() }
         .Closed { root } => if root == a.root {
             // Its monitor went away.
             a.tear_down()
@@ -53,13 +53,13 @@ pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
             a.chooser.field.half = ""
             a.chooser.field.insert(text)
             a.seek()
-        } else if a.typing {
+        } else if a.quiz.open { a.quiz_insert(text) } else if a.typing {
             a.query.half = ""
             if a.is_colon(text)? { return }
             a.query.insert(text)
             a.asked_other()
         }
-        .Preedit { text } => if a.s.focus != a.root || a.deaf || !a.open { return } else if a.chooser.open { a.chooser.field.half = text.clone(); a.chooser_blink() } else if a.typing { a.query.half = text.clone(); a.stale.search = true; a.dirty = true }
+        .Preedit { text } => if a.s.focus != a.root || a.deaf || !a.open { return } else if a.chooser.open { a.chooser.field.half = text.clone(); a.chooser_blink() } else if a.quiz.open { if a.quiz.writing { a.quiz.drafts[a.quiz.n].field.half = text.clone(); a.quiz_blink() } } else if a.typing { a.query.half = text.clone(); a.stale.search = true; a.dirty = true }
         .Move { root, x, y } => if root == a.root { a.moved(x, y) }
         .Leave { root } => if root == a.root { a.moved(-1.0, -1.0) }
         // A click is meant, also one of a pointer that lay still while the keys were in use.
@@ -76,6 +76,11 @@ fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
     if a.report.open { return .Page(a.report_at(x, y)) }
     if a.full.open { return .Full(a.full_at(x, y)) }
     if a.chooser.open { return a.chooser_at(x, y) }
+    if a.quiz.open {
+        let (bx, by) = a.buttons_at()
+        let r = button_rect(.Close)
+        return if rect(bx + r.x, by, r.w, r.h).has(x, y) { .Close } else { .Quiz(a.quiz_at(x, y)) }
+    }
     if a.acts.id != "" { return a.on_acts(x, y) }
     if a.made_at(x, y) is .Some(n) { return .Made(n) }
     let (bx, by) = a.buttons_at()
@@ -98,13 +103,14 @@ fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
 }
 
 /// The pointer is at `x`, `y`, or gone.
-fn App.moved(mut a: App, x: f64, y: f64) needs { std.sys.Clock } {
+fn App.moved(mut a: App, x: f64, y: f64) needs { Cairo, std.Unsafe, std.sys.Clock } {
     let dx = x - a.hand.x
     let dy = y - a.hand.y
     a.hand.x = x
     a.hand.y = y
     if dx != 0.0 || dy != 0.0 { a.hand.quiet = false }
     if a.hand.down == .Search && x >= 0.0 { a.stale.search = true; a.dirty = true; return }
+    if a.hand.down == .Quiz(WRITTEN) && x >= 0.0 { a.quiz_point(true); return }
     if a.hand.down is .Card(_) {
         if x < 0.0 { return }
         let gone = if a.spot.side { y - a.hand.from_y } else { x - a.hand.from_x }
@@ -144,8 +150,9 @@ pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     if at == .Settings || at == .Close || was == .Settings || was == .Close { a.stale.buttons = true }
     if at is .Page(_) || was is .Page(_) { a.stale.report = true }
     if at is .Full(_) || was is .Full(_) { a.full.stale = true }
+    if at is .Quiz(_) || was is .Quiz(_) { a.quiz.stale = true }
     a.dirty = true
-    a.s.point_with(match at { .Nothing => 1, .Shut => 1, .Search => 9, .Page(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, .Full(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, .Choose(n) => if n == SEEK { 9 } else { 1 }, _ => 4 })
+    a.s.point_with(match at { .Nothing => 1, .Shut => 1, .Search => 9, .Page(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, .Full(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, .Choose(n) => if n == SEEK { 9 } else { 1 }, .Quiz(n) => if n == 0 || n == OUTSIDE { 1 } else if n == WRITTEN { 9 } else { 4 }, _ => 4 })
 }
 /// The pointer has rested on a card for a moment: its buttons come.
 pub fn App.warm(mut a: App) {
@@ -191,6 +198,7 @@ fn App.down(mut a: App) needs { Sys } {
             if was { a.query.go(a.place_in(a.query, a.hand.x - a.field_at().x), false) }
         }
         .Choose(n) => a.down_chooser(n)
+        .Quiz(n) => a.down_quiz(n)
         // Its cards are nearly there when the button is let go.
         .Source(i) => a.want_list(i)
         .Choice(plugin) => a.want_list(a.source_of(plugin))
@@ -224,10 +232,11 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
         .More => { a.open_chooser(); a.chooser.clicked_at = std.sys.Clock.now() }
         .Choice(plugin) => a.choose(plugin)?
         .Choose(n) => a.click_chooser(n)
+        .Quiz(n) => a.click_quiz(n)?
         _ => {}
     }
     // What has lain below it is there now, and the second click of two is not for that.
-    if (began is .Choice(_) || began is .Choose(_)) && !a.chooser.open { a.held = Held { box: rect(a.hand.x - 20.0, a.hand.y - 20.0, 40.0, 40.0), until: std.sys.Clock.now() + TWICE } }
+    if (began is .Choice(_) || began is .Choose(_)) && !a.chooser.open || began is .Quiz(_) && !a.quiz.open { a.held = Held { box: rect(a.hand.x - 20.0, a.hand.y - 20.0, 40.0, 40.0), until: std.sys.Clock.now() + TWICE } }
 }
 /// What Enter or a click does with an item. With Ctrl held a link opens, and a theme is used.
 fn App.main_deed(a: App, index: u64, ctrl: bool) -> str {
@@ -238,7 +247,7 @@ fn App.main_deed(a: App, index: u64, ctrl: bool) -> str {
 fn App.use_card(mut a: App, id: str, ctrl: bool) needs { Sys } fails { std.os.Errno } {
     let i = a.place_of(id)
     if a.card_kind(id) == .App { a.use_app(id, ctrl)?; return }
-    if a.card_kind(id) == .Thread { if i != AWAY { a.open_thread(id)? }; return }
+    if a.card_kind(id) == .Thread { if i != AWAY && (ctrl || !a.open_quiz(id)?) { a.open_thread(id)? }; return }
     if a.item_at(i) is .Some(_) { a.deed(i, a.main_deed(i, ctrl))?; return }
     // The answer to a search has taken its place, and is not to see yet. An entry of a list that is not shown any more does nothing.
     if id != "" && a.card_kind(id) == .Clip { a.paste(yobu.base.Params { id: .Some(id.clone()), action: "paste" })? }
@@ -263,6 +272,7 @@ fn App.wheel(mut a: App, x: f64, y: f64, steps: f64) needs { Cairo, std.sys.Cloc
     if a.full.open { a.roll_full(if steps != 0.0 { steps * 60.0 } else { by }); return }
     if a.acts.id != "" { a.roll_acts(if steps != 0.0 { steps } else { by / ROW_STEP }); return }
     if a.chooser.open { a.roll_chooser_to(a.chooser.roll.to + if steps != 0.0 { steps * ROW * 2.0 } else { by }); return }
+    if a.quiz.open { a.roll_quiz(if steps != 0.0 { steps * 60.0 } else { by }); return }
     if steps == 0.0 { a.pull(by); return }
     // About one card a notch, from where the row is going already.
     a.roll_to(a.scroll.to + steps * a.spot.pitch())
@@ -379,7 +389,7 @@ pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
 fn App.release(mut a: App, k: Key) needs { Sys } {
     if k.sym != ALT_L && k.sym != ALT_R { return }
     let alone = std.mem.replace(mut a.alt_alone, false)
-    if !alone || !a.open || !a.at_clips() || a.report.open || a.full.open || a.chooser.open { return }
+    if !alone || !a.open || !a.at_clips() || a.report.open || a.full.open || a.chooser.open || a.quiz.open { return }
     if a.kind() == "favorite" { a.choose_tab(0) } else { a.choose_kind("favorite") }
 }
 
@@ -402,6 +412,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         return
     }
     if a.chooser.open { a.press_chooser(k)?; return }
+    if a.quiz.open { a.press_quiz(k)?; return }
     if a.press_full(k)? || a.press_made(k)? || a.press_answer(k)? { return }
     if a.acts.id != "" { a.press_acts(k)?; return }
     let n = a.shown.len()
@@ -497,6 +508,7 @@ pub fn App.pasted(mut a: App, text: str) needs { Sys } fails { std.os.Errno } {
     }
     if !a.open || !a.hears() || text == "" { return }
     if to.into == .Chooser { if a.chooser.open { a.chooser.field.insert(text); a.seek() }; return }
+    if to.into == .Quiz { a.quiz_insert(text); return }
     if !a.typing { return }
     a.query.insert(text)
     a.asked_other()

@@ -116,9 +116,9 @@ fn with_icon(n: u64, guest: u64, most: u64) -> Vec<u64> {
     out
 }
 
-/// The field that a text is for: the search, one of the settings, or that of the panel with all sources.
+/// The field that a text is for: the search, one of the settings, that of the panel with all sources, or an answer to an agent.
 @derive(Copy, Eq)
-pub enum Into { Search, Settings, Chooser }
+pub enum Into { Search, Settings, Chooser, Quiz }
 
 /// Where something was asked for: at which opening of the shelf, at which source (0 for the clipboard), for which field. The panel
 /// with all sources has openings of its own, and lies over every one of them.
@@ -129,12 +129,14 @@ pub struct Where { pub opening: u64 = 0, pub plugin: i64 = 0, pub into: Into = .
 pub fn App.here(a: App, into: Into) -> Where {
     if into == .Settings { return Where { opening: a.prefs.root.to_u64(), into } }
     if into == .Chooser { return Where { opening: a.chooser.turn, into } }
+    if into == .Quiz { return Where { opening: a.quiz.turns * 8 + a.quiz.n, into } }
     Where { opening: a.opening, plugin: if a.src < a.sources.len() { a.sources[a.src].card.plugin } else { -1 }, into }
 }
 
 /// The source or the opening is about to change, or the shelf closes. What was asked for here is of no use after this: a text
 /// on its way into the field, a character that is half written, a question that waits, an answer.
 pub fn App.leave_here(mut a: App) needs { Sys } {
+    a.close_quiz(false)
     a.leave_text()
     a.sheet_for = Where {}
     a.got = Found {}
@@ -144,6 +146,7 @@ pub fn App.leave_here(mut a: App) needs { Sys } {
 
 /// The settings open or close beside the shelf. Its row stays, and so does what is known for it and what is still asked for.
 fn App.leave_field_here(mut a: App) needs { Sys } {
+    a.close_quiz(true)
     let later = a.talk.ask_at
     let got = std.mem.replace(mut a.got, Found {})
     a.leave_here()
@@ -313,6 +316,8 @@ fn App.fonts_came(mut a: App) needs { Sys } {
 /// The list of source `i` is another, or its entries stand in another order.
 fn App.list_changed(mut a: App, i: u64) needs { Sys } {
     a.answered(i, false)
+    // The row stands still below a question.
+    if a.quiz.open { a.quiz.later = true; a.check_quiz(i); return }
     if a.open && a.takes_part(a.sources[i].card.plugin) { a.search_in(i); a.fill_all(false); return }
     if i != a.src || !a.open { return }
     a.renew_tabs()

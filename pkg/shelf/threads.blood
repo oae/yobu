@@ -518,7 +518,7 @@ fn App.draw_thread(mut a: App, i: u64, item: yobu.base.Item, mut n: Node) needs 
     }
     let _ = p.thread_body(mut a.look.icons, a.look.theme, c, item.title, typed, w, h)
     let foot = h - 21.5
-    let right = if c.piece != "" { "" } else if c.state == "asks" { "Read only" } else if c.state == "permission" { "In T3 Code" } else { "" }
+    let right = if c.piece != "" { "" } else if c.unsure { "Delivery unknown" } else if c.state == "asks" { if c.answer { "" } else { "Read only" } } else if c.state == "permission" { "In T3 Code" } else { "" }
     let x = w - 16.0
     if among { if c.model != "" { x -= p.foot_words(mut a.look.icons, "agent", c.model, x, foot, (w - 32.0) * 0.48, true, t.accent_text, t.muted) + 12.0 } }
     else if right != "" { x -= p.foot_words(mut a.look.icons, "", right, x, foot, w, true, t.accent_text, t.muted) + 12.0 }
@@ -617,11 +617,13 @@ fn Pen.thread_body(p: Pen, mut icons: Icons, theme: yobu.base.Colors, c: yobu.ba
     (y, y + all)
 }
 
+/// Whether Enter opens the question on the card `id`, and not the thread.
+fn App.can_answer(a: App, id: str) -> bool { if a.thread_of(id) is .Some((_, x)) { x.card.answer && x.card.asks is .Some(_) } else { false } }
 /// The end of the first line of its card when it is the chosen one (`chosen`), or below the pointer.
 fn App.thread_strip(a: App, item: yobu.base.Item, chosen: bool) -> Strip needs { Sys } {
     let t = a.look.theme.telling(.Change)
     let busy = a.starts(item.id)
-    let does = if busy { "Opening…" } else { "Open thread" }
+    let does = if busy { "Opening…" } else if a.can_answer(item.id) { "Answer" } else { "Open thread" }
     let (mark, ground, ink) = if busy { ("clock", t.raised, t.text) } else if chosen { ("enter", t.accent, t.on_accent) } else { ("", t.changed(), t.accent_text) }
     let age = lay(a.s.fonts, if item.created_at == 0 { "" } else { ago(std.num.max(a.look.now - item.created_at, 0)) }, SMALL.in_color(t.muted), [])
     let l = lay(a.s.fonts, does, TOLD_OF.in_color(ink), [])
@@ -656,11 +658,36 @@ fn put_signin(mut out: Vec<Line>, signed: Option<yobu.base.SignedIn>) {
     else { out.push(deed("signout", "Read only", "Signed in since ${day_of(s.since)}${if s.until > 0 { " · Until ${day_of(s.until)}" } else { "" }}", "Sign out")) }
     if s.left { out.push(words("left", STILL_COUNTS)) }
     out.push(words("says", "In Threads, T3 Code searches messages. In Search all, Yobu searches titles on this computer."))
+    put_answers(mut out, s)
+}
+const STRONGER: str = "T3 Code has no sign-in for answers alone. This one could also start, message and stop agents. Yobu uses it only to send an answer you gave."
+const FULL_ONE: str = "It answers only agents that may do no more than it. T3 Code starts agents with “Full access” unless you choose otherwise, and a sign-in with “Full access” could also change T3 Code’s settings and your source control."
+/// The sign-in for answers, apart from the other one.
+fn put_answers(mut out: Vec<Line>, s: yobu.base.SignedIn) {
+    out.push(group("Answer agents from Yobu", ""))
+    let x = s.answers
+    let still = if s.since == 0 { "" } else { " Read only is still on." }
+    let why = match x.state {
+        "" | "signing" => ""
+        "refused" => "Sign-in refused.$still"
+        "expired" => "Your sign-in for answers has ended.$still"
+        "weak" => "That sign-in can only read, so Yobu gave it back. Choose another level on the T3 Code page."
+        "late" => "Nobody answered in the browser.$still"
+        "off" => "T3 Code isn’t running."
+        "other" => "Another program answers where T3 Code was. Yobu stopped the connection."
+        _ => "That did not work.$still"
+    }
+    if why != "" { out.push(words("bad", why)) }
+    if x.state == "signing" { out.push(deed("answerstop", "Waiting for the browser…", "Choose on the T3 Code page how much it can do.", "Cancel")) }
+    else if x.since != 0 { out.push(deed("answerout", if x.full { "Every agent" } else { "Agents without full access" }, "Signed in since ${day_of(x.since)}${if x.until > 0 { " · Until ${day_of(x.until)}" } else { "" }}", "Sign out")) }
+    else if s.since == 0 { out.push(words("says", "Sign in for “Read only” first.")) }
+    else { out.push(deed("answerin", "Answers are off", "Answer an agent’s question on the shelf. This needs a separate sign-in.", "Sign in")) }
+    if s.since != 0 || x.since != 0 { out.push(words("bad", STRONGER)); out.push(words("says", FULL_ONE)) }
 }
 fn App.sign_there(mut a: App, key: str) needs { Sys } {
     let .Some(x) = a.row_named(a.prefs.one.name) else { return }
-    let on: Option<bool> = match key { "signin" => .Some(true), "signstop" => .Some(false), _ => .None }
-    if !a.send("threads_sign", yobu.base.Params { plugin: .Some(x.plugin), turn: .Some(x.turn), active: on }, .Plugin) { a.blame(NO_DAEMON) }
+    let on: Option<bool> = match key { "signin" | "answerin" => .Some(true), "signstop" | "answerstop" => .Some(false), _ => .None }
+    if !a.send("threads_sign", yobu.base.Params { plugin: .Some(x.plugin), turn: .Some(x.turn), action: if key.starts_with("answer") { "answers" } else { "" }, active: on }, .Plugin) { a.blame(NO_DAEMON) }
 }
 const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 /// The day of a moment, as "12 May 2026".

@@ -1,5 +1,6 @@
 /// The person signs Yobu in at T3 Code: OAuth 2.1 with PKCE and a port of this computer that takes the answer. The page opens in
-/// the browser; what the person chooses there is looked at here, and a sign-in that could do more than read is given back at once.
+/// the browser; what the person chooses there is looked at here, and a sign-in that could do more than read is given back at once, unless
+/// it was asked for to send answers: then one that cannot do that is.
 namespace yobu.link
 
 /// The person has this long.
@@ -7,6 +8,8 @@ const SIGN_TIME: u64 = 300_000_000_000
 /// And whoever knocks has this long to say what they want.
 const KNOCK: u64 = 2_000_000_000
 const READ_ONLY: str = "orchestration:read"
+/// What one for answers has as well. T3 Code gives it only together with the right to start, message and stop agents.
+const OPERATE: str = "orchestration:operate"
 const SMALL: u64 = 65536
 
 struct Doors { register: Local, authorize: str, token: Local, revoke: Local }
@@ -66,17 +69,26 @@ fn sign_in(ask: yobu.base.LinkAsk, chan: std.os.Fd) -> yobu.base.Signed needs { 
     let c = std.json.Cursor.new(got.body)
     let (token, scope, lasts) = token_in(c) catch { std.json.Bad { .. } => fail broken }
     if token == "" { fail broken }
-    if scope != READ_ONLY {
+    let wrong = scope_fault(scope, ask.answers)
+    if wrong != "" {
         // The person hears of it at once, also when T3 Code has ended just now and it takes longer.
         if (try sign_out(mut w, where, token)) is .Err(_) {
-            tell(chan, yobu.base.LinkSays { fault: "powerful" }) ?? ()
+            tell(chan, yobu.base.LinkSays { fault: wrong.clone() }) ?? ()
             forget_at_last(ask.at, token, w.who)
         }
-        fail yobu.base.Fault { why: "powerful" }
+        fail yobu.base.Fault { why: wrong }
     }
     let now = std.sys.Clock.wall().ns / 1000000000
-    yobu.base.Signed { token, until: if lasts > 0 { now + lasts } else { 0 }, who: w.is.clone() }
+    yobu.base.Signed { token, until: if lasts > 0 { now + lasts } else { 0 }, who: w.is.clone(), full: ask.answers && is_full(scope) }
 }
+/// Why a sign-in with these rights is not kept, "" when it is.
+fn scope_fault(scope: str, answers: bool) -> str {
+    let has = [x.clone() for x in scope.split(" ")]
+    if !answers { return if scope == READ_ONLY { "" } else { "powerful" } }
+    if yobu.base.one_of(has, READ_ONLY) && yobu.base.one_of(has, OPERATE) { "" } else { "weak" }
+}
+/// Whether it can do all that the person can there: only "Full access" has more than those two.
+fn is_full(scope: str) -> bool { scope.split(" ").any(|x| x != READ_ONLY && x != OPERATE && x != "") }
 
 fn token_in(c: std.json.Cursor) -> (str, str, i64) fails { std.json.Bad } { (c.str_or("access_token", "")?, c.str_or("scope", "")?, c.i64_or("expires_in", 0)?) }
 

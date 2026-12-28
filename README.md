@@ -166,6 +166,10 @@ The plugin **T3 Code threads** shows what your agents work on: which ones wait f
 settings and sign in once; choose "Read only" on the page that T3 Code opens. Yobu then talks to T3 Code on this computer, nowhere else, and
 only while the shelf is open. Enter opens the chosen thread in T3 Code.
 
+You can also answer an agent's question on its card. That is off until you sign in a second time, under "Answer agents from Yobu". T3 Code has
+no sign-in for answers alone: this one could also start, message and stop agents, and with "Full access" change T3 Code's settings. Yobu only
+sends the answer you gave. T3 Code lets it answer agents that can do no more than the sign-in, so those with full access need "Full access".
+
 ## Development
 
 ```bash

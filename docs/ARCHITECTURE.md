@@ -12,7 +12,7 @@ interface and code rules.
    a preview helper it answers the shelf. Its memory goes back to the system when it exits.
 4. `yobu-link` fetches the title and picture of one link, if the user allowed network access, and exits. For the threads of T3 Code
    the daemon has systemd start it with one end of a channel. Then it asks T3 Code on this computer every two seconds, until
-   the daemon hangs up because the shelf was closed.
+   the daemon hangs up because the shelf was closed. An answer to an agent's question is sent by one of its own, which then ends.
 5. `yobu-plug` runs one plugin: machine code made from Blood. It takes a copy of the file that nobody can change, looks
    whether that is the one that was allowed, gives up everything but reading its input, writing its answer and ending,
    and only then runs its first instruction. It has no files, no network and no environment. For an action it is a new
@@ -38,6 +38,7 @@ The daemon asks the person's systemd for a service for each start, so nothing th
 
 **Threads** are those that agents work in, in an app of this computer that the person signed Yobu in to; today that is T3 Code. Yobu knows how
 to ask it, and the plugin again only says in which order they stand. They are in memory while the daemon runs, never in the history file.
+The question of an agent is answered on its own card (`pkg/shelf/answer.blood`), with a sign-in apart from the one that reads.
 
 What comes with Yobu is a plugin like any other, with the same `plugin.json` and the same wall. Its digest is built into `yobu`, so a
 list needs no yes; one with code does. Everything else lies in `~/.config/yobu/plugins` and is off until somebody has looked

@@ -1,0 +1,33 @@
+namespace yobu.base
+
+fn sail(id: str, many: bool, least: u32, own: bool, optional: bool) -> Question {
+    Question { id: id.clone(), head: "", text: "Which sail?", choices: [Choice { label: " Red ", value: "", about: "" }, Choice { label: "Blue", value: "b-1", about: "" }], many, least, own, optional }
+}
+test "answers are written as T3 Code takes them, and only when they fit the questions" {
+    let q = Asked { request: "r", questions: [sail("a\"", false, 0, true, false), sail("b", true, 2, false, true)] }
+    assert q.given([Given { picks: [1] }, Given { picks: [0, 1] }]) == .Some("{\"a\\\"\":\"b-1\",\"b\":[\"Red\",\"b-1\"]}")
+    assert q.given([Given { own: " two\nwords " }, Given {}]) == .Some("{\"a\\\"\":\"two\\nwords\"}")
+    // Too few of them, none where one is needed, two where one is, one that is not there, twice the same, words where none are taken,
+    // both, too long.
+    let long = std.text.join(["x" for _ in 0..OWN_MOST + 1], "")
+    for bad in [Given {}, Given { picks: [0, 1] }, Given { picks: [2] }, Given { picks: [0], own: "x" }, Given { own: long }, Given { own: "  " }] { assert q.given([bad.clone(), Given {}]) is .None }
+    for bad in [Given { picks: [0] }, Given { picks: [1, 0] }, Given { picks: [0, 0] }, Given { own: "x" }] { assert q.given([Given { picks: [0] }, bad.clone()]) is .None }
+    assert q.given([Given { picks: [0] }]) is .None && q.given([]) is .None
+    // Nothing at all is no answer.
+    assert Asked { request: "r", questions: [sail("a", false, 0, true, true)] }.given([Given {}]) is .None
+}
+test "only a question that has a place on the card and can be told apart is answered there" {
+    let good = Asked { request: "r", questions: [sail("a", false, 0, true, false)] }
+    assert good.can_answer() && good.digest().len() == 64 && good.digest() == Asked { request: "r", questions: [sail("a", false, 0, true, false)] }.digest()
+    let bad: Vec<Asked> = [good.clone() for _ in 0..8]
+    bad[0].request = ""
+    bad[1].questions = []
+    bad[2].questions = [sail("q$i", false, 0, true, false) for i in 0..5]
+    bad[3].questions.push(sail("a", false, 0, true, false))
+    bad[4].questions[0].choices[1].label = "Red"
+    bad[5].questions[0].choices[1].value = "Red"
+    bad[6].questions[0].text = " "
+    bad[7].questions[0].choices = []
+    bad[7].questions[0].own = false
+    for b in bad { assert !b.can_answer() && b.digest() != good.digest() }
+}

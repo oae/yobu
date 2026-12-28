@@ -138,8 +138,8 @@ pub fn arrange(all: Vec<Thread>) -> Vec<u64>
 | `Thread.state` | `.Asks`, `.Permission`, `.Working`, `.Done`, `.Failed`, `.Stopped` or `.New` |
 | `Thread.minutes` | since its last change |
 
-The tabs are the projects, and Yobu makes them. One plugin at a time can show the threads of T3 Code. Yobu signs in, asks T3 Code, searches, draws the cards and opens the chosen thread. The plugin gets no message, no question, no address and
-nothing that is typed. What it leaves out stands behind the others; a number that is not there or comes twice is as for applications.
+The tabs are the projects, and Yobu makes them. One plugin at a time can show the threads of T3 Code. Yobu signs in, asks T3 Code, searches, draws the cards, opens the chosen thread and sends the answer to an agent. The plugin gets no message, no
+question, no answer, no address and nothing that is typed. What it leaves out stands behind the others; a number that is not there or comes twice is as for applications.
 [`plugins/t3-threads`](../plugins/t3-threads) is the one that comes with Yobu. A plugin for another app needs a Yobu that knows that app.
 
 ## What Yobu refuses in an answer

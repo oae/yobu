@@ -15,6 +15,13 @@ pub struct LinkAsk {
     @std.Json(omit_empty) pub name: str = ""
     /// For `signout`: nobody will try it again.
     pub last: bool = false
+    /// For `signin`: one that can send answers. T3 Code has none that can do only that.
+    pub answers: bool = false
+    /// For `answer`: the thread, `Asked.digest` of what it asked, the id of that, and the answers as T3 Code takes them.
+    @std.Json(omit_empty) pub thread: str = ""
+    @std.Json(omit_empty) pub same: str = ""
+    @std.Json(omit_empty) pub request: str = ""
+    @std.Json(omit_empty) pub given: str = ""
 }
 /// Every later line to `yobu-link threads`: words to look for, or "" for nothing any more. To `signin` it says that the sign-in is kept.
 @derive(std.Json, Eq)
@@ -29,11 +36,16 @@ pub struct LinkSays {
     /// All threads, each time that anything about one of them is another than before.
     @std.Json(omit_empty) pub all: Option<Threads> = .None
     @std.Json(omit_empty) pub found: Option<ThreadsFound> = .None
-    /// To `signout`: T3 Code has forgotten the sign-in.
+    /// To `signout`: T3 Code has forgotten the sign-in. To `answer`: it has the answer.
     pub over: bool = false
-    /// One of FAULTS. After "off" it tries again by itself, after any other one it ends.
+    /// To `answer`: it is sent now. Without another word after this one nobody knows whether it has arrived.
+    pub going: bool = false
+    /// One of FAULTS, for `answer` also of UNSENT. After "off" it tries again by itself, after any other one it ends.
     @std.Json(omit_empty) pub fault: str = ""
 }
+/// Why an answer was not sent: it can do less than the agent that asks; the question was answered or taken back; it is another one;
+/// and that nobody knows whether it was.
+pub const UNSENT: [str; 4] = ["weak", "answered", "changed", "unknown"]
 /// Nobody listens there; another program than on the day of the sign-in; the sign-in counts no more; the person said no; it can do
 /// more than read; nobody answered on the page; the answer cannot be read.
 pub const FAULTS: [str; 7] = ["off", "other", "expired", "refused", "powerful", "late", "broken"]
@@ -45,6 +57,8 @@ pub struct Signed {
     pub until: i64
     /// The service or the program that listens there.
     pub who: str
+    /// It can do all that the person can there: only such a one may answer an agent that can as well.
+    pub full: bool = false
 }
 @derive(std.Json, Eq)
 pub struct Threads {
@@ -76,6 +90,52 @@ pub struct Thread {
 pub const THREAD_STATES: [str; 7] = ["asks", "permission", "working", "done", "failed", "stopped", "new"]
 @derive(std.Json, Eq, Show)
 pub struct Asked { pub request: str, pub questions: Vec<Question> }
+/// What says that two of them are the same, letter for letter.
+pub fn Asked.digest(q: Asked) -> str { let h = std.hash.Blake3.new(); h.update(std.bytes.of_str(std.json.encode(q))); hex(h.finish()) }
+/// Whether all of it has a place on a card and an answer that can be given there.
+pub fn Asked.can_answer(q: Asked) -> bool {
+    if q.request == "" || q.questions.is_empty() || q.questions.len() > 4 { return false }
+    for i in 0..q.questions.len() {
+        let x = q.questions[i]
+        if x.id == "" || x.text.trim() == "" || x.choices.len() > 6 || x.choices.is_empty() && !x.own || x.least.to_u64() > x.choices.len() { return false }
+        for c in 0..x.choices.len() {
+            if x.choices[c].label.trim() == "" { return false }
+            for d in 0..c { if x.choices[d].label.trim() == x.choices[c].label.trim() || x.choices[d].says() == x.choices[c].says() { return false } }
+        }
+        for n in 0..i { if q.questions[n].id == x.id { return false } }
+    }
+    true
+}
+/// What T3 Code hears when it is taken.
+pub fn Choice.says(c: Choice) -> str { if c.value == "" { c.label.trim().clone() } else { c.value.clone() } }
+/// The answer to one question: the places of the choices, or words of one's own, or neither where it can be left out.
+@derive(std.Json, Eq, Show)
+pub struct Given { pub picks: Vec<u32> = [], @std.Json(omit_empty) pub own: str = "" }
+/// So long words of one's own can be, in bytes.
+pub const OWN_MOST: u64 = 4000
+/// All of the answers as T3 Code takes them, none when they do not fit the questions.
+pub fn Asked.given(q: Asked, all: Vec<Given>) -> Option<str> {
+    if all.len() != q.questions.len() { return .None }
+    let out: Map<str, str> = Map.new()
+    let left: u64 = 0
+    for i in 0..all.len() {
+        let x = q.questions[i]
+        let g = all[i]
+        let own = g.own.trim().clone()
+        for n in 0..g.picks.len() { if g.picks[n].to_u64() >= x.choices.len() || n > 0 && g.picks[n] <= g.picks[n - 1] { return .None } }
+        let says = [x.choices[n.to_u64()].says() for n in g.picks]
+        if own != "" {
+            if !x.own || !says.is_empty() || own.len() > OWN_MOST { return .None }
+            out.insert(x.id.clone(), std.json.encode(own))
+        } else if says.is_empty() { if !x.optional { return .None }; left += 1 }
+        else if x.many { if says.len() < x.least.to_u64() { return .None }; out.insert(x.id.clone(), std.json.encode(says)) }
+        else { if says.len() != 1 { return .None }; out.insert(x.id.clone(), std.json.encode(says[0])) }
+    }
+    if left == all.len() { return .None }
+    let text = ""
+    for x in q.questions { if out.lookup(x.id) is .Some(v) { text.push("${if text == "" { "" } else { "," }}${std.json.encode(x.id)}:$v") } }
+    .Some("{$text}")
+}
 @derive(std.Json, Eq, Show)
 pub struct Question {
     pub id: str
@@ -129,6 +189,10 @@ pub struct ThreadCard {
     @std.Json(omit_empty) pub model: str = ""
     pub pinned: bool = false
     @std.Json(omit_empty) pub asks: Option<Asked> = .None
+    /// It can be answered here: the person has signed in for that, and nothing of the question was left out.
+    pub answer: bool = false
+    /// An answer was sent, and nobody knows whether it has arrived.
+    pub unsure: bool = false
     /// The place in a message where the words were found.
     @std.Json(omit_empty) pub piece: str = ""
 }
@@ -138,4 +202,16 @@ pub struct ThreadsHits { pub find: str, pub ids: Vec<str>, pub titles: Vec<str>,
 /// The answer to `threads_until`: since when and until when Yobu is signed in, 0 when it is not or nobody knows, how it stands
 /// (`ThreadsPage.state`), and whether T3 Code still counts a sign-in that the person has given up.
 @derive(std.Json, Eq, Show)
-pub struct SignedIn { pub since: i64 = 0, pub until: i64 = 0, pub state: str = "", pub left: bool = false }
+pub struct SignedIn {
+    pub since: i64 = 0
+    pub until: i64 = 0
+    pub state: str = ""
+    pub left: bool = false
+    /// The same of the sign-in for answers, whose state is "" while nothing is the matter.
+    pub answers: Answers = Answers {}
+}
+@derive(std.Json, Eq, Show)
+pub struct Answers { pub since: i64 = 0, pub until: i64 = 0, pub state: str = "", pub full: bool = false }
+/// The answer to `answer_said`: "sending", "sent", or one of FAULTS and UNSENT.
+@derive(std.Json, Eq, Show)
+pub struct AnswerSaid { pub result: str }

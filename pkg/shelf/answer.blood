@@ -1,0 +1,468 @@
+/// The question of an agent, answered on its own card. While it is open the keys, the pointer and what an input method writes are for
+/// it alone, and the row below it stands still.
+///
+/// Nothing is chosen from the start, and nothing is sent by a key that is held down, or that was pressed before the question, all the
+/// answers or the warning had stood in a frame that the compositor has shown. What was given stays as long as the shelf is open,
+/// also when somebody goes back to the card.
+namespace yobu.shelf
+
+/// The answer to one part of the question. `mine`: the words in `field` are the answer, and the choices do not count.
+struct Draft { picks: Vec<u32> = [], field: Field = Field { many_lines: true }, mine: bool = false, push: f64 = 0.0 }
+/// A part of the question is asked; all answers stand below each other; the warning about a password; what became of it.
+@derive(Copy, Eq)
+enum Phase { Ask, Check, Secret, Over }
+
+pub struct Quiz {
+    pub open: bool = false
+    pub show: Spring = Spring { pull: 44.0, near: 0.004 }
+    /// The card, and the thread with its plugin: the row can be another one when this closes.
+    id: str = ""
+    plugin: i64 = 0
+    turn: i64 = 0
+    name: str = ""
+    title: str = ""
+    project: str = ""
+    model: str = ""
+    asked: yobu.base.Asked = yobu.base.Asked { request: "", questions: [] }
+    digest: str = ""
+    /// The part that is asked, the marked row there, and whether its words are being written.
+    n: u64 = 0
+    on: Option<u64> = .None
+    pub writing: bool = false
+    phase: Phase = .Ask
+    drafts: Vec<Draft> = []
+    /// Those of other questions, by their digests.
+    kept: Vec<(str, Vec<Draft>)> = []
+    /// What is still missing.
+    says: str = ""
+    /// `yobu.base.AnswerSaid`, and the answer in few words.
+    result: str = ""
+    sent: str = ""
+    /// The question whose answer is on its way.
+    flying: str = ""
+    priv roll: Spring = Spring { pull: 40.0, near: 0.4 }
+    priv most: f64 = 0.0
+    /// The marked row or the caret comes into view with the next drawing, and where it stood in the last one.
+    priv follow: bool = false
+    priv mark: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// Whether what is there now stood in a frame, and since when somebody can have seen that.
+    pub stood: Stood = .No
+    stood_at: u64 = 0
+    priv drawn: bool = false
+    priv at: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    priv opened_at: u64 = 0
+    /// Counts its openings, see `App.here`.
+    pub turns: u64 = 0
+    /// Something new has come for the row below it.
+    pub later: bool = false
+    /// The search had the keyboard before.
+    priv typed: bool = false
+    /// What can be pressed, as it was drawn, and where the words that are written stand.
+    priv spots: Vec<(Rect, u64)> = []
+    priv page: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub stale: bool = false
+}
+pub fn Quiz.still(q: Quiz) -> bool { q.show.still() && q.roll.still() }
+
+/// What can be pressed on it, beside `OUTSIDE`. The rows are those from `ANSWER` on.
+const GO_BACK: u64 = 1
+const TO_THREAD: u64 = 2
+const NEXT_PART: u64 = 3
+const WRITTEN: u64 = 4
+const GO_AHEAD: u64 = 5
+const ANSWER: u64 = 10
+
+// What is given.
+
+/// Whether the part `n` has a whole answer.
+fn Quiz.done(q: Quiz, n: u64) -> bool {
+    let d = q.drafts[n]
+    if d.mine { d.field.text.trim() != "" && d.field.text.trim().len() <= yobu.base.OWN_MOST } else { !d.picks.is_empty() && d.picks.len() >= q.asked.questions[n].least.to_u64() }
+}
+/// Whether there is nothing at all.
+fn Quiz.is_blank(q: Quiz, n: u64) -> bool { let d = q.drafts[n]; if d.mine { d.field.text.trim() == "" } else { d.picks.is_empty() } }
+/// Whether somebody can go on from the part `n`.
+fn Quiz.passes(q: Quiz, n: u64) -> bool { q.done(n) || q.asked.questions[n].optional && q.asked.questions.len() > 1 && q.is_blank(n) }
+/// The part to go to after `n`: the next one without an answer, and at last one before it that needs one. None: all is there.
+fn Quiz.next(q: Quiz, n: u64) -> Option<u64> {
+    for i in (n + 1)..q.drafts.len() { if !q.done(i) { return .Some(i) } }
+    for i in 0..n { if !q.passes(i) { return .Some(i) } }
+    .None
+}
+fn Quiz.given(q: Quiz) -> Vec<yobu.base.Given> {
+    [yobu.base.Given { picks: if d.mine { [] } else { d.picks.clone() }, own: if d.mine { d.field.text.trim().clone() } else { "" } } for d in q.drafts]
+}
+fn is_secret(words: str) -> bool { yobu.base.any_secret(std.bytes.of_str(words)) }
+/// One answer in words. What looks like a password is not shown again.
+fn Quiz.in_words(q: Quiz, n: u64) -> str {
+    let d = q.drafts[n]
+    if q.is_blank(n) { return "No answer" }
+    if d.mine { return if is_secret(d.field.text) { "Written answer" } else { d.field.text.trim().clone() } }
+    std.text.join([q.asked.questions[n].choices[p.to_u64()].label.clone() for p in d.picks], ", ")
+}
+/// What is missing in the part `n`.
+fn Quiz.missing(q: Quiz, n: u64) -> str {
+    let x = q.asked.questions[n]
+    let d = q.drafts[n]
+    if d.mine && d.field.text.trim().len() > yobu.base.OWN_MOST { return "This is too long. Write less." }
+    if d.mine || x.choices.is_empty() { "Write an answer first." } else if !x.many { "Choose an answer first." } else if x.least > 1 { "Mark at least ${x.least} choices." } else { "Mark at least one choice." }
+}
+/// The mark is on the row for words of one's own, and there are none yet.
+fn Quiz.on_own(q: Quiz) -> bool { let many = q.asked.questions[q.n].choices.len(); many > 0 && !q.writing && !q.drafts[q.n].mine && q.on == .Some(many) }
+/// What Enter does now, and whether that is the main thing here; "" for nothing.
+fn Quiz.offers(q: Quiz) -> (str, bool) {
+    match q.phase {
+        .Ask => if q.on_own() { ("Write", true) } else if !q.passes(q.n) { ("", false) } else if q.drafts.len() == 1 { ("Send", true) } else if q.next(q.n) is .Some(_) { (if q.is_blank(q.n) { "Skip" } else { "Next" }, true) } else { ("Review", true) }
+        .Check => ("Send", true)
+        .Secret => ("Send", false)
+        .Over => match q.result { "sending" => ("", false), "sent" | "unknown" | "answered" | "weak" => ("Open thread", true), "changed" => ("Back", false), _ => ("Edit", false) }
+    }
+}
+/// What became of it: the mark, the words, what stands below them, and whether that is bad.
+fn Quiz.tells(q: Quiz) -> (str, str, str, bool) {
+    let still = "Your answer is still here."
+    if q.phase == .Secret { return ("shield", "This looks like a password. Enter again to send.", "", true) }
+    let (mark, words, note, bad) = match q.result {
+        "sending" => ("clock", "Sending…", "", false)
+        "sent" => ("done", "Sent: ${q.sent}", "", false)
+        "answered" => ("done", "No longer waiting", "It was answered or stopped in T3 Code.", false)
+        "unknown" => ("warning", "Delivery unknown", "Check the thread before answering again.", true)
+        "changed" => ("failed", "Not sent: the question has changed.", "Look at it again.", true)
+        "weak" => ("failed", "Not sent: this agent can do more than your sign-in.", "Answer it in T3 Code, or sign in for answers again with “Full access”.", true)
+        "expired" => ("failed", "Not sent: your sign-in for answers has ended.", "Sign in again in Settings. $still", true)
+        "off" => ("failed", "Not sent: T3 Code isn’t running.", still, true)
+        "other" => ("failed", "Not sent: another program answers where T3 Code was.", still, true)
+        "gone" => ("failed", "Not sent: Yobu could not start that.", still, true)
+        _ => ("failed", "Not sent: T3 Code did not take it.", still, true)
+    }
+    (mark.clone(), words.clone(), note.clone(), bad)
+}
+
+// Opening and closing.
+
+/// Opens the question on the card `id`. False when it cannot be answered here.
+fn App.open_quiz(mut a: App, id: str) -> bool needs { Sys } fails { std.os.Errno } {
+    if a.launch.busy || !a.open || a.quiz.open { return true }
+    let .Some((from, one)) = a.thread_of(id) else { return false }
+    // A card that is only left from before hears nothing new any more.
+    if from != a.src && !a.takes_part(a.sources[from].card.plugin) { return true }
+    let .Some(q) = one.card.asks else { return false }
+    if !one.card.answer || !q.can_answer() { return false }
+    let digest = q.digest()
+    let asked = q.clone()
+    let (name, title, project, model) = (one.id.clone(), one.title.clone(), one.card.project.clone(), one.card.model.clone())
+    let (plugin, turn) = (a.sources[from].card.plugin, a.sources[from].card.turn)
+    let kept = std.mem.take(mut a.quiz.kept)
+    let drafts: Vec<Draft> = [Draft {} for _ in asked.questions]
+    for x in kept { if x.0 == digest { drafts = x.1.clone() } }
+    kept.retain(|x| x.0 != digest)
+    a.unsay()
+    a.attend()
+    a.drop_made()
+    a.sheet_for = Where {}
+    a.pick(a.place_of(id), true)
+    a.quiz = Quiz {
+        open: true, show: a.quiz.show, id: id.clone(), plugin, turn, name, title, project, model, asked, digest, drafts, kept, flying: a.quiz.flying.clone()
+        opened_at: std.sys.Clock.now(), turns: a.quiz.turns + 1, typed: a.typing, stale: true
+    }
+    a.quiz.show.to = 1.0
+    a.type_on(false)
+    a.leave_text()
+    // Nothing goes on that the mouse began below it.
+    a.hand.down = .Nothing
+    a.hand.dragging = false
+    for s in mut a.slots { s.press.to = 1.0 }
+    if a.quiz.flying == a.quiz.asked.request { a.end_quiz("sending"); a.ask_said() } else { a.go_part(0) }
+    a.look_under()
+    a.dirty = true
+    true
+}
+/// Closes it; the card is there again, and the search has the keyboard if it had it. `renew`: the row gets what has come since.
+fn App.close_quiz(mut a: App, renew: bool) needs { Sys } {
+    if !a.quiz.open { return }
+    a.stop_writing()
+    a.quiz.open = false
+    a.quiz.show.to = 0.0
+    a.quiz.stood = .No
+    // What was sent, or cannot be sent any more, is not kept.
+    if !(a.quiz.phase == .Over && yobu.base.one_of(["sent", "answered", "changed", "unknown"], a.quiz.result)) { a.quiz.kept.push((a.quiz.digest.clone(), std.mem.take(mut a.quiz.drafts))) }
+    a.type_on(a.quiz.typed && renew)
+    if renew && std.mem.replace(mut a.quiz.later, false) {
+        for i in 0..a.sources.len() { if is_threads(a.sources[i].card) && a.sources[i].ready { a.list_changed(i) } }
+        if a.at_all() { a.ask() }
+    }
+    a.look_under()
+    a.dirty = true
+}
+/// Something new has come about the threads of source `i`. If the question is gone or another one, nobody can answer this one any more.
+fn App.check_quiz(mut a: App, i: u64) needs { Sys } {
+    let q = a.quiz
+    if !q.open || q.phase == .Over && q.offers().0 != "Edit" || a.sources[i].card.plugin != q.plugin { return }
+    let k = a.sources[i].threads
+    // Whoever cannot see the threads does not know.
+    if k.state != "on" || a.sources[i].list is .None { return }
+    let there = false
+    for x in k.all { if x.id == q.name && x.line is .Some(_) && x.card.asks is .Some(asked) { there = asked.digest() == q.digest } }
+    if !there { a.end_quiz("answered") }
+}
+/// Goes to T3 Code with it.
+fn App.quiz_to_thread(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let (plugin, name) = (a.quiz.plugin, a.quiz.name.clone())
+    a.close_quiz(true)
+    let i = a.source_of(plugin)
+    if i == AWAY { return }
+    // The row may have others by now, but the thread is the same.
+    let id = ""
+    let k = a.sources[i].threads
+    for n in 0..k.all.len() { if k.all[n].id == name { id = entry_id(a.sources[i].card, k.first + n.to_u32()) } }
+    if id != "" { a.open_thread(id)? }
+}
+
+// What is there now.
+
+/// Something else is there now: no key is for it before it was seen.
+fn App.turn_quiz(mut a: App) {
+    a.quiz.says = ""
+    a.quiz.stood = .No
+    a.quiz.drawn = false
+    a.quiz.roll.jump(0.0)
+    a.quiz.most = 0.0
+    a.quiz.stale = true
+    a.dirty = true
+}
+fn App.go_part(mut a: App, n: u64) needs { Sys } {
+    a.stop_writing()
+    a.quiz.phase = .Ask
+    a.quiz.n = n
+    a.turn_quiz()
+    let d = a.quiz.drafts[n]
+    let many = a.quiz.asked.questions[n].choices.len()
+    a.quiz.on = if d.mine { .Some(many) } else if !d.picks.is_empty() { .Some(d.picks[0].to_u64()) } else { .None }
+    if many == 0 { a.write_own() } else { a.quiz.follow = a.quiz.on is .Some(_) }
+}
+fn App.write_own(mut a: App) needs { Sys } {
+    let n = a.quiz.n
+    a.quiz.on = .Some(a.quiz.asked.questions[n].choices.len())
+    a.quiz.drafts[n].mine = true
+    a.leave_text()
+    a.quiz.writing = true
+    a.turn_quiz()
+    a.quiz_blink()
+}
+fn App.stop_writing(mut a: App) needs { Sys } {
+    if !a.quiz.writing { return }
+    let n = a.quiz.n
+    a.quiz.writing = false
+    if a.quiz.is_blank(n) { a.quiz.drafts[n].mine = a.quiz.asked.questions[n].choices.is_empty() }
+    a.leave_text()
+    a.blink_at = .None
+}
+fn App.quiz_blink(mut a: App) needs { std.sys.Clock } {
+    a.caret_on = true
+    a.blink_at = .Some(std.sys.Clock.now() + 530000000)
+    a.quiz.follow = true
+    a.quiz.stale = true
+    a.dirty = true
+}
+/// What is written is another now.
+fn App.quiz_wrote(mut a: App) needs { std.sys.Clock } { a.quiz.says = ""; a.quiz_blink() }
+fn App.quiz_insert(mut a: App, text: str) needs { std.sys.Clock } {
+    if !a.quiz.open || !a.quiz.writing { return }
+    let n = a.quiz.n
+    a.quiz.drafts[n].field.half = ""
+    a.quiz.drafts[n].field.insert(text)
+    a.quiz_wrote()
+}
+/// What became of the answer.
+fn App.end_quiz(mut a: App, result: str) needs { Sys } {
+    a.stop_writing()
+    a.quiz.phase = .Over
+    a.quiz.result = result.clone()
+    a.turn_quiz()
+}
+fn App.miss(mut a: App, words: str) { a.quiz.says = words.clone(); a.quiz.roll.to = 0.0; a.quiz.stale = true; a.dirty = true }
+/// The row `n` is chosen, or taken back where several can be: by its number, a click or a key.
+fn App.quiz_choose(mut a: App, row: u64) needs { Sys } {
+    let n = a.quiz.n
+    let x = a.quiz.asked.questions[n]
+    let many = x.choices.len()
+    if row > many || row == many && !x.own { return }
+    if row == many { a.write_own(); return }
+    let was = a.quiz.drafts[n].picks.clone()
+    let me = row.to_u32()
+    let picks: Vec<u32> = if !x.many { [me] } else if a.quiz.drafts[n].mine || !was.contains(me) { [i.to_u32() for i in 0..many if i.to_u32() == me || was.contains(i.to_u32())] } else { [p for p in was if p != me] }
+    a.quiz.drafts[n].picks = picks
+    a.quiz.drafts[n].mine = false
+    a.quiz.on = .Some(row)
+    a.quiz.says = ""
+    a.quiz.follow = true
+    a.quiz.stale = true
+    a.dirty = true
+}
+/// The mark goes to another row. Where one can be chosen that is the chosen one.
+fn App.quiz_step(mut a: App, up: bool) needs { Sys } {
+    let x = a.quiz.asked.questions[a.quiz.n]
+    let rows = x.choices.len() + if x.own { 1 } else { 0 }
+    let to = match a.quiz.on { .Some(i) => if up { i - std.num.min(i, 1) } else { std.num.min(i + 1, rows - 1) }, .None => if up { rows - 1 } else { 0 } }
+    if !x.many && to < x.choices.len() { a.quiz_choose(to); return }
+    a.quiz.on = .Some(to)
+    a.quiz.follow = true
+    a.quiz.stale = true
+    a.dirty = true
+}
+
+// Keys and the pointer.
+
+/// One step back.
+fn App.quiz_back(mut a: App) needs { Sys } {
+    let one = a.quiz.drafts.len() == 1
+    match a.quiz.phase {
+        .Ask => if a.quiz.writing && !a.quiz.asked.questions[a.quiz.n].choices.is_empty() { a.stop_writing(); a.turn_quiz(); a.quiz.follow = true } else { a.close_quiz(true) }
+        .Check => a.go_part(a.quiz.n)
+        .Secret => if one { a.go_part(0) } else { a.go_check() }
+        .Over => a.close_quiz(true)
+    }
+}
+fn App.go_check(mut a: App) needs { Sys } { a.stop_writing(); a.quiz.phase = .Check; a.turn_quiz() }
+/// Does what Enter is for. Only what stood there can be meant.
+fn App.quiz_ahead(mut a: App) needs { Sys } fails { std.os.Errno } {
+    if a.quiz.stood != .Shown { return }
+    let n = a.quiz.n
+    match a.quiz.phase {
+        .Ask => {
+            if a.quiz.on_own() { a.write_own(); return }
+            if !a.quiz.passes(n) { a.miss(a.quiz.missing(n)); return }
+            if a.quiz.drafts.len() == 1 { a.send_quiz(false); return }
+            if a.quiz.next(n) is .Some(i) { a.go_part(i) } else { a.go_check() }
+        }
+        .Check => a.send_quiz(false)
+        // One Enter too many is not a second yes.
+        .Secret => if std.sys.Clock.now() >= a.quiz.stood_at + TWICE { a.send_quiz(true) }
+        .Over => match a.quiz.offers().0 {
+            "" => {}
+            "Open thread" => a.quiz_to_thread()?
+            "Back" => a.close_quiz(true)
+            _ => if a.quiz.drafts.len() == 1 { a.go_part(0) } else { a.go_check() }
+        }
+    }
+}
+fn App.quiz_turn_part(mut a: App, back: bool) needs { Sys } {
+    let many = a.quiz.drafts.len()
+    if many > 1 && a.quiz.phase == .Ask { a.go_part((a.quiz.n + if back { many - 1 } else { 1 }) % many) }
+}
+fn App.press_quiz(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
+    if (k.sym == RETURN || k.sym == ENTER) && k.ctrl { if !k.again { a.quiz_to_thread()? }; return }
+    if k.sym == ESCAPE { if !k.again { a.quiz_back() }; return }
+    if k.sym == TAB || k.sym == BACK_TAB { if k.ctrl || k.alt { return }; if a.quiz.phase == .Check { a.go_part(a.quiz.n) } else { a.quiz_turn_part(k.shift || k.sym == BACK_TAB) }; return }
+    if (k.sym == RETURN || k.sym == ENTER) && !(a.quiz.writing && k.shift) { if !k.again { a.quiz_ahead()? }; return }
+    if a.quiz.writing { a.press_written(k)?; return }
+    let screen = std.num.max(a.spot.card_h - HEAD - FOOT - 32.0, 42.0)
+    let asks = a.quiz.phase == .Ask
+    match k.sym {
+        PAGE_DOWN => a.roll_quiz(screen)
+        PAGE_UP => a.roll_quiz(-screen)
+        HOME => a.roll_quiz(-a.quiz.most)
+        END => a.roll_quiz(a.quiz.most)
+        DOWN | RIGHT => if asks { a.quiz_step(false) } else { a.roll_quiz(42.0) }
+        UP | LEFT => if asks { a.quiz_step(true) } else { a.roll_quiz(-42.0) }
+        _ => {
+            if k.again || k.ctrl || k.alt || k.logo || k.text.len() != 1 { return }
+            let c = k.text.byte(0)
+            if c == 32 && asks { if a.quiz.on is .Some(i) { a.quiz_choose(i) } }
+            if c < 0x31 || c > 0x39 { return }
+            let i = (c - 0x31).to_u64()
+            if asks { a.quiz_choose(i) } else if a.quiz.phase == .Check && i < a.quiz.drafts.len() { a.go_part(i) }
+        }
+    }
+}
+fn App.press_written(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
+    let n = a.quiz.n
+    if (k.sym == UP || k.sym == DOWN) && !k.alt && !k.logo {
+        let to = a.line_from(a.quiz.drafts[n].field, k.sym == UP)
+        a.quiz.drafts[n].field.go(to, k.shift)
+        a.quiz_blink()
+        return
+    }
+    match a.quiz.drafts[n].field.press(k) {
+        .Changed => a.quiz_wrote()
+        .Moved => a.quiz_blink()
+        .Copy => a.s.give(a.quiz.drafts[n].field.picked())
+        .Cut => { a.s.give(a.quiz.drafts[n].field.picked()); a.quiz_insert("") }
+        .Paste => a.fetch_for(.Quiz)?
+        .No => {}
+    }
+}
+fn App.roll_quiz(mut a: App, by: f64) {
+    let to = std.num.clamp(a.quiz.roll.to + by, 0.0, a.quiz.most)
+    if to == a.quiz.roll.to { return }
+    a.quiz.roll.to = to
+    a.dirty = true
+}
+/// What is under the pointer while it is open.
+fn App.quiz_at(a: App, x: f64, y: f64) -> u64 {
+    if !a.quiz.at.has(x, y) { return OUTSIDE }
+    for s in a.quiz.spots { if s.0.has(x - a.quiz.at.x, y - a.quiz.at.y) { return s.1 } }
+    0
+}
+/// The button of the mouse went down on `n`.
+fn App.down_quiz(mut a: App, n: u64) needs { Sys } { if n == WRITTEN { a.quiz_point(false) } }
+/// The caret goes to where the pointer is; `keep`: what is between is chosen.
+fn App.quiz_point(mut a: App, keep: bool) needs { Cairo, std.Unsafe, std.sys.Clock } {
+    if !a.quiz.writing { return }
+    let n = a.quiz.n
+    let r = a.quiz.page
+    let d = a.quiz.drafts[n]
+    let l = lay(a.s.fonts, d.field.text, answer_words(r.w), [])
+    let to = l.hit(d.field.text, a.hand.x - a.quiz.at.x - r.x, a.hand.y - a.quiz.at.y - r.y + d.push)
+    l.drop()
+    a.quiz.drafts[n].field.go(to, keep)
+    a.quiz_blink()
+}
+fn App.click_quiz(mut a: App, n: u64) needs { Sys } fails { std.os.Errno } {
+    // The second click of the two that opened it.
+    if std.sys.Clock.now() < a.quiz.opened_at + TWICE { return }
+    match n {
+        OUTSIDE => a.close_quiz(true)
+        GO_BACK => a.quiz_back()
+        TO_THREAD => a.quiz_to_thread()?
+        NEXT_PART => a.quiz_turn_part(false)
+        GO_AHEAD => a.quiz_ahead()?
+        _ => if n >= ANSWER { if a.quiz.phase == .Ask { a.quiz_choose(n - ANSWER) } else if a.quiz.phase == .Check { a.go_part(n - ANSWER) } }
+    }
+}
+
+// Sending.
+
+/// Hands it to the daemon, which asks T3 Code once more whether this is still the question. `sure`: also if it looks like a password.
+fn App.send_quiz(mut a: App, sure: bool) needs { Sys } {
+    let all = a.quiz.given()
+    if a.quiz.asked.given(all) is .None { a.miss(if a.quiz.phase == .Check { "Answer at least one question." } else { a.quiz.missing(a.quiz.n) }); return }
+    if !sure && all.any(|g| is_secret(g.own)) { a.stop_writing(); a.quiz.phase = .Secret; a.turn_quiz(); return }
+    a.quiz.sent = if all.len() > 1 { "${all.len()} answers" } else if all[0].own != "" { "Written answer" } else { a.quiz.in_words(0) }
+    let p = yobu.base.Params { plugin: .Some(a.quiz.plugin), turn: .Some(a.quiz.turn), name: a.quiz.name.clone(), digest: a.quiz.digest.clone(), value: .Some(std.json.encode(all)), active: if sure { .Some(true) } else { .None } }
+    if !a.send("thread_answer", p, .Answer) { a.end_quiz("gone"); return }
+    a.talk.answers.push(a.quiz.asked.request.clone())
+    a.quiz.flying = a.quiz.asked.request.clone()
+    a.end_quiz("sending")
+}
+/// The daemon has taken it, or not.
+fn App.answer_taken(mut a: App, r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } {
+    let .Ok(request) = try a.talk.answers.remove(0) else { return }
+    let said = if r.ok { if (try std.json.decode<yobu.base.AnswerSaid>(r.data)) is .Ok(x) { x.result.clone() } else { "broken" } } else { "gone" }
+    if said != "sending" { a.answer_ended(request, said)? }
+}
+/// Asks what became of the one on its way.
+fn App.ask_said(mut a: App) needs { Sys } {
+    if a.quiz.flying == "" || a.quiz.plugin == 0 { return }
+    if a.send("answer_said", yobu.base.Params { plugin: .Some(a.quiz.plugin), turn: .Some(a.quiz.turn), name: a.quiz.flying.clone() }, .Answered) { a.talk.answers.push(a.quiz.flying.clone()) }
+}
+fn App.answer_ended(mut a: App, request: str, result: str) needs { Sys } fails { std.os.Errno } {
+    if request != a.quiz.flying { return }
+    a.quiz.flying = ""
+    let here = a.quiz.open && a.quiz.asked.request == request && a.quiz.phase == .Over && a.quiz.result == "sending"
+    if here && result == "secret" { a.quiz.phase = .Secret; a.turn_quiz(); return }
+    if here { a.end_quiz(if result == "" { "unknown" } else { result }); return }
+    // Somebody has gone on. The card says what is not known, and the rest is told.
+    if result == "sent" || result == "answered" { let digest = a.quiz.digest.clone(); if a.quiz.asked.request == request { a.quiz.kept.retain(|x| x.0 != digest) } }
+    else if a.open && !yobu.base.one_of(["unknown", "secret", ""], result) { a.tell("Your answer was not sent.")? }
+}

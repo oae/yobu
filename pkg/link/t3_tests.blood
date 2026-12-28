@@ -85,3 +85,15 @@ test "an answer is read only when it is the answer to this" {
         assert got is .None
     }
 }
+test "a sign-in is only kept with the rights that it was asked for" {
+    for (scope, reads, answers) in [("orchestration:read", "", "weak"), ("orchestration:read orchestration:operate", "powerful", ""), ("orchestration:operate", "powerful", "weak"), ("", "powerful", "weak"), ("orchestration:read orchestration:operate settings:write source-control:write", "powerful", ""), ("orchestration:read orchestration:operated", "powerful", "weak")] {
+        assert scope_fault(scope, false) == reads.clone() && scope_fault(scope, true) == answers.clone()
+    }
+    assert !is_full("orchestration:read orchestration:operate") && is_full("orchestration:read orchestration:operate settings:write")
+}
+fn code_of_no(code: str) -> str { refused_in(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":${std.json.encode("{\"code\":\"$code\"}")}}]}}")) ?? "broken" }
+test "what T3 Code says when it does not take an answer" {
+    for (code, why) in [("invalid_request", "answered"), ("runtime_mode_escalation_denied", "weak"), ("interaction_mode_escalation_denied", "weak"), ("capability_denied", "weak"), ("something new", "unknown")] { assert code_of_no(code) == code.clone() && why_not(code) == why.clone() }
+    assert (refused_in(b"{\"result\":{\"content\":[]}}") ?? "broken") == "" && (refused_in(b"{\"result\":{\"isError\":true,\"content\":[]}}") ?? "broken") == ""
+    assert (try refused_in(b"not json")) is .Err(_) && (try refused_in(b"{\"result\":{\"isError\":true,\"content\":[{\"text\":\"plain words\"}]}}")) is .Err(_)
+}

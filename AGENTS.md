@@ -26,7 +26,13 @@ Use only what Yobu needs: Blood's own `std` and `pkg/*`, no community packages.
   to `127.0.0.1` or `[::1]`, written as numbers and never looked up, without
   following a redirect, and only while the program at the other end is the one
   that was there at the sign-in. It makes the calls that `pkg/link/t3.blood` has,
-  which only read, takes no sign-in that can do more, and stores nothing.
+  which only read, with a sign-in that can do no more, and stores nothing.
+- One call sends something: the answer to an agent's question. It needs a second
+  sign-in, off by default, which can do more than that because T3 Code has none
+  that cannot. Use it for nothing else. The answer is what the person gave on the
+  shelf to the question that stood there; it is sent once, never again by itself,
+  and only while T3 Code still has that very question. Permissions that an agent
+  asks for are never given by Yobu.
 - Clipboard MIME labels and file URIs are untrusted. Keep bounded streaming,
   `O_NOFOLLOW`, local-filesystem checks, and metadata-only oversize entries.
   A copy that a password manager marks is not read.
@@ -55,7 +61,7 @@ They are built in steps. There today: the wall and what starts it (`yobu-plug`,
 `Run`, `Awake`), the reader of `plugin.json`, the kit, the way in for a text
 (`Door`), lists, installs, Allow, the shelf's own channel, sources, marks and
 `abilities.blood`, applications (`apps.blood`, `start.blood`) and the threads of
-T3 Code (`threads.blood`, `yobu-link threads`). No clip is
+T3 Code (`threads.blood`, `answer.blood`, `yobu-link threads`). No clip is
 handed to a plugin yet: the daemon starts `yobu-plug` to read a `plugin.json`,
 as `yobu doctor` and `yobu plugin build` do, and to have the applications put in
 order while the shelf is open there. Still to come: running a text tool, and

@@ -1,0 +1,356 @@
+/// How the question of an agent stands on its card: the head and the lower line stay, and what is between them rolls.
+namespace yobu.shelf
+
+/// Moves it by one frame, and puts it in its place.
+fn App.step_quiz(mut a: App, dt: f64) {
+    // It comes when its fonts are there.
+    if a.quiz.drawn || !a.quiz.open || a.quiz.show.at > 0.0 { a.quiz.show.step(dt) }
+    if !a.quiz.roll.still() { a.quiz.roll.step(dt); a.quiz.stale = true }
+    if !a.quiz.open && a.quiz.show.at <= 0.0 && !a.quiz.asked.questions.is_empty() {
+        a.quiz = Quiz { kept: std.mem.take(mut a.quiz.kept), flying: a.quiz.flying.clone(), plugin: a.quiz.plugin, turn: a.quiz.turn, turns: a.quiz.turns }
+    }
+}
+fn App.lay_quiz(mut a: App, dx: f64, dy: f64, fade: f64, row: Rect) needs { Sys } fails { std.os.Errno } {
+    if a.quiz.open && a.open && a.quiz.stale { a.draw_quiz()? }
+    let shown = ease(std.num.clamp(a.quiz.show.at, 0.0, 1.0)) * fade
+    // It goes where its card goes.
+    if a.slot_of(a.quiz.id) is .Some(i) { let (x, y) = a.card_at(i); a.quiz.at = rect(x, y, a.spot.card_w, a.spot.card_h) }
+    let (x, y) = (a.quiz.at.x, a.quiz.at.y)
+    let n = a.parts.quiz
+    if !a.s.place(mut n, x + dx, y + dy, 1.0, shown, row) {
+        // While it goes it needs no new drawing.
+        if a.quiz.open && a.open { a.draw_quiz()?; n = a.parts.quiz } else { shown = 0.0 }
+        let _ = a.s.place(mut n, x + dx, y + dy, 1.0, shown, row)
+    }
+    a.parts.quiz = n
+    if a.quiz.stood == .No && a.quiz.open && a.quiz.drawn && a.quiz.show.at == 1.0 && a.reveal.still() { a.quiz.stood = .Drawn }
+}
+/// The compositor has shown the last frame.
+fn App.quiz_seen(mut a: App) needs { std.sys.Clock } { if a.quiz.stood == .Drawn { a.quiz.stood = .Shown; a.quiz.stood_at = std.sys.Clock.now() } }
+
+/// Words with as many lines as they need, each `line` high.
+fn all_of(px: f64, weight: i32, line: f64, width: f64, color: u32) -> Type { Type { px, weight, color, width, lines: 5000, leading: line / (px * 1.362) } }
+fn answer_words(width: f64) -> Type { all_of(15.0, 400, 22.0, width, 0xffffffff) }
+/// The line above or below the one with the caret, as the words stand there.
+fn App.line_from(a: App, f: Field, up: bool) -> u64 needs { Cairo, std.Unsafe } {
+    let l = lay(a.s.fonts, f.text, answer_words(a.quiz.page.w), [])
+    let c = l.place(f.at)
+    let y = if up { c.y - c.h / 2.0 } else { c.y + c.h * 1.5 }
+    let to = if y < 0.0 { 0 } else if y > l.h { f.text.len() } else { l.hit(f.text, c.x, y) }
+    l.drop()
+    to
+}
+/// A key and what it does, from `x` on. Answers where they end.
+fn Pen.key_for(p: Pen, t: yobu.base.Colors, key: str, does: str, x: f64, mid: f64) -> f64 needs { Cairo, std.Unsafe } {
+    let l = p.lay(key, Type { px: 12.0, weight: 550 }, [])
+    l.drop()
+    let end = x + l.w.ceil() + 12.0
+    let _ = p.keycap(key, end, mid - 11.0, 22.0, t)
+    if does == "" { return end }
+    let l = p.lay(does, SMALL.in_color(t.soft), [])
+    p.show(l, end + 7.0, mid - l.h / 2.0)
+    l.drop()
+    end + 7.0 + l.w
+}
+
+fn App.draw_quiz(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let said = std.json.encode(a.quiz.asked)
+    let own = std.text.join(["${d.field.text}${d.field.half}" for d in a.quiz.drafts], "")
+    // Drawn when the fonts have come, which makes a frame of its own.
+    a.quiz.stale = a.s.fonts.await("$said${a.quiz.title}${a.quiz.project}${a.quiz.model}$own", WORDS)
+    if a.quiz.stale { return }
+    let w = a.spot.card_w
+    let h = a.spot.card_h
+    let t = a.look.theme.telling(.Change)
+    let edge = alpha(t.line, 0.48)
+    let k = a.s.sketch(w, h, a.scale)?
+    let p = k.pen
+    p.fill(rect(0.0, 0.0, w, h), round(ROUND), t.card)
+    a.quiz.spots = []
+    let low = h - FOOT
+    let view = low - HEAD
+    // More or less than was thought: how far it is rolled follows from what there is, so then it is drawn once more.
+    for _ in 0..2 {
+        p.fill(rect(2.0, HEAD, w - 4.0, view), round(0.0), t.card)
+        a.quiz.spots = []
+        p.save()
+        p.clip(rect(0.0, HEAD, w, view), round(0.0))
+        let top = HEAD - a.quiz.roll.at
+        let end = match a.quiz.phase { .Ask => a.draw_asked(p, t, w, top), .Check => a.draw_check(p, t, w, top), _ => a.draw_end(p, t, w, top, view) }
+        p.restore()
+        let most = std.num.max((end - top - view).ceil(), 0.0)
+        let same = most == a.quiz.most
+        a.quiz.most = most
+        let to = a.quiz.roll.to
+        if a.quiz.follow {
+            let (from, till) = (a.quiz.mark.y - top, a.quiz.mark.y + a.quiz.mark.h - top)
+            to = std.num.min(std.num.max(to, till + 10.0 - view), from - 10.0)
+        }
+        a.quiz.follow = false
+        to = std.num.clamp(to, 0.0, most)
+        if to != a.quiz.roll.to { a.quiz.roll.to = to; a.dirty = true }
+        if !a.quiz.drawn { a.quiz.roll.jump(to) }
+        if a.quiz.roll.at > most { a.quiz.roll.jump(most) }
+        if same && HEAD - a.quiz.roll.at == top { break }
+    }
+    // Nothing is pressed where it does not show.
+    let spots: Vec<(Rect, u64)> = []
+    for s in a.quiz.spots {
+        let from = std.num.max(s.0.y, HEAD)
+        let till = std.num.min(s.0.y + s.0.h, low)
+        if till > from { spots.push((rect(s.0.x, from, s.0.w, till - from), s.1)) }
+    }
+    a.quiz.spots = spots
+    if a.quiz.most > 0.0 {
+        let track = rect(w - 9.0, HEAD + 4.0, 3.0, view - 8.0)
+        p.fill(track, round(1.5), edge)
+        let long = std.num.max(18.0, track.h * view / (view + a.quiz.most))
+        p.fill(rect(track.x, track.y + (track.h - long) * std.num.clamp(a.quiz.roll.at / a.quiz.most, 0.0, 1.0), 3.0, long), round(1.5), t.soft)
+    }
+    a.draw_quiz_head(p, t, w)
+    a.draw_quiz_foot(p, t, w, h)
+    p.fill(rect(2.0, low, w - 4.0, 1.0), round(0.0), edge)
+    p.outline(rect(0.0, 0.0, w, h), ROUND, edge, 1.0)
+    let n = a.parts.quiz
+    a.s.finish(k, mut n, w, h)
+    a.parts.quiz = n
+    a.quiz.drawn = true
+}
+fn App.draw_quiz_head(mut a: App, p: Pen, t: yobu.base.Colors, w: f64) needs { Sys } {
+    let over = a.quiz.phase == .Over
+    let (does, main) = a.quiz.offers()
+    let x = a.quiz.asked.questions[a.quiz.n]
+    let end = w - 16.0
+    if does != "" {
+        let near = a.hand.at == .Quiz(GO_AHEAD)
+        let ink = if main { t.on_accent } else { t.accent_text }
+        let l = p.lay(does, TOLD_OF.in_color(ink), [])
+        let r = rect(w - 16.0 - (37.0 + l.w).ceil(), 11.0, (37.0 + l.w).ceil(), KEY - 2.0)
+        p.fill(r, round(8.0), if !main { t.changed() } else if near { t.accent_lit() } else { t.accent })
+        p.mark(mut a.look.icons, "enter", rect(r.x + 8.0, 15.5, 15.0, 15.0), ink)
+        p.show(l, r.x + 28.0, 23.0 - l.h / 2.0)
+        l.drop()
+        a.quiz.spots.push((r, GO_AHEAD))
+        end = r.x - 9.0
+    } else if a.quiz.phase == .Ask {
+        let l = p.lay(if a.quiz.writing { "Your answer" } else if x.many { "Choose several" } else { "Choose one" }, SMALL.in_color(t.muted), [])
+        p.show(l, end - l.w, 23.0 - l.h / 2.0)
+        l.drop()
+        end -= l.w + 9.0
+    }
+    p.mark(mut a.look.icons, if over { "threads" } else { "agent" }, rect(16.0, 14.0, 18.0, 18.0), t.accent_text)
+    let at: f64 = 43.0
+    let project = if a.quiz.project == "" { "T3 Code" } else { a.quiz.project.clone() }
+    if !over {
+        let l = p.lay("Agent asks", Type { px: 14.0, weight: 600, color: t.text }.within(std.num.max(end - at, 20.0), 1), [])
+        p.show(l, at, 23.0 - l.h / 2.0)
+        at += l.line().1
+        l.drop()
+        project = "·  $project"
+        at += 7.0
+    }
+    if end - at < 36.0 { return }
+    let l = p.lay(project, (if over { Type { px: 14.0, weight: 600, color: t.text } } else { SMALL.in_color(t.soft) }).within(end - at, 1), [])
+    p.show(l, at, 23.0 - l.h / 2.0)
+    l.drop()
+}
+fn App.draw_quiz_foot(mut a: App, p: Pen, t: yobu.base.Colors, w: f64, h: f64) needs { Sys } {
+    let mid = h - 21.5
+    let back = a.hand.at == .Quiz(GO_BACK)
+    p.mark(mut a.look.icons, "back", rect(16.0, mid.ceil() - 8.0, 16.0, 16.0), if back { t.text } else { t.accent_text })
+    let l = p.lay("Back", FOOT_WORDS.in_color(if back { t.text } else { t.soft }), [])
+    p.show(l, 39.0, mid - l.h / 2.0)
+    l.drop()
+    let end = p.key_for(t, "Esc", "", 39.0 + l.w + 7.0, mid)
+    a.quiz.spots.push((rect(8.0, h - FOOT + 2.0, end, FOOT - 6.0), GO_BACK))
+    // What Enter does already is not said twice.
+    let there = a.hand.at == .Quiz(TO_THREAD)
+    let l = p.lay("Open thread", FOOT_WORDS.in_color(if there { t.text } else { t.soft }), [])
+    let x = w - 16.0 - l.w
+    p.show(l, x, mid - l.h / 2.0)
+    l.drop()
+    let from = x
+    if x - 7.0 - 80.0 > end + 8.0 { from = p.keycap("Ctrl+Enter", x - 7.0, mid - 11.0, 22.0, t) }
+    a.quiz.spots.push((rect(from - 4.0, h - FOOT + 2.0, w - 8.0 - from, FOOT - 6.0), TO_THREAD))
+}
+
+/// The heading of a part, who asks, and the way to the next one. Answers where it ends.
+fn App.draw_part_head(mut a: App, p: Pen, t: yobu.base.Colors, w: f64, y: f64) -> f64 needs { Sys } {
+    let many = a.quiz.drafts.len()
+    let n = a.quiz.n
+    let head = a.quiz.asked.questions[n].head.trim().clone()
+    let end = w - 18.0
+    let high: f64 = 0.0
+    if many > 1 {
+        let near = a.hand.at == .Quiz(NEXT_PART)
+        high = 24.0
+        p.chevron(end - 5.0, y + 12.0, 0.0, if near { t.text } else { t.soft })
+        let l = p.lay("${n + 1} of $many", SMALL.in_color(if near { t.text } else { t.soft }), [])
+        let x = end - 16.0 - l.w
+        p.show(l, x, y + 12.0 - l.h / 2.0)
+        l.drop()
+        let from = p.keycap("Tab", x - 8.0, y + 1.0, 22.0, t)
+        a.quiz.spots.push((rect(from, y, end - from + 6.0, 24.0), NEXT_PART))
+        end = from - 9.0
+    }
+    let words = if head == "" { a.quiz.model.clone() } else if a.quiz.model == "" { head.clone() } else { "$head  ·  ${a.quiz.model}" }
+    if words == "" { return y + high }
+    let l = p.lay(words, all_of(13.0, 500, 20.0, end - 18.0, t.muted), [Tint { from: 0, to: head.len().to_u32(), color: t.accent_text }])
+    high = std.num.max(high, std.num.max(l.h, 20.0))
+    p.show(l, 18.0, y + std.num.max(((if many > 1 { 24.0 } else { 20.0 }) - l.h) / 2.0, 0.0))
+    l.drop()
+    y + high
+}
+fn App.draw_asked(mut a: App, p: Pen, t: yobu.base.Colors, w: f64, from: f64) -> f64 needs { Sys } {
+    let n = a.quiz.n
+    let x = a.quiz.asked.questions[n].clone()
+    let small = a.spot.card_h < 240.0
+    let tight = x.many && x.choices.len() == 4 && !x.own
+    let y = a.draw_part_head(p, t, w, from + if small { 0.0 } else if tight { 1.0 } else { 3.0 })
+    y += if tight { 2.0 } else { 5.0 }
+    y += p.text(x.text.trim(), 18.0, y, if small { all_of(16.0, 600, 20.0, w - 36.0, t.text) } else { all_of(18.0, 600, 24.0, w - 36.0, t.text) }).1
+    y += if tight { 6.0 } else { 10.0 }
+    if x.many && !a.quiz.writing {
+        let says = if x.least > 1 { "Mark ${x.least} or more" } else { "Mark one or more" }
+        let _ = p.key_for(t, "Space", says, 18.0, y + 11.0)
+        y += if tight { 28.0 } else { 30.0 }
+    }
+    if a.quiz.says != "" {
+        let l = p.lay(a.quiz.says, all_of(13.0, 500, 18.0, w - 32.0 - 18.0, t.danger), [])
+        p.fill(rect(16.0, y, w - 32.0, l.h + 12.0), round(8.0), t.alarm())
+        p.show(l, 25.0, y + 6.0)
+        l.drop()
+        y += l.h + 20.0
+    }
+    if a.quiz.writing { return a.draw_writing(p, t, w, y) + 12.0 }
+    let gap = if tight { 4.0 } else { 5.0 }
+    let d = a.quiz.drafts[n].clone()
+    for i in 0..x.choices.len() {
+        // The adapters of T3 Code repeat the name where an agent has said nothing about it.
+        let about = if x.choices[i].about.trim() == x.choices[i].label.trim() { "" } else { x.choices[i].about.trim().clone() }
+        y = a.draw_choice(p, t, w, y, i, x.choices[i].label.trim(), about, if tight { 36.0 } else { 40.0 }, !d.mine && d.picks.contains(i.to_u32()), if x.many { "box" } else { "dot" }) + gap
+    }
+    if x.own {
+        let words = d.field.text.trim().clone()
+        let about = if words == "" { "" } else if d.mine && !is_secret(words) { words } else { "Draft saved" }
+        y = a.draw_choice(p, t, w, y, x.choices.len(), "Write my own answer", about, 40.0, d.mine && words != "", "pen") + gap
+    }
+    y - gap + if tight { 6.0 } else { 12.0 }
+}
+/// One row to choose. Answers where it ends.
+fn App.draw_choice(mut a: App, p: Pen, t: yobu.base.Colors, w: f64, y: f64, i: u64, label: str, about: str, least: f64, on: bool, kind: str) -> f64 needs { Sys } {
+    let x: f64 = 16.0
+    let wide = w - 32.0
+    let room = wide - 10.0 - 22.0 - 10.0 - 10.0 - 17.0 - 11.0
+    let name = p.lay(label, all_of(14.0, 550, 19.0, room, t.text), [])
+    let more = p.lay(about, all_of(13.0, 400, 18.0, room, if on { t.text } else { t.muted }).within(room, if kind == "pen" { 3 } else { 5000 }), [])
+    let both = name.h + if about == "" { 0.0 } else { more.h + 1.0 }
+    let r = rect(x, y, wide, std.num.max(both + 14.0, least).ceil())
+    let mid = r.y + r.h / 2.0
+    let marked = a.quiz.on == .Some(i)
+    if on { p.fill(r, round(12.0), t.changed()) } else if a.hand.at == .Quiz(ANSWER + i) { p.fill(r, round(12.0), t.raised) }
+    if marked { p.outline(r, 12.0, t.accent, 2.0); a.quiz.mark = r } else { p.outline(r, 12.0, if on { t.accent } else { t.line }, 1.0) }
+    let q = rect(r.x + 10.0, (mid - 11.0).round(), 22.0, 22.0)
+    p.fill(q, round(7.0), if on { t.accent } else { t.raised })
+    p.label("${i + 1}", q, Type { px: 12.0, weight: 600, color: if on { t.on_accent } else { t.soft } })
+    p.show(name, r.x + 42.0, mid - both / 2.0)
+    if about != "" { p.show(more, r.x + 42.0, mid - both / 2.0 + name.h + 1.0) }
+    name.drop()
+    more.drop()
+    let c = rect(r.x + r.w - 11.0 - 17.0, (mid - 8.5).round(), 17.0, 17.0)
+    let k = if kind == "box" { 5.0 } else { 8.5 }
+    if kind == "pen" { p.mark(mut a.look.icons, "pen", c, if on { t.accent_text } else { t.muted }) }
+    else if on { p.fill(c, round(k), t.accent); p.mark(mut a.look.icons, "check", c.inset(2.5), t.on_accent) }
+    else { p.outline(c, k, t.muted, 1.4) }
+    a.quiz.spots.push((r, ANSWER + i))
+    y + r.h
+}
+/// The field for words of one's own, and how to begin a new line.
+fn App.draw_writing(mut a: App, p: Pen, t: yobu.base.Colors, w: f64, y: f64) -> f64 needs { Sys } {
+    let n = a.quiz.n
+    let box = rect(16.0, y, w - 32.0, if a.spot.card_h < 240.0 { 72.0 } else { 112.0 })
+    let r = rect(box.x + 13.0, y + 11.0, box.w - 26.0, box.h - 22.0)
+    let f = a.quiz.drafts[n].field.clone()
+    let caret = f.at + f.half.len()
+    let shown = if f.half == "" { f.text.clone() } else { "${f.text[0..f.at]}${f.half}${f.text[f.at..f.text.len()]}" }
+    let tints: Vec<Tint> = []
+    if f.half != "" { tints.push(Tint { from: f.at.to_u32(), to: caret.to_u32(), color: t.accent_text }) } else if f.at != f.from { tints.push(Tint { from: f.low().to_u32(), to: f.high().to_u32(), color: t.on_accent }) }
+    let l = p.lay(shown, answer_words(r.w).in_color(t.text), tints.view_of())
+    let c = l.place(caret)
+    let push = a.quiz.drafts[n].push
+    push = std.num.min(std.num.max(push, c.y + c.h - r.h), c.y)
+    push = std.num.clamp(push, 0.0, std.num.max(l.h - r.h, 0.0))
+    a.quiz.drafts[n].push = push
+    p.fill(box, round(12.0), t.well)
+    p.outline(box, 12.0, t.accent, 2.0)
+    p.save()
+    p.clip(rect(box.x + 2.0, r.y - 4.0, box.w - 4.0, r.h + 8.0), round(0.0))
+    let top = r.y - push
+    if f.half == "" && f.at != f.from {
+        let from = l.place(f.low())
+        let to = l.place(f.high())
+        if from.y == to.y { p.fill(rect(r.x + from.x, top + from.y, to.x - from.x, from.h), round(3.0), t.accent) } else {
+            p.fill(rect(r.x + from.x, top + from.y, r.w - from.x, from.h), round(3.0), t.accent)
+            if to.y > from.y + from.h + 1.0 { p.fill(rect(r.x, top + from.y + from.h, r.w, to.y - from.y - from.h), round(0.0), t.accent) }
+            p.fill(rect(r.x, top + to.y, to.x, to.h), round(3.0), t.accent)
+        }
+    }
+    p.show(l, r.x, top)
+    l.drop()
+    if a.caret_on { p.fill(rect(r.x + c.x - 1.0, top + c.y + (c.h - 20.0) / 2.0, 2.0, 20.0), round(1.0), t.accent) }
+    p.restore()
+    a.quiz.page = r
+    a.quiz.mark = box
+    a.quiz.spots.push((box, WRITTEN))
+    if a.hears() { a.s.typing(true, rect(a.quiz.at.x + r.x + c.x, a.quiz.at.y + top + c.y, 2.0, c.h)) }
+    let _ = p.key_for(t, "Shift+Enter", "New line", 18.0, box.y + box.h + 21.0)
+    box.y + box.h + 32.0
+}
+/// All answers below each other.
+fn App.draw_check(mut a: App, p: Pen, t: yobu.base.Colors, w: f64, from: f64) -> f64 needs { Sys } {
+    let y = from + 3.0
+    if a.quiz.model != "" { y += p.text(a.quiz.model, 18.0, y, Type { px: 13.0, weight: 500, color: t.accent_text }).1 + 4.0 }
+    y += p.text("Review ${a.quiz.drafts.len()} answers", 18.0, y, Type { px: 18.0, weight: 600, color: t.text }).1 + 10.0
+    if a.quiz.says != "" { y += p.text(a.quiz.says, 18.0, y, all_of(13.0, 500, 18.0, w - 36.0, t.danger)).1 + 8.0 }
+    for i in 0..a.quiz.drafts.len() {
+        let x = a.quiz.asked.questions[i]
+        let head = p.lay(if x.head.trim() == "" { x.text.trim().replace("\n", " ") } else { x.head.trim().clone() }, Type { px: 13.0, color: t.muted }.within(w - 32.0 - 8.0 - 26.0, 1), [])
+        let said = p.lay(a.quiz.in_words(i), all_of(14.0, 400, 19.0, w - 32.0 - 8.0 - 26.0, if a.quiz.is_blank(i) { t.muted } else { t.text }), [])
+        let r = rect(16.0, y, w - 32.0, (12.0 + head.h + 1.0 + said.h).ceil())
+        let near = a.hand.at == .Quiz(ANSWER + i)
+        if near { p.fill(rect(r.x, r.y + 1.0, r.w, r.h - 1.0), round(8.0), t.raised) }
+        p.fill(rect(r.x, r.y, r.w, 1.0), round(0.0), t.line)
+        p.show(head, 20.0, y + 6.0)
+        p.show(said, 20.0, y + 6.0 + head.h + 1.0)
+        head.drop()
+        said.drop()
+        p.mark(mut a.look.icons, "pen", rect(w - 16.0 - 4.0 - 16.0, (r.y + r.h / 2.0 - 8.0).round(), 16.0, 16.0), if near { t.text } else { t.muted })
+        a.quiz.spots.push((r, ANSWER + i))
+        y += r.h
+    }
+    y + 4.0
+}
+/// The warning about a password, and what became of an answer: in the middle, as high as it is.
+fn App.draw_end(mut a: App, p: Pen, t: yobu.base.Colors, w: f64, from: f64, view: f64) -> f64 needs { Sys } {
+    let (mark, words, note, bad) = a.quiz.tells()
+    let small = a.spot.card_h < 240.0
+    let ink = if bad { t.danger } else { t.accent_text }
+    let line = if a.quiz.phase == .Secret { all_of(15.0, 600, 21.0, w - 36.0 - 54.0, ink) } else { all_of(16.0, 600, 22.0, w - 36.0 - 54.0, ink) }
+    let who = p.lay(if small { "" } else { a.quiz.model.clone() }, Type { px: 13.0, color: t.muted }.within(w - 36.0, 1), [])
+    let what = p.lay(if a.quiz.drafts.len() == 1 { a.quiz.asked.questions[0].text.trim().clone() } else { a.quiz.title.clone() }, all_of(17.0, 600, 23.0, w - 36.0, t.text).within(w - 36.0, if small { 1 } else { 4 }), [])
+    let l = p.lay(words, line, [])
+    let more = p.lay(note, all_of(14.0, 400, 20.0, w - 36.0, t.soft), [])
+    let gap: f64 = 14.0
+    let all = l.h + 24.0 + if who.w > 0.0 { who.h + gap } else { 0.0 } + if small { 0.0 } else { what.h + gap } + if note == "" { 0.0 } else { more.h + gap }
+    let y = from + std.num.max(((view - all) / 2.0).round(), 10.0)
+    if who.w > 0.0 { p.show(who, 18.0, y); y += who.h + gap }
+    if !small { p.show(what, 18.0, y); y += what.h + gap }
+    let box = rect(18.0, y, std.num.min((12.0 + 20.0 + 10.0 + l.line().1 + 14.0).ceil(), w - 36.0), l.h + 24.0)
+    p.fill(box, round(12.0), if bad { t.alarm() } else { t.changed() })
+    p.mark(mut a.look.icons, mark, rect(box.x + 12.0, (y + 12.0 + (std.num.min(l.h, 22.0) - 20.0) / 2.0).round(), 20.0, 20.0), ink)
+    p.show(l, box.x + 42.0, y + 12.0)
+    y += box.h
+    if note != "" { p.show(more, 18.0, y + gap); y += gap + more.h }
+    for x in [who, what, l, more] { x.drop() }
+    y + 10.0
+}

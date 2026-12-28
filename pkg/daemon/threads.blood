@@ -8,13 +8,14 @@ const T3_CODE: str = "t3code"
 /// So the sign-in is called on the page of T3 Code.
 const SIGN_NAME: str = "Yobu: T3 Code threads"
 const THREAD_TEXT: u64 = 400
+const QUESTION: u64 = 4000
 const PROJECTS: u64 = 200
 const NO_T3: str = "T3 Code could not be opened."
 const NOT_SIGNED: str = "Yobu is not signed in to T3 Code."
 
 /// The sign-in, as it lies in the store.
 @derive(std.Json)
-struct SignIn { at: str, token: str, until: i64, who: str, since: i64 = 0 }
+struct SignIn { at: str, token: str, until: i64, who: str, since: i64 = 0, full: bool = false }
 
 struct Agents {
     /// The install that all of this is of.
@@ -83,13 +84,15 @@ fn App.threads_anew(mut a: App, plugin: i64, turn: i64, state: str) needs { Sys 
 }
 
 /// The sign-in of a plugin, if there is one for the address that is meant now and it still counts.
-fn App.signed(a: App, plugin: i64) -> Option<SignIn> needs { Sys } fails { yobu.base.Fault } {
-    let s = a.stored(plugin)? ?? return .None
+fn App.signed(a: App, plugin: i64) -> Option<SignIn> needs { Sys } fails { yobu.base.Fault } { a.signed_as(plugin, "signin")? }
+/// `name`: "signin", or ANSWERING.
+fn App.signed_as(a: App, plugin: i64, name: str) -> Option<SignIn> needs { Sys } fails { yobu.base.Fault } {
+    let s = a.stored_as(plugin, name)? ?? return .None
     if s.at != a.config.t3_code.address { .None } else { .Some(s) }
 }
 /// Also one for another address than the one that is meant now.
-fn App.stored(a: App, plugin: i64) -> Option<SignIn> needs { Sys } fails { yobu.base.Fault } {
-    let .Some(text) = a.store.option(plugin, "signin")? else { return .None }
+fn App.stored_as(a: App, plugin: i64, name: str) -> Option<SignIn> needs { Sys } fails { yobu.base.Fault } {
+    let .Some(text) = a.store.option(plugin, name)? else { return .None }
     let s = (try std.json.decode<SignIn>(text)).ok()?
     if s.token == "" { .None } else { .Some(s) }
 }
@@ -175,6 +178,7 @@ const SIGN_ENDS: [str; 7] = ["off", "other", "refused", "powerful", "late", "bro
 
 fn App.on_link(mut a: App, fd: i32) needs { Sys } {
     if a.threads.away.any(|x| x.0 == fd) { a.on_back(fd); return }
+    if a.on_answer(fd) { return }
     if fd != a.threads.fd { return }
     let old = a.threads.inbox.len()
     a.threads.inbox.resize(old + 65536, 0)
@@ -240,6 +244,7 @@ fn App.threads_told(mut a: App) { let _ = a.tell(yobu.base.Event { event: "threa
 /// `active`: begins it, or gives it up; without one Yobu signs out.
 fn App.threads_sign(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } {
     let one = a.source_meant(p, .Threads)?
+    if p.action == "answers" { a.answers_sign(one, p.active)?; return }
     let .Some(on) = p.active else {
         a.sign_out(one)?
         a.threads_anew(one.plugin, one.turn, "signed_out")
@@ -258,23 +263,25 @@ fn App.threads_sign(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.
     a.threads_told()
 }
 /// The page on which the person says yes. It is one of the very address that Yobu signs in at.
-fn App.sign_page(mut a: App, url: str) needs { Sys } {
+fn App.sign_page(mut a: App, url: str) needs { Sys } { if !a.open_there(url) { a.link_fault("broken") } }
+fn App.open_there(mut a: App, url: str) -> bool needs { Sys } {
     let at = a.config.t3_code.address.clone()
     let cut = at.len()
     let slashes: u64 = 0
     for i in 0..at.len() { if at.byte(i) == '/' { slashes += 1; if slashes == 3 { cut = i } } }
     let opened = url.starts_with("${at[0..cut]}/") && url.len() < 8192 && (try a.start_url(0, url, "null", "")) is .Ok(_)
-    if !opened { a.link_fault("broken") } else { let _ = a.tell(yobu.base.Event { event: "hide" }) }
+    if opened { let _ = a.tell(yobu.base.Event { event: "hide" }) }
+    opened
 }
 fn App.sign_done(mut a: App, it: yobu.base.Signed) needs { Sys } {
     let (plugin, turn) = (a.threads.plugin, a.threads.turn)
     let s = SignIn { at: a.config.t3_code.address.clone(), token: it.token.clone(), until: it.until, who: it.who.clone(), since: wall_seconds() }
     // The install may be gone meanwhile, or another one.
-    let there = (try a.known()) is .Ok(_) && a.shown.plugins.any(|p| p.plugin == plugin && p.turn == turn && p.enabled)
-    let old = a.stored(plugin) ?? .None
+    let there = a.is_on(plugin, turn)
+    let old = a.stored_as(plugin, "signin") ?? .None
     let kept = there && (try a.store.set_option(plugin, "signin", std.json.encode(s))) is .Ok(_)
     // Without this word `yobu-link` gives it back itself: there is none that nobody has.
-    if kept { let at: u64 = 0; let _ = pour(a.threads.fd, std.bytes.of_str("${std.json.encode(yobu.base.LinkFind { find: "" })}\n"), mut at) }
+    if kept { keep_word(a.threads.fd) }
     a.threads_anew(plugin, turn, if kept { "waiting" } else { "broken" })
     // And not two of them. The person has just signed in at this program, so it is T3 Code for the older ones too.
     if kept {
@@ -287,14 +294,19 @@ fn App.sign_done(mut a: App, it: yobu.base.Signed) needs { Sys } {
     a.threads_told()
     if there { a.sign_back() }
 }
+/// `yobu-link` hears that its sign-in is kept.
+fn keep_word(fd: i32) needs { Sys } { let at: u64 = 0; let _ = pour(fd, std.bytes.of_str("${std.json.encode(yobu.base.LinkFind { find: "" })}\n"), mut at) }
+fn App.is_on(mut a: App, plugin: i64, turn: i64) -> bool needs { Sys } { (try a.known()) is .Ok(_) && a.shown.plugins.any(|p| p.plugin == plugin && p.turn == turn && p.enabled) }
 /// The person is in the browser and has just said yes or no there: the shelf comes back to where they began.
 fn App.sign_back(mut a: App) needs { Sys } {
     let .Some(p) = a.shown.plugins.find(|p| p.plugin == a.threads.plugin) else { return }
     let _ = a.shelf("show", name_of(p), 0) catch { yobu.base.Fault { why } => { say(why); false } }
 }
-/// Forgets the sign-in, and T3 Code forgets it as well.
+/// Forgets the sign-in, and T3 Code forgets it as well. Without it no question is seen, so the one for answers goes too.
 fn App.sign_out(mut a: App, one: yobu.store.Plugin) needs { Sys } fails { yobu.base.Fault } {
-    let s = a.stored(one.plugin)?
+    a.answers_stop(one.plugin)
+    a.answers_out(one.plugin)?
+    let s = a.stored_as(one.plugin, "signin")?
     a.store.set_option(one.plugin, "signin", "")?
     if s is .Some(x) { a.give_back(one.plugin, x) }
 }
@@ -320,10 +332,7 @@ fn App.back_again(mut a: App, plugin: i64) needs { Sys } { for s in a.given_up(p
 /// `last`: the plugin is gone, and what Yobu knew of its sign-ins with it.
 fn App.try_back(mut a: App, plugin: i64, s: SignIn, last: bool) needs { Sys } {
     if a.threads.away.any(|x| x.2 == s.token) { return }
-    // What systemd says to this start is no word about the threads: without a start the channel closes.
-    let serial = a.threads.serial
-    let got = try a.start_yobu_link("signout", yobu.base.LinkAsk { at: s.at.clone(), token: s.token.clone(), who: s.who.clone(), last })
-    a.threads.serial = serial
+    let got = try a.link_apart("signout", yobu.base.LinkAsk { at: s.at.clone(), token: s.token.clone(), who: s.who.clone(), last })
     let .Ok(fd) = got else { return }
     a.threads.away.push((fd, plugin, s.token.clone()))
     a.watch(fd, LINK, false)
@@ -353,6 +362,7 @@ fn App.threads_until(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails
     let out = yobu.base.SignedIn { left: !a.threads.away.any(|x| x.1 == one.plugin) && !a.given_up(one.plugin).is_empty() }
     if a.signed(one.plugin)? is .Some(s) { out.since = s.since; out.until = s.until }
     if a.threads.plugin == one.plugin { out.state = a.threads.state.clone() }
+    out.answers = a.answers_page(one.plugin)?
     std.json.encode(out)
 }
 fn App.is_threads(a: App, p: yobu.store.Plugin) -> bool { if a.face(p) is .Some(f) { f.ability == yobu.base.ability_id(.Threads) } else { false } }
@@ -396,7 +406,7 @@ fn tidy(t: yobu.base.Thread) -> Option<yobu.base.Thread> {
 /// The texts of a question may have lines. What cannot be seen in them goes; ids and values stay as they are, or an answer would not fit.
 fn tidy_question(q: yobu.base.Asked) -> yobu.base.Asked {
     yobu.base.Asked { request: q.request.clone(), questions: [yobu.base.Question {
-        id: x.id.clone(), head: in_line(x.head, PROJECTS), text: in_lines(x.text, 4000), many: x.many, least: x.least, own: x.own, optional: x.optional
+        id: x.id.clone(), head: in_line(x.head, PROJECTS), text: in_lines(x.text, QUESTION), many: x.many, least: x.least, own: x.own, optional: x.optional
         choices: [yobu.base.Choice { label: in_line(c.label, THREAD_TEXT), about: in_line(c.about, THREAD_TEXT), value: c.value.clone() } for c in x.choices]
     } for x in q.questions] }
 }
@@ -411,7 +421,7 @@ fn App.threads_order(mut a: App) needs { Sys } {
     if a.threads.asked is .Some(_) { a.threads.again = true; return }
     a.threads.again = false
     let .Some(one) = a.shown.plugins.find(|p| p.plugin == a.threads.plugin && p.turn == a.threads.turn) else { return }
-    let all = [t for x in a.threads.all if tidy(x) is .Some(t)]
+    let all = [a.after_answer(t) for x in a.threads.all if tidy(x) is .Some(t)]
     // The plugin hears of minutes; within one, the newest first as well.
     all.sort_by(|x, y| y.at.cmp(x.at))
     let (question, asked) = threads_question(all, wall_seconds())
@@ -449,12 +459,15 @@ fn App.threads_lay(mut a: App, all: Vec<yobu.base.Thread>, placed: Vec<u64>) nee
     for i in 0..all.len() { if !seen[i] { order.push(i) } }
     let list = std.bytes.Bytes.new()
     let cards: Vec<yobu.base.ThreadCard> = []
+    let can = a.can_send(a.threads.plugin)
+    let raw: Map<str, yobu.base.Asked> = Map.new()
+    for x in a.threads.all { if x.asks is .Some(q) { raw.insert(x.id.clone(), q.clone()) } }
     for which in order {
         let t = all[which].clone()
         let line = "${t.id.replace("\\", "\\\\")}\t${t.title}\t${t.project}\n"
         if list.len() + line.len() > yobu.base.LIST_BYTES { a.threads.more = true; continue }
         list.push_str(line)
-        cards.push(card_of_thread(t))
+        cards.push(a.card_of(t, raw.lookup(t.id), can))
     }
     let whole = std.hash.Blake3.new()
     whole.update(list.view_of())
@@ -485,11 +498,12 @@ fn App.threads_found(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails
     let _ = a.source_meant(p, .Threads)?
     let .Some(f) = a.threads.found else { return "null" }
     let out = yobu.base.ThreadsHits { find: f.find.clone(), ids: [], titles: [], cards: [], failed: f.failed }
+    let can = a.can_send(a.threads.plugin)
     for h in f.hits {
-        let .Some(t) = tidy(h.thread) else { continue }
+        let .Some(t) = (if tidy(h.thread) is .Some(x) { .Some(a.after_answer(x)) } else { .None }) else { continue }
         out.ids.push(t.id.clone())
         out.titles.push(t.title.clone())
-        let card = card_of_thread(t)
+        let card = a.card_of(t, h.thread.asks.clone(), can)
         card.piece = in_line(h.piece, THREAD_TEXT)
         out.cards.push(card)
     }

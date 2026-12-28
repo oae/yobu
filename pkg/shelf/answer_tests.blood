@@ -1,0 +1,315 @@
+/// The question of an agent on its card: what the keys, the pointer and the daemon do to it. All of it is made up.
+namespace yobu.shelf
+
+fn a_choice(label: str) -> yobu.base.Choice { yobu.base.Choice { label: label.clone(), value: "", about: "" } }
+/// One choice with words of one's own; several of three; words that can be left out.
+fn a_part(id: str) -> yobu.base.Question {
+    let q = yobu.base.Question { id: id.clone(), head: id.clone(), text: "What about the $id?", choices: [], many: false, least: 0, own: true, optional: false }
+    if id == "colour" { q.choices = [a_choice("Red"), a_choice("Blue")] }
+    if id == "ropes" { q.choices = [a_choice("Long"), a_choice("Short"), a_choice("Old")]; q.many = true; q.own = false; q.least = 1 }
+    if id == "note" { q.optional = true }
+    q
+}
+/// The threads with a question in the first one that has these parts, and the person is signed in for answers.
+fn Desk.asks(mut d: Desk, request: str, parts: [str]) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let (list, cards) = crew(if request == "" { ["a working lantern Name the harbour", "b done tides Count the boats"] } else { ["a asks lantern Name the harbour", "b done tides Count the boats"] })
+    if request != "" { cards[0].asks = .Some(yobu.base.Asked { request: request.clone(), questions: [a_part(p) for p in parts] }); cards[0].answer = true }
+    let page = yobu.base.ThreadsPage { state: "on", until: 0, more: false, cards }
+    let raw = std.bytes.Bytes.new()
+    raw.push_str(list)
+    d.a.obey(yobu.base.Event { event: "threads" })?
+    let digest = "of $request$list${parts.len()}"
+    d.a.answer_bytes(.Source, yobu.base.Reply { ok: true, data: std.json.encode(yobu.base.SourceData { size: list.len(), uses: [], tone: 0, digest, threads: .Some(page) }) }, raw)?
+    let _ = d.rest()?
+}
+fn Desk.with_question(dir: str, parts: [str]) -> Desk needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_threads(dir, "on", ["b done tides Count the boats"])?
+    d.asks("r1", parts)?
+    d.a.pick(0, true)
+    let _ = d.rest()?
+    d.press(Key { sym: RETURN })?
+    d.settled()?
+    let _ = d.asked_of()
+    d
+}
+/// What is there now has stood for a second.
+fn Desk.settled(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } { let _ = d.rest()?; d.pass(1.0)? }
+/// Keys, each of them after what the one before did has been seen, and the answers that were sent by them.
+fn Desk.taps(mut d: Desk, keys: [u32]) -> str needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let out = ""
+    for k in keys { d.press(Key { sym: k, text: if k < 0x80 { std.text.from_utf8_lossy([k.to_u8()]) } else { "" } })?; out.push(d.sent()); d.settled()? }
+    out
+}
+/// The answers that were sent since the last time.
+fn Desk.sent(mut d: Desk) -> str needs { Sys } {
+    let part: [u8; 65536] = [0; 65536]
+    let n = std.num.max(Posix.recv(d.ends[1], mut part, 65536, 0x40) ?? 0, 0).to_u64()
+    let out: Vec<str> = []
+    for line in std.text.from_utf8_lossy(part[0..n]).split("\n") {
+        let r = std.json.decode<yobu.base.Request>(line) catch { std.json.Bad { .. } => continue }
+        let .Some(p) = r.params else { continue }
+        if r.method == "thread_answer" { out.push("${p.name} ${p.value ?? ""}${if p.active == .Some(true) { " sure" } else { "" }}") }
+        if r.method == "thread_open" || r.method == "answer_said" { out.push(r.method.clone()) }
+    }
+    std.text.join(out, ", ")
+}
+fn Desk.result(mut d: Desk, want: Want, result: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    d.a.answer(want, yobu.base.Reply { ok: true, data: std.json.encode(yobu.base.AnswerSaid { result: result.clone() }) })?
+    d.settled()?
+}
+/// The answer has come to its end: the daemon says so, and is asked how.
+fn Desk.ended(mut d: Desk, result: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    d.a.obey(yobu.base.Event { event: "answered" })?
+    assert d.sent() == "answer_said"
+    d.result(.Answered, result)?
+}
+
+fn one_question(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_question(dir, ["colour"])?
+    let q = d.a.quiz
+    assert q.open && q.phase == .Ask && q.on is .None && q.drafts[0].picks == [] && q.stood == .Shown
+    // Nothing is chosen from the start, so Enter sends nothing.
+    let went = d.taps([RETURN])?
+    assert went == "" && d.a.quiz.says == "Choose an answer first."
+    let _ = d.taps([DOWN, DOWN])?
+    assert d.a.quiz.drafts[0].picks == [1] && d.a.quiz.says == ""
+    // Another number, and one that is not there.
+    let went = d.taps([0x31, 0x37])?
+    assert d.a.quiz.drafts[0].picks == [0] && went == ""
+    // A key that is held down sends nothing.
+    d.press(Key { sym: RETURN, again: true })?
+    assert d.sent() == ""
+    let went = d.taps([RETURN])?
+    assert went == "a [{\"picks\":[0]}]" && d.a.quiz.result == "sending"
+    // It goes once, however often somebody asks for it.
+    let went = d.taps([RETURN, RETURN])?
+    assert went == ""
+    d.result(.Answer, "sending")?
+    assert d.a.quiz.result == "sending"
+    d.ended("sent")?
+    assert d.a.quiz.tells().1 == "Sent: Red" && d.a.quiz.flying == ""
+    let _ = d.taps([ESCAPE])?
+    assert !d.a.quiz.open && d.a.open && d.a.quiz.kept.is_empty()
+}
+fn four_questions(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_question(dir, ["ropes", "colour", "note"])?
+    let _ = d.taps([0x33, 0x31, 0x32, 0x32])?
+    assert d.a.quiz.drafts[0].picks == [0, 2] && d.a.quiz.offers().0 == "Next"
+    let _ = d.taps([RETURN, RETURN])?
+    assert d.a.quiz.n == 1 && d.a.quiz.says == "Choose an answer first."
+    // Own words are instead of the choices, and the last thing chosen counts.
+    let _ = d.taps([0x32, 0x33])?
+    assert d.a.quiz.writing && d.a.quiz.drafts[1].mine
+    d.types("green")?
+    d.settled()?
+    d.press(Key { sym: RETURN, shift: true })?
+    d.types("1")?
+    d.settled()?
+    assert d.a.quiz.drafts[1].field.text == "green\n1"
+    let _ = d.taps([ESCAPE, 0x31])?
+    assert !d.a.quiz.writing && !d.a.quiz.drafts[1].mine && d.a.quiz.drafts[1].picks == [0] && d.a.quiz.given()[1] == yobu.base.Given { picks: [0] }
+    let _ = d.taps([0x33])?
+    assert d.a.quiz.drafts[1].field.text == "green\n1" && d.a.quiz.given()[1] == yobu.base.Given { own: "green\n1" }
+    let _ = d.taps([RETURN])?
+    // The one that can be left out is asked, and can be passed over.
+    assert d.a.quiz.n == 2 && d.a.quiz.offers().0 == "Review"
+    let went = d.taps([RETURN])?
+    assert d.a.quiz.phase == .Check && d.a.quiz.in_words(0) == "Long, Old" && d.a.quiz.in_words(2) == "No answer" && went == ""
+    // Back to one of them and forth again.
+    let _ = d.taps([0x32, RETURN, RETURN])?
+    assert d.a.quiz.phase == .Check
+    // What was given is there again after the card was.
+    let _ = d.taps([ESCAPE, ESCAPE])?
+    assert !d.a.quiz.open
+    let _ = d.taps([RETURN])?
+    assert d.a.quiz.open && d.a.quiz.n == 0 && d.a.quiz.drafts[0].picks == [0, 2] && d.a.quiz.drafts[1].field.text == "green\n1"
+    let went = d.taps([TAB, TAB, TAB])?
+    assert d.a.quiz.n == 0 && went == ""
+    let went = d.taps([BACK_TAB, RETURN, RETURN])?
+    assert went == "a [{\"picks\":[0,2]},{\"picks\":[],\"own\":\"green\\n1\"},{\"picks\":[]}]" && d.a.quiz.sent == "3 answers"
+}
+fn not_sent(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_question(dir, ["name"])?
+    // Only words can be given, so they can be written at once. An answer that is a password needs a second yes that was meant.
+    assert d.a.quiz.writing
+    d.types("password: Hq7!vR2#kLm9")?
+    d.settled()?
+    d.press(Key { sym: RETURN })?
+    assert d.a.quiz.phase == .Secret && d.sent() == ""
+    d.press(Key { sym: RETURN })?
+    d.frame()?
+    d.frame()?
+    d.press(Key { sym: RETURN })?
+    assert d.sent() == "" && d.a.quiz.phase == .Secret
+    let _ = d.taps([ESCAPE])?
+    assert d.a.quiz.writing && d.a.quiz.phase == .Ask
+    let went = d.taps([RETURN, RETURN])?
+    assert went == "a [{\"picks\":[],\"own\":\"password: Hq7!vR2#kLm9\"}] sure" && d.a.quiz.sent == "Written answer"
+    // It was not sent: the words are still there, and it is sent again only by the person.
+    d.result(.Answer, "off")?
+    assert d.a.quiz.tells().1.starts_with("Not sent") && d.a.quiz.offers().0 == "Edit" && d.sent() == ""
+    let _ = d.taps([RETURN])?
+    assert d.a.quiz.phase == .Ask && d.a.quiz.drafts[0].field.text.starts_with("password")
+    // Nobody knows whether it was: it is not offered again.
+    let _ = d.taps([RETURN, RETURN])?
+    d.result(.Answer, "sending")?
+    d.ended("")?
+    assert d.a.quiz.result == "unknown" && d.a.quiz.offers().0 == "Open thread"
+    let _ = d.taps([ESCAPE])?
+    assert d.a.quiz.kept.is_empty()
+}
+fn meanwhile(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_question(dir, ["colour"])?
+    let _ = d.taps([DOWN])?
+    // The row below stands still while the question is open.
+    let before = [d.a.items[i].id.clone() for i in d.a.shown]
+    d.news_of("on", ["x done reef Sweep the pier", "b done tides Count the boats"])?
+    assert [d.a.items[i].id.clone() for i in d.a.shown] == before && d.a.quiz.result == "answered" && d.a.quiz.phase == .Over
+    let _ = d.taps([ESCAPE])?
+    assert !d.a.quiz.open && d.crew() == "xb"
+    // Another question of the same thread is not this one.
+    d.asks("r2", ["colour"])?
+    d.a.pick(0, true)
+    let _ = d.taps([RETURN, DOWN])?
+    d.asks("r3", ["colour"])?
+    assert d.a.quiz.phase == .Over && d.sent() == ""
+    let _ = d.taps([ESCAPE, RETURN])?
+    assert d.a.quiz.asked.request == "r3" && d.a.quiz.drafts[0].picks == []
+    // T3 Code cannot be reached for a moment: what was chosen stays.
+    let _ = d.taps([DOWN])?
+    d.a.obey(yobu.base.Event { event: "threads" })?
+    d.threads("off", [])?
+    assert d.a.quiz.phase == .Ask && d.a.quiz.drafts[0].picks == [0]
+    // It is sent, and the shelf is closed: nothing of it stays, and nothing is sent twice.
+    let went = d.taps([RETURN])?
+    assert went == "a [{\"picks\":[0]}]"
+    d.a.hide()
+    d.pass(1.0)?
+    assert !d.a.quiz.open && d.a.quiz.kept.is_empty()
+    d.a.answer(.Answer, yobu.base.Reply { ok: true, data: std.json.encode(yobu.base.AnswerSaid { result: "sending" }) })?
+    assert d.sent() == ""
+}
+/// Where that can be pressed.
+fn Desk.on_card(d: Desk, n: u64) -> (f64, f64) {
+    for s in d.a.quiz.spots { if s.1 == n { return (d.a.quiz.at.x + s.0.x + s.0.w / 2.0, d.a.quiz.at.y + s.0.y + s.0.h / 2.0) } }
+    (0.0, 0.0)
+}
+/// A click, and the answers that it sent.
+fn Desk.press_on(mut d: Desk, x: f64, y: f64) -> str needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    d.a.take(.Move { root: d.a.root, x, y })?
+    d.settled()?
+    d.tap((x, y))?
+    let out = d.sent()
+    d.settled()?
+    out
+}
+fn by_hand(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_question(dir, ["colour"])?
+    // A click chooses, and does not send.
+    let (x, y) = d.on_card(ANSWER + 1)
+    assert d.press_on(x, y)? == ""
+    assert d.a.quiz.drafts[0].picks == [1]
+    // What is below the card is not meant, and neither is a button that begins elsewhere.
+    let (x, y) = d.on_card(GO_AHEAD)
+    d.a.take(.Down { root: d.a.root, button: LEFT_BUTTON, x: x - 200.0, y: y + 90.0 })?
+    d.a.take(.Move { root: d.a.root, x, y })?
+    d.a.take(.Up { root: d.a.root, button: LEFT_BUTTON, x, y })?
+    assert d.sent() == ""
+    assert d.press_on(x, y)? == "a [{\"picks\":[1]}]"
+    d.result(.Answer, "weak")?
+    assert d.a.quiz.offers().0 == "Open thread"
+    // Beside the card it closes; the thread below is not opened by that.
+    let r = d.a.quiz.at
+    assert d.press_on(r.x + r.w + 60.0, r.y + 80.0)? == "" && !d.a.quiz.open && d.a.open
+    // Without the sign-in for answers a question opens its thread.
+    d.asks("", [])?
+    d.news_of("on", CREW)?
+    d.a.pick(0, true)
+    let _ = d.rest()?
+    d.press(Key { sym: RETURN })?
+    assert !d.a.quiz.open && d.a.launch.busy
+}
+
+fn answering(which: u32) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { match which { 0 => one_question(dir)?, 1 => four_questions(dir)?, 2 => not_sent(dir)?, 3 => meanwhile(dir)?, 4 => by_hand(dir)?, _ => for seed in [5u64, 7, 18, 52] { questions_in_any_order(dir, seed, 120)? } } }
+}
+test "a question is answered once, by a key that was meant for it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(0)? }
+}
+test "several questions are answered one after the other, and looked at before they are sent" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(1)? }
+}
+test "a password needs a second yes, and what was not sent is still there" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(2)? }
+}
+test "the row stands still behind a question, and an old question cannot be answered" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(3)? }
+}
+test "a click chooses, and only the one on the chip sends" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(4)? }
+}
+
+/// A person, the daemon and T3 Code in any order. Every answer goes out once, for the question that stood on the card.
+fn questions_in_any_order(dir: str, seed: u64, turns: u64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_threads(dir, "on", ["b done tides Count the boats"])?
+    let r = Dice { n: seed * 7919 + 12345 }
+    let went: Map<str, u64> = Map.new()
+    let request = ""
+    let last: Vec<str> = []
+    let count: u64 = 0
+    for turn in 0..turns {
+        let what = r.roll(20)
+        note("$seed, turn $turn: $what")
+        if !d.a.open { d.a.show("made-up", std.sys.Clock.now())?; if d.a.root != 0 && !d.a.ready { d.fit()? } }
+        let (was, digest) = (d.a.quiz.asked.request.clone(), d.a.quiz.digest.clone())
+        match what {
+            0 | 1 => { count += 1; request = "r$count"; last = [p.clone() for p in ["colour", "ropes", "name", "ropes colour note"][r.roll(4)].split(" ")]; d.asks(request, last)? }
+            2 => { request = ""; d.asks("", [])? }
+            3 => { d.a.obey(yobu.base.Event { event: "answered" })? }
+            4 | 5 => { d.a.pick(0, true); d.press(Key { sym: RETURN })? }
+            6 | 7 | 8 | 9 | 10 | 11 => { let all: [u32; 14] = [DOWN, UP, RETURN, RETURN, RETURN, ESCAPE, TAB, BACK_TAB, BACKSPACE, PAGE_DOWN, HOME, END, LEFT, RETURN]; d.press(Key { sym: all[r.roll(14)], shift: r.roll(6) == 0, again: r.roll(8) == 0 })? }
+            12 | 13 | 14 => d.types(["1", "2", "3", " ", "a", "9"][r.roll(6)])?
+            15 => { if d.a.quiz.spots.len() > 0 { let (x, y) = d.on_card(d.a.quiz.spots[r.roll(d.a.quiz.spots.len())].1); d.a.take(.Move { root: d.a.root, x, y })?; d.tap((x, y))? } }
+            16 => { d.a.take(.Preedit { text: "ha" })?; if r.roll(2) == 0 { d.a.take(.Preedit { text: "" })?; d.a.take(.Commit { text: "ca" })? } }
+            17 => { d.a.fetched_for = d.a.here(.Quiz); if r.roll(2) == 0 { d.press(Key { sym: ESCAPE })? }; d.a.pasted("cal")? }
+            18 => if r.roll(4) == 0 { d.a.hide(); d.pass(0.6)? }
+            _ => { d.a.cfg.edge = ["bottom", "left"][r.roll(2)].clone(); d.a.dress()?; if d.a.root != 0 && !d.a.ready { d.fit()? } }
+        }
+        // What went out, and what the daemon says to it.
+        let sent = d.sent()
+        if sent.starts_with("a [") {
+            assert was != "" && d.a.quiz.asked.request == was && d.a.quiz.digest == digest && !went.contains(was)
+            went.insert(was.clone(), turn)
+        }
+        while d.a.talk.wants.any(|w| w == .Answer || w == .Answered) {
+            let i = d.a.talk.wants.find_index(|w| w == .Answer || w == .Answered) ?? 0
+            let want = d.a.talk.wants.remove(i) ?? Want.Nothing
+            let what = ["sending", "sent", "off", "weak", "unknown", "secret"][r.roll(6)].clone()
+            if want == .Answer && what != "sending" && what != "sent" && what != "unknown" { let _ = went.remove(d.a.talk.answers[0]) }
+            d.a.answer(want, yobu.base.Reply { ok: true, data: std.json.encode(yobu.base.AnswerSaid { result: if want == .Answered { "sent" } else { what } }) })?
+        }
+        if d.a.root != 0 && !d.a.ready { d.fit()? }
+        if d.a.open && d.a.src != 1 && r.roll(3) == 0 { d.a.enter_source(1, "")?; d.asks(request, last)? }
+        for _ in 0..[0u64, 1, 60][r.roll(3)] { d.frame()? }
+        if r.roll(4) != 0 { continue }
+        let _ = d.rest()?
+        d.pass(0.05)?
+        let q = d.a.quiz
+        let bad = if !d.a.open && (q.open || !q.kept.is_empty()) { "something of the question is left" }
+            else if q.open && q.stood != .Shown && d.a.ready { "it is not there" }
+            else if q.open && d.a.typing { "the search has the keyboard" }
+            else if q.writing && (!q.open || q.phase != .Ask || d.a.blink_at is .None) { "it is written where nothing can be" }
+            else if q.open && q.phase == .Ask && (q.n >= q.drafts.len() || q.drafts.len() != q.asked.questions.len()) { "another part than there is" }
+            else if q.open && q.phase != .Over && q.asked.request != request { "an old question can be answered" }
+            else if q.roll.at < -0.01 || q.roll.at > q.most + 0.01 { "rolled too far" } else { "" }
+        if bad != "" { note("seed $seed, turn $turn: $bad") }
+        assert bad == ""
+    }
+}
+test "questions hold whatever comes in whatever order" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(5)? }
+}

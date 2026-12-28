@@ -35,6 +35,8 @@ pub struct Parts {
     pub bar: Node = Node {}
     /// What a click does with the application below the pointer.
     pub hint: Node = Node {}
+    /// The question of an agent, over its card.
+    pub quiz: Node = Node {}
     pub search: Node = Node {}
     pub glow: Node = Node {}
     pub tabs: Node = Node {}
@@ -236,6 +238,7 @@ pub struct App {
     pub made: Made = Made {}
     pub chooser: Chooser = Chooser {}
     pub launch: Launch = Launch {}
+    pub quiz: Quiz = Quiz {}
     pub acts: Acts = Acts {}
     /// The card below the pointer says what a click does.
     pub hinted: bool = false
@@ -416,7 +419,7 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     a.ring.more = a.s.node(root)
     a.pin.node = a.s.node(root)
     a.parts = Parts {
-        lip, made, flash: a.s.node(root), hint: a.s.node(root), bar: a.s.node(root), icons: a.s.node(root), light: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
+        lip, made, flash: a.s.node(root), hint: a.s.node(root), bar: a.s.node(root), quiz: a.s.node(root), icons: a.s.node(root), light: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
         buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), menu: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
         full: a.s.node(root), tip: a.s.node(root)
     }
@@ -479,6 +482,7 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale = Stale {}
     a.empty.stale = true
     if a.chooser.open { a.show_choice(true) }
+    if a.quiz.open { a.quiz.stale = true; a.quiz.follow = true }
     a.scroll.to = std.num.clamp(a.scroll.to, 0.0, a.most())
     a.dirty = true
 }
@@ -497,6 +501,7 @@ pub fn App.hide(mut a: App) needs { Sys } {
     a.launch.ask = .None
     a.acts = Acts {}
     a.chooser.back = false
+    a.quiz.kept = []
     a.drop_made()
     a.open = false
     a.peek_at("")
@@ -527,7 +532,7 @@ fn App.drop_parts(mut a: App) needs { Cairo } {
     let panel = a.panel
     if panel.sub != 0 { a.s.leave(mut panel) }
     a.panel = panel
-    for n in [p.lip, p.made, p.flash, p.hint, p.bar, p.icons, p.light, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.menu, p.note, p.report, p.full, p.tip] { a.s.drop_node(n) }
+    for n in [p.lip, p.made, p.flash, p.hint, p.bar, p.quiz, p.icons, p.light, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.menu, p.note, p.report, p.full, p.tip] { a.s.drop_node(n) }
     a.slots = []
     a.tab_at.clear()
     a.lift_chooser()
@@ -577,6 +582,7 @@ fn App.forget(mut a: App) needs { Sys } {
     a.made = Made {}
     a.chooser = Chooser { turn: a.chooser.turn }
     a.launch = Launch { turn: a.launch.turn }
+    a.quiz = Quiz { turns: a.quiz.turns }
     a.look.icons = Icons.open(a.look.icons.scale)
     a.look.uncover()
     a.look.words = ""
@@ -593,7 +599,7 @@ fn App.still(a: App) -> bool {
     for s in [a.reveal, a.scroll, a.hot_show, a.report.show, a.tip.show] { if !s.still() { return false } }
     if !a.lip.still() || !a.note_show.still() || !a.glow.still() || !a.src_glow.still() || !a.tabs_in.still() || !a.ring.still() || !a.ring_was.still() || a.veil.id != "" || a.pin.id != "" { return false }
     for s in a.slots { if !s.still() { return false } }
-    a.empty.still() && a.full.still() && a.made.still() && a.chooser.still()
+    a.empty.still() && a.full.still() && a.made.still() && a.chooser.still() && a.quiz.still()
 }
 
 /// So much of a frame may go to the cards of another source or list, about half of one at 165 Hz: the light and the tabs are on
@@ -652,6 +658,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.step_full(dt)
     a.step_made(dt)
     a.step_chooser(dt)
+    a.step_quiz(dt)
     let going = false
     for x in a.slots { if x.leaving { going = true } }
     if !going { a.empty.step(dt) }
@@ -722,6 +729,7 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     let _ = a.s.place(mut hint, bx + bar.w - 9.0 - hint.w + dx, by - a.spot.card_h + FOOT + 6.5 + dy, 1.0, if a.hinted && hot > 0.0 { lit * a.hint_seen() } else { 0.0 }, row)
     a.parts.hint = hint
 
+    a.lay_quiz(dx, dy, fade, row)?
     a.lay_made(dx, dy, fade, row)?
     a.lay_head(dx, dy, steady)?
     a.lay_rest(dx, dy)?

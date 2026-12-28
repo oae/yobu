@@ -1,5 +1,6 @@
 /// What Yobu asks T3 Code, and how it reads the answers. These calls and no others are made, whatever the server offers and whatever a
-/// plugin would like: no plugin names a tool. All of them only read.
+/// plugin would like: no plugin names a tool. All of them only read, but the last one, which sends an answer that the person gave to a
+/// question.
 namespace yobu.link
 
 const PROTOCOL: str = "2025-06-18"
@@ -8,7 +9,8 @@ const ANSWER: u64 = 4_000_000
 /// So many questions are fetched.
 const ASKING: u64 = 20
 
-pub struct Server { wire: Wire, token: str, session: str = "", count: u64 = 0 }
+/// `no`: the code with which T3 Code refused the last call, "" when it did not or gave none.
+pub struct Server { wire: Wire, token: str, session: str = "", count: u64 = 0, no: str = "" }
 
 pub fn server(at: str, token: str, who: str) -> Server fails { yobu.base.Fault } {
     // It goes into a header.
@@ -16,10 +18,11 @@ pub fn server(at: str, token: str, who: str) -> Server fails { yobu.base.Fault }
     Server { wire: Wire { to: local(at)?, who: who.clone() }, token: token.clone() }
 }
 
-fn Server.send(mut s: Server, body: str) -> Said needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+/// `again`: it may be sent once more when the connection was gone.
+fn Server.send(mut s: Server, body: str, again: bool) -> Said needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
     let session = if s.session == "" { "" } else { "Mcp-Session-Id: ${s.session}\r\n" }
     let head = "POST ${s.wire.to.path} HTTP/1.1\r\nAuthorization: Bearer ${s.token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMcp-Protocol-Version: $PROTOCOL\r\n$session"
-    let said = s.wire.ask(head, std.bytes.of_str(body), ANSWER, true)?
+    let said = s.wire.ask(head, std.bytes.of_str(body), ANSWER, again)?
     if said.status == 401 || said.status == 403 { fail yobu.base.Fault { why: "expired" } }
     said
 }
@@ -29,18 +32,27 @@ fn Server.call(mut s: Server, tool: str, with: str) -> Vec<u8> needs { std.sys.N
     let broken = yobu.base.Fault { why: "broken" }
     for _ in 0..2 {
         if s.session == "" {
-            let hello = s.send("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"$PROTOCOL\",\"capabilities\":{},\"clientInfo\":{\"name\":\"Yobu\",\"version\":\"1\"}}}")?
+            let hello = s.send("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"$PROTOCOL\",\"capabilities\":{},\"clientInfo\":{\"name\":\"Yobu\",\"version\":\"1\"}}}", true)?
             if hello.status != 200 || hello.session == "" { fail broken }
             s.session = hello.session
-            let _ = s.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")?
+            let _ = s.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", true)?
         }
         s.count += 1
-        let said = s.send("{\"jsonrpc\":\"2.0\",\"id\":${s.count},\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$with}}")?
+        let said = s.send("{\"jsonrpc\":\"2.0\",\"id\":${s.count},\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$with}}", true)?
         if said.status == 404 || said.status == 400 { s.session = ""; continue }
         if said.status != 200 || !said.json { fail broken }
+        s.no = refused_in(said.body) ?? ""
         return result_in(said.body, s.count) catch { std.json.Bad { .. } => fail broken, _ => ? }
     }
     fail broken
+}
+/// The code of a refusal: it stands in a text that is JSON again.
+fn refused_in(body: [u8]) -> str fails { std.json.Bad } {
+    let r = std.json.Cursor.new(body).field("result")?
+    if !r.bool_or("isError", false)? { return "" }
+    let all = r.field("content")?
+    let .Some(first) = all.next_elem()? else { return "" }
+    std.json.Cursor.new(std.bytes.of_str(first.str_or("text", "")?)).str_or("code", "")?
 }
 fn result_in(body: [u8], id: u64) -> Vec<u8> fails { std.json.Bad, yobu.base.Fault } {
     let c = std.json.Cursor.new(body)
@@ -207,4 +219,33 @@ fn Desk.find(mut d: Desk, words: str) -> yobu.base.ThreadsFound needs { std.sys.
         out.hits.push(yobu.base.ThreadHit { thread: known, piece })
     }
     out
+}
+
+// Answering.
+
+/// Sends the answer of the person to the question of `ask`, once. `going` is called just before: a fault from then on is only one of
+/// UNSENT when T3 Code itself has said no, and "unknown" for everything else.
+fn Server.answer(mut s: Server, ask: yobu.base.LinkAsk, chan: std.os.Fd) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+    let (thread, request) = (std.json.encode(ask.thread), std.json.encode(ask.request))
+    // What stands there now has to be what the person has seen. This makes the session too, so that nothing but the answer is sent below.
+    let now = s.call("t3_pending_request", "{\"action\":\"read\",\"threadId\":$thread,\"requestId\":$request}") catch { yobu.base.Fault { why } => fail yobu.base.Fault { why: if s.no == "invalid_request" { "answered" } else { why } } }
+    let asked = asked_of(now) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "broken" } }
+    let same = if asked is .Some(q) { q.request == ask.request && q.digest() == ask.same } else { false }
+    if !same { fail yobu.base.Fault { why: "changed" } }
+    s.count += 1
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":${s.count},\"method\":\"tools/call\",\"params\":{\"name\":\"t3_pending_request\",\"arguments\":{\"action\":\"respond\",\"threadId\":$thread,\"requestId\":$request,\"answers\":${ask.given}}}}"
+    tell(chan, yobu.base.LinkSays { going: true })?
+    let said = s.send(body, false) catch { yobu.base.Fault { why } => fail yobu.base.Fault { why: if why == "expired" { why } else { "unknown" } } }
+    // It did not take the call at all.
+    if said.status == 400 || said.status == 404 { fail yobu.base.Fault { why: "broken" } }
+    let no = refused_in(said.body) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "unknown" } }
+    if no != "" { fail yobu.base.Fault { why: why_not(no) } }
+    let _ = result_in(said.body, s.count) catch { _ => fail yobu.base.Fault { why: "unknown" } }
+}
+fn why_not(code: str) -> str {
+    match code {
+        "invalid_request" => "answered"
+        "runtime_mode_escalation_denied" | "interaction_mode_escalation_denied" | "capability_denied" => "weak"
+        _ => "unknown"
+    }
 }

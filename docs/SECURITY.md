@@ -219,11 +219,18 @@ plugins are all plausible.
   log. One place is different and says so in its search field: what you type at **T3 Code threads** goes to T3 Code on this computer,
   from two letters on, so that it can look through the messages.
 - **T3 Code threads** is off until you have allowed it and signed in. Yobu's own code asks T3 Code, with a few fixed calls that only
-  read; the code of the plugin gets the title, project, state and minutes of each thread and answers with their numbers in another order.
+  read, and one more if you want to answer from Yobu; the code of the plugin gets the title, project, state and minutes of each thread and answers with their numbers in another order.
   - The page of T3 Code opens in your browser. Yobu takes only a sign-in for reading: one that can do more is given back at once, and
     Yobu says so. If T3 Code ends just then, Yobu goes on trying for five minutes; it keeps no such sign-in. It lies in the encrypted history file, counts as long as T3 Code says, today 30 days, and
     "Sign out" makes T3 Code forget it. If T3 Code cannot be reached then, the settings say so and Yobu tries again at the next opening. When you remove such a plugin there
     is no next opening: Yobu tries for five minutes, and after that T3 Code counts the sign-in, which nobody has any more, until its time is over.
+  - **Answers to agents** need a second sign-in, which is off until you begin it in the settings. T3 Code has none that can only answer: this
+    one could also start, message and stop agents, and one with "Full access" could change T3 Code's settings and your source control.
+    Yobu's code has one call that uses it: it sends the answer that you gave on the card, after T3 Code has said that it still asks that very
+    question. It is sent once. If the connection breaks just then, Yobu says that nobody knows, and does not send it again. It
+    never gives an agent a permission. An answer that looks like a password is sent only after a second yes. Your answers are in no file and no log of Yobu;
+    T3 Code keeps them in the thread, and the agent hands them to its model. Whoever can read your unlocked history file can also read this sign-in there. "Sign out"
+    makes T3 Code forget it, and signing out of reading ends both.
   - Yobu goes to `127.0.0.1` or `[::1]` and nowhere else. The address is a number that nobody looks up, and no redirect is followed. This
     is plain HTTP, which never leaves the computer. Before the sign-in is sent the kernel is asked who listens there: it has to be the
     program that was there when you signed in: the same file, or after an update a file of that name in the same service. Another one gets nothing, and Yobu says so.

@@ -195,7 +195,7 @@ The program reads the settings when it starts. So when either permission is take
 (`App.look_ups`).
 It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes both with the clip.
 
-## Threads of T3 Code: `yobu-link threads`, `signin`, `signout`
+## Threads of T3 Code: `yobu-link threads`, `signin`, `signout`, `answer`
 
 The daemon has systemd start it (`link_unit`), because its own service allows Unix sockets only. The input of the program is one end of a socket
 pair: a `LinkAsk` a line goes in, a `LinkSays` a line comes out, and it ends when the daemon hangs up. The unit has **no `ProtectSystem`**
@@ -205,10 +205,12 @@ who listens.
 - **`local.blood` is the only plain HTTP** in Yobu. `local` takes the address apart, letter for letter; there is no resolver, proxy or
   redirect. `Wire.who` is who had the port at the sign-in (`file:PATH`, for an interpreter with the file that it runs, and before it
   `unit:NAME` for a service), looked up for each connection before a byte is sent; `same_program` compares.
-- **`t3.blood` has every call that is made.** A plugin names none. All of them read; a call that changes something needs another sign-in and
-  the user's yes first.
+- **`t3.blood` has every call that is made.** A plugin names none. All of them read but one, which sends an answer.
 - `signin` is OAuth 2.1 with PKCE and a port of its own for the answer. Only the scope `orchestration:read` is taken; what can do more is
-  revoked at once (`powerful`).
+  revoked at once (`powerful`). With `answers` it has to have `orchestration:operate` as well, and one without is revoked (`weak`).
+- **`answer` sends one answer, once.** It reads the question again, compares `Asked.digest` with that of the card, says `going`, and sends.
+  The request is never repeated, also not when the connection was closed: after `going` every end but a clear one is `unknown`, and to a
+  question with that result the daemon takes no other answer until it ends.
 - `threads` looks every 2 s and says something only when it is another. The words of a search come over the same channel. After `off` it goes on
   trying; after any other fault it ends, and the daemon starts it again only when the person asks (`threads_again`).
 - **The first list may be `partial`**: only those that somebody works on. The daemon keeps the others that it had, and shows none before it
@@ -217,6 +219,10 @@ who listens.
   option `signout` before `signout` starts, and leaves it when that says `over`; what is still there is tried again once at each opening. Where nobody could
   try again (`last`, and what `signin` gives back itself) `yobu-link` goes on for five minutes.
 
+The sign-in for answers lies in the option `answering` (`answer.blood`); without one that reads there is none, and signing out of reading ends both.
+On the shelf the question is open on its card (`App.quiz`). While it is, the keyboard and the pointer are for it alone and the row stands
+still. Enter counts only for what stood in a frame that was shown (`Quiz.stood`).
+
 In the daemon `threads.blood` keeps what came, in memory alone, and has the plugin put it in order (`threads_question`: title, project and
 `STATE;MINUTES` of each). It answers with their numbers alone: a project may be called anything, so it is never a heading. One plugin for
 threads can be on (`only_one`). On the shelf's channel:
@@ -224,13 +230,15 @@ threads can be on (`only_one`). On the shelf's channel:
 | Request | |
 |---|---|
 | `source_data` | `threads`: a `ThreadsPage` with the state, until when the sign-in counts, and the cards; the list is id, title and project. `active`: the shelf is open; only then T3 Code is asked |
-| `threads_sign` | `active` true begins a sign-in, false gives it up, without it Yobu signs out |
+| `threads_sign` | `active` true begins a sign-in, false gives it up, without it Yobu signs out; with `action` "answers" the one for answers |
+| `thread_answer` | `name` is the thread, `digest` that of the question on the card, `value` a `Given` for each part; `active`: also if it looks like a password. Says an `AnswerSaid` |
+| `answer_said` | `name` is the id of a question: what became of its answer |
 | `threads_again` | after `off`, `other` or `broken` |
 | `threads_until` | a `SignedIn` for the settings: since when, until when, the state, and whether T3 Code still counts one that was given up |
 | `threads_find`, `threads_found` | words for the messages, and which threads have them |
 | `thread_open` | `name` is the id, `value` the activation token: the link that T3 Code gave for it, as `t3code://`, is opened by systemd |
 
-The events `threads` and `threads_found` say that there is something new and nothing else. `scripts/e2e/threads.py` tries all this with a made-up T3 Code.
+The events `threads`, `threads_found` and `answered` say that there is something new and nothing else. `scripts/e2e/threads.py` tries all this with a made-up T3 Code.
 
 ## Settings: `config.toml`
 
