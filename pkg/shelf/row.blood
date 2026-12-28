@@ -82,6 +82,8 @@ fn Slot.go(mut s: Slot, rise: f64, time: f64) {
     s.dim = 0.0
     s.rise = rise
 }
+/// It is to come, and nothing of it has yet.
+fn Slot.to_begin(s: Slot) -> bool { s.show.at == 0.0 && s.show.to == 1.0 }
 fn Slot.step(mut s: Slot, dt: f64) {
     if s.id == "" { return }
     s.off.step(dt)
@@ -223,6 +225,14 @@ fn App.lacks(a: App) -> Option<u64> needs { Cairo } {
     }
     best
 }
+/// Cards that come at the same time begin together, however many frames it takes to draw them. False: some that are to see are
+/// not drawn yet. One whose fonts are still being loaded comes by itself.
+fn App.begin(mut a: App) -> bool {
+    for i in 0..a.slots.len() { let s = a.slots[i]; if s.id != "" && !s.drawn && !s.leaving && !s.waits && !s.held && a.in_sight(a.along(i), a.scroll.at) { return false } }
+    // The panel has only just begun to move: they are simply there, and it moves as a whole.
+    if a.open && a.reveal.at <= 0.6 { for x in mut a.slots { if x.drawn && x.to_begin() { x.show.jump(1.0) } } }
+    true
+}
 /// Whether the next frame waits for a slot: it has no card yet, or one in other colours.
 fn App.is_due(a: App, i: u64) -> bool { let s = a.slots[i]; !s.drawn || a.recolor && (!s.fresh || s.turns) }
 /// Whether the card of an item has to wait for fonts.
@@ -253,10 +263,10 @@ fn App.paint(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
     a.dirty = true
     let new = !a.slots[i].drawn
     let turns = a.slots[i].turns && !new
-    // Cards that come in after the panel fade in. The ones drawn in its first 40 ms are simply there: it moves as a whole.
+    // Cards that come in with the panel fade in, unless all are drawn in its first 40 ms (`App.begin`).
     if !new || a.slots[i].held || a.slots[i].late {} else if a.turned && a.reveal.still() && (a.swap is .Some(_) || a.scroll.still() && a.in_sight(a.along(i), a.scroll.at)) { a.slots[i].come(0.0, TURN_RISE, TURN_IN) }
     else if a.swap is .Some(n) { a.slots[i].come(if a.slots[i].index < n { DIM } else { 0.0 }, 6.0, 0.065) }
-    else if a.reveal.at > 0.6 && a.scroll.still() && a.in_sight(a.along(i), a.scroll.at) {
+    else if a.scroll.still() && a.in_sight(a.along(i), a.scroll.at) {
         // While the panel itself still comes, a rise of its own would be one motion too many.
         a.slots[i].come(0.0, if a.reveal.still() { 7.0 } else { 0.0 }, if a.reveal.still() { 0.112 } else { GONE })
         a.slots[i].late = a.reveal.still()
