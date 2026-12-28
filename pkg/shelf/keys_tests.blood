@@ -29,13 +29,36 @@ fn it_never_takes_them(dir: str) needs { Sys, std.sys.Clock.TestControl } fails 
     }
 }
 
-fn who_has_the_keys() needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+/// Called from another program the shelf has the keyboard beside the settings. These are closed, and opened again with its button.
+fn opened_again_they_have_them(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.s.grabs = 1
+    d.a.cfg.edge = "left"
+    d.a.show("made-up", std.sys.Clock.now())?
+    d.size()?
+    d.a.open_prefs()?
+    d.a.s.focus = 0
+    d.a.obey(yobu.base.Event { event: "show", monitor: "made-up" })?
+    let _ = d.rest()?
+    assert d.a.open && d.keys && d.a.s.holding()
+    d.a.take_prefs(.Closed { root: d.a.prefs.root })?
+    let _ = d.rest()?
+    assert d.a.prefs.root == 0 && d.keys && d.a.s.holding()
+    d.a.open_prefs()?
+    let _ = d.rest()?
+    assert d.a.open && !d.keys && !d.a.hears() && !d.a.s.holding()
+}
+
+fn who_has_the_keys(settings: bool) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
     let dir = t.path()
     let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
-    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { it_never_takes_them(dir)? }
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { if settings { opened_again_they_have_them(dir)? } else { it_never_takes_them(dir)? } }
 }
 test "a shelf that came by itself never takes the keys, whatever goes beside it" {
-    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { who_has_the_keys()? }
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { who_has_the_keys(false)? }
+}
+test "the settings have the keys when the shelf opens them again" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { who_has_the_keys(true)? }
 }
