@@ -48,9 +48,11 @@ Use only what Yobu needs: Blood's own `std` and `pkg/*`, no community packages.
 They are built in steps. There today: the wall and what starts it (`yobu-plug`,
 `Run`, `Awake`), the reader of `plugin.json`, the kit, the way in for a text
 (`Door`), lists, installs, Allow, the shelf's own channel, sources, marks and
-`abilities.blood`. No clip is handed to a plugin yet: the daemon starts
-`yobu-plug` only to read a `plugin.json`, and so do `yobu doctor` and
-`yobu plugin build`. Still to come: running a text tool, and looks of cards.
+`abilities.blood`, and applications (`apps.blood`, `start.blood`). No clip is
+handed to a plugin yet: the daemon starts `yobu-plug` to read a `plugin.json`,
+as `yobu doctor` and `yobu plugin build` do, and to have the applications put in
+order while the shelf is open there. Still to come: running a text tool, and
+looks of cards.
 These rules hold for whoever builds them:
 
 - Only the clipboard is built in, and with it, until they can be plugins, code
@@ -99,6 +101,7 @@ rtk proxy scripts/build-plugins.sh
 rtk proxy blood check
 rtk proxy blood lint pkg
 rtk proxy blood lint kit
+rtk proxy blood lint plugins
 rtk proxy scripts/build.sh
 rtk proxy scripts/build-test-plugins.sh
 rtk proxy blood test --timeout=20
