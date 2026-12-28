@@ -191,7 +191,7 @@ def names(t, daemon):
     for folder, text in lines.items():
         put("lines-" + folder, {"plugin.json": manifest(id="dev.sample." + folder, name="Lines " + folder), "items.tsv": text})
     page = shelf.ask("plugins")["plugins"]
-    t.ok("none of these can be allowed", sorted(r["state"] for r in page if r["title"] != "Emoji") == ["broken"] * (len(odd) + len(lines) - 2) + ["old"] * 2, page)
+    t.ok("none of these can be allowed", sorted(r["state"] for r in page if not r["name"].startswith("yobu/")) == ["broken"] * (len(odd) + len(lines) - 2) + ["old"] * 2, page)
     t.ok("each says why", all(r["why"].endswith(".") for r in page if r["state"] == "broken") and [r["why"] for r in page if r["state"] == "old"] == [OLD] * 2 and "plugin.json cannot be read." in [r["why"] for r in page if called(r) == "deep"], page)
     t.ok("and nobody else is Emoji", [r["name"] for r in page if r["title"] == "Emoji"] == ["yobu/app.yobu.emoji"], page)
     why = {called(r): r["why"] for r in page}
@@ -452,7 +452,7 @@ def many(t, daemon):
         plain.items()
         slow = max(slow, time.monotonic() - from_)
     got = [json.loads(a.f.readline()) for a in askers]
-    t.ok("everybody gets the same page", all(g == got[0] and len(g["data"]["plugins"]) == 25 for g in got), got[0])
+    t.ok("everybody gets the same page", all(g == got[0] and len(g["data"]["plugins"]) == 26 for g in got), got[0])
     t.ok("and a search in between does not wait for it", slow < 0.025, slow)
     print(f"plugins: 24 folders of 8 MB each, and the longest search meanwhile took {slow * 1000:.1f} ms")
     for a in askers:

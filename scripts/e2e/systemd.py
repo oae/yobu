@@ -37,19 +37,36 @@ def greet(shelf):
     shelf.ask("status")
 
 
-def serve(start):
-    """Has `start(name, mode, properties, descriptor)` called for every `StartTransientUnit` on this session's bus. It answers whether
-    that went well, and owns the descriptor. Answers what ends it."""
+def serve(start, app=None, heard=lambda _name: None):
+    """Has `start(name, mode, properties, descriptor)` called for every `StartTransientUnit` on this session's bus that comes with a
+    descriptor. It answers whether that went well, and owns the descriptor. `app(name, mode, properties)` is called for one without: how
+    its job ends, "" when nobody hears of that, False when it is refused, None when there is not even an answer. `heard` gets the names of
+    all other calls. Answers what ends it, and a function that says of a unit how its job ended."""
     from gi.repository import Gio, GLib
     node = Gio.DBusNodeInfo.new_for_xml(f"""<node><interface name="{NAME}.Manager"><method name="StartTransientUnit"><arg type="s" direction="in"/><arg type="s" direction="in"/>
-        <arg type="a(sv)" direction="in"/><arg type="a(sa(sv))" direction="in"/><arg type="o" direction="out"/></method></interface></node>""")
+        <arg type="a(sv)" direction="in"/><arg type="a(sa(sv))" direction="in"/><arg type="o" direction="out"/></method><method name="Subscribe"/><method name="Unsubscribe"/></interface></node>""")
     bus = Gio.DBusConnection.new_for_address_sync(os.environ["DBUS_SESSION_BUS_ADDRESS"], Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
     up = threading.Event()
 
-    def answer(_bus, _sender, _path, _iface, _method, what, call):
+    def ended(name, how):
+        bus.emit_signal(None, PATH, NAME + ".Manager", "JobRemoved", GLib.Variant("(uoss)", (1, PATH + "/job/1", name, how)))
+
+    def answer(_bus, _sender, _path, _iface, method, what, call):
+        if method != "StartTransientUnit":
+            heard(method)
+            return call.return_value(None)
         name, mode, properties, others = what.unpack()
         fds = call.get_message().get_unix_fd_list()
         properties = dict(properties, others=others)
+        if not fds:
+            how = app(name, mode, properties)
+            if how is False:
+                call.return_dbus_error(NAME + ".NoSuchUnit", "made up")
+            elif how is not None:
+                call.return_value(GLib.Variant("(o)", (PATH + "/job/1",)))
+                if how:
+                    ended(name, how)
+            return
         if start(name, mode, properties, fds.get(properties["StandardInputFileDescriptor"])):
             call.return_value(GLib.Variant("(o)", (PATH + "/job/1",)))
         else:
@@ -65,15 +82,22 @@ def serve(start):
     threading.Thread(target=loop, daemon=True).start()
     if not up.wait(5):
         sys.exit("the stand-in for systemd does not come")
-    return lambda: bus.close_sync(None)
+    return lambda: bus.close_sync(None), ended
 
 
 class Systemd:
-    """Writes down what is asked for and keeps the channels. `well`: whether a start succeeds."""
+    """Writes down what is asked for and keeps the channels. `well`: whether a start succeeds. `apps` has the starts of applications, and
+    `job` how they end, as in `serve`; `at` is when the last one came."""
 
     def __init__(self):
         self.asked, self.ends, self.well = [], queue.Queue(), True
-        self.leave = serve(self.start)
+        self.apps, self.job, self.heard = [], "done", []
+        self.leave, self.ended = serve(self.start, self.app, self.heard.append)
+
+    def app(self, name, mode, properties):
+        self.at = time.perf_counter()
+        self.apps.append((name, mode, properties))
+        return self.job
 
     def start(self, name, mode, properties, fd):
         self.asked.append((name, mode, properties))
