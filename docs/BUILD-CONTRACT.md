@@ -604,8 +604,8 @@ picture without a result stays covered.
 ## Opening links
 
 The daemon runs in a sandbox, so it never starts a browser. `action open` copies the item and answers
-`{"activated":12,"action":"open","url":"https://.."}`; the client (shelf or CLI) runs `xdg-open` with that URL as one argument.
-As a systemd unit (`SYSTEMD_EXEC_PID` is its own id) the shelf puts `systemd-run --user --scope` before it (`open_link`).
+`{"activated":12,"action":"open","url":"https://.."}`; the command runs `xdg-open` with that URL as one argument, in its own
+terminal. The shelf asks for `"value":"start"`: then the daemon has systemd start it, and answers without the URL.
 
 ## Sources in the shelf
 
