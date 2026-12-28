@@ -207,6 +207,29 @@ fn late_ones_stand_behind(dir: str) needs { Sys, std.sys.Clock.TestControl } fai
     d.frame()?
     assert d.from().starts_with("cccc") == false
 }
+/// Cards that were seen and have been scrolled away since then still have their places when something comes late.
+fn seen_and_gone_by(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, false)?
+    d.a.go_source(1)?
+    d.say(dozen())?
+    let all = all_on(false)
+    for x in mut all { if x.plugin > 0 { x.turn = 5 } }
+    d.offer(all, [])?
+    d.a.go_all()?
+    d.a.query.set("f")
+    d.a.asked_other()
+    while d.a.talk.asking { d.say(dozen())? }
+    d.pass(0.1)?
+    let row = d.row()
+    assert is_as(d.from(), "cccccccccccc")
+    d.a.pick(11, true)
+    let _ = d.rest()?
+    d.a.pick(0, true)
+    let _ = d.rest()?
+    assert d.a.slot_of("1") is .None
+    d.hand_over(BASKET)?
+    assert d.a.shown.len() > 12 && d.row().starts_with(row)
+}
 /// A list that is read late or anew: nothing that was to see goes to another place, and no key means what is gone.
 fn a_list_comes_last(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.with_all(dir, false)?
@@ -277,6 +300,11 @@ fn nobody_is_held_up_twice(dir: str) needs { Sys, std.sys.Clock.TestControl } fa
     assert d.a.talk.lists.is_empty()
     d.a.go_all()?
     assert d.a.talk.lists.len() == 1 && d.a.talk.lists[0].0 == first
+    // When it says no again and was the last one out, the row stands at once.
+    d.say(dozen())?
+    assert is_as(d.row(), "")
+    d.a.answer_bytes(.Source, yobu.base.Reply { ok: false, error: .Some("This plugin changed. Look again.") }, std.bytes.Bytes.new())?
+    assert d.row().starts_with("12 11 10")
 }
 
 /// The numbers, and what each tab brings. Nobody is asked for that, and the row only narrows.
@@ -632,12 +660,16 @@ fn in_the_place(which: u64) needs { Sys } fails { std.sys.IoError, std.os.Errno,
             8 => deeds_go_by_the_card(dir)?
             9 => a_window_opens(dir)?
             10 => it_starts(dir)?
+            99 => seen_and_gone_by(dir)?
             n => whatever_comes(dir, n)?
         }
     }
 }
 test "the row that searches all is filled once, one card from each in turn" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(0)? }
+}
+test "what was seen there and is out of sight keeps its place too" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(99)? }
 }
 test "the turns there are in the person's order" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(1)? }
