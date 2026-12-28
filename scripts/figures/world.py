@@ -7,7 +7,7 @@ import calm, clips, wayland
 RUN, SCREEN, HZ = "/tmp/run", "FIGURES", 165
 SOCKET, DOOR, MARK = RUN + "/yobu/control.sock", "/tmp/door", "YOBU_FIGURES"
 KEYS = [38, 50, 30, 25, 31, 46]  # l m a p s c
-PICTURES = [30, 25]  # a and p find pictures that the shelf has not shown yet and that fade in, the others text and code
+PICTURES = [(4, 3), (3, 9), (6, 11)]  # 32, 28 and 50: few clips have these numbers, and with the second one come pictures that the shelf has not shown yet
 BACKSPACE = 14
 GPU_ENV = dict(os.environ, WLR_RENDERER="gles2", WLR_RENDER_DRM_DEVICE=os.environ.get("GPU", ""))
 libc = ctypes.CDLL(None)
@@ -508,24 +508,30 @@ def look(y, screen, times, colds, only):
         see("opening", 600, 1500, 4, 660, 480, y.toggle)
         see("closing", 600, 1500, 4, 660, 380, y.toggle)
 
-    shown = set()
-
     def search(key):
-        if key in shown:
-            # Its pictures were seen in a disturbed try: a daemon that has just started has none to show, and they fade in again.
-            y.toggle()
-            time.sleep(0.6)
-            y.end_shelf()
-            y.stop()
-            y.start()
-            y.toggle()
-            time.sleep(1.5)
-        if key in PICTURES:
-            shown.add(key)
-        last = see("search", 600, 1700, 4, 400, 480, lambda: screen.key(key, True))
-        if key in PICTURES:
-            tell(y.name, "pictures last", last)
+        # At the second card: the first one can be the same as before, and then nothing changes there.
+        see("search", 1300, 1700, 4, 400, 480, lambda: screen.key(key, True))
         screen.key(key, False)
+        screen.key(BACKSPACE)
+        time.sleep(0.3)
+
+    def fade(keys):
+        # A daemon that has just started has no pictures to show yet, and they fade in.
+        y.toggle()
+        time.sleep(0.6)
+        y.end_shelf()
+        y.stop()
+        y.start()
+        y.toggle()
+        time.sleep(1.5)
+        one, two = keys
+        screen.key(one, True)
+        screen.key(one, False)
+        time.sleep(0.6)
+        # A line through all cards, wherever the pictures are.
+        see("pictures", 100, 1900, 4900, 8, 480, lambda: screen.key(two, True))
+        screen.key(two, False)
+        screen.key(BACKSPACE)
         screen.key(BACKSPACE)
         time.sleep(0.3)
 
@@ -552,8 +558,10 @@ def look(y, screen, times, colds, only):
         calmly(open_and_close, gpu=True)
     y.toggle()
     time.sleep(0.8)
-    for key in KEYS if needed("search") else PICTURES if needed("pictures") else []:
+    for key in KEYS if needed("search") else []:
         calmly(search, key, gpu=True)
+    for keys in PICTURES if needed("pictures") else []:
+        calmly(fade, keys, gpu=True)
     point(screen, 3000 + 2500, 1900)
     time.sleep(0.4)
     for _ in range(4 if needed("scrolling") else 0):
