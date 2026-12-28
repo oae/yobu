@@ -79,7 +79,7 @@ New:
 - `plugins {}`: which plugins there are (`yobu.base.Plugins`). Everybody may ask for that.
 - What only the shelf's own connection may ask for (`OWN_ONLY` in `pkg/daemon/own.blood`, types in `pkg/base/plugin.blood`):
   `sources`, `source_data`, `entry`, `plugin_look`, `plugin_allow`, `plugin_switch`, `plugin_remove`, `plugin_told`,
-  `plugin_option`, `plugin_forget`, `plugin_failed`, `host_forget`, `run`, `run_result`, `run_end`. On any other the error is
+  `plugin_option`, `plugin_forget`, `plugin_failed`, `host_forget`, `run`, `run_result`, `run_end`, `start`. On any other the error is
   "Only Yobu's own window may do this.", before anything of the request is looked at: `dispatch` hands every method it does
   not know to `App.own_request`, whose first line refuses, so one that is added there cannot be forgotten. What they do stands under
   Plugins below.
@@ -156,6 +156,8 @@ more than a fifth; at most twice the original. The file name keeps the size aske
 Other `previewKind`s are today's (`collection`, `directory`, `text`, `none`), or `{"id":..,"error":"code"}`.
 It gets bytes from the daemon with `payload`. Cache key: clip id + created time, so a reused id never shows an old picture.
 The newest 48 pictures are kept; the daemon deletes those of a deleted clip.
+For the picture of an application the line is `{"id":"e:7:1:2","kind":"icon","w":154,"h":154,"name":"sample-paint"}`: `name` is the word in
+`AppCard.icon`, and `id` that of the card. It only comes back with the answer and is never a part of a file's name. (To come.)
 
 ## Link previews: `yobu-link`, one URL each
 
@@ -290,6 +292,50 @@ scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caele
 - **While there is a history file that cannot be opened** plugins are those of the memory; `App.sweep` then leaves all copies where they are,
   because they may belong to that file.
 - **A new ability**: a case in `yobu.base.Ability`, what it needs in every `match` of `abilities.blood`, and its sentences in `says`.
+
+## Applications: the types
+
+Only the types and the sentences are there so far (`pkg/base/plugin.blood`). `.Apps` is not in `READY`, so no plugin can be allowed
+for it, and `start` answers "Not built yet". Nothing outside of what reads and starts them may say "desktop file": an id is a text
+without a meaning, so that the same types do for other systems.
+
+- **The answer to `source_data`** is that of every source, with two fields more. The list is of the usual form, but the daemon writes
+  it: a line is `ID⇥name⇥other words⇥heading`, so `List.text` is the id. `uses` go by `List.digest` as everywhere; `times` is a
+  place there, 1 for the one that comes last, by how often and then by when they were started.
+- `SourceData.digest` stands for the list and the files of all applications in it. The shelf hands it back as `digest` when it
+  asks again. `SourceCard.digest` is that of the plugin and says nothing about them. A list has no `digest` here.
+- **No bytes** mean one of two things: `digest` is the one that was handed over, and the list is the same; or it is another
+  one, and there is no application at all (`SourceData.is_bare`). `List.read` takes no empty list, and who asked again would ask for ever.
+- `SourceData.apps` has an `AppCard` for each line of the list, in its order. It comes with every answer, also without a list,
+  because windows open and close, and a file of the system can come behind one of the person. So the cards are replaced each
+  time, and what a card did when it was drawn has to be kept with the drawing.
+
+| `AppCard` | |
+|---|---|
+| `note` | what it is, in one line, or "" |
+| `icon` | the word for its picture: a name or a whole path, or "". The shelf hands it to the lens (`PreviewAsk.name`) and does nothing else with it |
+| `digest` | BLAKE3 of the path, a zero byte and the bytes of the file, as 64 small letters and digits. `start` gets the drawn one back |
+| `own` | 0; 1 "changed by you": a file of the person stands before that of the system; 2 "only in your own folder" |
+| `windows` | how many are open: "Open", "2 windows". 0 also when nobody can tell |
+| `window` | what the desktop calls the window, when there is exactly one, else "" |
+| `acts` | what else it offers, in its order: `AppAct { id, title }` |
+
+- **Limits**, which the daemon keeps and the shelf may count on: `note` and each `title` are one line of 200 bytes at most with nothing
+  in it that cannot be seen; `icon` and `AppAct.id` have 1,000 and 200 bytes at most, no `title` is empty; there are 16 `acts` at most. All
+  `apps` of an answer are 4 MB at most, because the shelf hangs up on 16; one that has no room is left out with its line.
+- **What a card does is one value**, `AppDeed`: `AppCard.deed` says what Enter and a click do, with Ctrl it is `.Start`, and an entry
+  of its Actions is `.Act(id)`. The words on the card come from it, it is kept with the drawing, and the drawn one goes to the daemon.
+- **`start {plugin, turn, name, digest, action, value}`**, on the shelf's own channel alone: `name` is the id, `digest` that of the drawn
+  `AppCard`, `action` and `value` are what `AppDeed.asked` makes of the deed and `app_deed` reads again:
+
+| `AppDeed` | `action` | `value` | |
+|---|---|---|---|
+| `.Go(window)` | `go` | the window | goes there while it is still one of this application, and never starts anything instead |
+| `.Start` | `start` | the activation token or "" | starts it, whether it runs or not |
+| `.Act(id)` | `do:ID` | the same | starts this action |
+
+The data of its answer is null. It fails with `APP_CHANGED`, `APP_FAILED`, `WINDOW_GONE` or `ACTION_FAILED`, sentences for the card, or
+with what every request about a plugin can say ("This plugin changed. Look again."). After any of them the shelf asks for the source again.
 
 ## Lists: `yobu.base.List`
 
@@ -608,7 +654,10 @@ open a new one comes in at the end where there is room for it, else with the nex
   as there is time for (`App.one_by_one`, `SHARE`), the others come with the next. The light goes on to its icon meanwhile, and
   the field keeps its width (`App.settled`).
 - An entry of a list is an `Item` with the id `e:PLUGIN:TURN:LINE` (`entries.blood`): the row, the ring, scrolling and what
-  was seen know only one kind, and a key for an entry of an older list finds nothing. There are only as many as are near;
+  was seen know only one kind, and a key for an entry of an older list finds nothing. `yobu.base.EntryRef` writes that id and
+  `entry_ref` reads it, nobody else does: so a card says itself which source it is from. A list that is replaced within one turn
+  uses the lines again, so the row is cleared then, and what a key does with an application is kept with the drawing. There are
+  only as many as are near;
   `App.hits` has the numbers of all that were found.
 - The tabs of a list are All and its six largest groups (`list_tabs`), for the emoji also Copied: that one asks the history, as the
   tabs of the clipboard do (`App.asks_history`). A list has no tabs and no cards before it is `ready`: that is when its fonts

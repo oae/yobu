@@ -257,8 +257,71 @@ test "protocol: what is said about plugins comes back as it was sent" {
     assert std.json.decode<RunResult>(std.json.encode(r))? == r
     let e = ListEntry { id: "i", name: "n", note: "", text: "t", open: "", group: "g" }
     assert std.json.decode<ListEntry>(std.json.encode(e))? == e
-    for a in [Ability.List, .Actions] { assert ability_of(ability_id(a)) == .Some(a) }
-    assert ability_of("apps") is .None && ability_of("") is .None
+    for (a, id) in [(Ability.List, "list"), (.Actions, "actions"), (.Apps, "apps")] { assert ability_id(a) == id && ability_of(id) == .Some(a) }
+    for id in ["", "Apps", "app", "command"] { assert ability_of(id) is .None }
+}
+
+/// An application as the daemon tells of it, with `windows` open.
+fn an_app_card(windows: u32) -> AppCard {
+    let a = "00112233445566778899aabbccddeeff"
+    AppCard { note: "Paint and draw", icon: "sample-paint", digest: "$a$a", own: 1, windows, window: if windows == 1 { "0x5e1f" } else { "" }, acts: [AppAct { id: "new-window", title: "New window" }] }
+}
+
+test "protocol: applications beside their list, and a list alone as before" {
+    let card = an_app_card(1)
+    let d = SourceData { size: 0, uses: [], tone: 0, digest: "ab", apps: [card.clone()] }
+    let text = std.json.encode(d)
+    let a = "00112233445566778899aabbccddeeff"
+    assert text == "{\"size\":0,\"uses\":[],\"tone\":0,\"digest\":\"ab\",\"apps\":[{\"note\":\"Paint and draw\",\"icon\":\"sample-paint\",\"digest\":\"$a$a\",\"own\":1,\"windows\":1,\"window\":\"0x5e1f\",\"acts\":[{\"id\":\"new-window\",\"title\":\"New window\"}]}]}"
+    assert std.json.decode<SourceData>(text)? == d
+    // What a list says is byte for byte what it was, and what an older daemon said still reads.
+    let list = r#"{"size":5,"uses":[],"tone":2}"#
+    let old = std.json.decode<SourceData>(list)?
+    assert old.digest == "" && old.apps.is_empty() && std.json.encode(old) == list
+}
+
+test "applications: no bytes mean the list that is here, or that there is none" {
+    let none = SourceData { size: 0, uses: [], tone: 0, digest: "ab" }
+    // Another digest than the one that was handed over: there is no application any more, or there never was one.
+    assert none.is_bare("") && none.is_bare("cd") && !none.is_bare("ab")
+    assert !SourceData { size: 5, uses: [], tone: 0, digest: "ab" }.is_bare("cd")
+    // A list always has an entry, so there no bytes always mean the one that is here.
+    assert !SourceData { size: 0, uses: [], tone: 0 }.is_bare("") && !SourceData { size: 0, uses: [], tone: 0 }.is_bare("cd")
+}
+
+test "applications: what a card does is one value, for its words, its keys and the daemon" {
+    assert an_app_card(0).deed() == .Start && an_app_card(1).deed() == .Go("0x5e1f") && an_app_card(2).deed() == .Start
+    // One window without an address: nobody could go there.
+    let lost = an_app_card(1)
+    lost.window = ""
+    assert lost.deed() == .Start
+    // An address is only for the one window.
+    let many = an_app_card(2)
+    many.window = "0x5e1f"
+    assert many.deed() == .Start
+    // The way to the daemon and back.
+    for (deed, action, value) in [(AppDeed.Go("0x5e1f"), "go", "0x5e1f"), (.Start, "start", "token"), (.Act("new-window"), "do:new-window", "token"), (.Act("do:go"), "do:do:go", "token")] {
+        assert deed.asked("token") == (action.clone(), value.clone()) && app_deed(action, value) == .Some(deed.clone())
+    }
+    // Starting needs no token.
+    assert AppDeed.Start.asked("") == ("start", "") && app_deed("start", "") == .Some(.Start) && app_deed("do:x", "") == .Some(.Act("x"))
+    for (action, value) in [("", ""), ("go", ""), ("do:", ""), ("do", "x"), ("Go", "0x1"), ("start ", ""), ("paste", "x"), ("go:0x1", "0x1")] { assert app_deed(action, value) is .None }
+}
+
+test "protocol: an icon is asked for by its word, everything else as before" {
+    let icon = PreviewAsk { id: "e:7:1:2", kind: "icon", name: "sample-paint", w: 154, h: 154 }
+    assert std.json.encode(icon) == r#"{"id":"e:7:1:2","kind":"icon","w":154,"h":154,"name":"sample-paint"}"# && std.json.decode<PreviewAsk>(std.json.encode(icon))?.name == "sample-paint"
+    let clip = r#"{"id":"12","kind":"image","w":680,"h":556}"#
+    assert std.json.decode<PreviewAsk>(clip)?.name == "" && std.json.encode(std.json.decode<PreviewAsk>(clip)?) == clip
+}
+
+test "ids of cards: which entry of which list, or a clip" {
+    let one = EntryRef { plugin: 1099511627776, turn: 12, line: 4999 }
+    assert one.id() == "e:1099511627776:12:4999" && entry_ref(one.id()) == .Some(one)
+    // Only what `id` itself writes. A clip has a number.
+    for odd in ["", "12", "e", "e:", "e:7:1", "e:7:1:", "e:7::2", "e::1:2", "e:7:1:-1", "e:7:1:+1", "e:07:1:2", "e:7:01:2", "e:7:1:02", "e:7:1:2:3", "e:7:1:x", "e:7:1:2 ", " e:7:1:2", "E:7:1:2", "e:0:1:2", "e:-2:1:2", "e:7:1:4294967296", "e:9223372036854775808:1:2"] {
+        assert entry_ref(odd) is .None
+    }
 }
 
 test "pictures: what follows the end of a PNG is left out" {

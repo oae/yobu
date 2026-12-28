@@ -11,11 +11,13 @@ pub enum Ability {
     List
     /// It brings text tools: the text of one clip in, another text out.
     Actions
+    /// It is a source, too: it puts the applications of this computer in order. Yobu makes the list of them and starts them.
+    Apps
 }
 /// How it is called in messages and in the database.
-pub fn ability_id(a: Ability) -> str { match a { .List => "list", .Actions => "actions" } }
+pub fn ability_id(a: Ability) -> str { match a { .List => "list", .Actions => "actions", .Apps => "apps" } }
 /// `.None` for one that this build does not know.
-pub fn ability_of(id: str) -> Option<Ability> { match id { "list" => .Some(.List), "actions" => .Some(.Actions), _ => .None } }
+pub fn ability_of(id: str) -> Option<Ability> { match id { "list" => .Some(.List), "actions" => .Some(.Actions), "apps" => .Some(.Apps), _ => .None } }
 
 /// What fills the row of cards. The clipboard is plugin 0 with turn 0, and has the number 1.
 @derive(std.Json, Eq, Show)
@@ -31,7 +33,8 @@ pub struct SourceCard {
     pub number: i64
     /// As `ability_id` has it; "" for the clipboard.
     pub ability: str
-    /// Of the list, so that the shelf asks for one it has only when it changed.
+    /// Of the list, so that the shelf asks for one it has only when it changed. For applications that of the plugin: their list
+    /// changes without it, and has the digest in `SourceData`.
     pub digest: str
 }
 
@@ -66,15 +69,102 @@ pub struct News { pub plugin: i64, pub turn: i64, pub title: str }
 @std.Json(rename_all: "camelCase")
 pub struct Sources { pub sources: Vec<SourceCard>, pub tools: Vec<Tool>, pub looks: Vec<Looks>, pub news: Vec<News> }
 
-/// How often an entry was used. `entry`: the first 16 bytes of the BLAKE3 of its text, as 32 small letters and digits.
+/// How often an entry was used. `entry`: the first 16 bytes of the BLAKE3 of its text, as 32 small letters and digits. For
+/// applications `times` is a place instead, 1 for the one that comes last: by how often they were started, then by when.
 @derive(std.Json, Eq, Show)
 @std.Json(rename_all: "camelCase")
 pub struct EntryUse { pub entry: str, pub times: u32 }
 
 /// The answer to `source_data`; `size` raw bytes of the list follow, none when the shelf has them. `tone`: of the skin.
+///
+/// For applications the daemon makes the list, a line for each: its id, its name, its other words and its heading. What else a
+/// card needs stands in `apps`.
 @derive(std.Json, Eq, Show)
 @std.Json(rename_all: "camelCase")
-pub struct SourceData { pub size: u64, pub uses: Vec<EntryUse>, pub tone: u32 }
+pub struct SourceData {
+    pub size: u64
+    pub uses: Vec<EntryUse>
+    pub tone: u32
+    /// Of the list and of the files of all applications in it, "" for any other list. The shelf hands it over when it asks again,
+    /// and gets the list only when it is another one. `is_bare` says what no bytes mean.
+    @std.Json(omit_empty) pub digest: str = ""
+    /// One for each line of the list, in its order. They come with every answer, also when no list does: windows open and close.
+    @std.Json(omit_empty) pub apps: Vec<AppCard> = []
+}
+/// Whether there is no application at all, for a shelf that handed over `had`. A list without a line is no list, so then no bytes
+/// follow, as when it is the same; but the digest is another one. Who asked again for the list would ask for ever.
+pub fn SourceData.is_bare(d: SourceData, had: str) -> bool { d.size == 0 && d.digest != "" && d.digest != had }
+
+/// What the card of an application shows and does, beside its line in the list.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct AppCard {
+    /// What it is, in one line, or "".
+    pub note: str
+    /// The word for its picture: a name in the icon theme or a whole path, "" for none. Only the lens looks for it.
+    pub icon: str
+    /// Of the file that says how it is started, and of where that lies: 64 small letters and digits. `start` gets the one that was
+    /// drawn, and starts nothing when it is another by then.
+    pub digest: str
+    /// 1: a file of the person stands before that of the system. 2: only the person has it. Else 0.
+    pub own: u32
+    /// How many of its windows are open, 0 also when nobody can tell.
+    pub windows: u32
+    /// What the desktop calls its window, when there is exactly one, else "". It means nothing to the shelf.
+    pub window: str
+    /// What else it offers, in its own order.
+    pub acts: Vec<AppAct>
+}
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct AppAct { pub id: str, pub title: str }
+
+/// What a key or a click does with the card of an application. It is made in one place and then only handed on: the card shows its
+/// words, a key does the one that was drawn, and `start` is asked for it.
+@derive(Eq, Show)
+pub enum AppDeed {
+    /// To the window that is called so. If that is gone nothing starts instead.
+    Go(str)
+    /// Starts it, whether it runs or not.
+    Start
+    /// The one of its `acts` with this id.
+    Act(str)
+}
+/// What Enter and a click do. With Ctrl it is always `.Start`.
+pub fn AppCard.deed(c: AppCard) -> AppDeed { if c.windows == 1 && c.window != "" { .Go(c.window.clone()) } else { .Start } }
+/// `action` and `value` for `start`. `token` lets a window come to the front where the desktop asks for one; "" when there is none.
+pub fn AppDeed.asked(d: AppDeed, token: str) -> (str, str) {
+    match d { .Go(window) => ("go", window.clone()), .Start => ("start", token.clone()), .Act(id) => ("do:$id", token.clone()) }
+}
+/// What is asked for with them, none when it is nothing that `asked` says. But for `go` the `value` is the token.
+pub fn app_deed(action: str, value: str) -> Option<AppDeed> {
+    if action == "start" { return .Some(.Start) }
+    if action == "go" && value != "" { return .Some(.Go(value.clone())) }
+    if action.starts_with("do:") && action.len() > 3 { return .Some(.Act(action[3..].clone())) }
+    .None
+}
+/// Why `start` did nothing. After each of them the shelf asks for the source again.
+pub const APP_CHANGED: str = "Application changed. Nothing started."
+pub const APP_FAILED: str = "Couldn’t start this application."
+pub const WINDOW_GONE: str = "Couldn’t go to that window."
+pub const ACTION_FAILED: str = "Couldn’t complete this action."
+
+/// Which line of which list a card in the row is for. Its id says it, `e:PLUGIN:TURN:LINE`, so nobody has to know which source is
+/// chosen. The id of a clip is a number. A list that is replaced within one turn, as that of the applications is, uses the lines
+/// again: then an id that was drawn before means nothing any more.
+@derive(Copy, Eq, Show)
+pub struct EntryRef { pub plugin: i64, pub turn: i64, pub line: u32 }
+pub fn EntryRef.id(e: EntryRef) -> str { "e:${e.plugin}:${e.turn}:${e.line}" }
+/// None for a clip, and for all that `EntryRef.id` does not write.
+pub fn entry_ref(id: str) -> Option<EntryRef> {
+    let p = id.split(":")
+    if p.len() != 4 { return .None }
+    let plugin: Option<i64> = try std.num.parse_i64(p[1])
+    let turn: Option<i64> = try std.num.parse_i64(p[2])
+    let line: Option<u32> = try std.num.parse_u32(p[3])
+    let e = EntryRef { plugin: plugin?, turn: turn?, line: line? }
+    if e.plugin > 0 && e.id() == id { .Some(e) } else { .None }
+}
 
 /// One line of the Plugins page. `state` is `new`, `on`, `off`, `ask`, `broken` or `old`, `why` the sentence for the last
 /// two. `changed`: the files in the folder are not the ones that were allowed, and those go on running.
