@@ -12,6 +12,7 @@ fn is_foreign(item: yobu.base.Item) -> bool { is_entry(item) && !item.provider.s
 /// The entry in `line` of the list of `s` as an item. Its `provider` is the name of the plugin, `icon` the mark of the source, and
 /// `preview` what is pasted: an emoji in the skin tone that is chosen.
 fn entry_item(s: Source, list: yobu.base.List, line: u32) -> yobu.base.Item {
+    if is_apps(s.card) { return app_item(s, list, line) }
     let text = list.toned(line, s.tone).to_owned()
     let mark = source_mark(s.card)
     let group = list.group(line).to_owned()
@@ -24,10 +25,10 @@ fn entry_item(s: Source, list: yobu.base.List, line: u32) -> yobu.base.Item {
 }
 
 /// The row shows the entries of the chosen list that fit what is typed. They are here, so nobody has to be asked, unless the list
-/// has not come yet. `how`: what they are, compared with the ones before.
+/// has not come yet or the word is still out that it is the right one. `how`: what they are, compared with the ones before.
 fn App.fill_list(mut a: App, how: Change) needs { Sys } {
     let one = a.src < a.sources.len()
-    if one && !a.sources[a.src].ready { a.want_list(a.src); return }
+    if one && (!a.sources[a.src].ready || a.sources[a.src].old) { a.want_list(a.src); return }
     a.hits = if one && a.sources[a.src].list is .Some(list) { list.search(a.query.text.trim(), a.group(), 0xffffffff) } else { [] }
     let how = a.talk.change(!a.filled, how)
     a.talk.more = false
@@ -38,6 +39,7 @@ fn App.fill_list(mut a: App, how: Change) needs { Sys } {
     a.add_entries(mut items, if how == .Refresh { std.num.max(a.items.len(), PAGE) } else { PAGE })
     a.fill(items, how)
     a.mark_words()
+    a.say_again()
 }
 /// Puts `many` more of the hits at the end of `items`.
 fn App.add_entries(a: App, mut items: Vec<yobu.base.Item>, many: u64) {
@@ -55,13 +57,27 @@ fn App.more_entries(mut a: App, many: u64) {
     a.items = items
 }
 
-/// The line of the entry `id`, while its list is the one that is shown and still the same.
-fn App.line_of(a: App, id: str) -> Option<u32> {
-    if a.src >= a.sources.len() { return .None }
+/// Which source the card `id` is from, whichever is chosen: nobody asks for the chosen one when a card is meant. None when it is
+/// switched off by now, or was switched off and on.
+pub fn App.card_source(a: App, id: str) -> Option<u64> {
+    if !id.starts_with("e:") { return a.source_named("clips") }
     let e = yobu.base.entry_ref(id)?
-    if e.plugin != a.sources[a.src].card.plugin || e.turn != a.sources[a.src].card.turn { return .None }
-    let .Some(list) = a.sources[a.src].list else { return .None }
-    if e.line.to_u64() < list.len() { .Some(e.line) } else { .None }
+    for i in 0..a.sources.len() { if a.sources[i].card.plugin == e.plugin && a.sources[i].card.turn == e.turn { return .Some(i) } }
+    .None
+}
+/// What a card is: every use of one asks this and nothing else.
+@derive(Copy, Eq)
+pub enum CardKind { Clip, Entry, App, Gone }
+pub fn App.card_kind(a: App, id: str) -> CardKind {
+    if !id.starts_with("e:") { return .Clip }
+    if a.card_source(id) is .Some(i) { if is_apps(a.sources[i].card) { .App } else { .Entry } } else { .Gone }
+}
+/// The source of the entry `id` and its line in the list there.
+fn App.line_of(a: App, id: str) -> Option<(u64, u32)> {
+    let e = yobu.base.entry_ref(id)?
+    let i = a.card_source(id)?
+    let .Some(list) = a.sources[i].list else { return .None }
+    if e.line.to_u64() < list.len() { .Some((i, e.line)) } else { .None }
 }
 
 /// The place for the text of an entry on a card.
@@ -94,7 +110,7 @@ fn ends_at_spaces(l: Text, s: str) -> bool needs { Cairo, std.Unsafe } {
 }
 /// Whether a card shows all that would be pasted. One that does not is shown as a whole before that.
 fn App.stands_whole(a: App, item: yobu.base.Item) -> bool needs { Cairo, std.Unsafe } {
-    if !is_entry(item) { return true }
+    if !is_entry(item) || item.kind == APP { return true }
     let .Some(l) = on_card(a.s.fonts, item, a.spot.card_w, a.spot.card_h, 0) else { return false }
     l.drop()
     true
@@ -109,14 +125,14 @@ fn App.use_entry(mut a: App, at: u64, name: str) needs { Sys } fails { std.os.Er
 }
 /// Has the daemon paste or copy an entry, and counts it. True when it was asked to.
 fn App.give_entry(mut a: App, item: yobu.base.Item, name: str) -> bool needs { Sys } fails { std.os.Errno } {
-    let .Some(line) = a.line_of(item.id) else { return false }
-    let .Some(list) = std.mem.replace(mut a.sources[a.src].list, .None) else { return false }
-    let card = a.sources[a.src].card.clone()
+    let .Some((from, line)) = a.line_of(item.id) else { return false }
+    let .Some(list) = std.mem.replace(mut a.sources[from].list, .None) else { return false }
+    let card = a.sources[from].card.clone()
     // An emoji counts as the same in every skin tone.
     let p = yobu.base.Params { plugin: .Some(card.plugin), turn: .Some(card.turn), value: .Some(item.preview.clone()), action: name.clone(), digest: if list.text(line) == item.preview { "" } else { list.digest(line) } }
     let sent = a.send("entry", p, .Act)
     if sent { list.was_used(line) }
-    a.sources[a.src].list = .Some(list)
+    a.sources[from].list = .Some(list)
     if !sent { a.tell("Unable to connect to the Yobu daemon")?; return false }
     if name == "copy" || !a.conf().direct_paste || !a.hears() { a.tell("Copied")? } else { a.flash()?; a.hide() }
     true

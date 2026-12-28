@@ -3,7 +3,11 @@ namespace yobu.shelf
 
 /// What is under the pointer.
 @derive(Copy, Eq)
-pub enum Spotted { Nothing, Card(u64), Offer(u64, u64), Deed(u64), Tab(u64), Search, Settings, Close, Page(u64), Way(u64), Source(u64), Full(u64), Made(u64), More, Choice(i64), Choose(u64) }
+pub enum Spotted { Nothing, Card(u64), Offer(u64, u64), Deed(u64), Tab(u64), Search, Settings, Close, Page(u64), Way(u64), Source(u64), Full(u64), Made(u64), More, Choice(i64), Choose(u64)
+    /// Of the card of an application at a place: the button for what else it offers, and that which starts it once more. Then one of
+    /// what it offers, the way back from there, and the rest of that card.
+    Acts(u64), Again(u64), Act(u64), Back, Shut
+}
 
 @derive(Copy)
 pub struct Hand {
@@ -21,6 +25,7 @@ pub struct Hand {
 }
 
 const LEFT_BUTTON: u32 = 272
+const RIGHT_BUTTON: u32 = 273
 
 /// Handles one thing that happened to the shelf's window.
 pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
@@ -32,7 +37,8 @@ pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
             a.tear_down()
             if a.open { a.build()? } else { a.forget() }
         }
-        .Outside => if a.hears() { a.hide() }
+        .Outside => if a.hears() && !a.launch.busy { a.hide() }
+        .Heard => a.ask_start()?
         .Screens => {
             if a.root == 0 { return }
             let .Some(w) = a.s.sheet(a.root) else { return }
@@ -43,7 +49,7 @@ pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
         .Press { key } => if a.s.focus == a.root { a.press(key)? }
         .Release { key } => if a.s.focus == a.root { a.release(key) }
         // Written before the shelf went to another source it was for that one, and while it closes it is for nothing.
-        .Commit { text } => if a.s.focus != a.root || a.deaf || !a.open { return } else if a.chooser.open {
+        .Commit { text } => if a.s.focus != a.root || a.deaf || !a.open || a.launch.busy { return } else if a.chooser.open {
             a.chooser.field.half = ""
             a.chooser.field.insert(text)
             a.seek()
@@ -58,6 +64,7 @@ pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
         .Leave { root } => if root == a.root { a.moved(-1.0, -1.0) }
         // A click is meant, also one of a pointer that lay still while the keys were in use.
         .Down { root, button, x, y } => if root == a.root && button == LEFT_BUTTON { a.hand.quiet = false; a.moved(x, y); a.down() }
+            else if root == a.root && button == RIGHT_BUTTON { a.hand.quiet = false; a.moved(x, y); a.down_right()? }
         .Up { root, button, x, y } => if root == a.root && button == LEFT_BUTTON { a.moved(x, y); a.up()? }
         .Wheel { root, x, y, steps } => if root == a.root { a.wheel(x, y, steps) }
         .Rest { root, moving } => if root == a.root { if !moving { a.drift = 0.0 }; a.let_roll() }
@@ -69,9 +76,11 @@ fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
     if a.report.open { return .Page(a.report_at(x, y)) }
     if a.full.open { return .Full(a.full_at(x, y)) }
     if a.chooser.open { return a.chooser_at(x, y) }
+    if a.acts.id != "" { return a.on_acts(x, y) }
     if a.made_at(x, y) is .Some(n) { return .Made(n) }
-    if a.field_at().has(x, y) { return .Search }
     let (bx, by) = a.buttons_at()
+    if a.launch.busy { let r = button_rect(.Close); return if rect(bx + r.x, by, r.w, r.h).has(x, y) { .Close } else { .Nothing } }
+    if a.field_at().has(x, y) { return .Search }
     for which in [Spotted.Settings, Spotted.Close] { let r = button_rect(which); if rect(bx + r.x, by, r.w, r.h).has(x, y) { return which } }
     for n in 0..a.icons.len() { let r = a.icon_at[n]; if rect(a.spot.head.x + r.x, a.spot.head.y, r.w, r.h).has(x, y) { return .Source(a.icons[n]) } }
     if a.more_at() is .Some(r) && rect(a.spot.head.x + r.x, a.spot.head.y, r.w, r.h).has(x, y) { return .More }
@@ -83,7 +92,7 @@ fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
     let id = a.card_seen(a.place_under(x, y))
     if id == "" { return .Nothing }
     let index = a.place_of(id)
-    if a.offer_at(index, x, y) is .Some(n) { .Offer(index, n) } else { .Card(index) }
+    if a.offer_at(index, x, y) is .Some(n) { .Offer(index, n) } else { a.on_app(index, x, y) }
 }
 
 /// The pointer is at `x`, `y`, or gone.
@@ -113,7 +122,7 @@ pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     if a.hand.dragging { return }
     let at = if a.hand.quiet { Spotted.Nothing } else { a.spotted(a.hand.x, a.hand.y) }
     let was = a.hand.at
-    let hot: Option<u64> = match at { .Card(i) => .Some(i), .Offer(i, _) => .Some(i), .Deed(_) => a.hot, _ => .None }
+    let hot: Option<u64> = match at { .Card(i) => .Some(i), .Offer(i, _) => .Some(i), .Deed(_) => a.hot, .Acts(i) => .Some(i), .Again(i) => .Some(i), _ => .None }
     if a.hand.down is .Card(_) || a.hand.down is .Offer(_, _) || a.hand.down is .Deed(_) { at = if a.held.box.has(a.hand.x, a.hand.y) { a.hand.down } else { .Nothing }; hot = a.hot }
     if hot != a.hot {
         a.hot = hot
@@ -125,6 +134,7 @@ pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     a.light_offer()
     if at == was { return }
     if at is .Deed(_) || was is .Deed(_) { a.stale.bar = true }
+    a.light_app(was)
     if at is .Tab(_) || was is .Tab(_) { a.stale.tabs = true }
     if at is .Source(_) || was is .Source(_) || at == .More || was == .More { a.stale.icons = true }
     if at is .Choice(plugin) { a.point_at(plugin) }
@@ -133,7 +143,7 @@ pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     if at is .Page(_) || was is .Page(_) { a.stale.report = true }
     if at is .Full(_) || was is .Full(_) { a.full.stale = true }
     a.dirty = true
-    a.s.point_with(match at { .Nothing => 1, .Search => 9, .Page(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, .Full(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, .Choose(n) => if n == SEEK { 9 } else { 1 }, _ => 4 })
+    a.s.point_with(match at { .Nothing => 1, .Shut => 1, .Search => 9, .Page(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, .Full(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, .Choose(n) => if n == SEEK { 9 } else { 1 }, _ => 4 })
 }
 /// The pointer has rested on a card for a moment: its buttons come.
 pub fn App.warm(mut a: App) {
@@ -163,12 +173,14 @@ fn App.down(mut a: App) needs { Sys } {
             // Not where a button is about to come, and not what has come to where another card or a button was clicked.
             let id = a.card_seen(place)
             if twice || a.by_deeds(id, place, a.hand.x, a.hand.y) { id = "" }
-            a.held = Held { id, box: a.box_of(place) }
+            a.held = Held { app: a.meant(id), id, box: a.box_of(place) }
             if a.held.id != "" && a.slot_at(i) is .Some(s) { a.slots[s].press.to = 0.985; a.dirty = true }
         }
         .Deed(n) => a.held = Held { id: a.id_at(a.hot_was), deed: a.bar[n].clone(), box: a.deed_box(n) }
         // The question whether to replace a theme comes where the button to use it was clicked.
         .Offer(i, n) => a.held = Held { id: if twice { "" } else { a.id_at(i) }, box: a.offers(i)[n] }
+        .Acts(_) | .Again(_) | .Act(_) | .Back | .Shut => a.down_app(twice)
+        .Nothing => if a.acts.id != "" { a.down_app(twice) }
         // A card comes to where this button stood.
         .Way(_) => a.held = Held { box: rect(a.hand.x - 20.0, a.hand.y - 20.0, 40.0, 40.0) }
         .Search => if a.hears() {
@@ -191,11 +203,12 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.hand.dragging { a.hand.dragging = false; a.let_roll(); a.look_under(); return }
     // The compositor lets go of the button when the shelf closes: that is no click.
     if !a.open || began != a.hand.at { a.look_under(); return }
-    let Held { id, deed, box, .. } = std.mem.replace(mut a.held, Held {})
+    let Held { id, deed, box, app, .. } = std.mem.replace(mut a.held, Held {})
+    if a.up_app(began, id, app, box)? { return }
     if began is .Card(_) || began is .Offer(_, _) || began is .Deed(_) || began is .Way(_) { a.held = Held { box, until: std.sys.Clock.now() + TWICE } }
     let i = a.place_of(id)
     match began {
-        .Card(_) => { if i != AWAY { a.pick(i, false) }; a.use_card(id, a.s.pressed_ctrl())? }
+        .Card(_) => { if i != AWAY { a.pick(i, false) }; if app is .Some(m) { a.use_meant(m, a.s.pressed_ctrl())? } else { a.use_card(id, a.s.pressed_ctrl())? } }
         .Deed(_) => if i != AWAY { a.pick(i, false); a.deed(i, deed)? }
         .Offer(_, n) => if i != AWAY { a.pick(i, false); a.press_offer(i, n)? }
         .Tab(i) => a.choose_tab(i)
@@ -222,17 +235,18 @@ fn App.main_deed(a: App, index: u64, ctrl: bool) -> str {
 /// What Enter or a click does with the clip whose card it means.
 fn App.use_card(mut a: App, id: str, ctrl: bool) needs { Sys } fails { std.os.Errno } {
     let i = a.place_of(id)
+    if a.card_kind(id) == .App { a.use_app(id, ctrl)?; return }
     if a.item_at(i) is .Some(_) { a.deed(i, a.main_deed(i, ctrl))?; return }
-    // An entry of a list that is not shown any more.
-    if id.starts_with("e:") { return }
-    // The answer to a search has taken its place, and is not to see yet.
-    if id != "" { a.paste(yobu.base.Params { id: .Some(id.clone()), action: "paste" })? }
+    // The answer to a search has taken its place, and is not to see yet. An entry of a list that is not shown any more does nothing.
+    if id != "" && a.card_kind(id) == .Clip { a.paste(yobu.base.Params { id: .Some(id.clone()), action: "paste" })? }
 }
 
 /// Ctrl and a number does what Enter does. What somebody else wrote has to have stood whole at that place: where it did not, its card
 /// comes into view and is the chosen one, and the next key is for that.
 fn App.use_number(mut a: App, index: u64) needs { Sys } fails { std.os.Errno } {
     let id = a.numbered(index)
+    // A digit is easily pressed for a card that has just changed places: none starts a program.
+    if a.card_kind(id) == .App { return }
     let i = a.place_of(id)
     if a.item_at(i) is .Some(at) && is_foreign(a.items[at]) && id != a.chosen_seen() && id != a.card_whole(index) { a.pick(i, true); return }
     a.use_card(id, false)?
@@ -244,6 +258,7 @@ fn App.wheel(mut a: App, x: f64, y: f64, steps: f64) needs { Cairo, std.sys.Cloc
     a.hand.quiet = false
     if a.report.open { a.roll_page(if steps != 0.0 { steps * 60.0 } else { by }); return }
     if a.full.open { a.roll_full(if steps != 0.0 { steps * 60.0 } else { by }); return }
+    if a.acts.id != "" { a.roll_acts(if steps != 0.0 { steps } else { by / ROW_STEP }); return }
     if a.chooser.open { a.roll_chooser_to(a.chooser.roll.to + if steps != 0.0 { steps * ROW * 2.0 } else { by }); return }
     if steps == 0.0 { a.pull(by); return }
     // About one card a notch, from where the row is going already.
@@ -265,6 +280,7 @@ pub fn App.type_on(mut a: App, on: bool) needs { std.sys.Clock } {
 /// The search text is another: ask for its items.
 fn App.asked_other(mut a: App) needs { Sys } {
     a.peek_at("")
+    a.unsay()
     a.drop_made()
     a.talk.other = true
     a.talk.turned = false
@@ -276,6 +292,7 @@ fn App.asked_other(mut a: App) needs { Sys } {
 pub fn App.choose_tab(mut a: App, tab: u64) needs { Sys } {
     if a.tab == tab || tab >= a.tabs.len() { return }
     a.peek_at("")
+    a.unsay()
     a.drop_made()
     let clips = a.asks_history()
     a.tab = tab
@@ -300,14 +317,21 @@ fn App.paste(mut a: App, move p: yobu.base.Params) needs { Sys } fails { std.os.
 /// Does `name` with the item at `index` of the row.
 pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.Errno } {
     let .Some(at) = a.item_at(index) else { return }
-    if is_entry(a.items[at]) { if name == "paste" || name == "copy" { a.use_entry(at, name)? }; return }
+    match a.card_kind(a.items[at].id) {
+        .Clip => {}
+        .Entry => { if name == "paste" || name == "copy" { a.use_entry(at, name)? }; return }
+        // Nothing of it can be pasted, copied or kept.
+        .App | .Gone => return
+    }
     let p = yobu.base.Params { id: .Some(a.items[at].id.clone()), action: name.clone() }
     if a.items[at].placeholder && (name == "paste" || name == "copy") { a.tell("This one was too large to keep, so it cannot be pasted")?; return }
     match name {
         "paste" => a.paste(p)?
         "copy" => if a.send("action", p, .Act) { a.tell("Copied")? }
         "open" => {
-            if !opens(a.items[at]) || !a.send("action", p, .Open) { return }
+            // The daemon has the browser opened.
+            p.value = .Some("start")
+            if !opens(a.items[at]) || !a.send("action", p, .Act) { return }
             if a.hears() { a.hide() }
         }
         "use" => a.press_offer(index, 1)?
@@ -337,6 +361,7 @@ pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
             a.talk.undo.push(Gone { item, at, until: std.sys.Clock.now() + 5 * SECOND })
             a.count_edit(false)
             a.fill(left, .Refresh)
+            a.next_one = a.id_at(a.sel)
             a.tell_key(DELETED, UNDO)?
             a.note_gone()
         }
@@ -354,6 +379,7 @@ fn App.release(mut a: App, k: Key) needs { Sys } {
 
 fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     if !a.open { return }
+    if a.launch.busy { if k.sym == ESCAPE { a.hide() }; return }
     a.alt_alone = (k.sym == ALT_L || k.sym == ALT_R) && !k.ctrl && !k.logo && !k.shift
     a.caret_on = true
     a.quiet_hand()
@@ -371,6 +397,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     }
     if a.chooser.open { a.press_chooser(k)?; return }
     if a.press_full(k)? || a.press_made(k)? || a.press_answer(k)? { return }
+    if a.acts.id != "" { a.press_acts(k)?; return }
     let n = a.shown.len()
     if k.sym == ESCAPE { a.hide(); return }
     if k.sym == TAB || k.sym == BACK_TAB {
@@ -387,20 +414,24 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         if a.press_undo(k) { return }
         // Of the text in the field only what is picked there.
         if k.sym == 0x63 && !(a.typing && a.query.at != a.query.from) { if !k.again { a.deed(a.place_of(a.chosen_seen()), "copy")? }; return }
-        if k.sym == 0x73 { a.deed(a.sel, "star")?; return }
+        if k.sym == 0x73 { a.deed(a.place_of(a.marked_seen()), "star")?; return }
         if k.sym == 0x68 {
-            if a.item_at(a.sel) is .Some(at) && a.items[at].sensitive && !a.items[at].placeholder {
+            let i = a.place_of(a.marked_seen())
+            if a.item_at(i) is .Some(at) && a.items[at].sensitive && !a.items[at].placeholder {
                 // Its card may have been scrolled away.
-                a.pick(a.sel, true)
+                a.pick(i, true)
                 a.deed(a.sel, if a.look.peek == a.items[at].id { "hide" } else { "show" })?
             }
             return
         }
         if digit != 0 { if !k.again { a.use_number(digit - 1)? }; return }
+        if k.sym == 0x6b { let id = a.chosen_seen(); if a.card_kind(id) == .App { if !k.again { a.open_acts(id)? }; return } }
     }
     if k.sym == RETURN || k.sym == ENTER {
         if n == 0 && a.filled && !a.talk.asking && a.seen().many == 0 { a.go_way(0)?; return }
         let id = a.chosen_seen()
+        // The one that started the last one may still be down.
+        if k.again && a.card_kind(id) == .App { return }
         a.use_card(id, k.ctrl)?
         return
     }
@@ -416,7 +447,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         }
         PAGE_DOWN => { a.pick(a.sel + a.screenful(), true); return }
         PAGE_UP => { a.pick(a.sel - std.num.min(a.sel, a.screenful()), true); return }
-        DELETE => { a.deed(a.sel, "delete")?; return }
+        DELETE => { a.deed(a.place_of(a.marked_seen()), "delete")?; return }
         BACKSPACE => {
             if a.query.text == "" { a.choose_tab(0); return }
             a.query.go(a.query.text.len(), false)
@@ -465,7 +496,7 @@ fn App.type_key(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     let end = a.query.at == a.query.text.len() && a.query.from == a.query.at
     if k.sym == DOWN || k.sym == RIGHT && end && !k.shift { a.type_on(false); return }
     if k.sym == BACKSPACE && a.query.text == "" { a.choose_tab(0); return }
-    if a.query.spare(k) { a.deed(a.sel, "delete")?; return }
+    if a.query.spare(k) { a.deed(a.place_of(a.marked_seen()), "delete")?; return }
     if !k.ctrl && !k.alt && !k.logo && a.is_colon(k.text)? { return }
     match a.query.press(k) {
         .Changed => a.asked_other()

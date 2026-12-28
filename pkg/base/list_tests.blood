@@ -288,3 +288,42 @@ test "lists: a file is opened only when it is one, and small enough" {
         for name in ["big", "link", "none", "."] { let r = try List.open("$dir/$name"); assert r is .Err(e) && e.why == "the list cannot be read" }
     }
 }
+
+/// Applications as the daemon writes them: an id, a name, other words and a heading.
+fn by_name() -> List fails { Fault } {
+    List.read_by_name(std.bytes.of_str("org.mail\tPostwing\tpackages mail E-Mail\tInternet\nb\tBurl Mail\tmessages\tWork\nc\tMail\tletters post\tInternet\nd\tMailroom Desk\t\tWork\nmail\tLowtide\taudio\t-\ne\tİzlek Görüntü\tharita Görünüm\tTools").view_of())?
+}
+
+test "lists: one that is searched by name goes by how well the name fits, then by the uses" {
+    let l = by_name()?
+    l.used([use_of("org.mail", 90), use_of("b", 5), use_of("d", 40), use_of("mail", 70)])
+    // The whole name, the beginning of one, all words in the name, the rest.
+    assert found(l, "mail", 99) == "c d b org.mail"
+    assert found(l, "Mai", 99) == "d c b org.mail"
+    assert found(l, "desk mail", 99) == "d"
+    // Within each of them by the uses, and nothing typed is by those alone.
+    assert found(l, "", 99) == "org.mail mail d b c e"
+    assert found(l, "m", 99) == "d c b org.mail"
+    assert found_in(l, "Work", "mail", 99) == "d b"
+    // An id is not to see, so it is no name: nobody finds one by it.
+    assert found(l, "org", 99) == ""
+    // The same lines as any other list: the uses first.
+    let other = List.read(std.bytes.of_str("a\tMail Desk\nc\tMail").view_of())?
+    other.used([use_of("a", 90)])
+    assert found(other, "mail", 99) == "a c" && other.found_by(0, "mail").is_empty()
+}
+
+test "lists: by which of the other words something was found" {
+    let l = by_name()?
+    for (i, typed, words) in [(0u32, "mail", "mail"), (0, "e", "E-Mail"), (0, "post mail", "mail"), (0, "postw", ""), (0, "pack mail", "packages mail"), (0, "mail ma", "mail"), (0, "", ""), (1, "mail", ""), (1, "mess burl", "messages"), (3, "mail", "")
+        , (5, "HARİTA", "harita"), (5, "gor", ""), (5, "gorunu", "Görünüm"), (4, "audio", "audio")] {
+        assert std.text.join(l.found_by(i, typed), " ") == words
+    }
+}
+
+test "letters: where a typed word begins one of a text" {
+    for (text, typed, there) in [("Nacre Mail", "mail", "Mail"), ("Mailroom", "MAIL", "Mail"), ("İzlek Seyahat", "iz", "İz"), ("Görüntü", "goru", "Görü"), ("cafe\u{301}s", "cafe", "cafe\u{301}"), ("ISIRIK", "ısırık", "ISIRIK"), ("Mail mail", "ma", "Ma|ma")
+        , ("a1 b", "b a", "a|b"), ("Nacre", "acre", ""), ("Nacre", "", ""), ("", "a", ""), ("Mailroom", "m mail", "Mail"), ("ma", "mail", ""), ("風の通り道", "風", "風"), ("… Mail", "mail", "Mail")] {
+        assert std.text.join([text[a.to_u64()..b.to_u64()].clone() for (a, b) in places_of(text, typed)], "|") == there
+    }
+}

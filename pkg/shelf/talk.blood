@@ -4,7 +4,7 @@ namespace yobu.shelf
 /// What a request to the daemon was for; its answers come in the same order.
 @derive(Copy, Eq)
 pub enum Want {
-    Nothing, Query, Back, Act, Open, Details, Scan, Settings, Save, Tally, Count, Added, Removed, Offered, Mine, Kept, Status, Cleared
+    Nothing, Query, Back, Act, Details, Scan, Settings, Save, Tally, Count, Added, Removed, Offered, Mine, Kept, Status, Cleared
     /// `sources`, and `source_data` with a list behind its answer.
     Sources, Source
     /// `query`, only to know which kinds of clips there are.
@@ -13,6 +13,8 @@ pub enum Want {
     Plugins, Plugin, Look, Allowed
     /// `run`, and `run_result` with two texts behind its answer. The end of one is an `Act`, and so is `entry`.
     Run, Result
+    /// `start` of an application.
+    Start
 }
 
 @derive(Copy, Eq)
@@ -68,8 +70,10 @@ pub struct Talk {
     /// How many items the next answer may bring, and whether there may be more.
     pub many: u64 = PAGE
     pub more: bool = false
-    /// The lists that were asked for, by the plugin and its turn, in the order of the answers.
-    pub lists: Vec<(i64, i64)> = []
+    /// The lists that were asked for, by the plugin and its turn, in the order of the answers, and the digest that was handed over.
+    pub lists: Vec<(i64, i64, str)> = []
+    /// Which starts of applications wait for their answer.
+    pub starts: Vec<u64> = []
     /// The settings let links be looked up, and pictures be read.
     pub links_on: bool = true
     pub reads_on: bool = true
@@ -83,6 +87,9 @@ fn Talk.change(mut t: Talk, first: bool, same: Change) -> Change {
     t.turned = false
     if anew { if turned { .Tab } else { .Other } } else if turned { .Rest } else { same }
 }
+
+/// Whether a list of this source is on its way.
+fn Talk.brings(t: Talk, card: yobu.base.SourceCard) -> bool { t.lists.any(|x| x.0 == card.plugin && x.1 == card.turn) }
 
 /// Items asked for at a time.
 const PAGE: u64 = 100
@@ -246,6 +253,7 @@ pub fn App.hear(mut a: App) -> bool needs { Sys } fails { std.os.Errno } {
         a.talk.daemon.close(false)
         a.talk.wants.clear()
         a.talk.lists.clear()
+        a.talk.starts.clear()
         a.talk.owed = .None
         a.sources_known = false
         a.leave_here()
@@ -334,13 +342,6 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
             a.leave_out(mut items)
         }
         .Act => if !r.ok { a.complain(why)? }
-        .Open => {
-            if !r.ok { a.complain(why)?; return }
-            let c = std.json.Cursor.new(std.bytes.of_str(r.data).view_of())
-            let url = c.str_or("url", "") ?? ""
-            // The daemon has parsed it again; still, nothing but a web address leaves here.
-            if url.starts_with("https://") || url.starts_with("http://") { open_link(move url) }
-        }
         .Details => {
             if a.sheet_for != a.here(.Search) || !a.open { return }
             if !r.ok { a.complain(why)?; return }
@@ -360,6 +361,7 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
         .Plugin => a.plugin_done(r)?
         .Allowed => a.allowed(r)?
         .Run => a.made_began(r)?
+        .Start => a.app_started(r)?
         .Nothing | .Source | .Look | .Result => {}
     }
 }
@@ -383,6 +385,7 @@ fn App.complain(mut a: App, why: str) needs { Sys } fails { std.os.Errno } {
 /// Has a preview made for the item at `at`, unless one is there or on its way.
 pub fn App.want_preview(mut a: App, at: u64) needs { Sys } {
     let kind = a.items[at].kind.clone()
+    if kind == APP { a.want_icon(a.items[at].id); return }
     if a.items[at].placeholder || a.items[at].sensitive && (kind == "url" || a.items[at].id != a.look.peek) || kind != "image" && kind != "file" && !(kind == "url" && a.cfg.link_previews() && a.items[at].metadata.quiet != .Some(true)) { return }
     let id = a.items[at].id.clone()
     let created = a.items[at].created_at
@@ -398,17 +401,23 @@ pub fn App.want_preview(mut a: App, at: u64) needs { Sys } {
         if s.created == created && (path == "" || (std.sys.Fs.exists(path) ?? false)) { return }
     }
     if a.talk.seen.len() > 128 {
-        // The cards in the row keep theirs: they are drawn again when they move out and back in.
-        let old = std.mem.take(mut a.talk.seen)
-        for s in a.slots { if old.remove(s.id) is .Some(x) { a.talk.seen.insert(s.id.clone(), x) } }
+        a.thin_previews()
     }
     a.talk.seen.insert(id.clone(), Seen { created })
     if kind == "url" { if !a.talk.looking(id) { a.talk.links.push(id) }; return }
-    if !a.talk.lens.open() { reap(); a.talk.lens = Pipe.start([yobu.base.sibling("yobu-lens"), "preview"], true); a.talk.lens_owes = 0 }
     let box = picture_box(a.items[at], a.spot.card_w, a.spot.card_h) ?? rect(0.0, 0.0, a.spot.card_w, a.spot.card_h)
     let w = (box.w * a.scale).round().to_u32()
     let h = (box.h * a.scale).round().to_u32()
-    if !a.talk.lens.say(std.json.encode(yobu.base.PreviewAsk { id: id.clone(), kind, w, h })) { a.settle_preview(id, .Failed, yobu.base.Preview {}, .None); return }
+    a.ask_lens(yobu.base.PreviewAsk { id, kind, w, h })
+}
+/// The cards in the row keep theirs: they are drawn again when they move out and back in.
+fn App.thin_previews(mut a: App) {
+    let old = std.mem.take(mut a.talk.seen)
+    for s in a.slots { let id = if s.app is .Some(_) { a.icon_key(s.id) } else { s.id.clone() }; if old.remove(id) is .Some(x) { a.talk.seen.insert(id, x) } }
+}
+fn App.ask_lens(mut a: App, ask: yobu.base.PreviewAsk) needs { Sys } {
+    if !a.talk.lens.open() { reap(); a.talk.lens = Pipe.start([yobu.base.sibling("yobu-lens"), "preview"], true); a.talk.lens_owes = 0 }
+    if !a.talk.lens.say(std.json.encode(ask)) { a.settle_preview(ask.id, .Failed, yobu.base.Preview {}, .None); return }
     a.talk.lens_owes += 1
     a.talk.lens_end = .Some(std.sys.Clock.now() + 20 * SECOND)
 }
@@ -417,7 +426,7 @@ fn App.settle_preview(mut a: App, id: str, stand: Stand, move preview: yobu.base
     a.talk.seen.insert(id.clone(), Seen { created, stand, preview, link })
     // A card that shows an earlier answer fades to this one, unless that knew more.
     let more = if a.talk.seen.get_view(id) is .Some(s) { if s.link is .Some(l) { l.image_path != "" } else { true } } else { false }
-    for i in 0..a.slots.len() { if a.slots[i].id == id && stand == .Ready && (more || !a.slots[i].pictured) { a.slots[i].whole = false } }
+    for i in 0..a.slots.len() { if (a.slots[i].id == id || id.starts_with(ICON) && a.icon_key(a.slots[i].id) == id) && stand == .Ready && (more || !a.slots[i].pictured) { a.slots[i].whole = false } }
     a.dirty = true
 }
 
@@ -495,8 +504,9 @@ pub fn App.hear_lens(mut a: App) needs { Sys } {
         // It died over one of these: the next program is asked for them when their cards come into view again.
         if a.talk.lens_owes > 0 {
             for x in a.items {
-                let asked = if a.talk.seen.get_view(x.id) is .Some(s) { s.stand == .Asked } else { false }
-                if asked && x.kind != "url" { let _ = a.talk.seen.remove(x.id) }
+                let id = a.seen_by(x)
+                let asked = if a.talk.seen.get_view(id) is .Some(s) { s.stand == .Asked } else { false }
+                if asked && x.kind != "url" { let _ = a.talk.seen.remove(id) }
             }
         }
         a.talk.lens_owes = 0
@@ -513,7 +523,7 @@ pub fn App.late_lens(mut a: App) needs { Sys } {
     if !stuck { return }
     for i in 0..a.items.len() {
         if a.items[i].kind == "url" { continue }
-        let id = a.items[i].id.clone()
+        let id = a.seen_by(a.items[i])
         if a.talk.seen.get_view(id) is .Some(s) { if s.stand != .Asked { continue } }
         a.settle_preview(id, .Failed, yobu.base.Preview {}, .None)
     }
@@ -564,11 +574,16 @@ pub fn Talk.drop_previews(mut t: Talk) needs { Posix, std.os.Libc } {
 /// The preview of an item is known, or known not to come.
 fn App.preview_ready(a: App, index: u64) -> bool {
     let .Some(at) = a.item_at(index) else { return false }
-    if a.talk.seen.get_view(a.items[at].id) is .Some(s) { s.stand != .Asked && s.created == a.items[at].created_at } else { false }
+    let id = a.seen_by(a.items[at])
+    if id == "" { return true }
+    if a.talk.seen.get_view(id) is .Some(s) { s.stand != .Asked && s.created == a.items[at].created_at } else { false }
 }
 /// What a preview adds to its card, with the picture read from its file.
 fn App.preview_of(a: App, item: yobu.base.Item) -> Option<Extra> needs { std.sys.Fs, std.sys.Env } {
-    let .Some(s) = a.talk.seen.get_view(item.id) else { return .None }
+    let id = a.seen_by(item)
+    // Nobody has to be asked about an application without a picture.
+    if id == "" { return .Some(Extra {}) }
+    let .Some(s) = a.talk.seen.get_view(id) else { return .None }
     if s.stand == .Asked || s.created != item.created_at { return .None }
     let picture: Option<Bitmap> = .None
     if s.link is .Some(l) { picture = picture_in(l.image_path, l.w, l.h) } else { picture = picture_in(s.preview.path, s.preview.w ?? 0, s.preview.h ?? 0) }
@@ -580,6 +595,7 @@ fn App.words_of(a: App, at: u64) -> str {
     let out = if x.metadata.theme is .Some(t) { t.name.clone() } else if is_entry(x) { "${x.title}${x.subtitle}${x.preview}" } else { "${x.title}${x.preview}" }
     if x.kind == "file" || x.kind == "url" { out = unescape(out) }
     if x.source is .Some(s) { out.push(s.name) }
+    if x.kind == APP && a.app_of(x.id) is .Some(c) { for y in c.acts { out.push(y.title) } }
     if a.talk.seen.get_view(x.id) is .Some(s) {
         out.push(s.preview.excerpt ?? "")
         if s.link is .Some(l) { out.push(l.title); out.push(l.description) }

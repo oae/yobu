@@ -145,10 +145,12 @@ then Enter means nothing until the card is there (`Sight.lets`). One that Ctrl+Z
 the chosen card is out of sight, Enter takes the newest list, because nobody has seen that place, and so does a number
 with Ctrl for a place where no card was drawn (`numbered`). An entry of somebody else's list has to have stood there
 whole for a number (`card_whole`), with the panel in its place: where it did not, the key chooses it and brings it into
-view (`use_number`), and the next one pastes it. A card is no card where its buttons are, whether they show yet or not,
-nor for the second click of two on what has come to that place after the first, whether that was on a card or on a
-button of the empty shelf. A button of the mouse that is let go after the shelf has closed was no click: the compositor
-does that by itself.
+view (`use_number`), and the next one pastes it. No number starts an application. Delete, Ctrl+S and Ctrl+H take the
+same card as Enter; Delete again at once takes the one that the mark went to (`App.next_one`). A shelf that is called
+while it closes begins at the first card, and until that is to see no key means one. A card is no card where its buttons
+are, whether they show yet or not, nor for the second click of two on what has come to that place after the first,
+whether that was on a card or on a button of the empty shelf. A button of the mouse that is let go after the shelf has
+closed was no click: the compositor does that by itself.
 
 ## Previews: `yobu-lens preview`, started by the shelf
 
@@ -161,7 +163,17 @@ Other `previewKind`s are today's (`collection`, `directory`, `text`, `none`), or
 It gets bytes from the daemon with `payload`. Cache key: clip id + created time, so a reused id never shows an old picture.
 The newest 48 pictures are kept; the daemon deletes those of a deleted clip.
 For the picture of an application the line is `{"id":"e:7:1:2","kind":"icon","w":154,"h":154,"name":"sample-paint"}`: `name` is the word in
-`AppCard.icon`, and `id` that of the card. It only comes back with the answer and is never a part of a file's name. (To come.)
+`AppCard.icon`, and `id` that of the card. It only comes back with the answer and is never a part of a file's name. The answer's
+`previewKind` is `icon`, or `mask` for one that is only a shape and gets the colour of the words (`-symbolic`).
+
+- **Where it lies** (`pkg/lens/icon.blood`): in the theme that qt6ct, GTK or KDE is set to, in what that comes from, in `hicolor`, then in
+  `pixmaps`; in each the folder whose size is nearest. These folders are looked for once in the life of the lens, some 5 ms. A whole
+  path is read as it is.
+- **What is drawn**: a regular file of at most 512 KB that is a PNG or an SVG by its first bytes. Blood's `svg` leaves out some
+  things without a word, so an SVG with one of them (`BEYOND`, a `mask`, a style sheet that is not KDE's) is not drawn, and neither is one that
+  comes out empty: then it is a PNG of the same name, or none, and the card has the first letter of the name.
+- The file is `icon-HASH-SIZE.bgra`, by the BLAKE3 of the word. The newest 32 are kept, counted for themselves: applications throw no
+  picture of a clip out.
 
 ## Link previews: `yobu-link`, one URL each
 
@@ -664,8 +676,8 @@ picture without a result stays covered.
 ## Opening links
 
 The daemon runs in a sandbox, so it never starts a browser. `action open` copies the item and answers
-`{"activated":12,"action":"open","url":"https://.."}`; the client (shelf or CLI) runs `xdg-open` with that URL as one argument.
-As a systemd unit (`SYSTEMD_EXEC_PID` is its own id) the shelf puts `systemd-run --user --scope` before it (`open_link`).
+`{"activated":12,"action":"open","url":"https://.."}`; the command runs `xdg-open` with that URL as one argument, in its own
+terminal. The shelf asks for `"value":"start"`: then the daemon has systemd start it, and answers without the URL.
 
 ## Sources in the shelf
 
@@ -756,6 +768,27 @@ any more count as wide as they are tall. With `ends` set a tab and the end of a 
 reads `# /`. `lay` puts U+202D in front of each line for that, if there is such a letter, so the bytes of the layout are not those
 of the text (`Text.ahead`, for the first line), and such a text can have no tints. One that has to stay on a single line may hold
 no line end: pango would not keep to the order after it.
+
+## Applications on the shelf
+
+`apps.blood` has all that is only for them: where things stand on the card (`measure`, `stand`), how it is drawn, starting, and Actions.
+Everything else of the row, the ring and the search is the same as for other sources. `App.card_kind(id)` says what a card is.
+
+- **What a key does with a card is what was to see.** `Meant` is the card, the digest and the `AppDeed` as they were drawn. It goes from the
+  slot to `Sight` with the frame, and to `Held` with a press of the mouse; `App.meant` gives it out, and nobody asks the list instead.
+  An entry of Actions counts only once a frame with the Actions was on the screen.
+- **The keyboard first, then the start.** A window that opens while the shelf still has the keyboard stays behind, for good, and only fast
+  programs show it. So `App.start_app` calls `Stage.give_up`: it asks for an activation token with the serial of the key or the click, lets go
+  of the grab and of the keyboard, and has the compositor answer (`wl_display.sync`). With that answer (`Input.Heard`) and not before
+  `App.ask_start` asks the daemon. A token that has not come by then is not waited for. It takes some 6 ms.
+- Until the daemon answers (`Launch.busy`) the card says "Starting…" or "Switching…", and only Close does anything, and Escape as long as the
+  keyboard is not gone. On its way out the shelf still says so. After a failure it takes the keyboard back, the card says why, and that stays until the person goes on.
+- The source is asked for its applications each time somebody comes to it. `Source.old` says that a list from before is there and an answer
+  on its way: no card shows then, so none changes where it is seen. When only windows opened or closed the cards are drawn again in place.
+- A line of the list has the other words of an application, and `List.read_by_name` has the search count the name before how often
+  it was used. `List.found_by` gives the words for "Keyword: mail".
+- `Ring.more` is the button "Actions" of the chosen card, a surface of its own as what Enter does is. While that application starts it has
+  only the ground, or the three dots of the card below would come to light.
 
 ## How the shelf moves
 

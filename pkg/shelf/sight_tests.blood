@@ -79,6 +79,8 @@ fn keys_at_any_moment(dir: str, list: bool, seed: u64, turns: u64) -> u64 needs 
     let must = false
     let may = false
     let did: u64 = 0
+    // The one that the mark went to with the last Delete.
+    let next_one = ""
     for turn in 0..turns {
         let _ = d.pasted()
         let what = r.roll(16)
@@ -94,12 +96,24 @@ fn keys_at_any_moment(dir: str, list: bool, seed: u64, turns: u64) -> u64 needs 
                 if mine != "" && !d.a.shown.any(|at| worth(d.a.items[at]) == mine) { mine = "" }
             }
             5 => { let x = clip("text", false); x.id = "$next"; x.preview = "Made-up words $next"; next += 1; there.insert(0, x.clone()) ?? (); hits.insert(0, x) ?? (); d.a.obey(yobu.base.Event { event: "changed" })? }
-            6 => if list && d.a.shown.len() > 0 { d.a.ask_list(2, "x"); if d.a.talk.lists.len() == 1 { d.hand_over(SOME[r.roll(3)])?; mine = ""; e.row += 1 } }
-            7 => { d.a.type_on(false); mine = ""; d.press(Key { sym: DELETE })? }
+            6 => if list { d.a.ask_list(2, "x"); if d.a.talk.lists.len() == 1 { d.hand_over(SOME[r.roll(3)])?; mine = ""; e.row += 1 } }
+            7 => {
+                d.a.type_on(false)
+                let (seen, many, hidden) = (if d.a.flying { e.before.clone() } else { e.last.clone() }, d.a.talk.undo.len(), !d.a.in_sight(d.a.start(d.a.sel), d.a.seen().scroll))
+                let known = seen.row == e.row && (hidden || mine == d.worth_at(d.a.sel))
+                mine = ""
+                d.press(Key { sym: DELETE })?
+                if d.a.talk.undo.len() > many {
+                    let got = worth(d.a.talk.undo[many].item)
+                    did += 1
+                    if !known && got != next_one && got != seen.on && !seen.cards.any(|x| x.says == got) { note("Delete took $got, which nobody has seen"); assert false }
+                    next_one = d.worth_at(d.a.sel)
+                }
+            }
             8 => if d.a.talk.undo.len() > 0 && !list { d.press(LAST.clone())?; mine = d.worth_at(d.a.sel); must = true }
             9 => d.a.wheel(500.0, 200.0, [1.0f64, -1.0, 4.0, -4.0][r.roll(4)])
             10 => if r.roll(3) == 0 {
-                // Called while it closes: it is the first card's again once that is there.
+                // Called while it closes: it begins at the first card again.
                 d.a.hide()
                 for _ in 0..2 { d.tick(mut e)? }
                 d.a.show("made-up", std.sys.Clock.now())?
@@ -107,7 +121,6 @@ fn keys_at_any_moment(dir: str, list: bool, seed: u64, turns: u64) -> u64 needs 
                 mine = ""
                 e.row += 1
                 d.hasty = false
-                for _ in 0..3 { d.tick(mut e)? }
             }
             _ => {
                 d.a.type_on(false)

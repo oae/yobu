@@ -391,7 +391,9 @@ test "cards: only a plain number is an id, and a clip is asked for by its id" {
         }
         assert why(try answer(yobu.base.PreviewAsk { id: "1", kind: "image", w: 0, h: 4 }, places)) == "invalid_request"
         assert why(try answer(yobu.base.PreviewAsk { id: "1", kind: "image", w: 4, h: 4 }, places)) == "unavailable"
-        assert answer_line("nonsense", places).error == .Some("invalid_request")
+        let icons = std.sync.Mutex.new(Icons.open())
+        defer { let _ = icons.into_inner() }
+        assert answer_line("nonsense", places, icons).error == .Some("invalid_request")
         let png = image.png_encode(solid(8, 8, [0, 0, 255, 255]))?
         let replies = std.bytes.Bytes.new()
         replies.push_str("{\"ok\":true,\"data\":{\"mime\":\"image/png\",\"size\":${png.len()},\"created\":99},\"error\":null}\n")
@@ -400,7 +402,7 @@ test "cards: only a plain number is an id, and a clip is asked for by its id" {
         defer std.os.close(move listener) ?? ()
         scope {
             let served = fork { daemon(listener, replies.view_of()) }
-            let card = answer_line("{\"id\":\"5\",\"kind\":\"image\",\"w\":2,\"h\":2}", places)
+            let card = answer_line("{\"id\":\"5\",\"kind\":\"image\",\"w\":2,\"h\":2}", places, icons)
             assert card.error is .None && card.id == "5" && card.path == "$at/previews/5-99-2x2.bgra" && card.size == .Some(png.len())
             assert served.join_ok() == "{\"method\":\"payload\",\"params\":{\"id\":\"5\"}}\n"
             assert std.sys.Fs.read(card.path)? == [255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255]
@@ -454,5 +456,10 @@ test "pictures: the newest stay, and one left half written goes after a minute" 
         assert std.sys.Fs.list(at)?.len() == 49 && std.sys.Fs.exists("$at/9-1-2x2.bgra.00ff.tmp")?
         prune(at, now + 2 * MINUTE)
         assert std.sys.Fs.list(at)?.len() == 48 && !std.sys.Fs.exists("$at/9-1-2x2.bgra.00ff.tmp")?
+        // Pictures of applications push out only one another.
+        for i in 0..40 { std.sys.Fs.write("$at/icon-$i-96.bgra", [1, 2])? }
+        prune(at, now)
+        let all = std.sys.Fs.list(at)?
+        assert all.len() == 48 + 32 && [e.name.clone() for e in all if e.name.starts_with("icon-")].len() == 32
     }
 }

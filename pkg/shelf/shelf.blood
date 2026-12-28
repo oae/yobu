@@ -33,6 +33,8 @@ pub struct Parts {
     pub light: Node = Node {}
     pub flash: Node = Node {}
     pub bar: Node = Node {}
+    /// What a click does with the application below the pointer.
+    pub hint: Node = Node {}
     pub search: Node = Node {}
     pub glow: Node = Node {}
     pub tabs: Node = Node {}
@@ -170,6 +172,8 @@ pub struct App {
     pub sight_was: Sight = Sight {}
     pub flying: bool = false
     pub anew: bool = false
+    /// The card that the mark went to with the last Delete, until it is seen there: who goes on deleting means that one.
+    pub next_one: str = ""
 
     /// The tabs of the chosen source and the chosen one of them, where they stand, and how much of them is there.
     pub tabs: Vec<Tab> = clip_tabs([], false, "")
@@ -221,6 +225,10 @@ pub struct App {
     pub full: Full = Full {}
     pub made: Made = Made {}
     pub chooser: Chooser = Chooser {}
+    pub launch: Launch = Launch {}
+    pub acts: Acts = Acts {}
+    /// The card below the pointer says what a click does.
+    pub hinted: bool = false
 }
 
 /// The settings that count now: the ones being tried out, or the saved ones.
@@ -270,9 +278,12 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     a.leave_here()
     a.opening += 1
     a.open = true
+    a.launch = Launch { turn: a.launch.turn }
+    a.ring.stale = true
+    a.ring.more_stale = true
     a.typing = false
     a.query.set("")
-    a.src = 0
+    a.src = a.home()
     a.guest = 0
     a.tab = 0
     a.settling = true
@@ -286,13 +297,21 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     a.talk.many = PAGE
     a.talk.turned = false
     a.look.now = std.sys.Clock.wall().ns / 1000000000
-    if a.root == 0 { a.filled = false; a.build()? } else {
+    let anew = a.root == 0
+    if anew { a.filled = false; a.build()? } else {
         a.s.take_clicks(a.root)
         a.s.listen(a.root, a.hears())
+        // What one offered, or why it did not start, was for the time before.
+        for x in mut a.slots { if x.app is .Some(_) { x.fresh = false } }
         // As if opened anew: the first tab, its first card, and no sheet over them.
         a.talk.other = true
         if a.report.open { a.close_report() }
         a.close_full()
+        // Until the mark is to see there, no key means the card that had it before.
+        a.pick(0, false)
+        a.next_one = ""
+        a.sight_was.chosen = .Some("")
+        a.sight.chosen = .Some("")
         a.arrange()
     }
     // Without a screen there is nothing to show.
@@ -300,6 +319,7 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     a.slide_in()
     a.talk.beat_at = .Some(now)
     a.ask_sources()
+    a.ask_apps(anew)
     a.ask()
     a.ask_kinds()
 }
@@ -379,9 +399,11 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     let made = a.s.node(root)
     a.ring_was.key = a.s.node(root)
     a.ring.key = a.s.node(root)
+    a.ring_was.more = a.s.node(root)
+    a.ring.more = a.s.node(root)
     a.pin.node = a.s.node(root)
     a.parts = Parts {
-        lip, made, flash: a.s.node(root), bar: a.s.node(root), icons: a.s.node(root), light: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
+        lip, made, flash: a.s.node(root), hint: a.s.node(root), bar: a.s.node(root), icons: a.s.node(root), light: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
         buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), menu: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
         full: a.s.node(root), tip: a.s.node(root)
     }
@@ -431,8 +453,10 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
     // Drawn again when they are next placed: the size does not fit any more.
     a.ring.painted = -1.0
     a.ring.stale = true
+    a.ring.more_stale = true
     a.ring_was.painted = -1.0
     a.ring_was.stale = true
+    a.ring_was.more_stale = true
     a.edge.w = 0.0
     a.parts.caret.w = 0.0
     // A narrow screen has room for fewer icons.
@@ -453,6 +477,9 @@ pub fn App.hide(mut a: App) needs { Sys } {
     // It is not drawn again on its way out.
     a.query.set("")
     a.wanted = ""
+    // The card says it as long as it is to see, but nothing is asked for any more.
+    a.launch.ask = .None
+    a.acts = Acts {}
     a.chooser.back = false
     a.drop_made()
     a.open = false
@@ -484,13 +511,13 @@ fn App.drop_parts(mut a: App) needs { Cairo } {
     let panel = a.panel
     if panel.sub != 0 { a.s.leave(mut panel) }
     a.panel = panel
-    for n in [p.lip, p.made, p.flash, p.bar, p.icons, p.light, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.menu, p.note, p.report, p.full, p.tip] { a.s.drop_node(n) }
+    for n in [p.lip, p.made, p.flash, p.hint, p.bar, p.icons, p.light, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.menu, p.note, p.report, p.full, p.tip] { a.s.drop_node(n) }
     a.slots = []
     a.tab_at.clear()
     a.lift_chooser()
     a.icon_at.clear()
     a.field_w = 0.0
-    for n in [a.ring.node, a.ring.key, a.ring_was.node, a.ring_was.key, a.pin.node, a.veil.node, a.edge] { a.s.drop_node(n) }
+    for n in [a.ring.node, a.ring.key, a.ring.more, a.ring_was.node, a.ring_was.key, a.ring_was.more, a.pin.node, a.veil.node, a.edge] { a.s.drop_node(n) }
     a.ring = Ring {}
     a.ring_was = Ring {}
     a.pin = Pin {}
@@ -530,6 +557,7 @@ fn App.forget(mut a: App) needs { Sys } {
     a.full = Full {}
     a.made = Made {}
     a.chooser = Chooser { turn: a.chooser.turn }
+    a.launch = Launch { turn: a.launch.turn }
     a.look.icons = Icons.open(a.look.icons.scale)
     a.look.uncover()
     a.look.words = ""
@@ -622,7 +650,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.step_rings(dt)
     a.step_pin(dt)
     // Not before the third: Hyprland gives a window that has only just come the wrong place of the pointer.
-    if a.open && !a.unasked && a.hears() && a.frames > 2 && !a.s.holding() { a.s.hold(a.root) }
+    if a.open && !a.unasked && a.hears() && a.frames > 2 && !a.s.holding() && !a.launch.busy { a.s.hold(a.root) }
     a.recall()
     a.ask_more()
     a.lay()?
@@ -668,9 +696,12 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
 
     if a.stale.bar && a.hot is .Some(_) { a.draw_bar()? }
     let bar = a.parts.bar
-    let (bx, by, lit): (f64, f64, f64) = if a.slot_at(a.hot_was) is .Some(i) { let (x, y) = a.foot_at(i, bar.w); (x, y, hot * a.part_of(i)) } else { (0.0, 0.0, 0.0) }
-    let _ = a.s.place(mut bar, bx + dx, by + dy, 1.0, lit, row)
+    let (bx, by, lit): (f64, f64, f64) = if a.slot_at(a.hot_was) is .Some(i) { let (x, y) = a.foot_at(i, bar.w); (x, y, hot * a.part_of(i) * a.pointed(i)) } else { (0.0, 0.0, 0.0) }
+    let _ = a.s.place(mut bar, bx + dx, by + dy, 1.0, if a.bar.is_empty() { 0.0 } else { lit }, row)
     a.parts.bar = bar
+    let hint = a.parts.hint
+    let _ = a.s.place(mut hint, bx + bar.w - 9.0 - hint.w + dx, by - a.spot.card_h + FOOT + 6.5 + dy, 1.0, if a.hinted { lit } else { 0.0 }, row)
+    a.parts.hint = hint
 
     a.lay_made(dx, dy, fade, row)?
     a.lay_head(dx, dy, steady)?

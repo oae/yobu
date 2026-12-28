@@ -1,0 +1,255 @@
+/// The pictures of applications: where the one for a word lies, and what of it is drawn. Nothing else in Yobu knows of the folders of
+/// icon themes. The word comes from a file that anybody can have written, and the picture too: a word leads to a regular file of a
+/// known size or to nothing, and what cannot be drawn just as it is counts as none.
+namespace yobu.lens
+
+const ICON_BYTES: u64 = 524_288
+/// How the names of its files begin, those of clips never.
+const ICON: str = "icon-"
+/// The longest side of a picture that is asked for.
+const ICON_MOST: u32 = 512
+/// Folders of one theme, and themes that come one from the other.
+const PARTS_MOST: u64 = 4000
+const THEMES_MOST: u64 = 24
+
+/// The folders to look in for pictures of `want` pixels, the best first. They are looked for once in the life of this program. Where
+/// themes and settings lie is read from the environment before there is a second thread, which must not do that.
+struct Icons { bases: Vec<str>, config: str, want: u32 = 0, spots: Vec<str> = [] }
+fn Icons.open() -> Icons needs { std.sys.Env } {
+    Icons { bases: icon_bases(), config: std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${std.sys.Env.var_non_empty("HOME") ?? "/nonexistent"}/.config" }
+}
+
+/// The folders that hold themes, those of the person first.
+fn icon_bases() -> Vec<str> needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? "/nonexistent"
+    let out: Vec<str> = ["$home/.icons", "${std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"}/icons"]
+    for d in (std.sys.Env.var_non_empty("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share").split(":") {
+        if d.starts_with("/") && !yobu.base.one_of(out, "$d/icons") { out.push("$d/icons") }
+    }
+    out
+}
+/// The value of `key` under the heading `group` of a settings file.
+fn setting(text: str, group: str, key: str) -> str {
+    let here = false
+    for line in text.lines() {
+        let l = line.trim_view()
+        if l.starts_with("[") { here = l == group; continue }
+        if !here || !l.starts_with(key) { continue }
+        let rest = l[key.len()..].trim_view()
+        if rest.starts_with("=") { return "${rest[1..].trim_view()}".replace("\"", "") }
+    }
+    ""
+}
+/// The themes that the person has chosen, wherever that is written down.
+fn chosen_themes(config: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for (file, group, key) in [("qt6ct/qt6ct.conf", "[Appearance]", "icon_theme"), ("gtk-3.0/settings.ini", "[Settings]", "gtk-icon-theme-name")
+        ("gtk-4.0/settings.ini", "[Settings]", "gtk-icon-theme-name"), ("kdeglobals", "[Icons]", "Theme")] {
+        let raw = std.sys.Fs.read_regular_bounded("$config/$file", 65536) catch { std.sys.IoError { .. } => continue }
+        let name = setting(std.text.from_utf8_lossy(raw.view_of()), group, key)
+        if name != "" { out.push(name) }
+    }
+    out
+}
+
+/// A folder of a theme, as its index says it.
+struct Part { name: str, kind: str = "Threshold", size: u64 = 0, scale: u64 = 1, low: Option<u64> = .None, high: Option<u64> = .None, slack: u64 = 2, apps: bool = false }
+/// How far its pictures are from `want` pixels.
+fn Part.far(p: Part, want: u64) -> u64 {
+    let (low, high) = match p.kind {
+        "Fixed" => (p.size, p.size)
+        "Scalable" => (p.low ?? p.size, p.high ?? p.size)
+        _ => (std.num.max(p.size, p.slack) - p.slack, p.size + p.slack)
+    }
+    if want < low * p.scale { low * p.scale - want } else if want > high * p.scale { want - high * p.scale } else { 0 }
+}
+/// The folders of a theme in the order of its index, and the themes it comes from.
+fn index_of(text: str) -> (Vec<Part>, Vec<str>) {
+    let parts: Vec<Part> = []
+    let more: Vec<str> = []
+    let named: Set<str> = Set.new()
+    let first = false
+    let on = false
+    for line in text.lines() {
+        let l = line.trim_view()
+        if l == "" || l.starts_with("#") { continue }
+        if l.starts_with("[") && l.ends_with("]") {
+            let name = l[1..l.len() - 1].clone()
+            first = name == "Icon Theme"
+            on = !first && named.contains(name) && parts.len() < PARTS_MOST
+            if on { parts.push(Part { name: name.clone(), apps: name.split("/").any(|x| x == "apps") }) }
+            continue
+        }
+        if !first && !on { continue }
+        let eq = l.find("=") catch { std.NotFound { .. } => continue }
+        let key = l[0..eq].trim_view()
+        let v = l[eq + 1..].trim()
+        if first {
+            if key == "Directories" || key == "ScaledDirectories" { for d in v.split(",") { if d.trim() != "" && !d.contains("..") { named.insert("${d.trim()}") } } }
+            else if key == "Inherits" { for m in v.split(",") { more.push("${m.trim()}") } }
+            continue
+        }
+        let n = std.num.min(std.num.parse_u64(v) ?? 0, 100000)
+        let at = parts.len() - 1
+        match key {
+            "Type" => parts[at].kind = v.clone()
+            "Size" => parts[at].size = n
+            "Scale" => parts[at].scale = std.num.max(n, 1)
+            "MinSize" => parts[at].low = .Some(n)
+            "MaxSize" => parts[at].high = .Some(n)
+            "Threshold" => parts[at].slack = n
+            "Context" => parts[at].apps = parts[at].apps || v == "Applications"
+            _ => {}
+        }
+    }
+    (parts, more)
+}
+
+/// Looks for the folders, unless they are known for this size.
+fn Icons.look(mut a: Icons, want: u32) needs { std.sys.Fs, std.os.Libc } {
+    if a.want == want { return }
+    a.want = want
+    a.spots = []
+    let bases = a.bases.clone()
+    let names = chosen_themes(a.config)
+    let done: Vec<str> = []
+    let i: u64 = 0
+    while i <= names.len() && i < THEMES_MOST {
+        // All of them fall back to this one in the end.
+        let last = i == names.len()
+        let name = if last { "hicolor" } else { names[i].clone() }
+        i += 1
+        if !last && (name == "" || name == "hicolor" || name.contains("/") || name.starts_with(".") || yobu.base.one_of(done, name)) { continue }
+        done.push(name.clone())
+        let parts: Vec<Part> = []
+        for b in bases {
+            let raw = std.sys.Fs.read_regular_bounded("$b/$name/index.theme", 1_048_576) catch { std.sys.IoError { .. } => continue }
+            let (found, more) = index_of(std.text.from_utf8_lossy(raw.view_of()))
+            parts = found
+            // What a theme comes from stands right behind it.
+            let at = i
+            for m in more { if !last { names.insert(at, m.clone()) ?? (); at += 1 } }
+            break
+        }
+        // How well it fits, and which folder it is, whatever leads there.
+        let here: Vec<(u64, u64, str)> = []
+        for n in 0..parts.len() { for k in 0..bases.len() {
+            let path = "${bases[k]}/$name/${parts[n].name}"
+            if folder_at(path) is .Some(inode) { here.push(((if parts[n].apps { 0u64 } else { 1u64 << 60 }) + (parts[n].far(want.to_u64()) << 24) + (n << 8) + k, inode, path)) }
+        } }
+        here.sort_by_key(|s| s.0)
+        // A theme leads many of its folders to the same place.
+        let same: Set<u64> = Set.new()
+        for s in here { if !same.contains(s.1) { same.insert(s.1); a.spots.push(s.2.clone()) } }
+    }
+    for b in bases { a.spots.push(b.clone()) }
+    for b in bases { if b.ends_with("/icons") && !b.ends_with("/.icons") { a.spots.push("${b[0..b.len() - 6]}/pixmaps") } }
+}
+/// The number of a folder, also when a link leads to it: `Fs.stat` looks at the link itself.
+fn folder_at(path: str) -> Option<u64> needs { std.os.Libc } {
+    let d = std.os.DirFd.open_dir(path) catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move d)
+    let st = std.os.zero_statx()
+    d.statx_self(0x7ff, mut st) catch { std.os.Errno { .. } => return .None }
+    .Some(st.ino)
+}
+
+/// Where the picture for `name` lies, with one of the endings `ends`. A whole path is taken as it is.
+fn Icons.find(a: Icons, name: str, ends: [str]) -> Option<str> needs { std.os.Libc } {
+    if name == "" || name.starts_with(".") || !name.starts_with("/") && (name.len() > 200 || name.contains("/")) || name.contains("\u{0}") { return .None }
+    if name.starts_with("/") {
+        for end in ends { if name.ends_with(".$end") { return .Some(name.clone()) } }
+        return .None
+    }
+    let root = std.os.DirFd.open_dir("/") catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move root)
+    let path = std.bytes.Bytes.with_capacity(512)
+    // Some words already end like a file.
+    for whole in [false, true] {
+        if whole && !name.ends_with(".png") && !name.ends_with(".svg") { break }
+        for d in a.spots { for end in ends {
+            path.clear()
+            path.push_str(d)
+            path.push_byte('/')
+            path.push_str(name)
+            if whole { if !name.ends_with(end) { continue } } else { path.push_byte('.'); path.push_str(end) }
+            if std.os.DirFd.access_bytes(root, path.view_of(), 0) { return .Some(path.clone().into_str_lossy()) }
+        } }
+    }
+    .None
+}
+
+/// What the package for SVG leaves out or draws otherwise: a PNG of the same name is taken then, or none.
+const BEYOND: [str; 5] = ["<radialGradient", "<pattern", "<text", "<image", "<foreignObject"]
+fn is_beyond(s: str) -> bool {
+    for b in BEYOND { if s.contains(b) { return true } }
+    if refers(s, "clip-path") || refers(s, "mask") { return true }
+    // One style sheet is known, that of KDE's icons, while they use only the first of its colours.
+    s.contains("<style") && (!s.contains(".ColorScheme-Text") || s.replace("\"ColorScheme-Text\"", "").contains("\"ColorScheme-"))
+}
+/// Whether `word` is used with something else in the file, as in `mask="url(#a)"` and `mask: url(#a)`.
+fn refers(s: str, word: str) -> bool {
+    for rest in s.split(word) {
+        let r = rest.trim_start()
+        if !r.starts_with("=") && !r.starts_with(":") { continue }
+        r = r[1..].trim_start()
+        if r.starts_with("\"") || r.starts_with("'") { r = r[1..].trim_start() }
+        if r.starts_with("url") { return true }
+    }
+    false
+}
+/// KDE's icons take their colour from a style sheet of one form, `.ColorScheme-Text { color:#232629; }`, which the package does not
+/// read.
+fn dressed(s: str) -> str {
+    let from = s.find(".ColorScheme-Text") catch { std.NotFound { .. } => return s.clone() }
+    let at = s[from..].find("color:") catch { std.NotFound { .. } => return s.clone() }
+    let color = s[from + at + 6..s.floor_char_boundary(std.num.min(from + at + 20, s.len()))].trim_start()
+    if color.len() < 7 || !color.starts_with("#") { return s.clone() }
+    s.replace("currentColor", color[0..color.floor_char_boundary(7)])
+}
+
+/// The picture for `name` in a square of `px`, not premultiplied. One of pixels that is not half as large is made for the tile that the
+/// shelf puts behind it, and never grows to more than twice its size.
+fn Icons.draw(a: Icons, name: str, px: u32) -> image.Image needs { std.sys.Fs, std.os.Libc } fails { Failed } {
+    let gone = Failed { code: "unavailable" }
+    for ends in [["png", "svg"], ["png", "png"]] {
+        let .Some(path) = a.find(name, ends) else { fail gone }
+        let b = std.sys.Fs.read_regular_bounded(path, ICON_BYTES) catch { _ => fail gone }
+        // By what it is and not by its name.
+        if !b.view_of().starts_with(b"\x89PNG\r\n\x1a\n") {
+            let s = std.text.from_utf8_slice(b.view_of()) catch { _ => fail gone }
+            if !s.contains("<svg") { fail gone }
+            if is_beyond(s) { continue }
+            let r = svg.render(std.bytes.of_str(dressed(s)), px.to_u64(), px.to_u64()) catch { _ => fail gone }
+            // One that comes out empty says nothing.
+            let i: u64 = 3
+            while i < r.pixels.len() && r.pixels[i] == 0 { i += 4 }
+            if i < r.pixels.len() { return image.Image { w: r.width.to_u32(), h: r.height.to_u32(), pixels: r.pixels } }
+            continue
+        }
+        let got = decode(b.view_of())?
+        let most = std.num.max(got.w, got.h)
+        let box = if most * 2 < px { px * 44 / 96 } else { px }
+        let k = std.num.min(box.to_f64() / most.to_f64(), 2.0)
+        let w = std.num.max((got.w.to_f64() * k).round(), 1.0).to_u32()
+        let h = std.num.max((got.h.to_f64() * k).round(), 1.0).to_u32()
+        if got.w == w && got.h == h { return got }
+        return image.resample(got, w, h, if k < 1.0 { .Box } else { .Bilinear }) catch { e => fail code_of(e) }
+    }
+    fail gone
+}
+
+fn icon_card(ask: yobu.base.PreviewAsk, icons: std.sync.Mutex<Icons>, dir: str) -> yobu.base.Preview
+    needs { std.sys.Fs, std.sys.Random, std.os.Libc } fails { Failed }
+{
+    if ask.w == 0 || ask.w != ask.h || ask.w > ICON_MOST || ask.name.len() > 4096 { fail Failed { code: "invalid_request" } }
+    let here = icons.with { mut a => a.look(ask.w); a.clone() }
+    let got = here.draw(ask.name, ask.w)?
+    let px = move got.pixels
+    premultiply(mut px)
+    // Drawn anew each time: another theme has another picture for the same word.
+    let path = "$dir/$ICON${yobu.base.hex(std.hash.blake3(std.bytes.of_str(ask.name)))[0..32]}-${ask.w}.bgra"
+    yobu.base.write_private(path, px.view_of()) catch { _ => fail Failed { code: "unavailable" } }
+    // One that is only a shape gets its colour where it is shown.
+    yobu.base.Preview { preview_kind: if ask.name.ends_with("-symbolic") { "mask" } else { "icon" }, path, w: .Some(got.w), h: .Some(got.h) }
+}

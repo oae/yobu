@@ -96,6 +96,13 @@ plugins are all plausible.
   supported images are bounded to 16 MiB, 8192 px per side, and 20 megapixels;
   UTF-8 text is bounded to 256 KiB and suppressed when it resembles a secret.
   Derived image previews live only in the private session cache.
+- The picture of an application is looked for, read and drawn by `yobu-lens` alone,
+  because anybody can have written the file, and the word that leads to it. That
+  word is a name in the folders of the icon themes or a whole path, and leads to
+  a regular file of at most 512 KB that is a PNG or an SVG by what is in it. An
+  SVG can name no other file and no address: the decoder has no way to open one.
+  The shelf gets rows of pixels. One that is made to cost much keeps a core busy
+  for two seconds at most in our tests, and the cards do not wait for it.
 - OCR and object detection run offline in one low-priority worker using embedded
   models. Inputs are limited to supported compressed images, 16 MiB for local
   files, 25 MiB for direct captures, 8192 px per side, and 20 megapixels. Local

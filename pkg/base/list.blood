@@ -19,8 +19,9 @@ const TONES: u32 = 0x1f3ff
 @derive(Copy)
 struct Row { text: u32, name: u32, tones: u32, index: u32, group: u32, uses: u32 = 0, hidden: bool = false, toneless: bool = false }
 
-/// A list in memory: what is shown of it, and its words in the form that is searched. Nothing else of the file is kept.
-pub struct List { priv shown: str, priv index: std.bytes.Bytes, priv rows: Vec<Row>, priv groups: Vec<str> }
+/// A list in memory: what is shown of it, and its words in the form that is searched. Nothing else of the file is kept, but for one
+/// that is searched by name (`read_by_name`): `said` has the other words of each entry as they were written, on a line of its own.
+pub struct List { priv shown: str, priv index: std.bytes.Bytes, priv rows: Vec<Row>, priv groups: Vec<str>, priv by_name: bool = false, priv said: str = "" }
 
 fn not(why: str) -> Fault { Fault { why: why.clone() } }
 
@@ -29,10 +30,14 @@ pub fn List.open(path: str) -> List needs { std.sys.Fs } fails { Fault } {
     List.read(raw.view_of())?
 }
 
-pub fn List.read(raw: [u8]) -> List fails { Fault } {
+pub fn List.read(raw: [u8]) -> List fails { Fault } { List.read_as(raw, false)? }
+/// The same for a list where how well the name fits counts for more than how often something was used, as with applications: who types
+/// the name of one gets that, whatever was used more.
+pub fn List.read_by_name(raw: [u8]) -> List fails { Fault } { List.read_as(raw, true)? }
+fn List.read_as(raw: [u8], by_name: bool) -> List fails { Fault } {
     if raw.len() > LIST_BYTES { fail not("the list is larger than 1 MB") }
     let text = std.text.from_utf8_slice(raw) catch { _ => fail not("the list is not plain text (UTF-8)") }
-    let l = List { shown: "", index: std.bytes.Bytes.new(), rows: [], groups: [""] }
+    let l = List { shown: "", index: std.bytes.Bytes.new(), rows: [], groups: [""], by_name }
     let known: Map<str, u32> = Map.new()
     let at: u64 = 0
     while at < text.len() {
@@ -84,6 +89,7 @@ fn List.add(mut l: List, line: str, mut known: Map<str, u32>) fails { Fault } {
         l.index.push_byte(NAME)
     }
     if words != "" { l.index.push_byte(WORDS); push_words(mut l.index, words); l.index.push_byte(' ') }
+    if l.by_name { l.said.push(words); l.said.push("\n") }
     if group == "" { if !l.rows.is_empty() { row.group = l.rows[l.rows.len() - 1].group } }
     else if group != "-" {
         row.group = known.lookup(group) ?? l.groups.len().to_u32()
@@ -245,7 +251,8 @@ pub fn List.hide_tones(mut l: List, i: u32) { l.rows[i.to_u64()].toneless = true
 /// At most `most` entries, of those under the heading `group` unless that is "", that have for each typed word one that begins
 /// with it. The entry whose own text was typed comes first, in whatever skin tone. Then come those that have every typed word
 /// whole. In both what was used most, then those with the typed as a whole name, as the beginning of one, with its words
-/// in the names, then the others, each in the order of the list. With nothing typed that is every entry.
+/// in the names, then the others, each in the order of the list. With nothing typed that is every entry. A list that is searched by
+/// name goes by those four first, and within each by the uses; what is pasted is not looked at there.
 pub fn List.search(l: List, typed: str, group: str, most: u64) -> Vec<u32> {
     let only: u32 = 0
     if group != "" {
@@ -282,10 +289,12 @@ pub fn List.search(l: List, typed: str, group: str, most: u64) -> Vec<u32> {
             at = std.bytes.find(l.index, at, l.index.len(), asked.view_range(a, b))
             if at == l.index.len() { break }
             while i + 1 < l.rows.len() && l.rows[i + 1].index.to_u64() <= at { i += 1 }
-            if l.rank(i, asked, words) is .Some(rank) && !same_sign(l.text(i.to_u32()), whole) { keys.push(l.key(rank / 4 + 1, rank % 4, i)) }
+            if l.rank(i, asked, words) is .Some(rank) {
+                if l.by_name { keys.push(l.key(rank % 4, 0, i)) } else if !same_sign(l.text(i.to_u32()), whole) { keys.push(l.key(rank / 4 + 1, rank % 4, i)) }
+            }
             at = l.index_end(i)
         }
-        for i in 0..l.rows.len() { if same_sign(l.text(i.to_u32()), whole) { keys.push(l.key(0, 0, i)) } }
+        if !l.by_name { for i in 0..l.rows.len() { if same_sign(l.text(i.to_u32()), whole) { keys.push(l.key(0, 0, i)) } } }
     }
     let out: Vec<u32> = []
     keys.sort_u64()
@@ -338,4 +347,33 @@ fn List.rank(l: List, i: u64, asked: std.bytes.Bytes, words: Vec<(u64, u64)>) ->
     let names = std.bytes.find_byte(l.index, from, to, WORDS)
     for (a, b) in words { if std.bytes.find(l.index, from, names, asked.view_range(a, b)) == names { return .Some(begun + 3) } }
     .Some(begun + 2)
+}
+
+/// The words of `i` that a search for `typed` found and that no name of it has, as they were written. None for a list that is not
+/// searched by name.
+pub fn List.found_by(l: List, i: u32, typed: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !l.by_name { return out }
+    let at: u64 = 0
+    for _ in 0..i { at = std.text.find_byte_in(l.said, at, l.said.len(), '\n') + 1 }
+    let words = l.said[at..std.text.find_byte_in(l.said, at, l.said.len(), '\n')].clone()
+    let from = l.rows[i.to_u64()].index.to_u64()
+    let names = std.bytes.find_byte(l.index, from, l.index_end(i.to_u64()), WORDS)
+    let asked = std.bytes.Bytes.new()
+    push_words(mut asked, typed)
+    let a: u64 = 0
+    while a < asked.len() {
+        let b = std.bytes.find_byte(asked, a + 1, asked.len(), ' ')
+        let one = asked.view_range(a, b)
+        a = b
+        if std.bytes.find(l.index, from, names, one) < names { continue }
+        for word in words.split(" ") {
+            let there = std.bytes.Bytes.new()
+            push_words(mut there, word)
+            if std.bytes.find(there, 0, there.len(), one) == there.len() { continue }
+            if !one_of(out, word) { out.push(word.clone()) }
+            break
+        }
+    }
+    out
 }
