@@ -2,7 +2,7 @@
 import base64, ctypes, http.server, json, os, signal, socket, ssl, statistics, subprocess, sys, threading, time
 # The parts in files of their own: each has `test(t)`, where `t` is this file. Without the name of the folder Python does not look here.
 sys.path.insert(0, "/tmp/e2e")
-import allow, apps, made, sources, systemd
+import allow, apps, everything, made, sources, systemd
 
 BIN, HOME, RUN = "/tmp/bin", "/tmp/home", "/tmp/run"
 YOBU, DB = BIN + "/yobu", HOME + "/.local/share/yobu/yobu.db"
@@ -883,7 +883,7 @@ def test():
     ok("what the desktop wants is no error when the daemon went meanwhile", late == (0, "", ""), late)
 
     long_texts(code)
-    for part in (sources, systemd, allow, apps, made):
+    for part in (sources, systemd, allow, apps, everything, made):
         part.test(sys.modules["__main__"])
     unreadable_history()
     damaged_history()
@@ -1248,6 +1248,7 @@ def measure():
     print(f"wake-ups in 20 s of doing nothing: {idle()}")
     print("memory with 1000 clips:", facts())
     apps.measure(sys.modules["__main__"], shelf, facts, idle)
+    everything.measure(sys.modules["__main__"], Shelf())
     stop(daemon)
 
 

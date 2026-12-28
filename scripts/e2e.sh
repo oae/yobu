@@ -2,7 +2,7 @@
 # The five built programs together, cut off from this session: a private home, runtime folder, D-Bus, keyring,
 # network and compositor, made-up clips, wl-clipboard as the other application and a script as the shelf.
 #   scripts/build.sh && scripts/build-test-plugins.sh && scripts/e2e.sh        what has to work, about a minute and a half
-#   scripts/e2e.sh measure                    memory, wake-ups and times with 1000 clips, then with 160 applications, about a minute and a half
+#   scripts/e2e.sh measure                    memory, wake-ups and times with 1000 clips, with 160 applications and with 4000 clips, about two minutes
 # YOBU_BIN: folder with the programs, build/ by default. YOBU_OLD_DB and YOBU_OLD_KEY (hex): also open a copy of
 # a history written by the older Rust program. Needs bubblewrap, dbus, gnome-keyring, libsecret, wl-clipboard,
 # pango, python with gobject, curl, openssl, iproute2, and a C compiler with wlroots.
@@ -45,7 +45,9 @@ old=()
 # A network of its own, where page.test has a public address. The right to look at other programs is for `measure` and
 # for the wall of yobu-plug.
 network='ip link set lo up; ip address add 93.184.216.34/32 dev lo; echo 0 >/proc/sys/net/ipv4/ip_unprivileged_port_start; exec "$@"'
-exec timeout -k 2 180 unshare --map-root-user --net bash -euc "$network" - bwrap --die-with-parent --new-session \
+limit=180
+[[ ${1:-} != measure ]] || limit=300
+exec timeout -k 2 $limit unshare --map-root-user --net bash -euc "$network" - bwrap --die-with-parent --new-session \
   --unshare-user --unshare-pid --unshare-ipc --uid 1000 --gid 1000 --cap-add CAP_SYS_PTRACE --ro-bind / / --dev /dev --proc /proc --tmpfs /home --tmpfs /root --tmpfs /run --tmpfs /tmp --tmpfs /var/tmp \
   --ro-bind "$bin" /tmp/bin --ro-bind "$work" /tmp/work --ro-bind "$here/e2e" /tmp/e2e --ro-bind-try "$root/build/test-plugins" /tmp/plugins \
   --ro-bind "$work/hosts" /etc/hosts --ro-bind "$work/nsswitch.conf" /etc/nsswitch.conf \

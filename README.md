@@ -27,6 +27,8 @@ These are screenshots of the program itself in Hyprland, with made-up clips.
 - Has every emoji beside the clipboard, found by name in English and Turkish (the cards show the English one), and takes
   [lists of your own](docs/LISTS.md): signs, snippets, whatever you paste often. Yobu asks before it uses one, and nothing
   in a list runs.
+- Searches all of them at once in a place of its own, "Search all": the clipboard, the emoji, your lists and applications take turns,
+  in the order you choose in the settings.
 - Lets you switch each part off: the clipboard, the emoji, reading pictures, looking links up.
 - Without a key from the Secret Service it keeps history in memory only and says so. It never writes a plain database.
 
@@ -107,7 +109,8 @@ Ctrl+C copies the chosen card, Alt switches favourites and all, Delete removes t
 with the cursor at its end) and Ctrl+Z brings it back within five seconds, Ctrl+1 to 9 pastes one of the first nine
 cards, Ctrl+Enter or Ctrl+click opens a link, or uses a theme. The icons before the search are what can fill the
 shelf: the clipboard, the emoji, lists. Alt+1 to 9 goes to one of them and takes along what you typed, and `:` as the
-first letter goes to the emoji. Alt+0 shows all of them, with a field to find one by its name; when there are more
+first letter goes to the emoji. Alt+A goes to Search all, and each card there does what it does in its own place: a clip is
+pasted, an application starts. Alt+0 shows all of them, with a field to find one by its name; when there are more
 than six, a click on "…" behind the icons does too. An entry of a list that does not fit on its card opens with Enter,
 and is pasted by one more once you have seen its end. Where the card of an entry that somebody else wrote is not wholly
 in view, Ctrl and its number first bring it there, and the next press pastes it. What counts is the card you saw when the
@@ -136,6 +139,9 @@ rule.
 
 `~/.config/yobu/config.toml`, or the gear button. History keeps 1000 items for 30 days within 256 MiB; favourites
 do not count. [`config.default.toml`](config.default.toml) shows every setting.
+
+The page Search all of the settings has a row for the clipboard and for each plugin that brings cards of its own: drag them into your
+order, or use Alt and the arrows, and switch off what should not be found there. It stays in its own place all the same.
 
 Link previews are off until you allow network access:
 

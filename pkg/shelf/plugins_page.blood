@@ -45,6 +45,8 @@ pub fn App.open_plugins(mut a: App) needs { Sys } fails { std.os.Errno } {
 /// Asks what is there. One question at a time: what changes until its answer comes is asked for after it.
 fn App.ask_plugins(mut a: App) needs { Sys } {
     if a.prefs.root == 0 { return }
+    // The page Search all is about them, and the search finds it by their names.
+    a.ask_sources()
     a.prefs.plugins.stale = a.talk.wants.contains(.Plugins)
     if a.prefs.plugins.stale { return }
     let _ = a.send("plugins", yobu.base.Params {}, .Plugins)
@@ -247,6 +249,7 @@ fn App.opens(a: App, l: Line) -> bool { !l.has_plugin() && l.key != "" || a.row_
 /// one that is not in view, so not drawn yet.
 fn App.leads(a: App, piece: u64, cell: u64) -> bool {
     let line = a.prefs.lines[piece - LINES].clone()
+    if line.kind == .Rank { return true }
     if cell == 0 { a.has_switch(line) && !is_idle(a.prefs.conf, line.key) } else { line.kind == .Gate || a.opens(line) }
 }
 /// The keyboard goes to the row before or after the one that `on` belongs to, if there is one. The next Enter is meant for that.
@@ -254,14 +257,14 @@ fn App.next_row(mut a: App, on: Place, step: i64) -> bool needs { Sys } fails { 
     let i = on.piece.to_i64() + step
     while i >= LINES.to_i64() && i < (LINES + a.prefs.lines.len()).to_i64() {
         let piece = i.to_u64()
-        if a.prefs.kind(piece) == .Entry && a.leads(piece, 1) { a.prefs.plugins.calm = 0; a.focus_on(Place { piece, cell: if a.leads(piece, on.cell) { on.cell } else { 1 } })?; return true }
+        if a.prefs.kind(piece).is_row() && a.leads(piece, 1) { a.prefs.plugins.calm = 0; a.focus_on(Place { piece, cell: if a.leads(piece, on.cell) { on.cell } else { 1 } })?; return true }
         i += step
     }
     false
 }
-/// The keyboard goes to the first row of the page Plugins, if that shows and has one.
+/// The keyboard goes to the first row of the page, if it shows and has rows.
 fn App.first_row(mut a: App) -> bool needs { Sys } fails { std.os.Errno } {
-    a.prefs.page == PLUGINS_PAGE && a.prefs.built == .Some(PLUGINS_PAGE) && a.next_row(Place { piece: LINES - 1, cell: 1 }, 1)?
+    (a.prefs.page == PLUGINS_PAGE || a.prefs.page == ORDER_PAGE) && a.prefs.built == .Some(a.prefs.page) && a.next_row(Place { piece: LINES - 1, cell: 1 }, 1)?
 }
 
 /// Where a plugin comes from, by the part of its name before the "/".
@@ -344,7 +347,7 @@ fn App.site_lines(a: App) -> Vec<Line> needs { std.sys.Clock } {
 fn App.lines_now(mut a: App, page: u64) -> Vec<Line> needs { Sys } {
     if page == THEMES { return a.theme_lines() }
     let wide = a.prefs.view().w
-    let out = if page == PLUGINS_PAGE { a.fit_rows(); a.narrowed() } else {
+    let out = if page == PLUGINS_PAGE { a.fit_rows(); a.narrowed() } else if page == ORDER_PAGE { a.order_lines(wide) } else {
         a.fitted(page, match page { WROTE_PAGE => a.site_lines(), ONE_PAGE => a.one_lines(wide), _ => lines_of(page) }, wide)
     }
     stack(mut out)
@@ -479,8 +482,10 @@ fn same_words(a: Vec<Line>, b: Vec<Line>) -> bool {
 
 /// Letters that need other fonts than the usual ones wait for them once, with the page still closed.
 fn App.fonts_there(mut a: App) -> bool needs { Sys } {
-    if !is_about_plugins(a.prefs.page) { return true }
-    let all = ""
+    // Which sources there are is known in a moment.
+    if a.prefs.page == ORDER_PAGE && a.talk.wants.contains(.Sources) { a.prefs.dirty = true; return false }
+    if !is_about_plugins(a.prefs.page) && a.prefs.page != ORDER_PAGE { return true }
+    let all = std.text.join([x.card.title.clone() for x in a.sources], "")
     for x in a.rows() { all.push(x.title); all.push(x.by); all.push(x.why) }
     if a.prefs.one.look is .Some(x) { all.push(x.title); all.push(x.by); all.push(x.version); all.push(x.about); all.push(x.from) }
     if !a.s.fonts.await(all, NOTE) { return true }

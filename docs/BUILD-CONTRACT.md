@@ -426,6 +426,9 @@ same functions for it, `pkg/base/search_all.blood`.
 - **`total`** in the answer to `query` is for the tab of the clipboard; the shelf counts the hits of lists itself. It is there only when
   `count` asked for it. For one letter and 4,000 clips the number takes 1.2 ms, as long as a word a tenth of that: 24 clips with it are
   some 0.8 ms slower than 100 without it. When fewer clips came than were asked for, that is the number and nothing is counted.
+- **What is typed there goes to nobody but the daemon**, which looks through the clips with it; lists and applications are searched in
+  the shelf. `scripts/e2e/everything.py` counts the starts of `yobu-plug`: one for each plugin for applications when the shelf opens
+  there, none for a letter. `scripts/e2e.sh measure` prints how long a letter takes in 4,000 clips; 7.6 ms is the limit.
 
 | `[search_all]`, `Config.search_all` | Names, as `SourceCard.name` has them: where from, then the id |
 |---|---|
@@ -924,7 +927,7 @@ later, with `base_revision`. A change that keeps less history deletes items at t
 first, like network permission, deleting the analysis and restoring the defaults. When another program changed the
 file, the window shows its settings, and says so when a change made in the window was lost by that.
 
-The list at the side has General, Themes and Plugins. The other pages open from a row of the page Plugins or by the
+The list at the side has General, Themes, Plugins and Search all. The other pages open from a row of the page Plugins or by the
 search, which knows the words of all of them, also the names of settings that went. A page of its own has the way back at
 its head, and Escape takes it. `PAGES` counts them (`prefs_pages.blood`), and `prefs_tests.blood` has a table of every
 setting there ever was, with its page.
@@ -972,6 +975,23 @@ is meant by them, all rows stay.
   when there are more than 64, a change in one that is not watched shows when the page opens again.
 - `Sought` and `App.draw_counts` (names with numbers, one of them chosen) know nothing of plugins, for another list that
   needs the same.
+
+**The page Search all** (`order_page.blood`) has a row (`Kind.Rank`) for each of `SearchAll.rows`, and changes the settings only with
+`put` and `turn`. `App.open_order` opens the window at it. It asks `sources` with the window and is not built before the answer, and
+when others come (`App.mind_order`) it is another page. The search finds it by the names on it too, but a name leads there only when no
+other page has it.
+
+- A row is held once the pointer has gone 5 px with it (`Order.pull`). What is under the hand is a second drawing above all rows
+  (`LIFTED`, made anew for each, because the last surface lies on top); its own place shows it pale and the others stay where they are.
+  The settings change when it is dropped, and are saved once, as always. At the ends of the page it rolls.
+- Escape, leaving the window, losing the keyboard, other sources and other settings from outside put it back, and nothing is saved. No
+  other key means anything while it is held.
+- With Alt and the arrows, Home or End a row goes the same way without a hand. It keeps the keyboard, and stops at the ends.
+- Each row that has another place now goes there in 0.1 s from wherever it was (`Order.from`), so one move can follow the other. The
+  moved one lies above them on its way. `Order.way` has to be at its end when nobody moves: the window draws as long as it is not.
+- A source that has to be unlocked has a row, with its switch off. With one source there is nothing to hold and no Alt+A, and the page
+  says where another one comes from.
+- `order_page_tests.blood` does all this with a made-up daemon, also in any order; `scripts/e2e/everything.py` has the file.
 
 **Allow** (`allow_page.blood`) is the page of a plugin with two buttons more. What the plugin says of itself stands in a
 box, in the typeface of code, sign by sign (`Type.exact`: no arrow for `->`), with a sign for each character that cannot be

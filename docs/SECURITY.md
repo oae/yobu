@@ -210,6 +210,8 @@ plugins are all plausible.
   Between a hostile plugin and you stand the kernel and the processor alone.
   No plugin gets a clip yet. What starts `yobu-plug` so far are Yobu's tests, `yobu doctor`, `yobu plugin build`, and the
   daemon when it reads a `plugin.json` or has your applications put in order.
+- What you type in the search stays in Yobu, also at "Search all": the daemon looks through your clips for it, and Yobu's own window
+  through your lists and applications. No plugin gets a word of it, none is started for it, and it stands in no log.
 - **Applications** is off until you have allowed it, also the one that comes with Yobu. The code of such a plugin gets the names,
   the search words and the kinds of your applications, and answers with up to six headings and a number for each application: its
   place. It does not get what you use, which windows are open, what you type, or where anything lies, and cannot start anything: Yobu
