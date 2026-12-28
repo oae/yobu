@@ -717,6 +717,8 @@ is meant by them, all rows stay.
   them. The list at the side shows which pages have them, and Down goes into the rows, or to the first of those pages when there
   is no row. From another page words lead to the first page that has them, "clipboard" or "emoji" to that page and not to its
   row (`App.best_page`); the arrows go through all of those pages, and after the last one into the rows.
+- A list without an icon has the first letter of its name (`Pen.letter`), here as in the bar and the panel. Before it was allowed
+  it has the mark of all plugins: its name is nobody's word yet.
 - `mark_colors` gives the mark of a hit, here and in the panel with all sources, for the ground that the words stand on.
 - `Installed.rows` has all rows, fitted once for a width (`App.fitted`); `App.narrowed` takes from them what the words and
   the choice leave, and counts. Every row is as tall as the tallest of all, so nothing changes its height while somebody
