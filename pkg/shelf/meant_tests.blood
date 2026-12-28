@@ -39,6 +39,56 @@ fn replaced_when_empty(dir: str) needs { Sys, std.sys.Clock.TestControl } fails 
     } }
 }
 
+/// Delete, Ctrl+S and Ctrl+H mean the card with the mark that was to see, as Enter does, and not what the newest answer has there.
+fn deleted_as_it_was_seen(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.direct_paste = false
+    let cover = dozen()
+    for x in mut cover { x.sensitive = true }
+    for how in ["delete", "delete in the field", "star", "show"] {
+        d.a.query.set("")
+        d.a.asked_other()
+        while d.a.talk.asking { d.say(cover.clone())? }
+        let _ = d.rest()?
+        d.a.type_on(how == "delete in the field")
+        let _ = d.did()
+        // Other words, and what they find has another first card. Nobody has seen it yet.
+        d.a.query.set("o")
+        d.a.asked_other()
+        let less = cover.clone()
+        less.retain(|x| x.id != SECRET)
+        while d.a.talk.asking { d.say(less.clone())? }
+        assert d.a.id_at(d.a.sel) == PLAIN_ONE && d.a.chosen_seen() == SECRET
+        for late in [false, true] {
+            if late { let _ = d.rest()? }
+            match how {
+                "star" => d.press(Key { sym: 0x73, ctrl: true })?
+                "show" => d.press(Key { sym: 0x68, ctrl: true })?
+                _ => d.press(Key { sym: DELETE })?
+            }
+            let did = "${d.did()}${if d.a.talk.undo.len() > 0 { "delete ${d.a.talk.undo[0].item.id}" } else { "" }}${if d.a.look.peek == "" { "" } else { "show ${d.a.look.peek}" }}"
+            let want = if !late { "" } else if how == "star" { "favorite $PLAIN_ONE" } else if how == "show" { "show $PLAIN_ONE" } else { "delete $PLAIN_ONE" }
+            if did != want { note("$how did '$did', not '$want'"); assert false }
+        }
+        d.a.talk.undo = []
+        d.a.peek_at("")
+    }
+    // One after the other, faster than the next one can be there to see: each takes the one that the mark has gone to.
+    d.a.query.set("")
+    d.a.asked_other()
+    while d.a.talk.asking { d.say(dozen())? }
+    let _ = d.rest()?
+    d.a.type_on(false)
+    d.press(Key { sym: RIGHT })?
+    let _ = d.rest()?
+    for _ in 0..3 { d.press(Key { sym: DELETE })?; d.frame()? }
+    assert [x.item.id.clone() for x in d.a.talk.undo] == ["11", "10", "9"] && d.a.id_at(d.a.sel) == "8"
+    // But not one that has come to that place in another way.
+    d.say(d.without("8"))?
+    d.press(Key { sym: DELETE })?
+    assert d.a.talk.undo.len() == 3
+}
+
 /// Runs one of them in a folder and with a clock of its own.
 fn meant(which: u32) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
@@ -47,10 +97,14 @@ fn meant(which: u32) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Ma
     let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
     provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
         match which {
-            _ => replaced_when_empty(dir)?
+            0 => replaced_when_empty(dir)?
+            _ => deleted_as_it_was_seen(dir)?
         }
     }
 }
 test "a key for the cards of a list that was replaced does nothing, also when the row was empty meanwhile" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { meant(0)? }
+}
+test "delete, the star and the cover are for the card that was to see" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { meant(1)? }
 }
