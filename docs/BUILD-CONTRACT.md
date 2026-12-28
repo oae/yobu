@@ -668,6 +668,8 @@ Its faint layers are drawn on a `Pen.fine_plate`, which is rounded to 8 bits onc
 - Cards that come at the same time begin together, when the last of them is drawn (`App.begin`): they are drawn one by one, and
   would come in like that. When all of them are drawn in the first 40 ms of an opening they are there at once, and so is a
   picture that comes in that time or before its card has begun. A later one fades in.
+- What a first visit to a list has to wait for begins before it: the list is asked for when the button goes down (`App.want_list`),
+  and the fonts, which take about 45 ms, are loaded from the moment the panel with all sources opens.
 - The shelf comes and goes as a whole: nothing on it is faint on the way, and nothing shines through it. A sheet over the
   row (the one about a picture, the full view) goes along; `forget` takes it away, or `show` when the shelf is called back.
 - First goes what leaves, then the others move up (`App.move_up`), then comes what is new, when no other card is where it
