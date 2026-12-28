@@ -1,0 +1,234 @@
+/// Keys and clicks at any moment, while clips come and go, words are typed and the row rolls. What is done is always what a card said
+/// that was there to see, and nobody has to press twice for a card that is. The seeds are fixed, and each found something once. To
+/// look for more, take others and more turns: what went before is printed.
+namespace yobu.shelf
+
+/// A card in one frame: what a paste of it says, "" for one that goes, where it was along the row, and whether more than half of its
+/// light was there.
+struct Glance { says: str, at: f64, clear: bool }
+/// What was in one frame, which card was the chosen one, and of which row it was: they are counted.
+struct Shot { cards: Vec<Glance> = [], scroll: f64 = 0.0, many: u64 = 0, on: str = "", row: u64 = 0 }
+/// The compositor's side: the last frame, and the one before, which is still the one to see until it says that it has drawn the last.
+/// `ever`: what this row has shown before that. A place keeps the card that stood there until another one comes.
+struct Eyes { last: Shot, before: Shot = Shot {}, row: u64 = 0, ever: Set<str> = Set.new() }
+
+fn worth(x: yobu.base.Item) -> str { if is_entry(x) { x.preview.clone() } else { x.id.clone() } }
+fn Desk.worth_at(d: Desk, index: u64) -> str { if d.a.item_at(index) is .Some(at) { worth(d.a.items[at]) } else { "" } }
+fn Desk.whole_row(d: Desk) -> str { std.text.join([worth(d.a.items[at]) for at in d.a.shown], " ") }
+fn Desk.glances(d: Desk) -> Vec<Glance> {
+    let out: Vec<Glance> = []
+    for i in 0..d.a.slots.len() {
+        let s = d.a.slots[i]
+        if s.id == "" || !s.drawn || !d.a.in_sight(d.a.along(i), d.a.scroll.at) || s.part() == 0.0 && !d.a.is_veiled(i) { continue }
+        out.push(Glance { says: if s.leaving { "" } else { d.worth_at(s.index) }, at: d.a.along(i), clear: s.part() > 0.5 && !s.leaving && !d.a.is_veiled(i) })
+    }
+    out
+}
+/// Whether what begins at `x` covers most of a place in sight.
+fn App.has_place(a: App, x: f64, scroll: f64) -> bool { let at = (x / a.spot.pitch()).round() * a.spot.pitch(); at >= 0.0 && a.in_sight(at, scroll) }
+/// The next frame, if there is one to draw. `Desk.frame` looks at the drawings too.
+fn Desk.tick(mut d: Desk, mut e: Eyes) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    std.sys.Clock.Test.advance(std.time.Duration { ns: 10000000 })
+    let none: Option<u64> = .None
+    let _ = d.a.due(mut none, std.sys.Clock.now())?
+    d.a.s.c.flush()?
+    d.heed()
+    d.step(false)?
+    for i in 0..d.a.s.slabs.len() { d.a.s.slabs[i].lent = false }
+    if d.a.flying {
+        if e.last.row != e.row { e.ever.clear() }
+        for x in e.last.cards { e.ever.insert(x.says.clone()) }
+        e.before = std.mem.replace(mut e.last, Shot { cards: d.glances(), scroll: d.a.scroll.at, many: d.a.shown.len(), on: d.worth_at(d.a.sel), row: e.row })
+    }
+    if !d.hasty { d.step(true)? }
+    for i in 0..d.a.s.slabs.len() { d.a.s.slabs[i].lent = false }
+}
+/// What the daemon was asked to paste since the last time, or what is shown as a whole first.
+fn Desk.pasted(mut d: Desk) -> str needs { Sys } {
+    let part: [u8; 65536] = [0; 65536]
+    let n = std.num.max(Posix.recv(d.ends[1], mut part, 65536, 0x40) ?? 0, 0).to_u64()
+    let out = if d.a.full.open && d.a.full.item is .Some(x) { worth(x) } else { "" }
+    d.a.close_full()
+    for line in std.text.from_utf8_lossy(part[0..n]).split("\n") {
+        let r = std.json.decode<yobu.base.Request>(line) catch { std.json.Bad { .. } => continue }
+        if r.params is .Some(p) && p.action == "paste" { out.push(if r.method == "entry" { p.value ?? "" } else { p.id ?? "" }) }
+    }
+    out
+}
+
+const SOME: [str; 3] = ["fox\tone\nfrog\ttwo\nfoal\tthree\ncow\tfour\nowl\tfive\ntoad\tsix\ngoat\tseven\ndog\teight\n", "owl\tfive\nfox\tone\ndoe\tnine\nfrog\ttwo\ncolt\tten\ngoose\televen\n", "frog\ttwo\nfox\tone\n"]
+/// `list`: at a list's own place, else at the clipboard.
+fn keys_at_any_moment(dir: str, list: bool, seed: u64, turns: u64) -> u64 needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = if list { Desk.with_signs(dir, SOME[0])? } else { Desk.open(dir)? }
+    d.a.cfg.direct_paste = false
+    if seed % 3 == 0 { d.a.cfg.edge = "right"; d.a.dress()?; d.size()? }
+    let r = Dice { n: seed * 7919 + 12345 }
+    let e = Eyes { last: Shot { cards: d.glances(), on: d.worth_at(0) } }
+    let there = dozen()
+    // What was found for the words in the field.
+    let hits = there.clone()
+    let next: u64 = 13
+    for _ in 0..40 { d.tick(mut e)? }
+    // The one that was chosen by hand, as long as nothing else can have been meant.
+    let mine = ""
+    // The one before that. Until another row is seen it is still the one that is meant.
+    let was = ""
+    // It was chosen where one had gone: then it counts once it is at that place.
+    let hole = false
+    // Whether Enter has to do it now, and whether it can.
+    let must = false
+    let may = false
+    let did: u64 = 0
+    for turn in 0..turns {
+        let _ = d.pasted()
+        let what = r.roll(16)
+        note("$seed, turn $turn: $what row ${d.whole_row()} sel ${d.a.sel}")
+        match what {
+            0 | 1 => { d.a.query.set(["", "o", "f", "ow", "g"][r.roll(5)]); d.a.asked_other(); if list { if mine != "" { was = std.mem.take(mut mine) }; e.row += 1 } }
+            2 | 3 | 4 => if d.a.talk.asking {
+                let other = d.a.talk.other
+                if other { hits = if d.a.query.text == "" { there.clone() } else { [x.clone() for x in there if r.roll(3) != 0] } }
+                d.say(hits.clone())?
+                // Not when it asks once more, for newer words.
+                if other && !d.a.talk.other { if mine != "" { was = std.mem.take(mut mine) }; e.row += 1 }
+                if mine != "" && !d.a.shown.any(|at| worth(d.a.items[at]) == mine) { mine = "" }
+            }
+            5 => { let x = clip("text", false); x.id = "$next"; x.preview = "Made-up words $next"; next += 1; there.insert(0, x.clone()) ?? (); hits.insert(0, x) ?? (); d.a.obey(yobu.base.Event { event: "changed" })? }
+            6 => if list && d.a.shown.len() > 0 { d.a.ask_list(2, "x"); if d.a.talk.lists.len() == 1 { d.hand_over(SOME[r.roll(3)])?; mine = ""; e.row += 1 } }
+            7 => { d.a.type_on(false); mine = ""; d.press(Key { sym: DELETE })? }
+            8 => if d.a.talk.undo.len() > 0 && !list { d.press(LAST.clone())?; mine = d.worth_at(d.a.sel); must = true }
+            9 => d.a.wheel(500.0, 200.0, [1.0f64, -1.0, 4.0, -4.0][r.roll(4)])
+            10 => if r.roll(3) == 0 {
+                // Called while it closes: it is the first card's again once that is there.
+                d.a.hide()
+                for _ in 0..2 { d.tick(mut e)? }
+                d.a.show("made-up", std.sys.Clock.now())?
+                if list { d.a.go_source(2)? } else { hits = there.clone(); while d.a.talk.asking { d.say(hits.clone())? } }
+                mine = ""
+                e.row += 1
+                d.hasty = false
+                for _ in 0..3 { d.tick(mut e)? }
+            }
+            _ => {
+                d.a.type_on(false)
+                let (sym, sel) = ([RIGHT, RIGHT, RIGHT, LEFT, LEFT, HOME, PAGE_DOWN, END][r.roll(8)], d.a.sel)
+                d.press(Key { sym })?
+                if d.a.shown.len() > 0 && !d.a.typing && (sym != RIGHT || d.a.sel != sel) { let x = d.worth_at(d.a.sel); if x != mine { mine = x; must = false; may = false } }
+            }
+        }
+        let seen = if d.a.flying { e.before.clone() } else { e.last.clone() }
+        let same = seen.row == e.row
+        let then = r.roll(4)
+        note("   $then row ${d.whole_row()} sel ${d.a.sel} mine '$mine' seen ${std.text.join(["${x.says}@${x.at.to_i64()}${if x.clear { "" } else { "?" }}" for x in seen.cards], " ")}")
+        // Nobody has seen another card at its place: then the row counts as it is.
+        let at = d.a.start(d.a.sel)
+        let bare = same && (!d.a.in_sight(at, seen.scroll) || !seen.cards.any(|x| (x.clear || x.says == "") && (x.at - at).abs() < d.a.spot.pitch() / 2.0))
+        // One that was deleted there has faded, and the next one is on its way.
+        let gone = seen.cards.any(|x| x.says == "" && (x.at - at).abs() < d.a.spot.pitch() / 2.0)
+        if what > 10 { hole = seen.cards.any(|x| !d.a.shown.any(|i| worth(d.a.items[i]) == x.says) && (x.at - at).abs() < d.a.spot.pitch() / 2.0) }
+        // Who goes to a card that is there to see, at a place, or to one of a row that stands, need not wait.
+        let still = !d.a.slots.any(|x| !x.still() || x.id != "" && !x.drawn)
+        if (what > 10 || still || !hole) && (same || !list) && seen.cards.any(|x| x.clear && x.says == mine && d.a.has_place(x.at, seen.scroll) && !seen.cards.any(|y| y.says != mine && (y.at - x.at).abs() < 300.0)) || what > 10 && bare && still && d.a.sel < seen.many { must = true }
+        if must || bare || mine == seen.on || mine == was && !same || seen.cards.any(|x| x.says == mine) { may = true }
+        if d.a.open { match then {
+            0 | 1 => {
+                d.press(Key { sym: ENTER })?
+                let got = d.pasted()
+                if got != "" { did += 1 }
+                let fine = if mine != "" { if got == "" { !must } else { got == mine && may } } else { got == "" || bare || gone || got == seen.on || got == was && !same || seen.cards.any(|x| x.says == got) }
+                if !fine { note("Enter did '$got', mine '$mine', must $must, may $may"); assert false }
+            }
+            2 => {
+                let n = r.roll(5)
+                d.press(Key { sym: 0x31 + n.to_u32(), ctrl: true })?
+                let got = d.pasted()
+                if got != "" { did += 1; if !seen.cards.any(|x| x.says == got) && !e.ever.contains(got) { note("$n did $got, which nobody has seen"); assert false } }
+            }
+            _ => {
+                let sel = d.a.sel
+                let from = r.roll(5).to_f64() * d.a.spot.pitch() + 40.0
+                let (x, y) = d.a.spot.card(from)
+                d.wait(1)
+                d.tap(if d.a.spot.side { (x + 40.0, y) } else { (x, y + 40.0) })?
+                let got = d.pasted()
+                if got != "" { did += 1; if !seen.cards.any(|x| x.says == got) && !e.ever.contains(got) { note("a click did $got, which nobody has seen"); assert false } }
+                // The mark goes there once the row stands.
+                if d.a.sel != sel { mine = ""; for _ in 0..30 { d.tick(mut e)? } }
+            }
+        } }
+        d.hasty = r.roll(3) == 0
+        for _ in 0..[0u64, 1, 1, 2, 5, 12, 40][r.roll(7)] { d.tick(mut e)? }
+    }
+    did
+}
+
+/// What the one above meets too rarely.
+fn chosen_before_it_is_seen(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.direct_paste = false
+    d.a.hide()
+    d.pass(0.3)?
+    // The row is there, and no frame of it: who presses now does so by heart.
+    d.a.show("made-up", std.sys.Clock.now())?
+    d.size()?
+    d.say(dozen())?
+    let _ = d.did()
+    d.press(Key { sym: RIGHT })?
+    assert d.enter()? == "paste 11"
+    d.pass(0.3)?
+
+    // Another one comes behind the only one.
+    let items = dozen()
+    items.truncate(1)
+    d.say(items)?
+    d.pass(0.5)?
+    items = dozen()
+    items.truncate(2)
+    d.say(items)?
+    d.press(Key { sym: RIGHT })?
+    assert d.a.sel == 1 && d.enter()? == ""
+    d.pass(0.3)?
+    assert d.enter()? == "paste 11"
+
+    d.say(dozen())?
+    d.pass(0.5)?
+    // The frame on its way shows the card no more. It was there to see when it was chosen.
+    d.a.flying = true
+    d.a.sight_was = Sight { many: 12, cards: [(1, "11"), (2, "10")] }
+    d.a.sight = Sight { many: 12, cards: [(1, "11"), (2, "")] }
+    d.press(Key { sym: RIGHT })?
+    assert d.enter()? == "paste 10"
+    d.a.flying = false
+    assert d.enter()? == "paste 10"
+
+    // Most of a place is covered by a card, but what is in sight of that place is not: nobody has seen the card there.
+    if d.a.slot_at(4) is .Some(n) { d.a.slots[n].off.at = d.a.spot.pitch() * 1.5 - 1.0 }
+    if d.a.slot_at(5) is .Some(n) { d.a.slots[n].drawn = false }
+    d.a.scroll.at = d.a.start(5) - d.a.spot.reach() + 40.0
+    assert d.a.in_sight(d.a.start(5), d.a.scroll.at) && d.a.card_on(5) is .None
+    d.a.scroll.at += d.a.spot.pitch()
+    assert d.a.card_on(5) is .Some(_)
+}
+
+/// `runs`: seeds, and how many turns each. How many keys and clicks did something. Without any run: the other one.
+fn at_any_moment(list: bool, runs: Vec<(u64, u64)>) -> u64 needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let did: u64 = 0
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        for (seed, turns) in runs { did += keys_at_any_moment(dir, list, seed, turns)?; std.os.unlink("$dir/door")? }
+        if runs.len() == 0 { chosen_before_it_is_seen(dir)? }
+    }
+    did
+}
+test "a card chosen by hand counts at once, if nothing else was seen at its place" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { let _ = at_any_moment(false, [])? }
+}
+test "at any moment a key and a click mean a clip that was there to see" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { assert at_any_moment(false, [(5, 6), (280, 14), (291, 14), (96, 25), (425, 34), (567, 40)])? > 40 }
+}
+test "at any moment a key and a click mean an entry that was there to see" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { assert at_any_moment(true, [(145, 12), (117, 30)])? > 12 }
+}

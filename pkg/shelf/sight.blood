@@ -3,8 +3,11 @@
 ///
 /// Its messages come in order, so a key that stands before the answer to a frame was pressed before that frame. A card that
 /// slides counts at its old place until it is half way out. One that is gone from the history leaves its place empty until
-/// it has faded: it is never taken for its neighbour. A place where nothing was drawn yet keeps the card it had before.
-/// Nobody has seen what is out of sight: there the row counts as it is.
+/// it has faded: it is never taken for its neighbour. A place where nothing was drawn yet keeps the card it had before, and
+/// one that never had any is no card for a click. Nobody has seen what is out of sight: there the row counts as it is.
+///
+/// A card chosen by hand counts at once, before the line around it is to see, unless another row, or another card at its place, is
+/// what was seen: then Enter means nothing until the chosen one is there.
 namespace yobu.shelf
 
 /// The row in one frame.
@@ -18,6 +21,8 @@ pub struct Sight {
     away: f64 = 0.0
     /// The one with the bright line around it, "" when it is gone.
     chosen: Option<str> = .None
+    /// Another row has come since.
+    past: bool = false
 }
 /// What the button of the mouse went down on: a clip, the name of its button if it was on one, and where that stood. Let
 /// go in there it counts, wherever the row has slid to since. Once that is done it is only the place, and until when a
@@ -39,11 +44,15 @@ fn Sight.lose(mut s: Sight, place: Map<str, u64>) {
     for x in mut s.cards { if !place.contains(x.1) { x.1 = "" } }
     if s.chosen is .Some(id) { if !place.contains(id) { s.chosen = .Some("") } }
 }
+/// Whether the card `id`, at place `index` now, can be chosen by hand in this frame: it is there, or nothing is at its place.
+fn Sight.lets(s: Sight, index: u64, id: str) -> bool {
+    s.many == AWAY || s.chosen == .Some(id.clone()) || s.cards.any(|x| x.1 == id) || !s.past && index < s.many && s.card(index) is .None
+}
 
 /// What the person sees now.
 fn App.seen(a: App) -> view Sight { if a.flying { a.sight_was } else { a.sight } }
 /// The clip whose card is seen at place `index`, "" for none.
-pub fn App.card_seen(a: App, index: u64) -> str { if index < a.seen().many { a.seen().card(index) ?? a.id_at(index) } else { "" } }
+pub fn App.card_seen(a: App, index: u64) -> str { a.seen().card(index) ?? "" }
 /// The one that a number with Ctrl means: its card stood there whole, and it can be pasted as it stands there. "" for none.
 pub fn App.card_whole(a: App, index: u64) -> str needs { Cairo, std.Unsafe } {
     let s = a.seen()
@@ -81,9 +90,10 @@ fn App.card_on(a: App, index: u64) -> Option<str> {
     let best: Option<u64> = .None
     for i in 0..a.slots.len() {
         let s = a.slots[i]
-        if s.id == "" || !s.drawn || (a.start(s.index) + s.off.at - a.start(index)).abs() >= a.spot.pitch() / 2.0 { continue }
+        let at = a.along(i)
+        if s.id == "" || !s.drawn || !a.in_sight(at, a.scroll.at) || (at - a.start(index)).abs() >= a.spot.pitch() / 2.0 { continue }
         // The veil may show it going a little longer than its place is empty.
-        if s.leaving { return .Some(if s.show.at > 0.0 { "" } else { a.id_at(index) }) }
+        if s.leaving { if s.show.at > 0.0 { return .Some("") }; continue }
         // One that comes in where another still slides away is behind it.
         if s.part() > 0.5 && (best is .None || !s.off.still()) { best = .Some(i) }
     }
@@ -107,9 +117,16 @@ fn App.note_sight(mut a: App) {
         if id is .None && !a.anew { id = a.sight.card(i) }
         if id is .Some(x) { s.cards.push((i, x)) }
     }
-    // The mark is on another card. That one is chosen once it is there to see, or at once when it is out of sight.
+    // The last cards still stand behind the end of the row when one before them has gone.
+    while a.in_sight(a.start(to), a.scroll.at) {
+        if a.card_on(to) is .Some(x) { s.cards.push((to, x)) }
+        to += 1
+    }
+    // The mark is on another card. That one is chosen once it is there to see, or at once when it is out of sight. Where one has
+    // gone it is the next one's turn only at that place.
     let id = a.id_at(a.sel)
-    let there = a.anew || a.sight.chosen is .None || !a.in_sight(a.start(a.sel), a.scroll.at) || (s.card(a.sel) ?? "") == id
+    let at = s.card(a.sel) ?? ""
+    let there = a.anew || a.sight.chosen is .None || !a.in_sight(a.start(a.sel), a.scroll.at) || at == id || at != "" && s.cards.any(|x| x.1 == id)
     s.chosen = if there { .Some(id) } else { a.sight.chosen.clone() }
     a.sight_was = std.mem.replace(mut a.sight, s)
     a.flying = true
