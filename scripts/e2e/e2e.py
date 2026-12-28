@@ -2,7 +2,7 @@
 import base64, ctypes, http.server, json, os, signal, socket, ssl, statistics, subprocess, sys, threading, time
 # The parts in files of their own: each has `test(t)`, where `t` is this file. Without the name of the folder Python does not look here.
 sys.path.insert(0, "/tmp/e2e")
-import allow, apps, everything, made, sources, systemd
+import allow, apps, everything, made, sources, systemd, threads
 
 BIN, HOME, RUN = "/tmp/bin", "/tmp/home", "/tmp/run"
 YOBU, DB = BIN + "/yobu", HOME + "/.local/share/yobu/yobu.db"
@@ -888,7 +888,7 @@ def test():
     ok("what the desktop wants is no error when the daemon went meanwhile", late == (0, "", ""), late)
 
     long_texts(code)
-    for part in (sources, systemd, allow, apps, everything, made):
+    for part in (sources, systemd, allow, apps, threads, everything, made):
         part.test(sys.modules["__main__"])
     unreadable_history()
     damaged_history()
@@ -1258,7 +1258,17 @@ def measure():
     stop(daemon)
 
 
+def only():
+    """`only threads`: this part alone, while one writes it."""
+    daemon = start_daemon()
+    start_keyring()
+    stop(daemon)
+    for part in sys.argv[2:]:
+        globals()[part].test(sys.modules["__main__"])
+    print(f"{checks} checks passed in {time.monotonic() - began:.1f} s, in {' '.join(sys.argv[2:])} alone")
+
+
 world()
 # The right to read the daemon's memory use is this script's alone.
 libc.prctl(47, 4, 0, 0, 0)
-{"measure": measure}.get(sys.argv[1] if len(sys.argv) > 1 else "", test)()
+{"measure": measure, "only": only}.get(sys.argv[1] if len(sys.argv) > 1 else "", test)()

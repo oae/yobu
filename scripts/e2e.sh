@@ -3,6 +3,7 @@
 # network and compositor, made-up clips, wl-clipboard as the other application and a script as the shelf.
 #   scripts/build.sh && scripts/build-test-plugins.sh && scripts/e2e.sh        what has to work, about a minute and a half
 #   scripts/e2e.sh measure                    memory, wake-ups and times with 1000 clips, with 160 applications and with 4000 clips, about two minutes
+#   scripts/e2e.sh only threads               one part of the first, by the name of its file in scripts/e2e
 # YOBU_BIN: folder with the programs, build/ by default. YOBU_OLD_DB and YOBU_OLD_KEY (hex): also open a copy of
 # a history written by the older Rust program. Needs bubblewrap, dbus, gnome-keyring, libsecret, wl-clipboard,
 # pango, python with gobject, curl, openssl, iproute2, and a C compiler with wlroots.
@@ -22,8 +23,12 @@ done
 
 # What comes with Yobu and nothing else: these get installed, and the hostile plugins of the tests are not far away.
 if [[ ${1:-} != measure ]]; then
-  [[ ! -L $bin/plugins ]] && diff -r --exclude=apps "$root/assets/plugins" "$bin/plugins" && cmp "$root/plugins/apps/plugin.json" "$bin/plugins/apps/plugin.json" &&
-    [[ $(ls "$bin/plugins/apps") =~ ^plugin.json$'\n'(x64|arm64).img$ ]] || { echo "$bin/plugins is not what comes with Yobu: run scripts/build.sh" >&2; exit 1; }
+  ours() {
+    local of
+    [[ ! -L $bin/plugins ]] && diff -r --exclude=apps --exclude=t3-threads "$root/assets/plugins" "$bin/plugins" || return 1
+    for of in apps t3-threads; do cmp "$root/plugins/$of/plugin.json" "$bin/plugins/$of/plugin.json" && [[ $(ls "$bin/plugins/$of") =~ ^plugin.json$'\n'(x64|arm64).img$ ]] || return 1; done
+  }
+  ours || { echo "$bin/plugins is not what comes with Yobu: run scripts/build.sh" >&2; exit 1; }
   [[ -f $root/build/test-plugins/first/x64.img ]] || { echo "build/test-plugins is missing: run scripts/build-test-plugins.sh" >&2; exit 1; }
 fi
 

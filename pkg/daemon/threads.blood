@@ -1,0 +1,410 @@
+/// The threads of agents that T3 Code has on this computer. The person signs Yobu in there, once; the sign-in lies in the encrypted
+/// store and goes to nobody but `yobu-link`, which systemd starts with one end of a channel, because the daemon has no network. The
+/// threads are fetched only while the shelf shows them, and kept in memory until Yobu ends, so that they are there at once the next
+/// time. The plugin puts them in order and hears of nothing else.
+namespace yobu.daemon
+
+const T3_CODE: str = "t3code"
+/// So the sign-in is called on the page of T3 Code.
+const SIGN_NAME: str = "Yobu: T3 Code threads"
+const THREAD_TEXT: u64 = 400
+const PROJECTS: u64 = 200
+const NO_T3: str = "T3 Code could not be opened."
+const NOT_SIGNED: str = "Yobu is not signed in to T3 Code."
+
+/// The sign-in, as it lies in the store.
+@derive(std.Json)
+struct SignIn { at: str, token: str, until: i64, who: str, since: i64 = 0 }
+
+struct Agents {
+    /// The install that all of this is of.
+    plugin: i64 = 0
+    turn: i64 = 0
+    /// Our end of the channel to `yobu-link`, -1 without one, whether it is there for a sign-in, and what came of a line.
+    fd: i32 = -1
+    signing: bool = false
+    inbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// How many were started, for their names, and the call to systemd that has no answer yet.
+    count: u64 = 0
+    serial: u32 = 0
+    /// As `ThreadsPage.state` has it.
+    state: str = "waiting"
+    all: Vec<yobu.base.Thread> = []
+    more: bool = false
+    /// Which of them the plugin was asked for, in its numbers, while it has not answered.
+    asked: Option<Vec<yobu.base.Thread>> = .None
+    /// Newer ones came meanwhile.
+    again: bool = false
+    /// What the shelf gets.
+    list: Vec<u8> = []
+    cards: Vec<yobu.base.ThreadCard> = []
+    digest: str = ""
+    found: Option<yobu.base.ThreadsFound> = .None
+}
+
+/// The channel is closed, and `yobu-link` ends by that.
+fn App.link_ends(mut a: App) needs { Sys } {
+    if a.threads.fd >= 0 { a.forget(a.threads.fd) }
+    a.threads.fd = -1
+    a.threads.signing = false
+    a.threads.inbox = std.bytes.Bytes.new()
+}
+
+/// Nobody looks at them any more. A sign-in that is under way goes on: its page is in the browser, not on the shelf.
+fn App.threads_rest(mut a: App) needs { Sys } {
+    if a.threads.signing { return }
+    a.link_ends()
+    a.threads.found = .None
+    // What went wrong has been seen, and the next look tries again.
+    if a.threads.state != "on" { a.threads.state = "waiting" }
+}
+
+/// Everything that was known goes: it was of another install, another sign-in, or of none.
+fn App.threads_anew(mut a: App, plugin: i64, turn: i64, state: str) needs { Sys } {
+    a.link_ends()
+    a.moved += a.threads.list.len() + 1048576
+    a.threads = Agents { plugin, turn, count: a.threads.count, state: state.clone() }
+}
+
+/// The sign-in of a plugin, if there is one for the address that is meant now and it still counts.
+fn App.signed(a: App, plugin: i64) -> Option<SignIn> needs { Sys } fails { yobu.base.Fault } {
+    let .Some(text) = a.store.option(plugin, "signin")? else { return .None }
+    let s = (try std.json.decode<SignIn>(text)).ok()?
+    if s.token == "" || s.at != a.config.t3_code.address { return .None }
+    .Some(s)
+}
+
+/// Has systemd start `yobu-link` for one thing, with `first` as its first line. Our end of the channel.
+fn App.start_yobu_link(mut a: App, mode: str, first: yobu.base.LinkAsk) -> i32 needs { Sys } fails { yobu.base.Fault } {
+    let no = fault(NO_T3)
+    if a.bus.sock < 0 || !a.bus.hands_on { fail no }
+    let (here, there) = std.os.unix_pair() catch { _ => fail no }
+    let fd = std.os.into_raw(move here)
+    let its = std.os.into_raw(move there)
+    defer yobu.wire.shut(its)
+    errdefer yobu.wire.shut(fd)
+    // Less than what such a socket takes at once, whoever reads it when.
+    let line = std.bytes.of_str("${std.json.encode(first)}\n")
+    let at: u64 = 0
+    if !pour(fd, line, mut at) || at != line.len() { fail no }
+    yobu.wire.nonblock(fd) catch { _ => fail no }
+    a.threads.count += 1
+    let unit = link_unit("yobu-link-${yobu.wire.me()}-${a.threads.count}.service", std.path.normalize(yobu.base.sibling("yobu-link")), mode)
+    a.threads.serial = a.bus.call_with(SYSTEMD, "StartTransientUnit", "ssa(sv)a(sa(sv))", unit.view_of(), its)?
+    fd
+}
+
+/// `yobu-link` as a service of its own. What would hide the files of the system from it would also hide who listens at the other end.
+fn link_unit(name: str, program: str, mode: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put_str(mut b, name)
+    put_str(mut b, "replace")
+    let props = begin_array(mut b, 8)
+    put_text_prop(mut b, "Description", "Yobu, connected to T3 Code")
+    put_text_prop(mut b, "CollectMode", "inactive-or-failed")
+    put_units_prop(mut b, "PartOf", ["yobu.service"])
+    for limit in ["MemorySwapMax", "LimitCORE"] { put_prop_head(mut b, limit, "t"); pad(mut b, 8); b.push_u64_le(0) }
+    for on in ["NoNewPrivileges", "MemoryDenyWriteExecute", "LockPersonality", "RestrictSUIDSGID"] { put_number_prop(mut b, on, "b", 1) }
+    put_prop_head(mut b, "RestrictAddressFamilies", "(bas)")
+    pad(mut b, 8)
+    put_number(mut b, 1)
+    put_strings(mut b, ["AF_UNIX", "AF_INET", "AF_INET6"])
+    put_prop_head(mut b, "StandardInputFileDescriptor", "h")
+    put_number(mut b, 0)
+    put_prop_head(mut b, "ExecStart", "a(sasb)")
+    let starts = begin_array(mut b, 8)
+    put_str(mut b, program)
+    put_strings(mut b, ["yobu-link", mode.clone()])
+    put_number(mut b, 0)
+    end_array(mut b, starts)
+    end_array(mut b, props)
+    // No other units.
+    let _ = begin_array(mut b, 8)
+    b
+}
+
+/// Whether `m` is what systemd says to that. It only counts when it says no.
+fn App.link_job(mut a: App, m: Msg) -> bool needs { Sys } {
+    if a.threads.serial == 0 || m.reply_to != a.threads.serial { return false }
+    a.threads.serial = 0
+    if m.kind == ERROR && a.threads.fd >= 0 { a.link_fault("broken") }
+    true
+}
+
+/// `source_data` for threads: what is known, at once. What comes later is said with the event "threads".
+fn App.threads_page(mut a: App, one: yobu.store.Plugin, had: str) -> Answer needs { Sys } fails { yobu.base.Fault } {
+    if (a.threads.plugin, a.threads.turn) != (one.plugin, one.turn) { a.threads_anew(one.plugin, one.turn, "waiting") }
+    let s = a.signed(one.plugin)?
+    if a.threads.signing {}
+    else if s is .None { if !yobu.base.one_of(SIGN_ENDS, a.threads.state) { a.threads_anew(one.plugin, one.turn, "signed_out") } }
+    // After a fault not by itself again: the shelf asks each time that it hears of one.
+    else if a.threads.fd < 0 && !yobu.base.one_of(yobu.base.FAULTS, a.threads.state) && s is .Some(x) {
+        a.threads.fd = a.start_yobu_link("threads", yobu.base.LinkAsk { at: x.at.clone(), token: x.token.clone(), who: x.who.clone() })?
+        a.watch(a.threads.fd, LINK, false)
+        if a.threads.state != "on" { a.threads.state = "waiting" }
+    }
+    let uses: Vec<yobu.base.EntryUse> = []
+    let page = yobu.base.ThreadsPage { state: a.threads.state.clone(), until: if s is .Some(x) { x.until } else { 0 }, more: a.threads.more, cards: a.threads.cards.clone() }
+    let list = if had == a.threads.digest { [] } else { a.threads.list.clone() }
+    .Raw(std.json.encode(yobu.base.SourceData { size: list.len(), uses, tone: 0, digest: a.threads.digest.clone(), threads: .Some(page) }), list)
+}
+/// How a sign-in can end without one. It stands on the page until the next one, or until Yobu is signed in.
+const SIGN_ENDS: [str; 5] = ["refused", "powerful", "late", "broken", "expired"]
+
+fn App.on_link(mut a: App, fd: i32) needs { Sys } {
+    if fd != a.threads.fd { return }
+    let old = a.threads.inbox.len()
+    a.threads.inbox.resize(old + 65536, 0)
+    let got = try std.os.FdAtSys.read(fd, mut a.threads.inbox.slice_mut(old, old + 65536))
+    let n = match got { .Ok(n) => n.to_u64(), .Err(_) => 0 }
+    a.threads.inbox.truncate(old + n)
+    if n == 0 {
+        if got is .Err(e) && (e.code == std.os.EAGAIN || e.code == std.os.EINTR) { return }
+        a.link_fault("broken")
+        return
+    }
+    loop {
+        let end = std.bytes.find_byte(a.threads.inbox.view_of(), 0, a.threads.inbox.len(), '\n')
+        if end == a.threads.inbox.len() { if end > yobu.base.LINK_LINE { a.link_fault("broken") }; return }
+        let said = std.json.decode_bytes<yobu.base.LinkSays>(a.threads.inbox.view_range(0, end)) catch { std.json.Bad { .. } => { a.link_fault("broken"); return } }
+        a.threads.inbox.consume(end + 1)
+        a.moved += end
+        a.link_said(said)
+        // That may have been its last word.
+        if a.threads.fd != fd { return }
+    }
+}
+fn App.link_said(mut a: App, move s: yobu.base.LinkSays) needs { Sys } {
+    if a.threads.signing {
+        if s.open != "" { a.sign_page(s.open) } else if s.signed is .Some(it) { a.sign_done(it) } else { a.link_fault(s.fault) }
+        return
+    }
+    if s.all is .Some(t) {
+        a.threads.all = t.threads
+        a.threads.more = t.more
+        if a.threads.state != "on" { a.threads.state = "on"; a.threads_told() }
+        a.threads_order()
+    } else if s.found is .Some(f) {
+        a.threads.found = .Some(f)
+        let _ = a.tell(yobu.base.Event { event: "threads_found" })
+    } else { a.link_fault(s.fault) }
+}
+/// It did not work. After "off" `yobu-link` is still there and tries again.
+fn App.link_fault(mut a: App, why: str) needs { Sys } {
+    let signing = a.threads.signing
+    if why != "off" || signing { a.link_ends() }
+    a.threads.state = if yobu.base.one_of(yobu.base.FAULTS, why) { why.clone() } else { "broken" }
+    // Such a sign-in will never count again.
+    if why == "expired" && !signing {
+        a.store.set_option(a.threads.plugin, "signin", "") ?? ()
+        a.threads_anew(a.threads.plugin, a.threads.turn, why)
+    }
+    a.threads_told()
+    if signing && why != "late" { a.sign_back() }
+}
+fn App.threads_told(mut a: App) { let _ = a.tell(yobu.base.Event { event: "threads" }) }
+
+// Signing in.
+
+/// `active`: begins it, or gives it up; without one Yobu signs out.
+fn App.threads_sign(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } {
+    let one = a.source_meant(p, .Threads)?
+    let .Some(on) = p.active else {
+        a.sign_out(one)?
+        a.threads_anew(one.plugin, one.turn, "signed_out")
+        a.threads_told()
+        return
+    }
+    a.threads_anew(one.plugin, one.turn, if on { "signing" } else { "signed_out" })
+    if on {
+        a.threads.fd = a.start_yobu_link("signin", yobu.base.LinkAsk { at: a.config.t3_code.address.clone(), name: SIGN_NAME })?
+        a.threads.signing = true
+        a.watch(a.threads.fd, LINK, false)
+    }
+    a.threads_told()
+}
+/// The page on which the person says yes. It is one of the very address that Yobu signs in at.
+fn App.sign_page(mut a: App, url: str) needs { Sys } {
+    let at = a.config.t3_code.address.clone()
+    let cut = at.len()
+    let slashes: u64 = 0
+    for i in 0..at.len() { if at.byte(i) == '/' { slashes += 1; if slashes == 3 { cut = i } } }
+    let opened = url.starts_with("${at[0..cut]}/") && url.len() < 8192 && (try a.start_url(0, url, "null")) is .Ok(_)
+    if !opened { a.link_fault("broken") } else { let _ = a.tell(yobu.base.Event { event: "hide" }) }
+}
+fn App.sign_done(mut a: App, it: yobu.base.Signed) needs { Sys } {
+    let (plugin, turn) = (a.threads.plugin, a.threads.turn)
+    let s = SignIn { at: a.config.t3_code.address.clone(), token: it.token.clone(), until: it.until, who: it.who.clone(), since: wall_seconds() }
+    // The install may be gone meanwhile, or another one.
+    let there = (try a.known()) is .Ok(_) && a.shown.plugins.any(|p| p.plugin == plugin && p.turn == turn && p.enabled)
+    let old = a.signed(plugin) ?? .None
+    let kept = there && (try a.store.set_option(plugin, "signin", std.json.encode(s))) is .Ok(_)
+    a.threads_anew(plugin, turn, if kept { "waiting" } else { "broken" })
+    // Not two of them, and none that nobody has.
+    if !kept { a.give_back(s) } else if old is .Some(o) { a.give_back(o) }
+    a.threads_told()
+    if there { a.sign_back() }
+}
+/// The person is in the browser and has just said yes or no there: the shelf comes back to where they began.
+fn App.sign_back(mut a: App) needs { Sys } {
+    let .Some(p) = a.shown.plugins.find(|p| p.plugin == a.threads.plugin) else { return }
+    let _ = a.shelf("show", name_of(p), 0) catch { yobu.base.Fault { why } => { say(why); false } }
+}
+/// Forgets the sign-in, and T3 Code forgets it as well.
+fn App.sign_out(mut a: App, one: yobu.store.Plugin) needs { Sys } fails { yobu.base.Fault } {
+    let s = a.signed(one.plugin)?
+    a.store.set_option(one.plugin, "signin", "")?
+    if s is .Some(x) { a.give_back(x) }
+}
+fn App.give_back(mut a: App, s: SignIn) needs { Sys } {
+    // It has its line and ends by itself.
+    if (try a.start_yobu_link("signout", yobu.base.LinkAsk { at: s.at.clone(), token: s.token.clone(), who: s.who.clone() })) is .Ok(fd) { yobu.wire.shut(fd) }
+}
+/// For the page of the plugin in the settings: since when and until when Yobu is signed in, or null.
+fn App.threads_until(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails { yobu.base.Fault } {
+    let one = a.install(p)?
+    if a.signed(one.plugin)? is .Some(s) { "{\"since\":${s.since},\"until\":${s.until}}" } else { "null" }
+}
+
+// Order.
+
+/// What the plugin is asked: of each its title, its project, and its state with the minutes since the last change.
+fn threads_question(all: Vec<yobu.base.Thread>, now: i64) -> (std.bytes.Bytes, u64) {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0)
+    let n: u64 = 0
+    for t in all {
+        if out.len() + 40 + t.title.len() + t.project.len() > yobu.base.PLUG_TEXT { break }
+        push_sized(mut out, t.title)
+        push_sized(mut out, t.project)
+        push_sized(mut out, "${t.state};${std.num.max(0, now - t.at) / 60}")
+        n += 1
+    }
+    for i in 0..4u64 { out.set(i, (n >> 8 * i & 0xff).to_u8()) }
+    (out, n)
+}
+/// Everything of it as one line that can be seen, and only states that Yobu knows. None for one that cannot be meant.
+fn tidy(t: yobu.base.Thread) -> Option<yobu.base.Thread> {
+    if t.id == "" || t.id.len() > 200 || !all_plain(t.id) || t.id.trim() != t.id { return .None }
+    let title = in_line(t.title, NAME_BYTES)
+    let asks: Option<yobu.base.Asked> = if t.asks is .Some(q) && t.state == "asks" { .Some(tidy_question(q)) } else { .None }
+    .Some(yobu.base.Thread {
+        id: t.id.clone(), title: if can_name(title) { title } else { "Untitled thread" }, project: in_line(t.project, PROJECTS), model: in_line(t.model, PROJECTS)
+        state: if yobu.base.one_of(yobu.base.THREAD_STATES, t.state) { t.state.clone() } else { "" }, at: std.num.clamp(t.at, 0, 1 << 40), pinned: t.pinned
+        link: if t.link.starts_with("t3code://threads/") && t.link.len() < 1000 && all_plain(t.link) { t.link.clone() } else { "" }, asks
+    })
+}
+/// The texts of a question may have lines. What cannot be seen in them goes; ids and values stay as they are, or an answer would not fit.
+fn tidy_question(q: yobu.base.Asked) -> yobu.base.Asked {
+    yobu.base.Asked { request: q.request.clone(), questions: [yobu.base.Question {
+        id: x.id.clone(), head: in_line(x.head, PROJECTS), text: in_lines(x.text, 4000), many: x.many, least: x.least, own: x.own, optional: x.optional
+        choices: [yobu.base.Choice { label: in_line(c.label, THREAD_TEXT), about: in_line(c.about, THREAD_TEXT), value: c.value.clone() } for c in x.choices]
+    } for x in q.questions] }
+}
+fn in_lines(s: str, most: u64) -> str {
+    let out = ""
+    for l in s.lines() { if out.len() < most { let one = in_line(l, most - out.len()); if one != "" { out.push(if out == "" { "" } else { "\n" }); out.push(one) } } }
+    out
+}
+
+/// Asks the plugin. While it works on an answer, the newest ones wait.
+fn App.threads_order(mut a: App) needs { Sys } {
+    if a.threads.asked is .Some(_) { a.threads.again = true; return }
+    a.threads.again = false
+    let .Some(one) = a.shown.plugins.find(|p| p.plugin == a.threads.plugin && p.turn == a.threads.turn) else { return }
+    let all = [t for x in a.threads.all if tidy(x) is .Some(t)]
+    // The plugin hears of minutes; within one, the newest first as well.
+    all.sort_by(|x, y| y.at.cmp(x.at))
+    let (question, asked) = threads_question(all, wall_seconds())
+    all.truncate(asked)
+    let ask = try { let (image, digest) = a.image_of(one)?; Ask.apps(image, digest, question.view_of())? }
+    let .Ok(ready) = move ask else { a.link_fault("broken"); return }
+    a.threads.asked = .Some(all)
+    a.send(ready, .Threads)
+}
+fn App.threads_sorted(mut a: App, reply: Reply) needs { Sys } {
+    let .Some(all) = std.mem.take(mut a.threads.asked) else { return }
+    let of = yobu.base.Params { plugin: .Some(a.threads.plugin), turn: .Some(a.threads.turn) }
+    if (try a.source_meant(of, .Threads)) is .Err(_) { return }
+    let good: Option<(Vec<str>, Vec<(u64, u64)>)> = if reply is .Apps(b) { apps_answer(b, all.len(), 64) } else { .None }
+    let .Some((heads, placed)) = good else {
+        let why = if reply is .Failed(why) { why } else { BROKEN }
+        if !yobu.base.one_of([NO_START, OTHER, OLD_CPU], why) { a.plugin_failed(of) ?? () }
+        a.link_fault("broken")
+        return
+    }
+    a.threads_lay(all, heads, placed)
+    if a.threads.again { a.threads_order() }
+}
+fn card_of_thread(t: yobu.base.Thread) -> yobu.base.ThreadCard {
+    yobu.base.ThreadCard { state: t.state.clone(), at: t.at, project: t.project.clone(), model: t.model.clone(), pinned: t.pinned, asks: t.asks.clone() }
+}
+/// Makes the list and the cards. What the plugin left out stands behind the others: it can hide nothing.
+fn App.threads_lay(mut a: App, all: Vec<yobu.base.Thread>, heads: Vec<str>, placed: Vec<(u64, u64)>) needs { Sys } {
+    let order = placed.clone()
+    let seen: Vec<bool> = [false for _ in 0..all.len()]
+    for (which, _) in placed { seen[which] = true }
+    for i in 0..all.len() { if !seen[i] { order.push((i, 0)) } }
+    let list = std.bytes.Bytes.new()
+    let cards: Vec<yobu.base.ThreadCard> = []
+    let last: u64 = 0
+    for (which, head) in order {
+        let t = all[which].clone()
+        let under = if head == last { "" } else if head == 0 { NO_HEADING } else { heads[head - 1].clone() }
+        let line = "${t.id.replace("\\", "\\\\")}\t${t.title}\t${t.project}\t$under\n"
+        if list.len() + line.len() > yobu.base.LIST_BYTES { a.threads.more = true; continue }
+        last = head
+        list.push_str(line)
+        cards.push(card_of_thread(t))
+    }
+    let whole = std.hash.Blake3.new()
+    whole.update(list.view_of())
+    whole.update(std.bytes.of_str(std.json.encode(cards)))
+    let digest = yobu.base.hex(whole.finish())
+    if digest == a.threads.digest { return }
+    a.threads.digest = digest
+    a.threads.list = list.into_vec()
+    a.threads.cards = cards
+    a.threads_told()
+}
+
+// Looking for one, and opening it.
+
+/// `value`: words for T3 Code to look for, "" for none any more. They go there and nowhere else.
+fn App.threads_find(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } {
+    let _ = a.source_meant(p, .Threads)?
+    let words = (p.value ?? "").clone()
+    a.threads.found = .None
+    if a.threads.fd < 0 || a.threads.signing || words.len() > 1000 { return }
+    let line = std.bytes.of_str("${std.json.encode(yobu.base.LinkFind { find: words })}\n")
+    let at: u64 = 0
+    // It reads at once. One that does not is about to be let go.
+    let _ = pour(a.threads.fd, line, mut at)
+    if at != line.len() { a.link_fault("broken") }
+}
+fn App.threads_found(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails { yobu.base.Fault } {
+    let _ = a.source_meant(p, .Threads)?
+    let .Some(f) = a.threads.found else { return "null" }
+    let out = yobu.base.ThreadsHits { find: f.find.clone(), ids: [], titles: [], cards: [] }
+    for h in f.hits {
+        let .Some(t) = tidy(h.thread) else { continue }
+        out.ids.push(t.id.clone())
+        out.titles.push(t.title.clone())
+        let card = card_of_thread(t)
+        card.piece = in_line(h.piece, THREAD_TEXT)
+        out.cards.push(card)
+    }
+    std.json.encode(out)
+}
+/// Opens a thread in T3 Code: `name` is its id.
+fn App.thread_open(mut a: App, i: u64, p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } {
+    let one = a.source_meant(p, .Threads)?
+    if (one.plugin, one.turn) != (a.threads.plugin, a.threads.turn) { fail fault(CHANGED_PLUGIN) }
+    let hits = if a.threads.found is .Some(f) { f.hits } else { [] }
+    let its: Option<yobu.base.Thread> = a.threads.all.find(|t| t.id == p.name)
+    if its is .None { if hits.find(|h| h.thread.id == p.name) is .Some(h) { its = .Some(h.thread) } }
+    let .Some(t) = its else { fail fault("This thread is no longer there.") }
+    let .Some(clean) = tidy(t) else { fail fault(NO_T3) }
+    if clean.link == "" { fail fault(NO_T3) }
+    a.start_url(a.peers[i].number, clean.link, "null")?
+}

@@ -44,13 +44,19 @@ FILE_OF(apps_door)
 FILE_OF(apps_package)
 #embed "../../plugins/apps/package.blood"
 };
+FILE_OF(threads_door)
+#embed "../../plugins/t3-threads/door.blood"
+};
+FILE_OF(threads_package)
+#embed "../../plugins/t3-threads/package.blood"
+};
 
 const char *kit_file(int i, size_t *len) {
 	static const struct { const char *at; size_t len; } all[] = {
 #define ONE(name) {name, sizeof name}
 		ONE(clang), ONE(image), ONE(tool_json), ONE(tool_main), ONE(tool_tests), ONE(tool_door), ONE(tool_package),
 		ONE(look_json), ONE(look_main), ONE(look_tests), ONE(look_door), ONE(look_package),
-		ONE(apps_door), ONE(apps_package),
+		ONE(apps_door), ONE(apps_package), ONE(threads_door), ONE(threads_package),
 	};
 	*len = all[i].len;
 	return all[i].at;

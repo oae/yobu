@@ -1,0 +1,33 @@
+namespace yobu.daemon
+
+fn a_thread(id: str, title: str) -> yobu.base.Thread { yobu.base.Thread { id: id.clone(), title: title.clone(), project: "harbour", state: "done", at: 100, link: "t3code://threads/e/$id" } }
+
+test "a thread is shown in one line that can be seen, and opened only in the app" {
+    let t = tidy(yobu.base.Thread { id: "a", title: "One\n\ttwo\u{202e}", project: "p\nq", state: "dancing", at: -5, model: "m\t", link: "https://example.com" }) ?? return assert false
+    assert t.title == "One two" && t.project == "p q" && t.state == "" && t.at == 0 && t.model == "m" && t.link == ""
+    assert (tidy(a_thread("a", "\u{200b}")) ?? return assert false).title == "Untitled thread"
+    for id in ["", " a", "a\n", "a".repeat(201)] { assert tidy(a_thread(id, "x")) is .None }
+}
+
+test "a question is only there while it is asked" {
+    let asks = yobu.base.Asked { request: "r", questions: [yobu.base.Question { id: "q", head: "H\n", text: "One\n\n\u{202e}two\nthree", choices: [yobu.base.Choice { label: "a\nb", value: "v\n" }] }] }
+    let t = a_thread("a", "x")
+    t.asks = .Some(asks)
+    assert (tidy(t) ?? return assert false).asks is .None
+    t.state = "asks"
+    let got = (tidy(t) ?? return assert false).asks ?? return assert false
+    let q = got.questions[0].clone()
+    // The value goes back to T3 Code as it came.
+    assert q.head == "H" && q.text == "One\ntwo\nthree" && q.choices[0].label == "a b" && q.choices[0].value == "v\n"
+}
+
+test "what the plugin is asked: titles, projects, states and minutes, and nothing else" {
+    let (b, n) = threads_question([a_thread("secret-id", "Buoy")], 100 + 179)
+    let want = std.bytes.Bytes.new()
+    want.push_u32_le(1)
+    for s in ["Buoy", "harbour", "done;2"] { push_sized(mut want, s) }
+    assert n == 1 && b.view_of() == want.view_of()
+    // Never more than fits; those that are left out are the oldest.
+    let (much, some) = threads_question([a_thread("x", "y".repeat(NAME_BYTES)) for _ in 0..5000u64], 0)
+    assert much.len() <= yobu.base.PLUG_TEXT && some < 5000 && some > 0 && std.bytes.load_u32_le(much.view_of(), 0).to_u64() == some
+}

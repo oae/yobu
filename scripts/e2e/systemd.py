@@ -89,11 +89,13 @@ def serve(start, app=None, heard=lambda _name: None):
 
 class Systemd:
     """Writes down what is asked for and keeps the channels. `well`: whether a start succeeds. `apps` has the starts of applications, and
-    `job` how they end, as in `serve`; `at` is when the last one came and `types` those of its properties."""
+    `job` how they end, as in `serve`; `at` is when the last one came and `types` those of its properties. `yobu-link` is really started:
+    `links` has what was asked for, `linked` the processes."""
 
     def __init__(self):
         self.asked, self.ends, self.well = [], queue.Queue(), True
         self.apps, self.job, self.heard = [], "done", []
+        self.links, self.linked = [], []
         self.leave, self.ended = serve(self.start, self.app, self.heard.append)
 
     def app(self, name, mode, properties, types):
@@ -102,6 +104,12 @@ class Systemd:
         return self.job
 
     def start(self, name, mode, properties, fd):
+        if name.startswith("yobu-link-"):
+            self.links.append((name, mode, properties))
+            path, words, _ = properties["ExecStart"][0]
+            self.linked.append(subprocess.Popen(words, executable=path, stdin=fd, env={"PATH": "/usr/bin"}))
+            os.close(fd)
+            return True
         self.asked.append((name, mode, properties))
         if self.well:
             self.ends.put(socket.socket(fileno=fd))

@@ -1,0 +1,71 @@
+namespace yobu.link
+
+test "an address is a port of this computer, letter for letter" {
+    for u in ["", "https://127.0.0.1:3773/mcp", "http://localhost:3773/mcp", "http://127.0.0.1/mcp", "http://127.0.0.1:/mcp", "http://127.0.0.1:0/mcp", "http://127.0.0.1:03773/mcp", "http://127.0.0.1:65536/mcp"
+        "http://127.0.0.1:3773", "http://127.0.0.1:3773@example.com/", "http://127.0.0.1:3773/a?b", "http://127.0.0.1:3773/a#b", "http://127.0.0.1:3773/a b", "http://127.0.0.1:3773/a%0d", "http://127.0.0.2:3773/", "http://user@127.0.0.1:3773/"
+        " http://127.0.0.1:3773/", "HTTP://127.0.0.1:3773/", "http://[::1]3773/", "http://[::2]:3773/", "http://[::1%lo]:3773/"] { assert (try local(u)) is .Err(_) }
+    let (four, six) = (local("http://127.0.0.1:3773/mcp")?, local("http://[::1]:65535/a/b-c_d.e")?)
+    assert four.origin == "http://127.0.0.1:3773" && four.path == "/mcp" && four.port == 3773
+    assert six.origin == "http://[::1]:65535" && six.path == "/a/b-c_d.e" && six.port == 65535
+}
+
+fn heads(text: str) -> str {
+    let (said, size, chunked, stays) = head_of(std.bytes.of_str(text)) ?? return "no"
+    "${said.status} ${said.session} ${said.json} $size $chunked $stays"
+}
+test "the head of an answer: how long it is has to be clear" {
+    assert heads("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 12\r\nMcp-Session-Id: a-1\r\n\r\n") == "200 a-1 true 12 false true"
+    assert heads("HTTP/1.1 200 OK\r\nTRANSFER-ENCODING: chunked\r\nconnection: close\r\n\r\n") == "200  false 0 true false"
+    assert heads("HTTP/1.1 202 Accepted\r\n\r\n") == "202  false 0 false true"
+    for bad in ["", "HTTP/1.1", "HTTP/1.0 200 OK\r\nContent-Length: 1\r\n\r\n", "HTTP/1.1 2x0 OK\r\nContent-Length: 1\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n", "HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nMcp-Session-Id: a b\r\n\r\n"] { assert heads(bad) == "no" }
+    assert after_head(b"a\r\n\r\nb") == 5 && after_head(b"a\r\n\r") == 0 && after_head([]) == 0
+}
+
+test "a body in pieces" {
+    let all = b"3\r\nabc\r\nA;x=1\r\n0123456789\r\n0\r\n\r\n"
+    assert std.text.from_utf8_lossy(unchunk(all, 13)? ?? []) == "abc0123456789"
+    for n in 0..all.len() { assert unchunk(all[0..n], 13)? is .None }
+    for bad in ["3\r\nabcd\r\n", "x\r\n", "\r\n", "ffffffffffffffffffff\r\n", "e\r\n", "0\r\n\r\nmore", "0\r\nA: b\r\n"] { assert (try unchunk(std.bytes.of_str(bad), 13)) is .Err(_) }
+    assert (try unchunk(all, 12)) is .Err(_)
+}
+
+test "only the way into the app leads out of Yobu" {
+    assert app_link("https://app.t3.codes/threads/env-1/thread%3Aone") == "t3code://threads/env-1/thread%3Aone"
+    for bad in ["", "http://app.t3.codes/threads/a/b", "https://app.t3.codes/a/b", "https://app.t3.codes/threads/a", "https://app.t3.codes/threads/a/b/c", "https://app.t3.codes/threads//b", "https://app.t3.codes/threads/a/"
+        "https://app.t3.codes/threads/a/b?c", "https://app.t3.codes/threads/a/b#c", "https://app.t3.codes/threads/a/b c", "https://app.t3.codes/threads/a/ü", "https://app.t3.codes/threads/a/\"b"] { assert app_link(bad) == "" }
+}
+
+fn row(more: str) -> Option<yobu.base.Thread> fails { std.json.Bad } {
+    let projects: Map<str, str> = Map.new()
+    projects.insert("p1", "harbour")
+    thread_of(std.bytes.of_str("{\"threadId\":\"t1\",\"title\":\"Buoy\",\"projectId\":\"p1\",\"updatedAt\":\"1970-01-02T00:00:00.000Z\"$more}"), projects)?
+}
+test "how a thread is" {
+    for (status, is) in [("preparing", "working"), ("queued", "working"), ("starting", "working"), ("running", "working"), ("waiting", "working"), ("completed", "done"), ("failed", "failed")
+        ("interrupted", "stopped"), ("cancelled", "stopped"), ("rolled_back", "stopped"), ("idle", "new"), ("something new", "")] {
+        assert (row(",\"status\":\"$status\",\"waitingForInput\":false")? ?? return assert false).state == is.clone()
+        assert (row(",\"status\":\"$status\",\"waitingForInput\":true")? ?? return assert false).state == "asks"
+    }
+    let one = row(",\"status\":\"idle\",\"latestRunId\":\"r\",\"model\":\"m\",\"pinned\":true")? ?? return assert false
+    assert one.state == "done" && one.at == 86400 && one.project == "harbour" && one.model == "m" && one.pinned && one.link == ""
+    assert thread_of(b"{\"title\":\"no id\"}", Map.new())? is .None
+    assert (try thread_of(b"{\"threadId\":7}", Map.new())) is .Err(_)
+    assert seconds_of("yesterday") == 0
+}
+
+test "a question that Yobu cannot show whole is none" {
+    let q = "\"questions\":[{\"id\":\"q\",\"question\":\"Which?\",\"options\":[{\"label\":\"A\"}],\"multiSelect\":true,\"minSelections\":2,\"required\":false}]"
+    let one = asked_of(std.bytes.of_str("{\"requestId\":\"r\",$q}"))? ?? return assert false
+    assert one.request == "r" && one.questions[0].many && one.questions[0].least == 2 && one.questions[0].own && one.questions[0].optional && one.questions[0].choices[0].label == "A"
+    for bad in ["{$q}", "{\"requestId\":\"r\",\"questions\":[]}", "{\"requestId\":\"r\",\"questions\":[{\"question\":\"no id\"}]}"] { assert asked_of(std.bytes.of_str(bad))? is .None }
+}
+
+test "an answer is read only when it is the answer to this" {
+    assert std.text.from_utf8_lossy(result_in(b"{\"id\":3,\"result\":{\"structuredContent\":{\"a\":1}}}", 3)?) == "{\"a\":1}"
+    for bad in ["{\"id\":2,\"result\":{\"structuredContent\":{}}}", "{\"id\":3,\"result\":{\"isError\":true,\"structuredContent\":{}}}"] {
+        let got: Option<Vec<u8>> = try result_in(std.bytes.of_str(bad), 3)
+        assert got is .None
+    }
+}

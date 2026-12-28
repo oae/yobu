@@ -1,0 +1,59 @@
+/// From Yobu's kit. `yobu plugin build` writes this file anew from plugin.json each time: do not change it.
+namespace threads
+
+/// A thread of an agent.
+pub struct Thread {
+    pub title: str
+    pub project: str
+    pub state: State
+    /// Since its last change.
+    pub minutes: u64
+}
+/// It asks something; needs a permission; an agent works in it; it is done, failed, was stopped; nothing has run in it yet.
+pub enum State { Asks, Permission, Working, Done, Failed, Stopped, New }
+/// Where one of them stands. The first is shown first. One that is left out is shown after the others.
+pub struct Placed {
+    /// Its number in what came in, from 0.
+    pub which: u64
+    /// The tab it is under, "" for none. At most 64 different ones; the largest have tabs.
+    pub group: str = ""
+}
+
+extern service Door { fn say(kind: u8, bytes: [u8]) = "plug_say" }
+
+fn number(b: [u8], mut at: u64) -> u64 { at += 4; std.bytes.load_u32_le(b, at - 4).to_u64() }
+fn words(b: [u8], mut at: u64) -> str {
+    let n = number(b, mut at)
+    at += n
+    std.text.from_utf8_lossy(b[at - n..at])
+}
+fn state_of(s: str) -> State { match s { "asks" => .Asks, "permission" => .Permission, "working" => .Working, "failed" => .Failed, "stopped" => .Stopped, "new" => .New, _ => .Done } }
+
+@export("plug_door") pub fn plug_door(_name: [u8], all: [u8]) {
+    let at: u64 = 0
+    let n = number(all, mut at)
+    let threads: Vec<Thread> = Vec.with_capacity(n)
+    for _ in 0..n {
+        let (title, project) = (words(all, mut at), words(all, mut at))
+        let rest = words(all, mut at).split(";")
+        threads.push(Thread { title, project, state: state_of(rest[0]), minutes: std.num.parse_u64(rest[1]) ?? 0 })
+    }
+    let groups: Vec<str> = []
+    let out = std.bytes.Bytes.new()
+    for p in arrange(threads) {
+        let g: u64 = 0
+        if p.group != "" {
+            while g < groups.len() && groups[g] != p.group { g += 1 }
+            if g == groups.len() { groups.push(p.group.clone()) }
+            g += 1
+        }
+        // More than that ends the plugin.
+        assert p.which < n && g <= 64
+        out.push_u32_le(p.which.to_u32() | g.to_u32() << 16)
+    }
+    let whole = std.bytes.Bytes.new()
+    whole.push_u32_le(groups.len().to_u32())
+    for g in groups { whole.push_u32_le(g.len().to_u32()); whole.push_str(g) }
+    whole.push_bytes(out.view_of())
+    provide { Door } { Door.say('E', whole.view_of()) }
+}

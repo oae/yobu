@@ -84,6 +84,7 @@ pub struct Config {
     pub capture: CaptureConfig = CaptureConfig {}
     pub clipboard: ClipboardConfig = ClipboardConfig {}
     pub search_all: SearchAll = SearchAll {}
+    pub t3_code: T3Code = T3Code {}
 }
 
 /// Whether the links that are copied may be looked up. Everybody who wants to know asks this.
@@ -92,6 +93,12 @@ pub fn Config.link_previews(c: Config) -> bool { c.clipboard.enabled && c.provid
 pub fn Config.x_pictures(c: Config) -> bool { c.link_previews() && c.providers.x_pictures.network }
 /// Whether the pictures that are copied are looked into. Everybody who wants to know asks this.
 pub fn Config.image_search(c: Config) -> bool { c.clipboard.enabled && c.vision.on() }
+
+/// Where T3 Code listens on this computer.
+@derive(std.Json, Eq, Show)
+pub struct T3Code { pub address: str = "http://127.0.0.1:3773/mcp" }
+/// Whether `url` begins like an address that `yobu-link` takes for an app on this computer. It looks at all of it itself.
+fn is_here(url: str) -> bool { (url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:")) && url.len() <= 200 && !has_control(url) }
 
 pub fn one_of(xs: [str], s: str) -> bool {
     for x in xs { if x == s { return true } }
@@ -125,6 +132,7 @@ pub fn Config.validate(c: Config) fails { Fault } {
         if !within(app.len(), 1, 128) || has_control(app) { bad = true }
     }
     if bad { fail Fault { why: "capture settings are outside their safe bounds" } }
+    if !is_here(c.t3_code.address) { fail Fault { why: "the address of T3 Code must be one of this computer, like http://127.0.0.1:3773/mcp" } }
     if !c.search_all.safe() { fail Fault { why: "the settings of Search all are outside their safe bounds" } }
 }
 
@@ -212,7 +220,7 @@ pub fn Config.write_into(c: Config, text: str, taken: bool) -> str fails { Fault
         ("capture.event_hard_limit_mib", "${c.capture.event_hard_limit_mib}")
         ("capture.capture_once_hard_limit_mib", "${c.capture.capture_once_hard_limit_mib}")
         ("capture.excluded_apps", list_of(c.capture.excluded_apps)), ("clipboard.enabled", "${c.clipboard.enabled}")
-        ("search_all.order", list_of(c.search_all.order)), ("search_all.without", list_of(c.search_all.without)), ("search_all.with", list_of(c.search_all.with))
+        ("search_all.order", list_of(c.search_all.order)), ("search_all.without", list_of(c.search_all.without)), ("search_all.with", list_of(c.search_all.with)), ("t3_code.address", quoted(c.t3_code.address))
     ]
     for p in pairs { out = toml.set_value(out, p.0, p.1) catch { _ => fail Fault { why: "config.toml could not be updated" } } }
     for key in LEGACY { out = without(out, key) }

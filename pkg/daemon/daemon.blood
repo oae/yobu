@@ -16,6 +16,7 @@ const PEER: u64 = 4
 const PIPE: u64 = 5
 const BUS: u64 = 6
 const PLUG: u64 = 7
+const LINK: u64 = 8
 
 /// Deadlines with a fixed slot; 3 and 12 are `AT_START` and `AT_LATE` in start.blood, 9 is `AT_MADE` in made.blood. Descriptors use their own number past `FD_SLOTS`.
 const AT_PASTE: u64 = 0
@@ -104,6 +105,7 @@ pub linear struct App {
     /// The last one that worked, until the shelf has left.
     started: Start = Start {}
     reading: Vec<Reading> = []
+    threads: Agents = Agents {}
     /// Text and code clips whose language the model has not seen: id and created time.
     code: Vec<(i64, i64)> = []
     vision_due: bool = false
@@ -225,6 +227,7 @@ fn App.serve(mut a: App) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.
                 PIPE => a.on_pipe(fd)
                 BUS => a.on_bus()
                 PLUG => a.on_plug()
+                LINK => a.on_link(fd)
                 _ => a.out = .Some(0)
             }
         }
@@ -613,7 +616,7 @@ fn App.on_message(mut a: App, m: Msg) needs { Sys } fails { yobu.base.Fault } {
     }
     // What the signal says is not read: anyone could have sent it.
     if m.kind == SIGNAL && m.member == "SettingChanged" { a.ask_desktop(); return }
-    if a.shelf_job(m) || a.start_heard(m) { return }
+    if a.shelf_job(m) || a.link_job(m) || a.start_heard(m) { return }
     let got = a.key.feed(mut a.bus, m) catch { yobu.base.Fault { why } => a.key.stop(why) }
     match move got {
         .Waiting => return

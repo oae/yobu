@@ -3,11 +3,11 @@
 namespace yobu.daemon
 
 /// The abilities that can be used in this build. A plugin with another one needs a newer Yobu.
-pub const READY: [yobu.base.Ability; 2] = [.List, .Apps]
+pub const READY: [yobu.base.Ability; 3] = [.List, .Apps, .Threads]
 
 /// The one ability of a plugin, none for one that this build does not have.
 pub fn ability_in(card: Card) -> Option<yobu.base.Ability> {
-    let a: yobu.base.Ability = if card.list != "" { .List } else if !card.actions.is_empty() { .Actions } else if card.apps { .Apps } else { return .None }
+    let a: yobu.base.Ability = if card.list != "" { .List } else if !card.actions.is_empty() { .Actions } else if card.apps { .Apps } else if card.threads != "" { .Threads } else { return .None }
     usable_ability(yobu.base.ability_id(a))
 }
 
@@ -19,13 +19,13 @@ pub fn usable_ability(id: str) -> Option<yobu.base.Ability> {
 }
 
 /// The files that such a plugin has beside its plugin.json: one of them at least, and no other.
-pub fn files_of(a: yobu.base.Ability) -> Vec<str> { match a { .List => ["items.tsv"], .Actions | .Apps => ["arm64.img", "x64.img"] } }
+pub fn files_of(a: yobu.base.Ability) -> Vec<str> { match a { .List => ["items.tsv"], .Actions | .Apps | .Threads => ["arm64.img", "x64.img"] } }
 
 /// Whether it fills the row of cards, so that it has a place at the left.
-pub fn is_source(a: yobu.base.Ability) -> bool { match a { .List | .Apps => true, .Actions => false } }
+pub fn is_source(a: yobu.base.Ability) -> bool { match a { .List | .Apps | .Threads => true, .Actions => false } }
 
 /// Whether code of the plugin runs, so that there have to be images of it.
-pub fn has_code(a: yobu.base.Ability) -> bool { match a { .List => false, .Actions | .Apps => true } }
+pub fn has_code(a: yobu.base.Ability) -> bool { match a { .List => false, .Actions | .Apps | .Threads => true } }
 
 /// Why a file of it cannot be allowed, as a sentence, or "". An image says no more here than what it is: what its code does
 /// nobody can see, and nothing but the wall decides what it can do.
@@ -37,7 +37,7 @@ pub fn flaw_of(a: yobu.base.Ability, name: str, bytes: [u8]) -> str {
             let (first, rest) = (why[0..1].clone(), why[1..].clone())
             "${std.text.ascii_upper_str(first)}$rest."
         }
-        .Actions | .Apps => {
+        .Actions | .Apps | .Threads => {
             for cpu in CPUS {
                 if name == "${cpu.name}.img" && bytes.len() >= 2 * PAGE && bytes[0..4] == b"YPI2" && std.bytes.load_u32_le(bytes, 4) == cpu.elf { return "" }
             }
@@ -71,6 +71,11 @@ pub fn says(a: yobu.base.Ability) -> Vec<str> {
             "It sees the names, search words and kinds of your applications and puts them in order and under headings. What you use and which windows are open stays with Yobu. Yobu starts the one you choose."
             "It cannot send anything or open anything itself."
         ]
+        .Threads => [
+            "It sees the titles, projects, states and times of your threads in T3 Code and puts them in order and under headings. Questions, messages and what you search for stay with Yobu."
+            "Yobu asks T3 Code on this computer for them, once you have signed in there. It shows them only while the shelf is open and stores none of them."
+            "It cannot send anything or open anything itself."
+        ]
     }
 }
 
@@ -82,5 +87,7 @@ fn App.stop_ability(mut a: App, ability: yobu.base.Ability, _plugin: i64) needs 
         .Actions => a.made_drop()
         // It gets one question at each opening and ends with it. `Reading` has the turn it was asked in.
         .Apps => {}
+        // Nothing that is known of them stays. The sign-in does, until the person signs out or removes the plugin.
+        .Threads => a.threads_anew(0, 0, "waiting")
     }
 }
