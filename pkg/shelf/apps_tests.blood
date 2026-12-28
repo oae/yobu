@@ -54,7 +54,7 @@ fn Desk.told(mut d: Desk) -> str needs { Sys } {
     for line in std.text.from_utf8_lossy(part[0..n]).split("\n") {
         let r = std.json.decode<yobu.base.Request>(line) catch { std.json.Bad { .. } => continue }
         if r.params is .Some(p) {
-            if r.method == "start" { out.push("${p.action}${if p.action == "go" { " ${p.value ?? ""}" } else { "" }} ${p.name} ${p.digest}") }
+            if r.method == "start" { out.push("${p.action}${if p.action == "go" { " ${p.value ?? ""}" } else { "" }} ${p.name} ${p.digest}${if p.action != "go" && p.value is .Some(t) && t != "" { " $t" } else { "" }}") }
             if r.method == "action" || r.method == "entry" { out.push(r.method.clone()) }
         }
     }
@@ -227,17 +227,73 @@ fn keyboard_first(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std
     assert !d.a.open && d.a.reveal.to < 0.0
     d.heed()
     assert !d.keys
-    // Beside the settings, which have the keyboard, nobody waits for it.
+    // Beside the settings, which have the keyboard, the shelf has none to give up.
     let d = Desk.with_apps(dir)?
     d.a.prefs.root = 77
     d.a.s.focus = 77
     let box = d.a.box_of(1)
     d.tap((box.x + 60.0, box.y + 90.0))?
+    d.heard()?
     assert d.told() == "start nacre of Read and write email"
     d.started("")?
     let _ = d.rest()?
     assert d.a.open && !d.a.launch.busy && d.a.talk.lists.len() == 1
     d.a.prefs.root = 0
+}
+
+/// The compositor is asked for a token with the key or the click that starts something, before the keyboard is given up.
+fn with_a_token(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_apps(dir)?
+    d.a.s.starts = 5000
+    d.a.s.clips.serial = 77
+    d.a.pick(1, true)
+    let _ = d.rest()?
+    let _ = d.said()
+    d.press(Key { sym: RETURN })?
+    let role = if d.a.s.sheet(d.a.root) is .Some(w) { w.role } else { 0 }
+    let said = d.said()
+    let t = 0u32
+    let at = said.len()
+    for i in 0..said.len() { if said[i].0 == 5000 && said[i].1 == 1 { t = said[i].2; at = i } }
+    assert t != 0 && said[at + 1].0 == t && said[at + 1].1 == 0 && said[at + 1].2 == 77 && said[at + 2] == (t, 2, d.a.root) && said[at + 3].0 == t && said[at + 3].1 == 3
+    assert said[at + 4..].any(|x| x.0 == role && x.1 == 4 && x.2 == 0)
+    // It comes before the answer that the keyboard is free.
+    let m = std.bytes.Bytes.new()
+    for word in [t, 20u32 << 16, 6] { m.push_u32_le(word) }
+    m.push_str("tok-9\u{0}\u{0}\u{0}")
+    let _ = std.os.Libc.write(d.ends[0], m.view_of())?
+    let got: Vec<Input> = []
+    d.a.s.pump(mut got)?
+    for e in got { d.a.take(e)? }
+    d.a.take(.Heard)?
+    assert d.told() == "start nacre of Read and write email tok-9"
+    d.started(yobu.base.APP_FAILED)?
+    // The next one does not get the same, and a window needs none.
+    let _ = d.rest()?
+    let _ = d.go(Key { sym: RETURN })?
+    d.started(yobu.base.APP_FAILED)?
+    assert d.a.s.token == ""
+    d.a.pick(0, true)
+    let _ = d.rest()?
+    d.press(Key { sym: RETURN })?
+    d.a.s.token = "tok-10"
+    d.a.take(.Heard)?
+    assert d.told() == "go w1 skyluff of Browse the web"
+}
+/// What the compositor was asked since the last time: the object, the request and the first word of it.
+fn Desk.said(mut d: Desk) -> Vec<(u32, u32, u32)> needs { std.os.Libc, Posix } {
+    let part: [u8; 65536] = [0; 65536]
+    let out: Vec<(u32, u32, u32)> = []
+    loop {
+        let n = std.num.max(Posix.recv(d.ends[0], mut part, 65536, 0x40) ?? 0, 0).to_u64()
+        if n == 0 { return out }
+        let at: u64 = 0
+        while at + 8 <= n {
+            let size = std.bytes.load_u32_le(part[0..n], at + 4)
+            out.push((std.bytes.load_u32_le(part[0..n], at), size & 0xffff, if at + 12 <= n && size >> 16 > 8 { std.bytes.load_u32_le(part[0..n], at + 8) } else { 0 }))
+            at += std.num.max((size >> 16).to_u64(), 8)
+        }
+    }
 }
 
 /// A key does what the card said when it was to see, once.
@@ -480,6 +536,7 @@ fn launched(which: u32) needs { Sys } fails { std.sys.IoError, std.os.Errno, std
             5 => its_actions(dir)?
             6 => why_it_did_not(dir)?
             8 => its_page(dir)?
+            9 => with_a_token(dir)?
             _ => too_low(dir)?
         }
     }
@@ -510,4 +567,7 @@ test "where a card is too low to say everything no application starts" {
 }
 test "on the page of Applications what was started most can be forgotten" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { launched(8)? }
+}
+test "an application gets the token of the key or the click that started it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { launched(9)? }
 }

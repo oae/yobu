@@ -32,7 +32,7 @@ pub enum Input {
 }
 
 @derive(Copy)
-enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, Buffer, Scale, Grab, WmBase, XdgSurface, Toplevel, Feedback, Device, Offer, Source, Heard }
+enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, Buffer, Scale, Grab, WmBase, XdgSurface, Toplevel, Feedback, Device, Offer, Source, Heard, Token }
 
 pub struct Screen { pub id: u32, priv global: u32, pub name: str = "", pub hz: f64 = 60.0, pub w: f64 = 1920.0, pub h: f64 = 1080.0 }
 
@@ -114,6 +114,9 @@ pub struct Stage {
     priv shapes: u32 = 0
     priv shape: u32 = 0
     priv grabs: u32 = 0
+    priv starts: u32 = 0
+    /// With this an application may show its window in front, also one that runs already. "" when the compositor gave none.
+    pub token: str = ""
     priv grab: u32 = 0
     priv seat: u32 = 0
     priv pointer: u32 = 0
@@ -228,6 +231,7 @@ fn Stage.offer(mut s: Stage, name: u32, iface: str, version: u32) {
     else if iface == "wp_fractional_scale_manager_v1" { s.scaling = s.c.bind(r, name, iface, 1) }
     else if iface == "wp_cursor_shape_manager_v1" { s.shapes = s.c.bind(r, name, iface, 1) }
     else if iface == "hyprland_focus_grab_manager_v1" { s.grabs = s.c.bind(r, name, iface, 1) }
+    else if iface == "xdg_activation_v1" { s.starts = s.c.bind(r, name, iface, 1) }
     else if iface == "zwp_text_input_manager_v3" { s.ime_manager = s.c.bind(r, name, iface, 1) }
     else if iface == "wl_data_device_manager" { s.clips.manager = s.c.bind(r, name, iface, std.num.min(version, 3)) }
     else if iface == "wp_presentation" { s.times = s.c.bind(r, name, iface, 1) }
@@ -319,6 +323,7 @@ fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu
             if s.sheet_at(root) is .Some(i) { s.sheets[i].waiting = false; s.sheets[i].asked = (if age < 100 { now - age } else { now }) * 1000000; out.push(.Frame { root }) }
         }
         .Heard => { s.forget(e.obj); out.push(.Heard) }
+        .Token => if e.op == 0 { s.token = s.c.arg_text(e, 0); s.c.plain(e.obj, 4); s.forget(e.obj) }
         .Buffer => {
             if s.slab_of(e.obj) is .Some(i) { s.slabs[i].lent = false }
             // The last ones come back after the window is gone.
@@ -722,8 +727,22 @@ pub fn Stage.listen(mut s: Stage, root: u32, on: bool) {
     s.c.u32(if on { 2 } else { 0 })
     s.c.end()
 }
-/// The docked window lets go of the keyboard and the pointer now, and not with its next frame. `Heard` comes when that is so.
+/// The docked window lets go of the keyboard and the pointer now, and not with its next frame. `Heard` comes when that is so, and
+/// before it the token for the key or the click that this is for.
 pub fn Stage.give_up(mut s: Stage, root: u32) needs { yobu.wire.Sock, std.os.Libc, std.Unsafe } fails { std.os.Errno } {
+    s.token = ""
+    if s.starts != 0 && s.clips.serial != 0 {
+        let t = s.c.child(s.starts, 1)
+        s.kinds.insert(t, .Token)
+        s.c.begin(t, 0)
+        s.c.u32(s.clips.serial)
+        s.c.u32(s.seat)
+        s.c.end()
+        s.c.begin(t, 2)
+        s.c.u32(root)
+        s.c.end()
+        s.c.plain(t, 3)
+    }
     s.release_grab()
     s.listen(root, false)
     s.c.plain(root, 6)
