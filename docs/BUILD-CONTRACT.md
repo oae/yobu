@@ -833,6 +833,41 @@ Everything else of the row, the ring and the search is the same as for other sou
 - `Ring.more` is the button "Actions" of the chosen card, a surface of its own as what Enter does is. While that application starts it has
   only the ground, or the three dots of the card below would come to light.
 
+## Search all on the shelf
+
+`search_all.blood` has the row, `search_all_draw.blood` its tabs, the head of its cards and what stands there without cards. The place has
+no list and asks nobody by itself. Every question about a card there ("whose is it", "is it an application") goes to its id
+(`App.card_source`, `App.card_kind`), never to the source that is chosen.
+
+**How the row is filled** (`Found`: the words, the clips, the lines of each list)
+
+- The clipboard is asked first, for 24 clips and how many there are; the lists are searched in the shelf while the daemon works. The row
+  is filled once, when everybody has answered. Until then the old one stands, and keys mean that one.
+- `Found.until`: after 80 ms (`PATIENCE`) it is filled without whoever has not answered. Another question for the same words does not begin
+  these 80 ms anew. `Source.late` has the tab show a clock, and nobody waits for that source again until it has answered.
+- `Source.failed`: the tab has a mark, the row does not wait, and a letter does not ask it again. Coming to the place does.
+- `App.in_turns` puts them in order: round after round each source gives one, in the person's order; who has none is passed over. With nothing
+  typed only entries stand there that were used, and a text that is a used entry and a clip as well stands there once.
+- **No card that was drawn moves while the words stay.** `App.put_all` keeps the first `Found.drawn` places, also of cards that the row has
+  left behind since, and whatever is late or new comes behind them. Only a card that is gone leaves its place to the next one.
+- A deleted clip stays in `Found.clips` and is left out (`App.is_gone`) as long as Undo can bring it back.
+- A tab takes its cards out of what is known and asks nobody. Seven sources have a tab, five on a side edge, fewer when there is no room for
+  them; the cards of the others stand under All. The width of a tab does not depend on its number.
+- `App.takes` is who takes part, from `SearchAll.taking`. When others do, the row begins anew.
+
+**What a key does there** is what the card said, as with `Meant`, and one thing more: `Calm` knows since when each of the first cards, with
+what it does, is to see. Within 250 ms (`HOLD`) of the first frame that shows another one, Enter, Ctrl+Enter and a number only choose it.
+A click means the drawn card, as everywhere, and Actions run by `Meant`.
+
+- A card that was at this place before with the same deed counts at once, and so does the row that is there when somebody comes. "Start" that
+  becomes "Go to window" is another card.
+- A key that is held down since the last card does nothing with the next one. A card that is gone is for no key at all.
+- `App.only_selects` is the one place that decides this. Outside of Search all it never says yes, so the clipboard's own keys are as they were.
+
+**Tests**: `search_all_tests.blood` presses keys at random, with clips, entries and applications whose windows come and go and answers that come late or
+never, and holds every deed against what was on the screen. `search_all_draw_tests.blood` has the sizes. Take one line out of a rule and one
+of them fails; a new rule needs a test that does the same.
+
 ## How the shelf moves
 
 A command acts at once and the motion follows: nothing waits for a movement, and one that is turned around goes on from where
