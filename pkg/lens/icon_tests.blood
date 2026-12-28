@@ -1,0 +1,157 @@
+/// Pictures of applications, all of them made up.
+namespace yobu.lens
+
+/// A made-up home with themes: `Mine` comes from `Parent`, and both fall back to hicolor.
+struct Home { at: str }
+fn Home.new(at: str) -> Home needs { std.sys.Fs } fails { std.sys.IoError } {
+    let h = Home { at: at.clone() }
+    h.write(".config/gtk-3.0/settings.ini", "[Other]\ngtk-icon-theme-name=Wrong\n[Settings]\ngtk-icon-theme-name = \"Mine\"\n")?
+    h.write("d/icons/Mine/index.theme", "[Icon Theme]\nName=Mine\nInherits=Parent, ../x\nDirectories=16/apps,64/apps, scalable/apps,../away,48/emblems\n[16/apps]\nSize=16\nType=Fixed\n[64/apps]\nSize=64\n[scalable/apps]\nSize=128\nMinSize=80\nMaxSize=512\nType=Scalable\n[48/emblems]\nSize=48\n[unnamed]\nSize=96\n")?
+    h.write("d/icons/Parent/index.theme", "[Icon Theme]\nInherits=Mine\nDirectories=48x48@2/apps\n[48x48@2/apps]\nSize=48\nScale=2\nContext=Applications\n")?
+    h.write("d/icons/hicolor/index.theme", "[Icon Theme]\nDirectories=96x96/apps\n[96x96/apps]\nSize=96\n")?
+    h
+}
+fn Home.write(h: Home, name: str, what: str) needs { std.sys.Fs } fails { std.sys.IoError } { h.put(name, std.bytes.of_str(what))? }
+fn Home.put(h: Home, name: str, what: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${h.at}/$name"
+    std.sys.Fs.make_dir_all(path[0..path.rfind("/") ?? 0])?
+    std.sys.Fs.write(path, what.to_vec())?
+}
+/// A square of one colour in an SVG of its own.
+fn square(color: str) -> str { "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\" fill=\"$color\"/></svg>" }
+fn first_px(i: image.Image) -> str { let at = (i.h / 2 * i.w + i.w / 2).to_u64() * 4; "${i.w}x${i.h} ${i.pixels[at]} ${i.pixels[at + 1]} ${i.pixels[at + 2]} ${i.pixels[at + 3]}" }
+fn drawn(a: Icons, name: str, px: u32) -> str needs { std.sys.Fs, std.os.Libc } { match try a.draw(name, px) { .Ok(i) => first_px(i), .Err(e) => e.code } }
+
+test "icons: the picture lies where the chosen theme, those it comes from and the common one say" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = Home.new(dir.path())?
+        let env = std.sys.EnvMap.from([("HOME", h.at.clone()), ("XDG_DATA_DIRS", "${h.at}/d:relative:/nonexistent/share")])?
+        provide { std.sys.Env.Fixed(env) } {
+            for (at, color) in [("Mine/16/apps/a.svg", "#010000"), ("Mine/64/apps/a.svg", "#020000"), ("Mine/scalable/apps/a.svg", "#030000"), ("Mine/48/emblems/a.svg", "#040000")
+                ("Parent/48x48@2/apps/a.svg", "#050000"), ("Mine/48/emblems/b.svg", "#060000"), ("Parent/48x48@2/apps/b.svg", "#070000"), ("Parent/48x48@2/apps/c.svg", "#080000")
+                ("hicolor/96x96/apps/c.svg", "#090000"), ("hicolor/96x96/apps/d.svg", "#0a0000"), ("Mine/unnamed/e.svg", "#0b0000"), ("f.svg", "#0c0000"), ("away/g.svg", "#0d0000")] {
+                h.write("d/icons/$at", square(color))?
+            }
+            h.write("d/pixmaps/p.svg", square("#0e0000"))?
+            h.write(".icons/hicolor/96x96/apps/d.svg", square("#0f0000"))?
+            let a = Icons {}
+            a.look(96)
+            // The size decides within one theme, then the theme that comes before, and a folder for something else comes last in it.
+            for (name, red) in [("a", 3u64), ("b", 6), ("c", 8), ("d", 15), ("f", 12), ("p", 14)] {
+                if drawn(a, name, 96) != "96x96 $red 0 0 255" { std.sys.Stdio.eprintln("$name: ${drawn(a, name, 96)}"); assert false }
+            }
+            // In a folder that the index does not name, outside of the themes, or by a way that is no word.
+            for name in ["e", "g", "../away/g", "Mine/scalable/apps/a", "", ".", "..", ".hidden", "a\u{0}", "none"] { assert drawn(a, name, 96) == "unavailable" }
+            a.look(64)
+            assert drawn(a, "a", 64) == "64x64 2 0 0 255"
+            a.look(16)
+            assert drawn(a, "a", 16) == "16x16 1 0 0 255"
+            // A whole path is taken as it is, and a word that ends like a file is found.
+            assert drawn(a, "${h.at}/d/pixmaps/p.svg", 16) == "16x16 14 0 0 255" && drawn(a, "p.svg", 16) == "16x16 14 0 0 255"
+            assert drawn(a, "${h.at}/d/pixmaps/none.svg", 16) == "unavailable" && drawn(a, "${h.at}/d/pixmaps", 16) == "unavailable"
+        }
+    }
+}
+
+test "icons: what would come out wrong, or is no picture of a known size, is none" {
+    provide { std.sys.Host, std.os.Libc, yobu.base.Posix } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = Home.new(dir.path())?
+        let env = std.sys.EnvMap.from([("HOME", h.at.clone()), ("XDG_DATA_DIRS", "${h.at}/d")])?
+        provide { std.sys.Env.Fixed(env) } {
+            let at = "d/icons/hicolor/96x96/apps"
+            h.write("$at/plain.svg", square("#0000ff"))?
+            let a = Icons {}
+            a.look(96)
+            assert drawn(a, "plain", 96) == "96x96 0 0 255 255"
+            let red = image.png_encode(solid(96, 96, [255, 0, 0, 255]))?
+            let inside = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\" fill=\"#0000ff\"/>"
+            // Each of them alone, and each with a PNG of the same name in a folder that comes later.
+            let n: u64 = 0
+            for more in ["<radialGradient id=\"a\"/>", "<pattern id=\"a\"/>", "<text>a</text>", "<image href=\"a\"/>", "<foreignObject/>", "<g clip-path=\"url(#a)\"/>"
+                "<g clip-path = 'url(#a)'/>", "<g style=\"clip-path: url(#a)\"/>", "<g mask=\"url(#a)\"/>", "<g style=\"mask:url(#a)\"/>", "<style>.a { fill: red; }</style>"
+                "<style>.ColorScheme-Text { color:#ff0000; } .ColorScheme-Highlight { color:#00ff00; }</style><g class=\"ColorScheme-Highlight\"/>"] {
+                h.write("$at/alone$n.svg", "$inside$more</svg>")?
+                h.write("$at/both$n.svg", "$inside$more</svg>")?
+                h.put("d/pixmaps/both$n.png", red)?
+                let got = "${drawn(a, "alone$n", 96)}, ${drawn(a, "both$n", 96)}"
+                if got != "unavailable, 96x96 255 0 0 255" { std.sys.Stdio.eprintln("$more: $got"); assert false }
+                n += 1
+            }
+            // The words are fine where they do not lead elsewhere, and so is the one style sheet that is known.
+            h.write("$at/fine.svg", "$inside<g clip-path=\"none\" mask=\"none\"/><path id=\"mask\" d=\"\"/></svg>")?
+            assert drawn(a, "fine", 96) == "96x96 0 0 255 255"
+            h.write("$at/kde.svg", "<svg viewBox=\"0 0 10 10\"><style>.ColorScheme-Text { color: #102030; }</style><rect class=\"ColorScheme-Text\" width=\"10\" height=\"10\" style=\"fill:currentColor\"/></svg>")?
+            assert drawn(a, "kde", 96) == "96x96 16 32 48 255"
+            // Empty in every way.
+            n = 0
+            for s in ["", "   ", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"/>", "<svg viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\" fill-opacity=\"0\"/></svg>", "<html/>", "$inside"] {
+                h.write("$at/empty$n.svg", s)?
+                if n < 5 { if drawn(a, "empty$n", 96) != "unavailable" { std.sys.Stdio.eprintln("empty $n: ${drawn(a, "empty$n", 96)}"); assert false } } else { let _ = drawn(a, "empty$n", 96) }
+                n += 1
+            }
+            // One byte too many, and just as many as it can have.
+            let many = square("#00ff00")
+            many.push(" ".repeat(ICON_BYTES - many.len()))
+            h.write("$at/most.svg", many)?
+            many.push(" ")
+            h.write("$at/more.svg", many)?
+            assert drawn(a, "most", 96) == "96x96 0 255 0 255" && drawn(a, "more", 96) == "unavailable"
+            // Not a file: a pipe that nobody writes to, a folder, a device, a link to nothing and one to itself. A link to a file is usual.
+            let c = std.sys.command("mkfifo")
+            std.sys.arg(mut c, "${h.at}/$at/pipe.png")
+            assert std.sys.Process.run_status(c)?.status is .Code(0)
+            std.sys.Fs.make_dir_all("${h.at}/$at/folder.png")?
+            for (name, to) in [("device", "/dev/zero"), ("nothing", "/nonexistent"), ("itself", "itself.png"), ("linked", "${h.at}/d/pixmaps/both0.png")] { std.sys.Fs.symlink(to, "${h.at}/$at/$name.png")? }
+            for name in ["pipe", "folder", "device", "nothing", "itself", "${h.at}/$at/pipe.png"] { assert drawn(a, name, 96) == "unavailable" }
+            assert drawn(a, "linked", 96) == "96x96 255 0 0 255"
+            // Another kind of picture, whatever it is called; no XPM; a PNG that is called SVG is still one.
+            h.put("$at/jpeg.png", image.jpeg_encode(solid(96, 96, [9, 9, 9, 255]), 80)?)?
+            h.write("$at/old.xpm", "/* XPM */")?
+            h.put("$at/other.svg", red)?
+            h.put("$at/half.png", red[0..red.len() - 20])?
+            assert drawn(a, "jpeg", 96) == "unavailable" && drawn(a, "old", 96) == "unavailable" && drawn(a, "${h.at}/$at/old.xpm", 96) == "unavailable"
+            assert drawn(a, "other", 96) == "96x96 255 0 0 255" && drawn(a, "half", 96) == "decode_failed"
+        }
+    }
+}
+
+test "icons: a picture keeps its shape, and a small one is made for its tile" {
+    provide { std.sys.Host, std.os.Libc, yobu.base.Posix } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = Home.new(dir.path())?
+        let env = std.sys.EnvMap.from([("HOME", h.at.clone()), ("XDG_DATA_DIRS", "${h.at}/d")])?
+        provide { std.sys.Env.Fixed(env) } {
+            for (name, w, tall) in [("large", 256u32, 256u32), ("flat", 128, 32), ("half", 48, 48), ("small", 32, 32), ("tiny", 16, 8)] {
+                h.put("d/pixmaps/$name.png", image.png_encode(solid(w, tall, [0, 0, 255, 128]))?)?
+            }
+            let icons = std.sync.Mutex.new(Icons {})
+            defer { let _ = icons.into_inner() }
+            let out = "${h.at}/previews"
+            yobu.base.secure_dir(out)?
+            let ask = yobu.base.PreviewAsk { id: "e:9:1:0", kind: "icon", name: "large", w: 96, h: 96 }
+            for (name, w, tall) in [("large", 96u32, 96u32), ("flat", 96, 24), ("half", 96, 96), ("small", 44, 44), ("tiny", 32, 16)] {
+                ask.name = name.clone()
+                let p = icon_card(ask, icons, out)?
+                assert p.w == .Some(w) && p.h == .Some(tall) && p.preview_kind == "icon" && p.path.starts_with("$out/icon-") && p.path.ends_with("-96.bgra")
+                let raw = std.sys.Fs.read(p.path)?
+                assert raw.len() == w.to_u64() * tall.to_u64() * 4 && raw[0] == 128 && raw[2] == 0 && raw[3] == 128 && std.sys.Fs.stat(p.path)?.mode % 512 == 0o600
+            }
+            // Only a shape: the shelf gives it a colour.
+            h.write("d/pixmaps/shape-symbolic.svg", square("#000"))?
+            ask.name = "shape-symbolic"
+            assert icon_card(ask, icons, out)?.preview_kind == "mask"
+            // The id is only said back, and nothing is asked of the daemon for it.
+            let places = Places { socket: "/nonexistent", dir: out.clone() }
+            let line = "{\"id\":\"e:9:1:0\",\"kind\":\"icon\",\"w\":96,\"h\":96,\"name\":\"large\"}"
+            assert answer_line(line, places, icons).id == "e:9:1:0" && answer_line(line, places, icons).error is .None
+            for (w, tall, n) in [(0u32, 0u32, 1u64), (96, 95, 1), (513, 513, 1), (96, 96, 4097)] {
+                assert why(try icon_card(yobu.base.PreviewAsk { id: "1", kind: "icon", w, h: tall, name: "/".repeat(n) }, icons, out)) == "invalid_request"
+            }
+        }
+    }
+}
