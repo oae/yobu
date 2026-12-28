@@ -369,7 +369,9 @@ applications the answer is there after some 4 ms, and the memory for it is given
 
 - **Where**: `applications` in `$XDG_DATA_HOME` and in each of `$XDG_DATA_DIRS`, and folders in it, three deep. The first file with an id
   counts, **whatever it says**: hidden or broken, it takes the application away. A file is opened once, without waiting and through a
-  link too, looked at behind its descriptor and read from it: a plain file of at most 256 KB; 5,000 of them and 16 MB in all.
+  link too, looked at behind its descriptor and read from it: a plain file of at most 256 KB; 5,000 of them and 16 MB in all. A folder counts once, whatever leads
+  there, and there are 1,000 of them at most: links can lead round. What is more than that is left out, and nothing says so.
+- **The person's own** is what lies in `$XDG_DATA_HOME`, and in any other of the folders that is below `$HOME`.
 - **Left out** is what says so (`Hidden`, `NoDisplay`, `OnlyShowIn`, `NotShowIn`, another `Type`) and what could not start: no `Exec`,
   one that cannot be read, a program that is not there, a terminal needed and none there. An action of which that is true goes alone.
 - **What is seen** is one line without a character that cannot be seen or that turns the writing, cut at 200 bytes. A file that would
@@ -776,7 +778,9 @@ Everything else of the row, the ring and the search is the same as for other sou
 
 - **What a key does with a card is what was to see.** `Meant` is the card, the digest and the `AppDeed` as they were drawn. It goes from the
   slot to `Sight` with the frame, and to `Held` with a press of the mouse; `App.meant` gives it out, and nobody asks the list instead.
-  An entry of Actions counts only once a frame with the Actions was on the screen.
+  An entry of Actions counts only once a frame with the Actions was on the screen, and then the one that stood there in that frame
+  (`Sight.rows`, `Sight.top`), not the one that has been rolled or read there since. Once they are put away nothing on that card
+  counts before a frame without them.
 - **The keyboard first, then the start.** A window that opens while the shelf still has the keyboard stays behind, for good, and only fast
   programs show it. So `App.start_app` calls `Stage.give_up`: it asks for an activation token with the serial of the key or the click, lets go
   of the grab and of the keyboard, and has the compositor answer (`wl_display.sync`). With that answer (`Input.Heard`) and not before

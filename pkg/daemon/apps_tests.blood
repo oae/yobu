@@ -32,8 +32,8 @@ test "applications: the words of a line Exec, and no shell" {
         if words_of(line) is .Some(_) && line != "%i" { wrong.push(line.clone()) }
     }
     assert wrong == []
-    let many = words_of("prog${" x".repeat(100000)}") ?? []
-    assert many.len() == 100001 && many[100000] == "x"
+    let many = words_of("prog${" x".repeat(LINE_WORDS - 1)}") ?? []
+    assert many.len() == LINE_WORDS && many[LINE_WORDS - 1] == "x" && words_of("prog${" x".repeat(LINE_WORDS)}") is .None
 }
 
 test "applications: a small file cannot make a line that has no end" {
@@ -125,6 +125,37 @@ test "applications: the first file with an id counts, whatever it says" {
     }
 }
 
+test "applications: what lies in the home of the person is their own, and each folder counts once" {
+    provide { std.sys.SystemFs, std.os.Libc, std.os.FdAtSys } {
+        let dir: str = std.os.temp_dir("/tmp", "yobu_apps")?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        assert rooted("/a/:/a:b:/:/c//").len() == 3 && rooted("/a/")[0] == "/a" && rooted("/")[0] == "/"
+        let (mine, more, sys) = ("$dir/home/share", "$dir/home/more/share", "$dir/sys")
+        for (path, name) in [("$mine/applications/a", "A"), ("$more/applications/b", "B"), ("$sys/applications/b", "System"), ("$more/applications/c", "C"), ("$sys/applications/d", "D")] { put_file("$path.desktop", app_file(name, ""))? }
+        let h = made_here([mine.clone(), more.clone(), sys.clone()])
+        h.home = "$dir/home"
+        let got = [("${d.id}:${d.shown}:${d.card.own}") for d in all_desks(h)]
+        assert got == ["a:A:2", "b:B:1", "c:C:2", "d:D:0"]
+        // One that has a name like the home is not in it.
+        h.home = "$dir/ho"
+        assert all_desks(h)[2].card.own == 0
+        // Links that lead round: without an end there would be tens of thousands of folders.
+        for i in 0..80 { std.sys.Fs.symlink("$sys/applications", "$sys/applications/round$i")? }
+        assert [d.id.clone() for d in all_desks(h)] == ["a", "b", "c", "d"]
+        let w = Walk { here: h, only: "" }
+        for at in [mine, more, sys] { w.folder("$at/applications", "", 0) }
+        assert w.been.len() == 3
+    }
+}
+test "applications: a folder is no program, and nobody waits for a file with thousands of words" {
+    provide { std.sys.SystemFs, std.os.Libc, std.os.FdAtSys } {
+        assert !can_run("/") && !can_run("/usr/bin") && can_run("/bin/sh") && !can_run("/nonexistent/sh")
+        assert program_at(["/", "/usr/bin"], "usr") is .None
+        assert words_of("true ${"a ".repeat(900)}") is .Some(_) && words_of("true ${"a ".repeat(1000)}") is .None
+        let many = "Actions=${"x;".repeat(5000)}a;\n[Desktop Action a]\nName=A\nExec=true\n"
+        assert acts(many).is_empty() && acts(many.replace("x;", "")).len() == 1
+    }
+}
 test "applications: one bad file breaks nothing" {
     provide { std.sys.SystemFs, std.os.Libc, std.os.FdAtSys } {
         let dir: str = std.os.temp_dir("/tmp", "yobu_apps")?

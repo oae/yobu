@@ -72,8 +72,10 @@ fn App.app_of(a: App, id: str) -> Option<yobu.base.AppCard> {
 fn App.app_drawn(a: App, id: str) -> Option<yobu.base.AppCard> {
     if a.slot_of(id) is .Some(i) && a.slots[i].app is .Some(c) { .Some(c.clone()) } else { a.app_of(id) }
 }
-/// What the card of `id` said in the last frame that was to see; none for one that was not.
+/// What the card of `id` said in the last frame that was to see; none for one that was not, or that still showed what else it offers
+/// when that was put away.
 fn App.meant(a: App, id: str) -> Option<Meant> {
+    if a.seen().offers == id && a.acts.id != id { return .None }
     for x in a.seen().apps { if x.id == id { return .Some(x.clone()) } }
     .None
 }
@@ -86,7 +88,16 @@ fn App.note_apps(a: App, mut s: Sight) {
         if i is .Some(i) && a.slots[i].drawn && a.slots[i].app is .Some(c) {
             s.apps.push(Meant { id: id.clone(), digest: c.digest.clone(), deed: c.deed() })
             // Half of it is there.
-            if a.slots[i].offers && (a.slots[i].over_show.at - a.slots[i].over_show.to).abs() <= 0.5 { s.offers = id.clone() }
+            if a.slots[i].offers && (a.slots[i].over_show.at - a.slots[i].over_show.to).abs() <= 0.5 {
+                s.offers = id.clone()
+                s.top = a.slots[i].top
+                let fit = rows_fit(a.spot.card_h, c.own > 0, c.acts.len())
+                for n in 0..fit {
+                    if s.top + n >= c.acts.len() { break }
+                    let r = row_rect(a.spot.card_w, a.spot.card_h, n, fit < c.acts.len())
+                    s.rows.push((rect(r.x, r.y, r.w, ROW_STEP), c.acts[s.top + n].id.clone()))
+                }
+            }
         } else { for x in a.sight.apps { if x.id == id { s.apps.push(x.clone()) } } }
     }
 }
@@ -382,9 +393,11 @@ fn App.draw_app(mut a: App, i: u64, item: yobu.base.Item, mut n: Node) -> bool n
     a.slots[i].marked = a.slots[i].dim == 0.0 && !a.slots[i].show.still() && a.slots[i].id == a.ring.id && !offers
     if a.slots[i].marked { a.mark_card(p, item) }
     // What lies on it says the same.
-    if a.slots[i].app != .Some(c.clone()) { a.ring.stale = true; a.ring.more_stale = true; a.stale.bar = true }
+    // And what it says counts with a frame, also when it looks the same.
+    if a.slots[i].app != .Some(c.clone()) { a.ring.stale = true; a.ring.more_stale = true; a.stale.bar = true; a.dirty = true }
     a.slots[i].app = .Some(c)
     a.slots[i].offers = offers
+    a.slots[i].top = a.acts.top
     a.s.finish(k, mut n, w, h)
     extra is .Some(_)
 }
@@ -536,8 +549,10 @@ fn App.on_acts(a: App, x: f64, y: f64) -> Spotted {
     if !a.slots[i].offers { return .Shut }
     let r = a.slots[i].button
     if rect(box.x + r.x, box.y + r.y, r.w, r.h).has(x, y) { return .Back }
-    let fit = rows_fit(box.h, c.own > 0, c.acts.len())
-    for n in 0..fit { let r = row_rect(box.w, box.h, n, fit < c.acts.len()); if rect(box.x + r.x, box.y + r.y, r.w, ROW_STEP).has(x, y) { return .Act(a.acts.top + n) } }
+    // The rows as they were to see, not as they are rolled since.
+    let s = a.seen()
+    if s.offers != a.acts.id { return .Shut }
+    for n in 0..s.rows.len() { let r = s.rows[n].0; if rect(box.x + r.x, box.y + r.y, r.w, r.h).has(x, y) { return .Act(s.top + n) } }
     .Shut
 }
 /// The pointer came to one of these from `was`, or left it.
@@ -639,13 +654,12 @@ fn App.roll_acts(mut a: App, by: f64) needs { std.sys.Clock } {
     let id = a.acts.id.clone()
     a.renew(id, false)
 }
-/// Action `at` as the card has it, once it was to see: before that no key and no click means one of them.
+/// Action `at` as the card had it when it was to see: before that no key and no click means one of them.
 fn App.act_meant(a: App, at: u64) -> Option<Meant> {
-    if a.acts.id == "" || a.seen().offers != a.acts.id { return .None }
-    let i = a.slot_of(a.acts.id)?
-    let .Some(c) = a.slots[i].app else { return .None }
-    if at >= c.acts.len() { return .None }
-    .Some(Meant { id: a.acts.id.clone(), digest: c.digest.clone(), deed: .Act(c.acts[at].id.clone()) })
+    let s = a.seen()
+    if a.acts.id == "" || s.offers != a.acts.id || at < s.top || at - s.top >= s.rows.len() { return .None }
+    let m = a.meant(a.acts.id)?
+    .Some(Meant { id: m.id, digest: m.digest, deed: .Act(s.rows[at - s.top].1.clone()) })
 }
 /// A key while they show. Those that are for the search or the row are for nothing here.
 fn App.press_acts(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {

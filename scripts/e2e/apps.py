@@ -128,7 +128,7 @@ def first_look(t, shelf):
     t.ok("until then it is no source", t.cli("show", "applications") == (1, "", "yobu: Applications is switched off.") and NAME not in [s["name"] for s in shelf.ask("sources")["sources"]], t.cli("show", "applications"))
     t.ok("nor can it be switched on without a look", shelf.refused("plugin_switch", plugin=r["plugin"], turn=r["turn"], active=True) == "Look at it first.")
     page, _ = allow.look(shelf, NAME)
-    t.ok("its page says what its code sees", page["look"] != 0 and [f["name"] for f in page["files"]] == ["plugin.json", allow.OWN_IMAGE] and "It sees the names and kinds of your applications" in page["says"][0], page)
+    t.ok("its page says what its code sees", page["look"] != 0 and [f["name"] for f in page["files"]] == ["plugin.json", allow.OWN_IMAGE] and "It sees the names, search words and kinds of your applications" in page["says"][0], page)
     one = allow.allow(shelf, page)
     t.ok("a yes makes it the last source", [s["name"] for s in shelf.ask("sources")["sources"]][-1] == NAME and allow.rows(shelf)["Applications"]["state"] == "on", shelf.ask("sources"))
     got, lines, _ = drawn(shelf, one)
@@ -334,7 +334,7 @@ def nosy(t, shelf, one, hypr):
     files = {f: open(f"/tmp/plugins/nosy/{f}", "rb").read() for f in os.listdir("/tmp/plugins/nosy")}
     folder = allow.put("nosy", files, t.HOME + "/.config/yobu/plugins")
     page, _ = allow.look(shelf, "folder/dev.sample.nosy")
-    t.ok("it can be allowed like any other", page["look"] != 0 and "It sees the names and kinds of your applications" in page["says"][0], page)
+    t.ok("it can be allowed like any other", page["look"] != 0 and "It sees the names, search words and kinds of your applications" in page["says"][0], page)
     two = allow.allow(shelf, page)
     shutil.rmtree(folder)
 

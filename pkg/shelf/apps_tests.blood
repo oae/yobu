@@ -465,6 +465,73 @@ fn its_actions(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os
     d.heard()?
     assert d.told() == "do:new-note folia of Write notes"
 }
+/// A key and a click mean the action that stood there in the frame that was to see, and nothing once all were put away.
+fn actions_as_seen(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let show = Key { sym: 0x6b, ctrl: true }
+    // They are rolled, and the click comes before the frame with that, or before the one in which the card is drawn.
+    for frames in [0u64, 1, 9] {
+        let d = Desk.with_apps(dir)?
+        d.press(show.clone())?
+        let _ = d.rest()?
+        let box = d.a.box_of(0)
+        let r = row_rect(box.w, box.h, 0, true)
+        let at = (box.x + 80.0, box.y + r.y + 20.0)
+        d.hasty = true
+        d.a.take(.Wheel { root: d.a.root, x: at.0, y: at.1, steps: 1.0 })?
+        assert d.a.acts.top > 0
+        for _ in 0..frames { d.frame()? }
+        let first = d.a.seen().rows[0].1.clone()
+        assert frames > 0 || first == "new-window"
+        d.tap(at)?
+        d.heard()?
+        assert d.told() == "do:$first skyluff of Browse the web"
+    }
+    // The file is another one by now, with other actions, drawn already or not.
+    for (draw, key) in [(false, false), (false, true), (true, false), (true, true)] {
+        let d = Desk.with_apps(dir)?
+        d.press(show.clone())?
+        let _ = d.rest()?
+        let changed = harbour("").1
+        changed[0].digest = "of another file"
+        changed[0].acts = [yobu.base.AppAct { id: "erase", title: "Erase" }]
+        d.a.ask_list(1, "one")
+        d.apps("", "one", changed)?
+        if draw { d.a.paint(d.a.slot_of(app_id(0)) ?? 0)? }
+        let box = d.a.box_of(0)
+        let r = row_rect(box.w, box.h, 0, true)
+        if key { d.press(Key { sym: RETURN })? } else { d.tap((box.x + 80.0, box.y + r.y + 20.0))? }
+        d.heard()?
+        assert d.told() == "do:new-window skyluff of Browse the web"
+    }
+    // They were put away, and are still to see.
+    for (frames, key) in [(0u64, false), (0, true), (1, false), (1, true)] {
+        let d = Desk.with_apps(dir)?
+        d.press(show.clone())?
+        let _ = d.rest()?
+        d.press(Key { sym: ESCAPE })?
+        for _ in 0..frames { d.frame()? }
+        assert d.a.seen().offers == app_id(0)
+        let box = d.a.box_of(0)
+        if key { d.press(Key { sym: RETURN })? } else { d.tap((box.x + 80.0, box.y + 90.0))? }
+        d.heard()?
+        assert d.told() == "" && !d.a.launch.busy
+        d.wait(1)
+        let _ = d.rest()?
+        d.press(Key { sym: RETURN })?
+        d.heard()?
+        assert d.told() == "go w1 skyluff of Browse the web"
+    }
+    // Only the file has changed, and the card looks as before: what it says now counts after the next frames.
+    let d = Desk.with_apps(dir)?
+    let changed = harbour("").1
+    changed[0].digest = "of another file"
+    d.a.ask_list(1, "one")
+    d.apps("", "one", changed)?
+    for _ in 0..3 { d.frame()? }
+    d.press(Key { sym: RETURN })?
+    d.heard()?
+    assert d.told() == "go w1 skyluff of another file"
+}
 /// Whether the shelf may have the keyboard, by the last that it said.
 fn Desk.keys_now(mut d: Desk) -> bool needs { Sys } fails { std.os.Errno } { d.a.s.c.flush()?; d.heed(); d.keys }
 
@@ -569,6 +636,7 @@ fn launched(which: u32) needs { Sys } fails { std.sys.IoError, std.os.Errno, std
             6 => why_it_did_not(dir)?
             8 => its_page(dir)?
             9 => with_a_token(dir)?
+            10 => actions_as_seen(dir)?
             _ => too_low(dir)?
         }
     }
@@ -590,6 +658,9 @@ test "the keys of the clipboard do nothing to an application" {
 }
 test "an application shows what else it offers, and only that is chosen then" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { launched(5)? }
+}
+test "a key and a click mean the action that stood there, and nothing once all are put away" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { launched(10)? }
 }
 test "the card says why an application did not start, until somebody goes on" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { launched(6)? }

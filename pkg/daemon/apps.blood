@@ -10,6 +10,11 @@ const APP_BYTES: u64 = 16777216
 const APP_FILE: u64 = 262144
 /// What `%c`, `%k` and `%i` may add to one line: a file has room for many thousands of them.
 const LINE_ROOM: u64 = 1048576
+/// Words of one line, and actions that a file names: more than anybody needs, and few enough to be through with them at once.
+const LINE_WORDS: u64 = 1000
+const OFFERED: u64 = 256
+/// Folders that are looked into. Links can lead round in them.
+const APP_FOLDERS: u64 = 1000
 /// What a card and the list have of a name and of the other words.
 const NAME_BYTES: u64 = 200
 const WORDS_BYTES: u64 = 800
@@ -24,13 +29,14 @@ struct Desk {
     acts: Vec<Act> = [], card: yobu.base.AppCard
 }
 
-/// Where things are here, and in which language: `ways` are the endings of a key in brackets, the best first.
-struct Here { dirs: Vec<str>, path: Vec<str>, ways: Vec<Vec<u8>>, desktops: Vec<str>, terminal: str = "" }
+/// Where things are here, and in which language: `ways` are the endings of a key in brackets, the best first. What lies in `home`, or in
+/// the first of `dirs`, is the person's own.
+struct Here { home: str = "", dirs: Vec<str>, path: Vec<str>, ways: Vec<Vec<u8>>, desktops: Vec<str>, terminal: str = "" }
 
 fn here() -> Here needs { std.sys.Env } {
     let home = var("XDG_DATA_HOME", "${var("HOME", "/nonexistent")}/.local/share")
     Here {
-        dirs: rooted("$home:${var("XDG_DATA_DIRS", "/usr/local/share:/usr/share")}"), path: rooted(var("PATH", "/usr/local/bin:/usr/bin"))
+        home: end_of(var("HOME", "")), dirs: rooted("$home:${var("XDG_DATA_DIRS", "/usr/local/share:/usr/share")}"), path: rooted(var("PATH", "/usr/local/bin:/usr/bin"))
         ways: ways_of(var("LC_ALL", var("LC_MESSAGES", var("LANG", "")))), desktops: var("XDG_CURRENT_DESKTOP", "").split(":"), terminal: var("TERMINAL", "")
     }
 }
@@ -38,9 +44,16 @@ fn var(name: str, else_it: str) -> str needs { std.sys.Env } { std.sys.Env.var_n
 /// The folders of such a list, each once. One that does not begin at the root is none.
 fn rooted(list: str) -> Vec<str> {
     let out: Vec<str> = []
-    for d in list.split(":") { if d.starts_with("/") && !yobu.base.one_of(out, d) { out.push(d.clone()) } }
+    for x in list.split(":") { let d = end_of(x); if d.starts_with("/") && !yobu.base.one_of(out, d) { out.push(d) } }
     out
 }
+/// A path without the slashes at its end.
+fn end_of(path: str) -> str {
+    let n = path.len()
+    while n > 1 && path.byte(n - 1) == '/' { n -= 1 }
+    path[0..n].clone()
+}
+fn Here.is_own(h: Here, i: u64) -> bool { i == 0 || h.home.len() > 1 && h.dirs[i].starts_with("${h.home}/") }
 /// `tr_TR.UTF-8@x`: tr_TR@x, tr_TR, tr@x, tr.
 fn ways_of(set: str) -> Vec<Vec<u8>> {
     let (main, turn) = halves(set, "@")
@@ -190,6 +203,7 @@ fn desk_of(id: str, path: str, b: [u8], h: Here) -> Option<Desk> {
     if d.card.icon.len() > 1000 || !all_plain(d.card.icon) { d.card.icon = "" }
     for i in 0..titles.len() { d.acts[i].name = in_line(titles[i].text, NAME_BYTES) }
     let kept: Vec<Act> = []
+    offered.truncate(OFFERED)
     for act in offered {
         if act.len() > NAME_BYTES || !all_plain(act) || kept.any(|x| x.id == act) { continue }
         if d.acts.find(|x| x.id == act) is .Some(x) { if x.name != "" && kept.len() < ACTS { kept.push(x) } }
@@ -227,7 +241,7 @@ fn exec_words(d: Desk, exec: str) -> Option<Vec<str>> {
                 i += 1
             } else { word.push_byte(c) }
         }
-        if !filled(d, word.view_of(), quoted, mut room, mut out) { return .None }
+        if out.len() >= LINE_WORDS || !filled(d, word.view_of(), quoted, mut room, mut out) { return .None }
     }
     // With a sign of equality it would be a variable for some, and it is no name of a program for all.
     if out.is_empty() || out[0] == "" || out[0].contains("=") { return .None }
@@ -280,21 +294,28 @@ fn program_at(path: Vec<str>, name: str) -> Option<str> needs { std.os.Libc } {
     for d in path { if can_run("$d/$name") { return .Some("$d/$name") } }
     .None
 }
+/// A folder may be "run" too, by those who may go through it.
 fn can_run(path: str) -> bool needs { std.os.Libc } {
     // The folder does not count for a path from the root.
     let d = std.os.DirFd.from_raw(-100)
-    let yes = std.os.DirFd.access_bytes(d, std.bytes.of_str(path), 1)
+    let yes = std.os.DirFd.access_bytes(d, std.bytes.of_str(path), 1) && is_regular(d, path)
     let _ = std.os.DirFd.into_raw(move d)
     yes
 }
+fn is_regular(d: std.os.DirFd, path: str) -> bool needs { std.os.Libc } {
+    // Only its place: some programs may be run and not read.
+    let fd = std.os.into_raw(std.os.DirFd.open_at_bytes(d, std.bytes.of_str(path), 0x200000 | std.os.O_CLOEXEC, 0) catch { std.os.Errno { .. } => return false })
+    defer yobu.wire.shut(fd)
+    seen_at(fd).0 & 0o170000 == 0o100000
+}
 
 /// A way through the folders. With `only` it looks for that id alone, by the same rules.
-struct Walk { here: Here, only: str = "", ids: Map<str, u64> = Map.new(), out: Vec<Desk> = [], files: u64 = 0, bytes: u64 = 0, buf: std.bytes.Bytes = std.bytes.Bytes.new(), later: bool = false, done: bool = false }
+struct Walk { here: Here, only: str = "", ids: Map<str, u64> = Map.new(), out: Vec<Desk> = [], files: u64 = 0, bytes: u64 = 0, buf: std.bytes.Bytes = std.bytes.Bytes.new(), own: bool = false, been: Set<str> = Set.new(), done: bool = false }
 
 fn walk(here: Here, only: str) -> Vec<Desk> needs { std.os.Libc, std.os.FdAtSys } {
     let w = Walk { here: here.clone(), only: only.clone() }
     for i in 0..here.dirs.len() {
-        w.later = i > 0
+        w.own = here.is_own(i)
         w.folder("${here.dirs[i]}/applications", "", 0)
     }
     std.mem.take(mut w.out)
@@ -302,6 +323,12 @@ fn walk(here: Here, only: str) -> Vec<Desk> needs { std.os.Libc, std.os.FdAtSys 
 fn Walk.folder(mut w: Walk, dir: str, before: str, depth: u64) needs { std.os.Libc, std.os.FdAtSys } {
     let d = std.os.DirFd.open_dir(dir) catch { std.os.Errno { .. } => return }
     defer std.os.DirFd.close_quiet(move d)
+    // Each folder counts once, whatever leads there.
+    let st = std.os.zero_statx()
+    d.statx_self(0x7ff, mut st) catch { std.os.Errno { .. } => return }
+    let one = "${st.dev_major}:${st.dev_minor}:${st.ino}"
+    if w.been.len() >= APP_FOLDERS || w.been.contains(one) { return }
+    w.been.insert(one)
     let .Some(names) = names_in(d.raw_fd(), 4 * APP_FILES) ?? .None else { return }
     for (raw, kind) in names {
         if w.done || w.files >= APP_FILES || w.bytes >= APP_BYTES { return }
@@ -316,7 +343,7 @@ fn Walk.folder(mut w: Walk, dir: str, before: str, depth: u64) needs { std.os.Li
 fn Walk.file(mut w: Walk, d: std.os.DirFd, raw: [u8], id: str, path: str) needs { std.os.Libc, std.os.FdAtSys } {
     if w.only != "" && id != w.only { return }
     if w.ids.lookup(id) is .Some(n) {
-        if w.later && n > 0 && w.out[n - 1].card.own == 2 { w.out[n - 1].card.own = 1 }
+        if !w.own && n > 0 && w.out[n - 1].card.own == 2 { w.out[n - 1].card.own = 1 }
         return
     }
     w.done = w.only != ""
@@ -330,7 +357,7 @@ fn Walk.file(mut w: Walk, d: std.os.DirFd, raw: [u8], id: str, path: str) needs 
     all.update([0])
     all.update(w.buf.view_of())
     one.card.digest = yobu.base.hex(all.finish())
-    one.card.own = if w.later { 0 } else { 2 }
+    one.card.own = if w.own { 2 } else { 0 }
     w.out.push(one)
     w.ids.insert(id.clone(), w.out.len())
 }
