@@ -58,3 +58,38 @@ fn push_words(mut out: std.bytes.Bytes, text: str) {
 fn push_signs(mut out: std.bytes.Bytes, text: str) {
     for word in text.split(" ") { if word != "" { out.push_byte(' '); out.push_str(word) } }
 }
+
+/// Where a word of `text` begins as one of `typed` does when a search compares them: the first byte of each such place, and the one
+/// behind it.
+pub fn places_of(text: str, typed: str) -> Vec<(u32, u32)> {
+    let asked = std.bytes.Bytes.new()
+    push_words(mut asked, typed)
+    let out: Vec<(u32, u32)> = []
+    let at: u64 = 0
+    while at < text.len() && !asked.is_empty() {
+        // The word that begins here, as it is compared, and where in `text` each byte of that ends.
+        let from = at
+        let word = std.bytes.Bytes.new()
+        let ends: Vec<u64> = [at]
+        while at < text.len() {
+            let d = std.text.decode_char(text, at)
+            let joins = d.c >= 0x300 && d.c < 0x332
+            if !joins && !std.text.is_alphanumeric(d.c) { break }
+            at += d.len
+            if joins { ends[ends.len() - 1] = at; continue }
+            if word.is_empty() { word.push_byte(' ') }
+            word.push_str(std.text.from_scalar(compared_letter(d.c)))
+            while ends.len() < word.len() { ends.push(at) }
+        }
+        if at == from { at += std.text.decode_char(text, at).len; continue }
+        let long: u64 = 0
+        let a: u64 = 0
+        while a < asked.len() {
+            let b = std.bytes.find_byte(asked, a + 1, asked.len(), ' ')
+            if b - a > long && b - a <= word.len() && std.bytes.find(word, 0, b - a, asked.view_range(a, b)) == 0 { long = b - a }
+            a = b
+        }
+        if long > 0 { out.push((from.to_u32(), ends[long - 1].to_u32())) }
+    }
+    out
+}
