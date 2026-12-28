@@ -1,0 +1,206 @@
+/// What Yobu asks T3 Code, and how it reads the answers. These calls and no others are made, whatever the server offers and whatever a
+/// plugin would like: no plugin names a tool. All of them only read.
+namespace yobu.link
+
+const PROTOCOL: str = "2025-06-18"
+/// One answer.
+const ANSWER: u64 = 4_000_000
+/// So many questions are fetched.
+const ASKING: u64 = 20
+
+pub struct Server { wire: Wire, token: str, session: str = "", count: u64 = 0 }
+
+pub fn server(at: str, token: str, who: str) -> Server fails { yobu.base.Fault } {
+    // It goes into a header.
+    if token == "" || token.len() > 4096 || std.bytes.of_str(token).any(|c| c <= ' ' || c > '~') { fail yobu.base.Fault { why: "expired" } }
+    Server { wire: Wire { to: local(at)?, who: who.clone() }, token: token.clone() }
+}
+
+fn Server.send(mut s: Server, body: str) -> Said needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+    let session = if s.session == "" { "" } else { "Mcp-Session-Id: ${s.session}\r\n" }
+    let head = "POST ${s.wire.to.path} HTTP/1.1\r\nAuthorization: Bearer ${s.token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMcp-Protocol-Version: $PROTOCOL\r\n$session"
+    let said = s.wire.ask(head, std.bytes.of_str(body), ANSWER, true)?
+    if said.status == 401 || said.status == 403 { fail yobu.base.Fault { why: "expired" } }
+    said
+}
+
+/// The answer to one tool, as JSON. A session that the server has forgotten is begun again, once.
+fn Server.call(mut s: Server, tool: str, with: str) -> Vec<u8> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+    let broken = yobu.base.Fault { why: "broken" }
+    for _ in 0..2 {
+        if s.session == "" {
+            let hello = s.send("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"$PROTOCOL\",\"capabilities\":{},\"clientInfo\":{\"name\":\"Yobu\",\"version\":\"1\"}}}")?
+            if hello.status != 200 || hello.session == "" { fail broken }
+            s.session = hello.session
+            let _ = s.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")?
+        }
+        s.count += 1
+        let said = s.send("{\"jsonrpc\":\"2.0\",\"id\":${s.count},\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$with}}")?
+        if said.status == 404 || said.status == 400 { s.session = ""; continue }
+        if said.status != 200 || !said.json { fail broken }
+        return result_in(said.body, s.count) catch { std.json.Bad { .. } => fail broken, _ => ? }
+    }
+    fail broken
+}
+fn result_in(body: [u8], id: u64) -> Vec<u8> fails { std.json.Bad, yobu.base.Fault } {
+    let c = std.json.Cursor.new(body)
+    if c.u64_or("id", 0)? != id { fail yobu.base.Fault { why: "broken" } }
+    let r = c.field("result")?
+    if r.bool_or("isError", false)? { fail yobu.base.Fault { why: "broken" } }
+    r.field("structuredContent")?.raw()?.to_vec()
+}
+
+/// What `yobu-link threads` knows between two looks.
+struct Desk { server: Server, projects: Map<str, str> = Map.new(), live: Vec<yobu.base.Thread> = [], past: Vec<yobu.base.Thread> = [], more: bool = false, full: bool = false }
+
+/// Every page of a list, up to `most` of its rows, to `take`. Whether there are more.
+fn Server.pages(mut s: Server, tool: str, with: str, key: str, most: u64, mut out: Vec<Vec<u8>>) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+    let from: u64 = 0
+    let had: u64 = 0
+    loop {
+        let page = s.call(tool, "{$with\"limit\":100,\"cursor\":$from}")?
+        let c = std.json.Cursor.new(page)
+        let rows = c.field(key)?
+        while rows.next_elem()? is .Some(one) { if had < most { out.push(one.raw()?.to_vec()) }; had += 1 }
+        let .Some(next) = c.opt_u64("nextCursor")? else { return had > most }
+        if next <= from { return false }
+        if had >= most { return true }
+        from = next
+    }
+}
+
+fn Desk.rows(mut d: Desk, settled: bool, most: u64) -> Vec<yobu.base.Thread> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+    let raw: Vec<Vec<u8>> = []
+    let more = d.server.pages("t3_thread_list", "\"allProjects\":true,\"includeSubagents\":false,\"settled\":$settled,", "threads", most, mut raw)?
+    if settled { d.more = more }
+    let out: Vec<yobu.base.Thread> = []
+    for r in raw {
+        if thread_of(r, d.projects)? is .Some(t) { if !out.any(|x| x.id == t.id) { out.push(t) } }
+    }
+    out
+}
+
+/// Looks at the threads that somebody works on, and once at all others, which only change by becoming one of these again.
+fn Desk.look(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+    let live = d.rows(false, 300)?
+    // One in a project that nobody has heard of, or one that is gone.
+    let news = live.any(|t| t.project == "") && d.projects.is_empty()
+    let gone = d.live.any(|t| !live.any(|x| x.id == t.id))
+    if news || d.projects.is_empty() || live.any(|t| t.project == "") {
+        d.name_projects()?
+        live = d.rows(false, 300)?
+    }
+    let asked: u64 = 0
+    for i in 0..live.len() {
+        if live[i].state != "asks" { continue }
+        asked += 1
+        if asked <= ASKING { live[i].asks = d.asked_in(live[i].id)? }
+        if live[i].asks is .None { live[i].state = "permission" }
+    }
+    if gone { d.full = false }
+    d.live = live
+}
+/// `look`, and why it did not work, or "".
+fn Desk.news(mut d: Desk) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } {
+    d.look() catch { yobu.base.Fault { why } => return why, std.json.Bad { .. } => return "broken" }
+    ""
+}
+/// Those that nobody works on any more.
+fn Desk.others(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+    d.past = d.rows(true, yobu.base.THREADS_MOST) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "broken" }, _ => ? }
+    d.full = true
+}
+fn Desk.all(d: Desk) -> yobu.base.Threads {
+    let out = yobu.base.Threads { threads: d.live.clone(), more: d.more }
+    for t in d.past { if !d.live.any(|x| x.id == t.id) { out.threads.push(t.clone()) } }
+    out
+}
+fn Desk.name_projects(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+    let raw: Vec<Vec<u8>> = []
+    let _ = d.server.pages("t3_project_list", "", "projects", 1000, mut raw)?
+    for r in raw {
+        let c = std.json.Cursor.new(r)
+        d.projects.insert(c.str_or("id", "")?, c.str_or("title", "")?)
+    }
+}
+
+/// The question that a thread waits with, none when it is a permission: those can only be given in T3 Code.
+fn Desk.asked_in(mut d: Desk, thread: str) -> Option<yobu.base.Asked> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+    let id = std.json.encode(thread)
+    let all = d.server.call("t3_pending_request", "{\"action\":\"list\",\"threadId\":$id}") catch { yobu.base.Fault { why } => { if why != "broken" { fail yobu.base.Fault { why } }; return .None } }
+    let list = std.json.Cursor.new(all).field("requestIds")?
+    let .Some(first) = list.next_elem()? else { return .None }
+    let request = first.as_str()?
+    // It may have been answered in this moment.
+    let one = d.server.call("t3_pending_request", "{\"action\":\"read\",\"threadId\":$id,\"requestId\":${std.json.encode(request)}}") catch { yobu.base.Fault { why } => { if why != "broken" { fail yobu.base.Fault { why } }; return .None } }
+    asked_of(one)?
+}
+fn asked_of(json: [u8]) -> Option<yobu.base.Asked> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(json)
+    let out = yobu.base.Asked { request: c.str_or("requestId", "")?, questions: [] }
+    let all = c.field("questions")?
+    while all.next_elem()? is .Some(q) {
+        let one = yobu.base.Question {
+            id: q.str_or("id", "")?, head: q.str_or("header", "")?, text: q.str_or("question", "")?, choices: [], many: q.bool_or("multiSelect", false)?
+            least: q.u64_or("minSelections", 0)?.to_u32(), own: q.bool_or("allowCustomAnswer", true)?, optional: !q.bool_or("required", true)?
+        }
+        if q.opt_field("options")? is .Some(there) {
+            let options = there
+            while options.next_elem()? is .Some(o) { one.choices.push(yobu.base.Choice { label: o.str_or("label", "")?, about: o.str_or("description", "")?, value: o.str_or("value", "")? }) }
+        }
+        out.questions.push(one)
+    }
+    if out.request == "" || out.questions.is_empty() || out.questions.len() > 10 || out.questions.any(|q| q.id == "" || q.choices.len() > 50) { return .None }
+    .Some(out)
+}
+
+/// One row of a list, none for one that cannot be shown. "asks" stands for both ways of waiting here.
+fn thread_of(json: [u8], projects: Map<str, str>) -> Option<yobu.base.Thread> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(json)
+    let id = c.str_or("threadId", "")?
+    if id == "" { return .None }
+    let state = if c.bool_or("waitingForInput", false)? { "asks" } else { state_of(c.str_or("status", "")?, c.opt_field("latestRunId")? is .Some(_)) }
+    .Some(yobu.base.Thread {
+        id, title: c.str_or("title", "")?, project: projects.lookup(c.str_or("projectId", "")?) ?? "", state, at: seconds_of(c.str_or("updatedAt", "")?)
+        model: c.str_or("model", "")?, pinned: c.bool_or("pinned", false)?, link: app_link(c.str_or("link", "")?)
+    })
+}
+fn state_of(status: str, ran: bool) -> str {
+    match status {
+        "preparing" | "queued" | "starting" | "running" | "waiting" => "working"
+        "completed" => "done"
+        "failed" => "failed"
+        "interrupted" | "cancelled" | "rolled_back" => "stopped"
+        "idle" => if ran { "done" } else { "new" }
+        _ => ""
+    }
+}
+fn seconds_of(when: str) -> i64 {
+    let t = std.time.parse_rfc3339(when) catch { std.Malformed { .. } => return 0 }
+    t.ns / 1000000000
+}
+/// `https://…/threads/WHERE/THREAD`, as the app itself opens it. "" for anything else: only this one way leads out of Yobu.
+fn app_link(link: str) -> str {
+    let at = link.find("/threads/") ?? return ""
+    let rest = link[at + 9..].clone()
+    let parts = rest.split("/")
+    if !link.starts_with("https://") || parts.len() != 2 || parts[0] == "" || parts[1] == "" || rest.len() > 400 { return "" }
+    for b in std.bytes.of_str(rest) { if !std.text.is_ascii_alnum(b) && !yobu.base.one_of(["-", "_", ".", "~", "%", ":", "/"], std.text.from_utf8_lossy([b])) { return "" } }
+    "t3code://threads/$rest"
+}
+
+/// What the server finds for `words`: titles, and places in messages.
+fn Desk.find(mut d: Desk, words: str) -> yobu.base.ThreadsFound needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+    let got = d.server.call("t3_thread_search", "{\"query\":${std.json.encode(words)},\"limit\":50}")?
+    let out = yobu.base.ThreadsFound { find: words.clone(), hits: [] }
+    let all = std.json.Cursor.new(got).field("matches")?
+    while all.next_elem()? is .Some(m) {
+        let .Some(t) = thread_of(m.raw()?, d.projects)? else { continue }
+        let piece = if m.str_or("source", "")? == "title" { "" } else { m.str_or("snippet", "")? }
+        if out.hits.find_index(|h| h.thread.id == t.id) is .Some(i) { if out.hits[i].piece == "" { out.hits[i].piece = piece }; continue }
+        // The answer to a search does not say how a thread is.
+        let known = d.live.find(|x| x.id == t.id) ?? d.past.find(|x| x.id == t.id) ?? t
+        out.hits.push(yobu.base.ThreadHit { thread: known, piece })
+    }
+    out
+}

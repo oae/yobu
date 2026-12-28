@@ -1,0 +1,121 @@
+/// The person signs Yobu in at T3 Code: OAuth 2.1 with PKCE and a port of this computer that takes the answer. The page opens in
+/// the browser; what the person chooses there is looked at here, and a sign-in that could do more than read is given back at once.
+namespace yobu.link
+
+/// The person has this long.
+const SIGN_TIME: u64 = 300_000_000_000
+const READ_ONLY: str = "orchestration:read"
+const SMALL: u64 = 65536
+
+struct Doors { register: Local, authorize: str, token: Local, revoke: Local }
+
+fn Wire.post(mut w: Wire, path: str, kind: str, body: str) -> Said needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+    w.ask("POST $path HTTP/1.1\r\nAccept: application/json\r\nContent-Type: $kind\r\n", std.bytes.of_str(body), SMALL, false)?
+}
+
+/// Where the server says that things are. Each has to be at the very same address.
+fn doors(mut w: Wire) -> Doors needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+    let broken = yobu.base.Fault { why: "broken" }
+    let said = w.ask("GET /.well-known/oauth-authorization-server HTTP/1.1\r\nAccept: application/json\r\n", [], SMALL, true)?
+    if said.status != 200 { fail broken }
+    let c = std.json.Cursor.new(said.body)
+    let page = door(w, c, "authorization_endpoint")?
+    Doors { register: door(w, c, "registration_endpoint")?, authorize: "${page.origin}${page.path}", token: door(w, c, "token_endpoint")?, revoke: door(w, c, "revocation_endpoint")? }
+}
+fn door(w: Wire, c: std.json.Cursor, key: str) -> Local fails { yobu.base.Fault } {
+    let one = local(c.str_or(key, "") catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "broken" } })?
+    if one.origin != w.to.origin { fail yobu.base.Fault { why: "broken" } }
+    one
+}
+
+fn random_word() -> str needs { std.sys.Random } fails { yobu.base.Fault } { std.enc.base64_str(yobu.base.random_bytes(32)?, .UrlNoPad) }
+fn form(pairs: [(str, str)]) -> str {
+    let out = ""
+    for (k, v) in pairs {
+        if out != "" { out.push("&") }
+        out.push("$k=")
+        std.url.encode_component(mut out, v)
+    }
+    out
+}
+
+/// Has the person sign in. `say` opens the page; the channel closes when they changed their mind.
+fn sign_in(ask: yobu.base.LinkAsk, chan: std.os.Fd) -> yobu.base.Signed needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Poll, yobu.base.Posix } fails { yobu.base.Fault } {
+    let broken = yobu.base.Fault { why: "broken" }
+    let w = Wire { to: local(ask.at)? }
+    let where = doors(mut w)?
+    let ear = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 }, std.sys.ListenOptions {}) catch { _ => fail broken }
+    defer std.sys.Net.close(move ear) ?? ()
+    let back = "http://127.0.0.1:${std.sys.Net.local_port(ear) catch { _ => fail broken }}/signed-in"
+    let made = w.post(where.register.path, "application/json", "{\"client_name\":${std.json.encode(ask.name)},\"redirect_uris\":[\"$back\"],\"token_endpoint_auth_method\":\"none\"}")?
+    let client = std.json.Cursor.new(made.body).str_or("client_id", "") catch { std.json.Bad { .. } => fail broken }
+    if made.status != 201 && made.status != 200 || client == "" { fail broken }
+    let (state, proof) = (random_word()?, random_word()?)
+    let hash = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(proof)), .UrlNoPad)
+    let page = form([("response_type", "code"), ("client_id", client.clone()), ("redirect_uri", back.clone()), ("code_challenge", hash), ("code_challenge_method", "S256"), ("state", state.clone()), ("resource", ask.at.clone())])
+    tell(chan, yobu.base.LinkSays { open: "${where.authorize}?$page" })?
+    let code = answer_of(ear, chan, state, w.to.origin)?
+    let got = w.post(where.token.path, "application/x-www-form-urlencoded", form([("grant_type", "authorization_code"), ("code", code), ("redirect_uri", back), ("client_id", client), ("code_verifier", proof), ("resource", ask.at.clone())]))?
+    if got.status != 200 { fail broken }
+    let c = std.json.Cursor.new(got.body)
+    let (token, scope, lasts) = token_in(c) catch { std.json.Bad { .. } => fail broken }
+    if token == "" { fail broken }
+    if scope != READ_ONLY {
+        sign_out(mut w, where, token) ?? ()
+        fail yobu.base.Fault { why: "powerful" }
+    }
+    let now = std.sys.Clock.wall().ns / 1000000000
+    yobu.base.Signed { token, until: if lasts > 0 { now + lasts } else { 0 }, who: w.is.clone() }
+}
+
+fn token_in(c: std.json.Cursor) -> (str, str, i64) fails { std.json.Bad } { (c.str_or("access_token", "")?, c.str_or("scope", "")?, c.i64_or("expires_in", 0)?) }
+
+/// Gives a sign-in back, so that nobody can use it any more.
+fn sign_out(mut w: Wire, where: Doors, token: str) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+    let _ = w.post(where.revoke.path, "application/x-www-form-urlencoded", form([("token", token.clone())]))?
+}
+
+/// Waits for the browser to come back with a code. Anybody on this computer can knock here: only what has our `state` counts, and
+/// nothing that others send ends the waiting.
+fn answer_of(ear: std.os.Fd, chan: std.os.Fd, state: str, issuer: str) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Poll, yobu.base.Posix } fails { yobu.base.Fault } {
+    let end = std.sys.Clock.now() + SIGN_TIME
+    let poll = std.sys.Poll.open() catch { _ => fail yobu.base.Fault { why: "broken" } }
+    defer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register(mut poll, ear.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) ?? ()
+    std.sys.Poll.register(mut poll, chan.borrow().raw_fd(), std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable)) ?? ()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { fail yobu.base.Fault { why: "late" } }
+        let ready: Vec<std.sys.PollEvent> = []
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(end - now)) catch { _ => fail yobu.base.Fault { why: "broken" } }
+        // Nothing more is said to us but that nobody wants it any longer.
+        if ready.any(|e| e.token.raw == 2) { fail yobu.base.Fault { why: "refused" } }
+        if ready.is_empty() { continue }
+        let one = std.sys.Net.accept(ear) catch { _ => continue }
+        for way in [20i32, 21] { let _ = yobu.base.Posix.timeout(one.borrow().raw_fd(), 1, way, [1, 0], 16) }
+        let got = knock(one, state, issuer)
+        let words = match got {
+            .Some(.Ok(_)) => "You can close this page. Yobu says whether it worked."
+            .Some(.Err(_)) => "Yobu was not signed in. You can close this page."
+            .None => "There is nothing here."
+        }
+        let status = if got is .None { "404 Not Found" } else { "200 OK" }
+        std.sys.Net.send(one, std.bytes.of_str("HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${words.len() + STYLE.len()}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n$STYLE$words")) ?? ()
+        std.sys.Net.close(move one) ?? ()
+        if got is .Some(it) { return it? }
+    }
+}
+const STYLE: str = "<!doctype html><meta name=color-scheme content=\"light dark\"><title>Yobu</title><style>body{font:18px system-ui;display:grid;place-items:center;height:90vh;margin:0}</style>"
+
+/// The code in one request, or that the person said no. None for anything that is not the answer.
+fn knock(one: std.os.Fd, state: str, issuer: str) -> Option<Result<str, yobu.base.Fault>> needs { std.sys.Net } {
+    let b = std.bytes.Bytes.new()
+    while after_head(b.view_of()) == 0 { if b.len() > HEAD || (std.sys.Net.recv_upto(one, mut b, 8192) ?? 0) == 0 { return .None } }
+    let line = std.text.from_utf8_lossy(b.view_range(0, std.bytes.find_byte(b.view_of(), 0, b.len(), '\r')))
+    if !line.starts_with("GET /signed-in?") || !line.ends_with(" HTTP/1.1") { return .None }
+    let query = line[15..line.len() - 9].clone()
+    if (std.url.query_param(query, "state") ?? "") != state { return .None }
+    if (std.url.query_param(query, "iss") ?? issuer.clone()) != issuer { return .None }
+    let code = std.url.query_param(query, "code") ?? ""
+    .Some(if code == "" { .Err(yobu.base.Fault { why: "refused" }) } else { .Ok(code) })
+}

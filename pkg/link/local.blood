@@ -1,0 +1,219 @@
+/// The one place where Yobu speaks plain HTTP: a port of this computer, as a number, for an app that the person signed in to. The
+/// address is taken apart here and never handed to a resolver, so no name and no other machine can come out of it. No redirect is
+/// followed. Before anything is said, the system is asked who has the other end of the connection.
+namespace yobu.link
+
+pub struct Local {
+    pub addr: std.sys.SocketAddr
+    /// `http://127.0.0.1:3773`, and what comes after it.
+    pub origin: str
+    pub path: str
+    port: u16
+}
+
+/// `http://127.0.0.1:PORT/PATH` or `http://[::1]:PORT/PATH`, letter for letter. The path is plain.
+pub fn local(url: str) -> Local fails { yobu.base.Fault } {
+    let no = yobu.base.Fault { why: "broken" }
+    let six = url.starts_with("http://[::1]:")
+    let host = if six { "http://[::1]:" } else { "http://127.0.0.1:" }
+    if !url.starts_with(host) || url.len() > 2000 { fail no }
+    let port: u32 = 0
+    let at = host.len()
+    while at < url.len() && url.byte(at) >= '0' && url.byte(at) <= '9' && port < 65536 { port = port * 10 + (url.byte(at) - '0').to_u32(); at += 1 }
+    if port == 0 || port > 65535 || url.byte(host.len()) == '0' || at == url.len() || url.byte(at) != '/' { fail no }
+    for b in std.bytes.of_str(url)[at..] { if !std.text.is_ascii_alnum(b) && b != '/' && b != '-' && b != '_' && b != '.' { fail no } }
+    let addr: std.sys.SocketAddr = if six { .V6 { ip: std.sys.Ipv6Addr.LOCALHOST, port: port.to_u16() } } else { .V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: port.to_u16() } }
+    Local { addr, origin: url[0..at].clone(), path: url[at..].clone(), port: port.to_u16() }
+}
+
+/// An answer. Of its headers only what is needed.
+pub struct Said { pub status: u32, pub session: str = "", pub json: bool = false, pub body: Vec<u8> = [] }
+
+/// One connection, kept as long as the server keeps it. `who`: who has to be at the other end, "" to take whoever it is, which is
+/// what stands in `is` then.
+pub struct Wire { to: Local, who: str = "", is: str = "", fd: i32 = -1 }
+
+const HEAD: u64 = 16384
+
+pub fn Wire.shut(mut w: Wire) needs { std.sys.Net } {
+    if w.fd >= 0 { std.sys.Net.close(std.os.from_raw(w.fd)) ?? () }
+    w.fd = -1
+}
+
+/// Connects, and looks who is there.
+fn Wire.dial(mut w: Wire) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+    let fd = std.sys.Net.connect(w.to.addr, .Some(std.os.Timespec { sec: 1, nsec: 0 })) catch { _ => fail yobu.base.Fault { why: "off" } }
+    for way in [20i32, 21] { let _ = yobu.base.Posix.timeout(fd.borrow().raw_fd(), 1, way, [5, 0], 16) }
+    let mine = std.sys.Net.local_port(fd) ?? 0
+    let there = at_the_end(w.to.port, mine)
+    if there == "" || w.who != "" && there != w.who { std.sys.Net.close(move fd) ?? (); fail yobu.base.Fault { why: "other" } }
+    w.is = there
+    w.fd = std.os.into_raw(move fd)
+}
+
+/// Sends one request and reads its answer, of at most `most` bytes. A connection that the server gave up meanwhile is made anew, but
+/// only as long as nothing of an answer has come, and only with `again`: something that must not happen twice is sent once.
+pub fn Wire.ask(mut w: Wire, head: str, body: [u8], most: u64, again: bool) -> Said needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+    let old = w.fd >= 0
+    if !old { w.dial()? }
+    let got = std.bytes.Bytes.new()
+    match try w.trade(head, body, most, mut got) {
+        .Ok(said) => return said
+        .Err(f) => {
+            w.shut()
+            if !old || !again || !got.is_empty() { fail f }
+        }
+    }
+    w.dial()?
+    match try w.trade(head, body, most, mut got) { .Ok(said) => said, .Err(f) => { w.shut(); fail f } }
+}
+
+fn Wire.trade(mut w: Wire, head: str, body: [u8], most: u64, mut got: std.bytes.Bytes) -> Said needs { std.sys.Net } fails { yobu.base.Fault } {
+    let gone = yobu.base.Fault { why: "off" }
+    let broken = yobu.base.Fault { why: "broken" }
+    let fd = std.os.from_raw(w.fd)
+    // It is still that of `w`.
+    defer { let _ = std.os.into_raw(move fd) }
+    let all = std.bytes.Bytes.new()
+    all.push_str("${head}Host: ${w.to.origin[7..]}\r\nContent-Length: ${body.len()}\r\n\r\n")
+    all.push_bytes(body)
+    std.sys.Net.send(fd, all.view_of()) catch { _ => fail gone }
+    let end: u64 = 0
+    loop {
+        let at = after_head(got.view_of())
+        if at > 0 { end = at; break }
+        if got.len() > HEAD { fail broken }
+        if (std.sys.Net.recv_upto(fd, mut got, 65536) catch { _ => fail gone }) == 0 { fail gone }
+    }
+    let (said, size, chunked, stays) = head_of(got.view_range(0, end)) ?? return fail broken
+    got.consume(end)
+    if chunked {
+        loop {
+            if unchunk(got.view_of(), most)? is .Some(whole) { said.body = whole; break }
+            if got.len() > 2 * most + HEAD || (std.sys.Net.recv_upto(fd, mut got, 65536) catch { _ => fail gone }) == 0 { fail broken }
+        }
+    } else {
+        if size > most { fail broken }
+        while got.len() < size { if (std.sys.Net.recv_upto(fd, mut got, size - got.len()) catch { _ => fail gone }) == 0 { fail gone } }
+        // More than it said: the next answer could not be told from this one.
+        if got.len() > size { fail broken }
+        said.body = got.view_of().to_vec()
+    }
+    if !stays { w.shut() }
+    said
+}
+
+/// Where the body begins, 0 while the empty line is not there.
+fn after_head(b: [u8]) -> u64 {
+    let i: u64 = 3
+    while i < b.len() { if b[i] == '\n' && b[i - 1] == '\r' && b[i - 2] == '\n' && b[i - 3] == '\r' { return i + 1 }; i += 1 }
+    0
+}
+
+/// Status and headers: the answer without its body, how long that is, whether it comes in pieces, and whether the connection stays.
+fn head_of(b: [u8]) -> Option<(Said, u64, bool, bool)> {
+    let lines = std.text.from_utf8_lossy(b).split("\r\n")
+    let first = lines[0].clone()
+    if !first.starts_with("HTTP/1.1 ") || first.len() < 12 { return .None }
+    let out = Said { status: std.num.parse_u32(first[9..12]) ?? return .None }
+    let size: Option<u64> = .None
+    let (chunked, stays) = (false, true)
+    for line in lines[1..] {
+        let at = line.find(":") ?? continue
+        let value = line[at + 1..].trim()
+        match line[0..at].lower() {
+            "content-length" => { if size is .Some(_) { return .None }; size = .Some(std.num.parse_u64(value) ?? return .None) }
+            "transfer-encoding" => { if value.lower() != "chunked" { return .None }; chunked = true }
+            "connection" => stays = value.lower() != "close"
+            "content-type" => out.json = value.lower().starts_with("application/json")
+            "mcp-session-id" => { if value.len() > 200 || std.bytes.of_str(value).any(|c| c <= ' ' || c > '~') { return .None }; out.session = value }
+            _ => {}
+        }
+    }
+    if chunked && size is .Some(_) { return .None }
+    // These have no body, whatever they say.
+    if out.status < 200 || !chunked && size is .None && out.status != 204 && out.status != 202 { return .None }
+    .Some((out, size ?? 0, chunked, stays))
+}
+
+/// The whole of a body in pieces, none while its end is not there.
+fn unchunk(b: [u8], most: u64) -> Option<Vec<u8>> fails { yobu.base.Fault } {
+    let broken = yobu.base.Fault { why: "broken" }
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    loop {
+        let to = std.bytes.find_byte(b, at, b.len(), '\n')
+        if to == b.len() { return .None }
+        let size: u64 = 0
+        let i = at
+        while i < to && b[i] != '\r' && b[i] != ';' {
+            let d = hex_digit(b[i]) ?? return fail broken
+            size = size * 16 + d
+            if size > most { fail broken }
+            i += 1
+        }
+        if i == at { fail broken }
+        at = to + 1
+        if at + size + 2 > b.len() { return .None }
+        // After the last piece other headers could stand; nobody here sends any.
+        if b[at + size] != '\r' || b[at + size + 1] != '\n' || size == 0 && at + 2 != b.len() { fail broken }
+        if size == 0 { return .Some(out) }
+        if out.len() + size > most { fail broken }
+        for i in at..at + size { out.push(b[i]) }
+        at += size + 2
+    }
+}
+fn hex_digit(c: u8) -> Option<u64> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u64()) }
+    let l = c | 32
+    if l >= 'a' && l <= 'f' { .Some((l - 'a').to_u64() + 10) } else { .None }
+}
+
+/// Who has the other end of our connection to `port`: `unit:NAME` for a service of the person, else `file:PATH` of the program, ""
+/// when it belongs to somebody else or nobody can tell.
+fn at_the_end(port: u16, mine: u16) -> str needs { std.sys.Fs, std.sys.Clock } {
+    // Until the program has taken the connection on, it belongs to nobody.
+    for _ in 0..50 {
+        if socket_of(port, mine) is .Some((uid, inode)) {
+            if uid != (std.os.current_euid() ?? 0xffffffff) && inode != "0" { return "" }
+            if inode != "0" { return holder(inode) }
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 4000000 })
+    }
+    ""
+}
+/// The line of the kernel for that end: whose it is, and its number.
+fn socket_of(port: u16, mine: u16) -> Option<(u32, str)> needs { std.sys.Fs } {
+    let (here, there) = (":${hex4(port)}", ":${hex4(mine)}")
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read(table) ?? continue)
+        for line in text.split("\n") {
+            let w = [x.clone() for x in line.split(" ") if x != ""]
+            // 01: connected. Both ends stand here; ours has the ports the other way round.
+            if w.len() > 9 && w[3] == "01" && w[1].ends_with(here) && w[2].ends_with(there) { return .Some((std.num.parse_u32(w[7]) ?? continue, w[9].clone())) }
+        }
+    }
+    .None
+}
+fn hex4(n: u16) -> str { std.text.ascii_upper_str(yobu.base.hex([(n >> 8).to_u8(), (n & 0xff).to_u8()])) }
+
+fn holder(inode: str) -> str needs { std.sys.Fs } {
+    let is = "socket:[$inode]"
+    for p in std.sys.Fs.list("/proc") ?? [] {
+        if !std.text.is_ascii_digit(p.name.byte(0)) { continue }
+        let dir = "/proc/${p.name}"
+        for f in std.sys.Fs.list("$dir/fd") ?? [] {
+            if (std.sys.Fs.read_link("$dir/fd/${f.name}") ?? "") != is { continue }
+            let group = (std.text.from_utf8_lossy(std.sys.Fs.read("$dir/cgroup") ?? [])).trim()
+            return service_of(group) ?? "file:${std.sys.Fs.read_link("$dir/exe") ?? return ""}"
+        }
+    }
+    ""
+}
+/// The service that a control group is of. `app-NAME@RANDOM.service` counts without what is random.
+fn service_of(group: str) -> Option<str> {
+    let last = group[(group.rfind("/") ?? return .None) + 1..].clone()
+    if !last.ends_with(".service") || last.starts_with("user@") { return .None }
+    let at = last.find("@") ?? last.len()
+    .Some("unit:${last[0..at]}")
+}
