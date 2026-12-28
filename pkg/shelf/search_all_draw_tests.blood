@@ -1,0 +1,173 @@
+/// How "Search all" looks: the numbers of its design, and what it says.
+namespace yobu.shelf
+
+/// `Desk.offer` with the applications among them, whose list is still the same too.
+fn Desk.offer_all(mut d: Desk, sources: Vec<yobu.base.SourceCard>) needs { Sys } fails { std.os.Errno } {
+    let data = std.json.encode(yobu.base.Sources { sources: sources.clone(), tools: [], looks: [], news: [] })
+    d.a.answer(.Sources, yobu.base.Reply { ok: true, data })?
+    while d.a.talk.lists.len() > 0 {
+        let of = d.a.talk.lists[0]
+        if of.0 == 9 { d.apps(FLEET, "one", fleet())? } else if of.2 != "" { d.data("", [], 0)? } else { return }
+    }
+}
+/// The place on a screen of this width at the lower edge, with the emoji, the applications and `more` made-up lists.
+fn Desk.all_wide(mut d: Desk, more: u64, wide: f64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let all = all_on(true)
+    all.retain(|x| x.plugin != 8)
+    for x in titled(more + 1) { if x.plugin > 0 { let c = x.clone(); c.ability = "list"; all.push(c) } }
+    d.a.cfg.search_all.order = []
+    d.offer_all(all)?
+    d.opened(wide)?
+    d.a.go_all()?
+    while d.a.talk.asking { d.say(dozen())? }
+    let _ = d.rest()?
+}
+fn listed(all: [u64]) -> str { std.text.join(["$n" for n in all], " ") }
+fn widths(d: Desk) -> Vec<u64> { [r.w.to_u64() for r in d.a.tab_at] }
+/// Long names, short ones or marks alone, by the room; and nothing in the bar moves for what is typed, found, late or broken.
+fn the_bar_there(dir: str, narrow: bool) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    d.hasty = true
+    for (wide, more, pack, first) in [(1920.0f64, 0u64, 0u64, "98 151 115 169"), (1280.0, 0, 1, "86 119 88 86"), (1920.0, 2, 0, "98 151 115 169"), (960.0, 2, 3, "68 68 68"), (1100.0, 9, 3, "68 68 68 68")] {
+        if (wide < 1200.0) != narrow { continue }
+        d.all_wide(more, wide)?
+        assert d.a.at_all() && is_as("$wide $more ${d.a.pack} ${listed(widths(d)[..std.num.min(4, d.a.tab_at.len())])}", "$wide $more $pack $first")
+        assert d.a.tab_at[1].x == d.a.tab_at[0].w + 4.0 && d.a.tab_at[0].h == 44.0
+        let bar = d.in_bar()
+        assert bar[0].w >= LEAST && bar[0].w <= FIELD && d.after_tabs() <= d.a.buttons_at().0
+        for (words, clips) in [("fo", 1000u64), ("fox", 0), ("", 12)] {
+            d.a.query.set(words)
+            d.a.asked_other()
+            while d.a.talk.asking { d.clips(some(["12", "11"]), clips)? }
+            d.frame()?
+            let now = d.in_bar()
+            assert now.len() == bar.len()
+            for i in 0..bar.len() { assert same_box(now[i], bar[i]) }
+        }
+        d.a.sources[d.a.source_of(7)].failed = true
+        d.a.renew_counts()
+        assert d.a.tabs[2].state == .Failed && d.a.tab_tip(2) == "Couldn’t search Emoji."
+        d.frame()?
+        for i in 0..bar.len() { assert same_box(d.in_bar()[i], bar[i]) }
+        d.a.sources[d.a.source_of(7)].failed = false
+        d.a.renew_counts()
+    }
+    if !narrow { return }
+    // One that has no room is chosen: it takes the last place, and stays there.
+    let i = d.a.tabs.len() - 1
+    d.a.choose_tab(i)
+    assert d.a.tab == i && d.a.tab_plugin() is .Some(_)
+}
+/// On a side edge two rows of three, all of one size, and the cards below them.
+fn tabs_beside_the_edge(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    for (edge, scale) in [("left", 1.0f64), ("right", 1.6)] { for more in [0u64, 1, 6] {
+        let all = all_on(true)
+        for x in titled(more + 1) { if x.plugin > 0 { let c = x.clone(); c.ability = "list"; all.push(c) } }
+        d.offer_all(all)?
+        d.on_screen(edge, 2560.0, 1600.0, scale)?
+        d.a.go_all()?
+        while d.a.talk.asking { d.say(dozen())? }
+        let _ = d.rest()?
+        assert d.a.tabs.len() == std.num.min(5 + more, 6)
+        for i in 0..d.a.tab_at.len() { assert same_box(d.a.tab_at[i], rect((i % 3).to_f64() * 140.0, (i / 3).to_f64() * 48.0, 140.0, 44.0)) }
+        let (x, y) = d.a.spot.card(0.0)
+        let (tx, ty) = d.a.tabs_at()
+        assert x == tx && y == ty + 48.0 + 44.0 + 14.0 && d.a.spot.card_w == 420.0
+    } }
+}
+/// What each card says of itself at that place, and nothing of it anywhere else.
+fn whose_card_it_is(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    d.letter("f")?
+    d.say(some(["12", "11"]))?
+    let _ = d.rest()?
+    let said: Map<str, bool> = Map.new()
+    for n in 0..d.a.shown.len() {
+        let x = d.a.items[d.a.shown[n]].clone()
+        let .Some(s) = d.a.head_there(x, false, "") else { assert false; continue }
+        assert s.rest is .Some(_)
+        s.drop()
+        let .Some(o) = d.a.look.origin else { assert false; continue }
+        said.insert("${o.mark}/${o.name}/${o.what}", true)
+        assert o.room > 60.0 && o.room < d.a.spot.card_w - 59.0
+    }
+    for s in ["clipboard/Clipboard/Text", "emoji/Emoji/Animals", "apps/Applications/Internet", "apps/Applications/Work", "/Signs/"] { if !said.contains(s) { std.sys.Stdio.eprintln("$s is not in ${std.text.join(said.keys(), ", ")}") }; assert said.contains(s) }
+    d.a.go_source(1)?
+    while d.a.talk.asking { d.say(dozen())? }
+    let _ = d.rest()?
+    let x = d.a.items[0].clone()
+    assert d.a.head_there(x, false, "") is .None && d.a.look.origin is .None
+    let s = d.a.strip_for(x)
+    assert s.rest is .None
+    s.drop()
+}
+fn Desk.says(d: Desk) -> str {
+    let s = d.a.empty.says ?? says_of_none()
+    "${s.marks[0]}: ${s.title}${s.word} ${s.hint} [${std.text.join(s.ways, ", ")}]${if s.bad { " bad" } else { "" }}${if s.still { " still" } else { "" }}"
+}
+/// What it says without a card, and where its buttons lead.
+fn without_a_card(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    let nothing = "do-search: Nothing found for zzz"
+    d.a.query.set("zzz")
+    d.a.asked_other()
+    d.say([])?
+    let _ = d.rest()?
+    assert is_as(d.says(), "$nothing Fewer letters often find more. [Clear search]")
+    d.a.choose_tab(3)
+    let _ = d.rest()?
+    assert is_as(d.says(), "$nothing Try the other sources. [Show all, Clear search]")
+    // Enter is the first button.
+    d.press(YES.clone())?
+    assert d.a.tab == 0 && d.a.query.text == "zzz"
+    // Somebody still searches.
+    d.a.query.set("zzzz")
+    d.a.asked_other()
+    d.pass(0.12)?
+    let _ = d.rest()?
+    assert is_as(d.says(), "clock: No results yet Some sources are still searching. []")
+    d.a.choose_tab(2)
+    let _ = d.rest()?
+    assert is_as(d.says(), "clock: Waiting for Clipboard… You can still use the other results. [Show all]")
+    assert d.a.tab_tip(2) == "Waiting for Clipboard…"
+    d.a.answer(.Query, yobu.base.Reply { ok: false, error: .Some("made-up") })?
+    let _ = d.rest()?
+    assert is_as(d.says(), "warning: Couldn’t search Clipboard. See the results from other sources. [Show all] bad")
+    d.a.choose_tab(0)
+    let _ = d.rest()?
+    assert is_as(d.says(), "warning: Some sources didn’t answer No matches in the sources that answered. [] bad")
+    // Nobody takes part: one button leads to where that is changed, and Enter does not press it.
+    d.a.cfg.search_all.without = [SIGNS, "clips", EMOJI, LAUNCHER]
+    d.a.set_order()
+    let _ = d.rest()?
+    assert is_as(d.says(), "search-all: Choose where to search Turn on a source in Search all settings. [Choose sources] still")
+    d.press(YES.clone())?
+    assert d.a.prefs.root == 0
+    d.press(Key { sym: 0x2c, ctrl: true })?
+    assert d.a.prefs.root != 0
+}
+fn drawn_there(which: u64) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which { 0 => the_bar_there(dir, false)?, 4 => the_bar_there(dir, true)?, 1 => tabs_beside_the_edge(dir)?, 2 => whose_card_it_is(dir)?, _ => without_a_card(dir)? }
+    }
+}
+test "the bar of Search all has the sizes of its design, and nothing in it moves" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { drawn_there(0)? }
+}
+test "on a narrow screen the bar of Search all has marks alone" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { drawn_there(4)? }
+}
+test "the tabs of Search all beside an edge" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { drawn_there(1)? }
+}
+test "each card of Search all says whose it is" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { drawn_there(2)? }
+}
+test "what Search all says without a card, and where that leads" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { drawn_there(3)? }
+}
