@@ -39,8 +39,8 @@ def greet(shelf):
 
 def serve(start, app=None, heard=lambda _name: None):
     """Has `start(name, mode, properties, descriptor)` called for every `StartTransientUnit` on this session's bus that comes with a
-    descriptor. It answers whether that went well, and owns the descriptor. `app(name, mode, properties)` is called for one without: how
-    its job ends, "" when nobody hears of that, False when it is refused, None when there is not even an answer. `heard` gets the names of
+    descriptor. It answers whether that went well, and owns the descriptor. `app(name, mode, properties, types)` is called for one without:
+    how its job ends, "" when nobody hears of that, False when it is refused, None when there is not even an answer. `heard` gets the names of
     all other calls. Answers what ends it, and a function that says of a unit how its job ended."""
     from gi.repository import Gio, GLib
     node = Gio.DBusNodeInfo.new_for_xml(f"""<node><interface name="{NAME}.Manager"><method name="StartTransientUnit"><arg type="s" direction="in"/><arg type="s" direction="in"/>
@@ -59,7 +59,9 @@ def serve(start, app=None, heard=lambda _name: None):
         fds = call.get_message().get_unix_fd_list()
         properties = dict(properties, others=others)
         if not fds:
-            how = app(name, mode, properties)
+            given = what.get_child_value(2)
+            types = [given.get_child_value(i) for i in range(given.n_children())]
+            how = app(name, mode, properties, {t.get_child_value(0).get_string(): t.get_child_value(1).get_variant().get_type_string() for t in types})
             if how is False:
                 call.return_dbus_error(NAME + ".NoSuchUnit", "made up")
             elif how is not None:
@@ -87,15 +89,15 @@ def serve(start, app=None, heard=lambda _name: None):
 
 class Systemd:
     """Writes down what is asked for and keeps the channels. `well`: whether a start succeeds. `apps` has the starts of applications, and
-    `job` how they end, as in `serve`; `at` is when the last one came."""
+    `job` how they end, as in `serve`; `at` is when the last one came and `types` those of its properties."""
 
     def __init__(self):
         self.asked, self.ends, self.well = [], queue.Queue(), True
         self.apps, self.job, self.heard = [], "done", []
         self.leave, self.ended = serve(self.start, self.app, self.heard.append)
 
-    def app(self, name, mode, properties):
-        self.at = time.perf_counter()
+    def app(self, name, mode, properties, types):
+        self.at, self.types = time.perf_counter(), types
         self.apps.append((name, mode, properties))
         return self.job
 

@@ -13,6 +13,20 @@ def entry(name="Made up", run="lighthouse", more="", **keys):
     return f"[Desktop Entry]\nType=Application\nName={name}\nExec={run}\n" + "".join(f"{k.replace('_', '-')}={v}\n" for k, v in keys.items()) + more
 
 
+# The properties of a unit, each with its type on the bus: systemd refuses a call with another one.
+TYPES = {"Description": "s", "Type": "s", "ExitType": "s", "CollectMode": "s", "Slice": "s", "PartOf": "as", "After": "as", "IgnoreSIGPIPE": "b", "LogLevelMax": "i", "SyslogLevel": "i",
+         "WorkingDirectory": "s", "Environment": "as", "ExecStartEx": "a(sasas)"}
+
+
+def unit(title, path, words, folder="", token=""):
+    """What systemd is asked for, and nothing else. scripts/start-check.py asks the real one for the same."""
+    more = {"WorkingDirectory": folder} if folder else {}
+    if token:
+        more["Environment"] = ["XDG_ACTIVATION_TOKEN=" + token, "DESKTOP_STARTUP_ID=" + token]
+    return {"Description": title, "Type": "exec", "ExitType": "cgroup", "CollectMode": "inactive-or-failed", "Slice": "app.slice", "PartOf": ["graphical-session.target"], "After": ["graphical-session.target"],
+            "IgnoreSIGPIPE": False, "LogLevelMax": 5, "SyslogLevel": 5, **more, "ExecStartEx": [(path, words, ["no-env-expand"])]}
+
+
 def put(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.lexists(path):
@@ -239,12 +253,11 @@ def the_call(t, shelf, one, hypr):
     t.ok("a line with a field code that nobody knows is no application", list(cards) == ["org.made-up.a b"], cards)
     systemd.here.heard.clear()
     t.ok("it is started", start(shelf, one, "org.made-up.a b", cards["org.made-up.a b"]["digest"], value="token-1:2/3")[0] is None)
-    unit, mode, given = systemd.here.apps[0]
-    t.ok("in a unit with its name", re.fullmatch(r"app-org\.made\\x2dup\.a\\x20b@[0-9a-f]{16}\.service", unit) and mode == "fail", unit)
-    t.ok("with these properties and no other", given == {
-        "Description": "100% $HOME", "Type": "exec", "ExitType": "cgroup", "CollectMode": "inactive-or-failed", "Slice": "app.slice", "PartOf": ["graphical-session.target"], "After": ["graphical-session.target"],
-        "IgnoreSIGPIPE": False, "LogLevelMax": 5, "SyslogLevel": 5, "WorkingDirectory": "/tmp/apps", "Environment": ["XDG_ACTIVATION_TOKEN=token-1:2/3", "DESKTOP_STARTUP_ID=token-1:2/3"],
-        "ExecStartEx": [(BIN + "/lighthouse", ["lighthouse", "a  b", "$HOME", "--icon", "lamp", "100% $HOME", SYSTEM + "/org.made-up.a b.desktop", ";", "%h", "$(id)"], ["no-env-expand"])], "others": []}, given)
+    name, mode, given = systemd.here.apps[0]
+    t.ok("in a unit with its name", re.fullmatch(r"app-org\.made\\x2dup\.a\\x20b@[0-9a-f]{16}\.service", name) and mode == "fail", name)
+    words = ["lighthouse", "a  b", "$HOME", "--icon", "lamp", "100% $HOME", SYSTEM + "/org.made-up.a b.desktop", ";", "%h", "$(id)"]
+    t.ok("with these properties and no other", given == dict(unit("100% $HOME", BIN + "/lighthouse", words, "/tmp/apps", "token-1:2/3"), others=[]), given)
+    t.ok("each of the type that systemd wants", systemd.here.types == TYPES, systemd.here.types)
     t.ok("systemd is listened to only meanwhile", t.until("it is told so", lambda: "Unsubscribe" in systemd.here.heard) and systemd.here.heard == ["Subscribe", "Unsubscribe"], systemd.here.heard)
     for odd in ("", "a b", "a\nPATH=/tmp", "x" * 257):
         start(shelf, one, "org.made-up.a b", cards["org.made-up.a b"]["digest"], value=odd)
@@ -370,9 +383,9 @@ def links(t, shelf, one, hypr):
     t.ok("a command gets the address", plain.act(clip["id"], "open", value="start")["url"] == address and systemd.here.apps == [])
     plain.close()
     got = shelf.act(clip["id"], "open", value="start")
-    unit, _, given = systemd.here.apps[0]
+    name, _, given = systemd.here.apps[0]
     t.ok("the shelf has it opened", got == {"action": "open", "activated": int(clip["id"])} and given["ExecStartEx"] == [(BIN + "/xdg-open", ["xdg-open", address], ["no-env-expand"])], (got, given))
-    t.ok("and the address stands in no name", given["Description"] == "Link opened from Yobu" and unit.startswith("app-xdg\\x2dopen@"), (unit, given))
+    t.ok("and the address stands in no name", given["Description"] == "Link opened from Yobu" and name.startswith("app-xdg\\x2dopen@"), (name, given))
     systemd.here.job = "failed"
     t.ok("a browser that does not come is told", shelf.refused("action", id=clip["id"], action="open", value="start") == "Couldn’t open this link.")
     shelf.act(clip["id"], "delete")
