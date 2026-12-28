@@ -142,7 +142,8 @@ the line around it is to see, unless that frame still shows another row, or anot
 then Enter means nothing until the card is there (`Sight.lets`). One that Ctrl+Z brings back counts at once too. A
 number with Ctrl counts only for a card that stood there whole (`card_whole`), with the panel in its place. Where the
 chosen card is out of sight, Enter takes the newest list, because nobody has seen that place. Delete, Ctrl+S and Ctrl+H
-take the same card as Enter; Delete again at once takes the one that the mark went to (`App.next_one`). A card is no card where
+take the same card as Enter; Delete again at once takes the one that the mark went to (`App.next_one`). A shelf that is
+called while it closes begins at the first card, and until that is to see no key means one. A card is no card where
 its buttons are, whether they show yet or not, nor for the second click of two on what has come to that place after the
 first, whether that was on a card or on a button of the empty shelf. A button of the mouse that is let go after the
 shelf has closed was no click: the compositor does that by itself.
