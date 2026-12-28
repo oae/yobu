@@ -239,10 +239,14 @@ def drawn_only(t, shelf, one, hypr):
                 os.rename(path + ".t", path)
     busy = threading.Thread(target=swap)
     busy.start()
-    seen = [start(shelf, one, "made.up", digest) for _ in range(100)]
+    # The two can run in step for a while, and then it is always the same file: it goes on until both were there.
+    seen, end = [], time.monotonic() + 10
+    while len(seen) < 100 or not (yes in seen and (CHANGED, []) in seen) and time.monotonic() < end:
+        seen.append(start(shelf, one, "made.up", digest))
     stop.set()
     busy.join()
-    t.ok("swapped all the time: it starts what was drawn or nothing", all(got in (yes, (CHANGED, [])) for got in seen) and yes in seen and (CHANGED, []) in seen, seen)
+    t.ok("swapped all the time: it starts what was drawn or nothing", [got for got in seen if got not in (yes, (CHANGED, []))] == [], [got for got in seen if got not in (yes, (CHANGED, []))])
+    t.ok("and both were there", yes in seen and (CHANGED, []) in seen, (len(seen), seen[0]))
 
 
 def the_call(t, shelf, one, hypr):
