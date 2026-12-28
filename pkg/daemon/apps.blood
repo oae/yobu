@@ -499,3 +499,52 @@ fn lay(move all: Vec<Desk>, heads: Vec<str>, placed: Vec<(u64, u64)>) -> Laid {
     out.digest = yobu.base.hex(whole.finish())
     out
 }
+
+/// The applications that were read for the shelf, while the plugin puts them in order.
+struct Reading { who: u64, plugin: i64, turn: i64, had: str, all: Vec<Desk>, asked: u64 }
+
+/// `source_data` for applications. They are read at every opening, and the plugin is asked each time: it keeps nothing.
+fn App.apps_read(mut a: App, i: u64, one: yobu.store.Plugin, had: str) -> Answer needs { Sys } fails { yobu.base.Fault } {
+    let all = all_desks(here())
+    count_windows(mut all, windows_in(hypr("j/clients").view_of()) ?? [])
+    let (question, asked) = apps_question(all)
+    let (image, digest) = a.image_of(one)?
+    let ask = Ask.apps(image, digest, question.view_of())?
+    let who = a.peers[i].number
+    a.reading.push(Reading { who, plugin: one.plugin, turn: one.turn, had: had.clone(), all, asked })
+    a.send(ask, .Apps(who))
+    .Later
+}
+
+/// The plugin has put them in order, or has not.
+fn App.apps_sorted(mut a: App, who: u64, reply: Reply) needs { Sys } {
+    let .Some(at) = a.reading.find_index(|r| r.who == who) else { return }
+    let r = a.reading.swap_remove(at) catch { std.NotFound { .. } => return }
+    // Less than a megabyte, but it is not needed again: this gives it back.
+    a.moved += 1048576
+    match try a.apps_data(move r, reply) {
+        .Ok((data, list)) => a.answer_raw(who, data, list, "")
+        .Err(f) => a.answer_later(who, "", f.why)
+    }
+}
+fn App.apps_data(mut a: App, move r: Reading, reply: Reply) -> (str, Vec<u8>) needs { Sys } fails { yobu.base.Fault } {
+    // It may have been switched off meanwhile.
+    let p = yobu.base.Params { plugin: .Some(r.plugin), turn: .Some(r.turn) }
+    let _ = a.source_meant(p, .Apps)?
+    let (why, order): (str, Option<(Vec<str>, Vec<(u64, u64)>)>) = match reply {
+        .Apps(b) => (BROKEN, apps_answer(b, r.asked))
+        .Failed(why) => (why.clone(), .None)
+        _ => (BROKEN, .None)
+    }
+    let .Some((heads, placed)) = order else {
+        // What this system lacks is no fault of the plugin.
+        if !yobu.base.one_of([NO_START, OTHER, OLD_CPU], why) { a.plugin_failed(p)? }
+        fail fault(why)
+    }
+    let laid = lay(r.all, heads, placed)
+    let list = if laid.digest == r.had { [] } else { laid.list.into_vec() }
+    // The most used comes first. The shelf only needs their places.
+    let used = a.store.uses(r.plugin)?
+    let uses = [yobu.base.EntryUse { entry: yobu.base.hex(used[i].0), times: (used.len() - i).to_u32() } for i in 0..used.len()]
+    (std.json.encode(yobu.base.SourceData { size: list.len(), uses, tone: 0, digest: laid.digest, apps: laid.cards }), list)
+}

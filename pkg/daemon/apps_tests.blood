@@ -264,3 +264,60 @@ test "applications: windows, and only of one that is meant for sure" {
     // Two of them, one that two claim, one of nobody, and an address that is none.
     assert count("[${win("a", "", "0x1")},${win("a", "", "0x2")},${win("made", "made", "0x3")},${win("", "", "0x4")},${win("d", "", "0x4 })")}]") == ["2", "0", "0", "1"]
 }
+
+/// What client 1 has got since the last time: the line, and the bytes behind it.
+fn App.got(mut a: App) -> str { let o = std.mem.take(mut a.peers[1].out); std.text.join([std.text.from_utf8_lossy(x) for x in o], "") }
+/// Asks for the applications and has the plugin say `reply`.
+fn App.sorted_by(mut a: App, more: str, reply: Reply) -> str needs { Sys } fails { yobu.base.Fault, std.NotFound } {
+    let first = hears(mut a, 1, "source_data", "${a.the_one()?}$more")
+    if first != "later" || a.reading.len() != 1 { return first }
+    a.apps_sorted(2, reply)
+    // Whatever else comes for it finds nobody.
+    a.apps_sorted(2, .Apps([]))
+    a.got()
+}
+
+test "applications: read and put in order at each opening, and no answer of the plugin is taken in part" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = at_home(dir.path())?
+        for (name, value) in [("XDG_DATA_DIRS", "${dir.path()}/system"), ("PATH", "/usr/bin")] { env = env.set(name, value)? }
+        provide { std.sys.Env.Fixed(env) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            ours_ready(mut a)
+            let l = a.looks_at("yobu/app.yobu.applications")?
+            assert a.says_yes(1, l.look, l.digest).contains("turn") && a.got() != "a"
+            // None at all: no bytes, but a digest.
+            let none = std.json.decode<yobu.base.Reply>(a.sorted_by("", .Apps(said([], [])))?)?
+            let bare = std.json.decode<yobu.base.SourceData>(none.data)?
+            assert bare.is_bare("") && !bare.is_bare(bare.digest) && bare.apps.is_empty()
+
+            for (id, more) in [("one", "Comment=The first\n"), ("two", "")] { put_file("${dir.path()}/system/applications/$id.desktop", app_file("Made $id", more))? }
+            let whole = a.sorted_by("", .Apps(said(["Games"], [H1 + 1, 0])))?
+            let cut = whole.find("\n") ?? 0
+            let line = whole[0..cut].clone()
+            let list = whole[cut + 1..].clone()
+            let data = std.json.decode<yobu.base.SourceData>(std.json.decode<yobu.base.Reply>(line)?.data)?
+            assert list == "two\tMade two\t\tGames\none\tMade one\t\t-\n" && data.size == list.len() && data.apps.map(|c| c.note.clone()) == ["", "The first"] && data.uses.is_empty()
+            // The most used, and the last used of two, comes first. What it has already does not come again, but the cards do.
+            let starts: [(str, i64); 4] = [("two", 1), ("one", 2), ("two", 3), ("gone", 4)]
+            for (id, at) in starts { a.store.entry_used(FIRST, use_of(id), at)? }
+            let again = a.sorted_by(",\"digest\":\"${data.digest}\"", .Apps(said(["Games"], [H1 + 1, 0])))?
+            let now = std.json.decode<yobu.base.SourceData>(std.json.decode<yobu.base.Reply>(again)?.data)?
+            assert now.size == 0 && now.digest == data.digest && !now.is_bare(data.digest) && now.apps == data.apps
+            assert now.uses.map(|u| "${u.entry} ${u.times}") == ["${yobu.base.hex(use_of("two"))} 3", "${yobu.base.hex(use_of("gone"))} 2", "${yobu.base.hex(use_of("one"))} 1"]
+
+            // It is switched off, or another one, before its answer comes.
+            let old = a.the_one()?
+            assert hears(mut a, 1, "source_data", old) == "later" && hears(mut a, 1, "plugin_switch", "$old,\"active\":false") == "null" && a.got() != "a"
+            a.apps_sorted(2, .Apps(said([], [])))
+            assert a.got().contains(CHANGED_PLUGIN) && a.reading.is_empty() && hears(mut a, 1, "plugin_switch", "${a.the_one()?},\"active\":true") == "null" && a.got() != "a"
+            // What this system cannot do does not count against it. Three bad answers do, and then it is off.
+            for why in [NO_START, OLD_CPU, OTHER, NO_START] { assert a.sorted_by("", .Failed(why.clone()))?.contains("\"error\":\"$why\"") }
+            for reply in [Reply.Apps(said([], [2])), Reply.Failed(ENDED.clone()), Reply.Apps([])] { assert a.rows()?[0].contains("|on|") && a.got() != "a" && a.sorted_by("", reply)?.contains("\"ok\":false") }
+            assert a.rows()? == ["yobu/app.yobu.applications|Applications|off|false|Switched off: it failed three times today."]
+        }
+    }
+}

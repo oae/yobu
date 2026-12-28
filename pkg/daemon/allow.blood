@@ -77,6 +77,8 @@ struct Looking {
     folder: str = ""
     digest: str = ""
     files: Vec<FileBytes> = []
+    /// It came with Yobu, which knows its files: only the yes is missing.
+    ours: bool = false
 }
 
 /// No look of before is good for anything any more.
@@ -334,11 +336,19 @@ fn App.copies_there(a: App, p: yobu.store.Plugin) -> bool needs { Sys } {
     true
 }
 
+/// The file with the code of a plugin for this processor, and its digest, which `yobu-plug` compares before it runs it.
+fn App.image_of(a: App, p: yobu.store.Plugin) -> (str, str) needs { Sys } fails { yobu.base.Fault } {
+    let (dir, files) = if a.ours(p) is .Some(o) { (ours_dir(o.folder), o.files) } else { ("${yobu.base.allowed_dir()}/${p.digest}", a.store.plugin_images(p.plugin)?) }
+    for f in files { if f.name == own_image() { return ("$dir/${f.name}", f.digest.clone()) } }
+    fail fault(OLD_CPU)
+}
+
 /// The state of an install, and why.
 fn App.state_of(a: App, p: yobu.store.Plugin, face: Option<Face>) -> (str, str) needs { Sys } {
     let .Some(f) = face else { return ("broken", OLD_IMAGE) }
     if usable_ability(f.ability) is .None { return ("old", OLD_YOBU) }
     if !a.copies_there(p) { return ("broken", OLD_IMAGE) }
+    if a.unseen(p) { return ("ask", "Look at it first.") }
     if p.enabled { ("on", "") } else { ("off", if p.failed >= FAILURES { "Switched off: it failed three times today." } else { "" }) }
 }
 
@@ -405,7 +415,7 @@ fn App.look_for(mut a: App, number: u64, name: str) -> (yobu.base.PluginLook, Ve
     while at < a.folder.found.len() && a.folder.found[at].name != name { at += 1 }
     if at == a.folder.found.len() {
         let .Some(p) = there else { fail fault("This plugin is not there any more.") }
-        return a.look_inside(p)?
+        return a.look_inside(number, p)?
     }
     let found = a.folder.found[at].clone()
     let .Some(face) = found.face else { fail fault("This plugin is not there any more.") }
@@ -414,8 +424,7 @@ fn App.look_for(mut a: App, number: u64, name: str) -> (yobu.base.PluginLook, Ve
     let (plugin, turn) = turn_of(there)
     // Allowed already, just as it is.
     let done = there is .Some(p) && p.digest == found.digest && p.allowed == .Some(std.text.join(says, "\n")) && a.copies_there(p)
-    let look: u64 = 0
-    if found.why == "" && !done { while look == 0 { look = std.bytes.load_u64_le(yobu.base.random_bytes(8)?, 0) >> 1 } }
+    let look: u64 = if found.why == "" && !done { look_number()? } else { 0 }
     let files = a.folder.kept.clone()
     let list = if found.why == "" && ability == .Some(.List) { bytes_in(files, "items.tsv") } else { [] }
     let out = look_of(name, face.clone(), place_of_plugin(shown_name(found.folder)), says.clone(), lines_of(files), found.digest)
@@ -430,6 +439,9 @@ fn App.look_for(mut a: App, number: u64, name: str) -> (yobu.base.PluginLook, Ve
     if look != 0 { a.looking = Looking { look, who: number, plugin, turn, id: name[7..].clone(), ability, face: .Some(face), says, folder: found.folder, digest: found.digest, files } }
     (out, list)
 }
+
+/// What nobody can guess, and never 0.
+fn look_number() -> u64 needs { std.sys.Random } fails { yobu.base.Fault } { std.bytes.load_u64_le(yobu.base.random_bytes(8)?, 0) >> 1 | 1 }
 
 /// How this plugin is another one than what was allowed under its id, and whether it could be taken for one that is there.
 fn App.warnings(mut a: App, there: Option<yobu.store.Plugin>, folder: str, name: str, face: Face) -> Vec<str> needs { Sys } {
@@ -476,8 +488,8 @@ fn look_of(name: str, move face: Face, from: str, move says: Vec<str>, move file
     }
 }
 
-/// One that is installed, as it was allowed. There is nothing to allow about it.
-fn App.look_inside(mut a: App, p: yobu.store.Plugin) -> (yobu.base.PluginLook, Vec<u8>) needs { Sys } fails { yobu.base.Fault } {
+/// One that is installed, as it was allowed. There is nothing to allow about it, unless it came with Yobu and is `unseen`.
+fn App.look_inside(mut a: App, number: u64, p: yobu.store.Plugin) -> (yobu.base.PluginLook, Vec<u8>) needs { Sys } fails { yobu.base.Fault } {
     let .Some(face) = a.face(p) else { fail fault(OLD_IMAGE) }
     let list = if usable_ability(face.ability) == .Some(.List) { a.list_of(p)? } else { [] }
     let ours = a.ours(p)
@@ -487,6 +499,10 @@ fn App.look_inside(mut a: App, p: yobu.store.Plugin) -> (yobu.base.PluginLook, V
     out.plugin = p.plugin
     out.turn = p.turn
     out.size = list.len()
+    if a.unseen(p) {
+        out.look = look_number()?
+        a.looking = Looking { look: out.look, who: number, plugin: p.plugin, turn: p.turn, id: p.id.clone(), says: out.says.clone(), digest: out.digest.clone(), ours: true }
+    }
     (out, list)
 }
 
@@ -508,16 +524,21 @@ fn App.plugin_allow(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { S
     // Good for one try, whatever comes of it.
     let l = std.mem.replace(mut a.looking, Looking {})
     let asked = p.look ?? 0
-    if asked == 0 || l.look != asked || l.who != a.peers[i].number || l.digest != p.digest || digest_of_all(l.files) != p.digest { fail fault(CHANGED_PLUGIN) }
-    let (.Some(ability), .Some(face)) = (l.ability, l.face) else { fail fault(CHANGED_PLUGIN) }
+    if asked == 0 || l.look != asked || l.who != a.peers[i].number || l.digest != p.digest || !l.ours && digest_of_all(l.files) != p.digest { fail fault(CHANGED_PLUGIN) }
     a.known()?
     let there: Option<yobu.store.Plugin> = .None
-    for one in a.shown.plugins { if one.origin == "folder" && one.id == l.id { there = .Some(one.clone()) } }
+    for one in a.shown.plugins { if one.origin == (if l.ours { "yobu" } else { "folder" }) && one.id == l.id { there = .Some(one.clone()) } }
     if turn_of(there) != (l.plugin, l.turn) { fail fault(CHANGED_PLUGIN) }
+    if l.ours {
+        let turn = a.store.say_yes(l.plugin, std.text.join(l.says, "\n"), wall_seconds())?
+        a.plugins_moved()
+        return .Data(std.json.encode(yobu.base.Install { plugin: l.plugin, turn }))
+    }
+    let (.Some(ability), .Some(face)) = (l.ability, l.face) else { fail fault(CHANGED_PLUGIN) }
     let images = [f.clone() for f in l.files if f.name.ends_with(".img")]
     if !images.is_empty() { keep_images(images, l.digest)? }
     let row = yobu.store.Plugin {
-        origin: "folder", id: l.id, number: if ability == .List { 1 } else { 0 }, enabled: true, allowed: .Some(std.text.join(l.says, "\n")), card: std.json.encode(face), digest: l.digest
+        origin: "folder", id: l.id, number: if is_source(ability) { 1 } else { 0 }, enabled: true, allowed: .Some(std.text.join(l.says, "\n")), card: std.json.encode(face), digest: l.digest
     }
     let list: Option<Vec<u8>> = if ability == .List { .Some(bytes_in(l.files, "items.tsv")) } else { .None }
     // Only now: until the row is written the old files run.

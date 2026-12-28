@@ -26,6 +26,13 @@ fn unread_why(dir: str) -> str needs { std.os.Libc, std.os.FdAtSys } { match try
 fn App.called(mut a: App, name: str) -> str needs { Sys } { match try a.source_called(name) { .Ok(whole) => whole, .Err(f) => f.why } }
 fn App.nothing(a: App) -> bool needs { Sys } { (a.store.plugins() catch { yobu.base.Fault { .. } => return false }).is_empty() }
 fn stranger(c: Card) -> str { foreign_to(["Emoji", "Applications"], c) }
+/// The digest of the made-up applications plugin that comes with Yobu, and its place among the plugins.
+const OURS_IS: str = "abababababababababababababababababababababababababababababababab"
+fn ours_ready(mut a: App) {
+    a.folder.wall = .Holds
+    let files: Vec<yobu.base.FileLine> = [yobu.base.FileLine { name: own_image(), size: 1, digest: "cd".repeat(32) }]
+    a.shown.ours = [Ours { id: "app.yobu.applications", folder: "apps", face: Face { name: "Applications", by: "Yobu", version: "1.0.0", about: "", ability: "apps" }, digest: OURS_IS, files }]
+}
 /// What a small image looks like from outside.
 fn an_image(n: u8) -> Vec<u8> { let b = least_image(); b[2 * PAGE - 1] = n; b }
 
@@ -355,8 +362,8 @@ test "groups: none that could be taken for a tab of Yobu's own, and every honest
     }
 }
 
-test "abilities: applications are a source with code, and wait until this build can do all of it" {
-    assert usable_ability("apps") is .None && usable_ability("list") == .Some(.List) && usable_ability("command") is .None
+test "abilities: applications are a source with code" {
+    assert usable_ability("apps") == .Some(.Apps) && is_source(.Apps) && is_source(.List) && !is_source(.Actions) && usable_ability("list") == .Some(.List) && usable_ability("command") is .None
     assert files_of(.Apps) == files_of(.Actions) && has_code(.Apps) && !has_code(.List)
     let image = least_image()
     for name in files_of(.Apps) { assert flaw_of(.Apps, name, image) == flaw_of(.Actions, name, image) && flaw_of(.Apps, name, text_bytes("a list")) == "$name is not what `yobu plugin build` makes." }
@@ -492,6 +499,49 @@ test "Allow: an update, a switch and a removal each end what was meant before" {
             assert hears(mut a, 1, "plugin_remove", last) == "null" && a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.rows()?.contains("$name|Sample list|new|false|")
             let l = a.looks_at(name)?
             assert l.plugin == 0 && a.says_yes(1, l.look, l.digest) == "{\"plugin\":${FIRST + 2},\"turn\":1}" && hears(mut a, 1, "source_data", last) == CHANGED_PLUGIN && hears(mut a, 1, "source_data", a.the_one()?) == "{\"size\":12,\"uses\":[],\"tone\":0}"
+        }
+    }
+}
+
+/// Until the person has said yes it does nothing, and no other request makes it.
+fn App.is_off(mut a: App, now: str) -> bool needs { Sys } fails { std.json.Bad } {
+    for method in ["source_data", "start"] { if hears(mut a, 1, method, "$now,\"name\":\"a\",\"action\":\"start\"") != "This plugin cannot do that." { return false } }
+    a.shows()?.sources.len() == 1 && a.shows()?.news.is_empty() && a.called("applications") == "Applications is switched off."
+}
+test "what comes with Yobu and has code is off until the person has seen what it can do" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            ours_ready(mut a)
+            let name = "yobu/app.yobu.applications"
+            assert a.rows()? == ["$name|Applications|ask|false|Look at it first."]
+            let first = a.the_one()?
+            assert a.is_off(first)? && hears(mut a, 1, "plugin_switch", "$first,\"active\":true") == "Look at it first." && a.is_off(first)?
+            let l = a.looks_at(name)?
+            assert l.look != 0 && l.plugin == FIRST && l.turn == 1 && l.says == says(.Apps) && l.digest == OURS_IS && l.files.len() == 1 && l.from == "" && l.warns.is_empty()
+            // As for a stranger: guessed, for another digest, by somebody else, after a change, and twice.
+            assert a.says_yes(1, l.look ^ 1, l.digest) == CHANGED_PLUGIN && a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN
+            let l = a.looks_at(name)?
+            assert a.says_yes(1, l.look, "00".repeat(32)) == CHANGED_PLUGIN && a.says_yes(0, a.looks_at(name)?.look, l.digest) == "Only Yobu's own window may do this."
+            let l = a.looks_at(name)?
+            a.plugins_moved()
+            assert a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN && a.is_off(first)?
+            let l = a.looks_at(name)?
+            assert a.says_yes(1, l.look, l.digest) == "{\"plugin\":$FIRST,\"turn\":2}" && a.says_yes(1, l.look, l.digest) == CHANGED_PLUGIN
+            assert a.rows()? == ["$name|Applications|on|false|"] && a.shows()?.sources.map(|s| "${s.name} ${s.number} ${s.ability}") == ["clips 1 ", "$name 2 apps"] && a.shows()?.news.len() == 1
+            assert a.called("applications") == name && a.looks_at(name)?.look == 0 && hears(mut a, 1, "source_data", first) == CHANGED_PLUGIN
+            // Nothing of a list goes for it.
+            assert hears(mut a, 1, "entry", "${a.the_one()?},\"value\":\"a\",\"action\":\"copy\"") == "This plugin cannot do that."
+
+            // Off and on again without another yes. But a Yobu in which it can do something else asks again.
+            assert hears(mut a, 1, "plugin_switch", "${a.the_one()?},\"active\":false") == "null" && a.rows()? == ["$name|Applications|off|false|"] && a.looks_at(name)?.look == 0
+            assert hears(mut a, 1, "plugin_switch", "${a.the_one()?},\"active\":true") == "null" && a.rows()? == ["$name|Applications|on|false|"]
+            let _ = a.store.say_yes(FIRST, "It sees less.", 1)?
+            a.shown.read = false
+            assert a.rows()? == ["$name|Applications|ask|false|Look at it first."] && a.is_off(a.the_one()?)?
         }
     }
 }
