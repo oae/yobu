@@ -14,6 +14,8 @@ enum Phase { Ask, Check, Secret, Over }
 /// An answer on its way: the question that it is for, and in few words what it says. `before`: it was given earlier, and what somebody
 /// has just tried to send went nowhere. `drafts`: what was given, until it is known that it has arrived.
 struct Flight { plugin: i64, turn: i64, thread: str, request: str, digest: str, title: str, words: str, drafts: Vec<Draft>, before: bool = false }
+/// What was given to another question, by its thread and digest. `till`: it was not sent, and is kept until then also when the shelf closes.
+struct Kept { thread: str, digest: str, drafts: Vec<Draft>, till: u64 = 0 }
 /// Which of them something was asked about, or was sent for.
 pub struct Asking { thread: str, request: str, asked: bool }
 
@@ -36,8 +38,8 @@ pub struct Quiz {
     pub writing: bool = false
     phase: Phase = .Ask
     drafts: Vec<Draft> = []
-    /// Those of other questions, by their threads and digests.
-    kept: Vec<(str, str, Vec<Draft>)> = []
+    till: u64 = 0
+    kept: Vec<Kept> = []
     /// What is still missing.
     says: str = ""
     /// `yobu.base.AnswerSaid`, and the answer in few words.
@@ -163,15 +165,16 @@ fn App.open_quiz(mut a: App, id: str) -> bool needs { Sys } fails { std.os.Errno
     let (plugin, turn) = (a.sources[from].card.plugin, a.sources[from].card.turn)
     let kept = std.mem.take(mut a.quiz.kept)
     let drafts: Vec<Draft> = [Draft {} for _ in asked.questions]
-    for x in kept { if x.0 == name && x.1 == digest { drafts = x.2.clone() } }
-    kept.retain(|x| x.0 != name || x.1 != digest)
+    let till: u64 = 0
+    for x in kept { if x.thread == name && x.digest == digest { drafts = x.drafts.clone(); till = x.till } }
+    kept.retain(|x| x.thread != name || x.digest != digest)
     a.unsay()
     a.attend()
     a.drop_made()
     a.sheet_for = Where {}
     a.pick(a.place_of(id), true)
     a.quiz = Quiz {
-        open: true, show: a.quiz.show, id: id.clone(), plugin, turn, name, title, project, model, asked, digest, drafts, kept, flying: std.mem.take(mut a.quiz.flying)
+        open: true, show: a.quiz.show, id: id.clone(), plugin, turn, name, title, project, model, asked, digest, drafts, till, kept, flying: std.mem.take(mut a.quiz.flying)
         opened_at: std.sys.Clock.now(), turns: a.quiz.turns + 1, typed: a.typing, stale: true
     }
     a.quiz.show.to = 1.0
@@ -200,7 +203,7 @@ fn App.close_quiz(mut a: App, renew: bool) needs { Sys } {
     a.quiz.show.to = 0.0
     a.quiz.stood = .No
     // What was sent is not kept. Everything else is: also a question that seems to be gone can be there again.
-    if !(a.quiz.phase == .Over && yobu.base.one_of(["sent", "unknown"], a.quiz.result)) { a.quiz.kept.push((a.quiz.name.clone(), a.quiz.digest.clone(), std.mem.take(mut a.quiz.drafts))) }
+    if !(a.quiz.phase == .Over && yobu.base.one_of(["sent", "unknown"], a.quiz.result)) { a.quiz.kept.push(Kept { thread: a.quiz.name.clone(), digest: a.quiz.digest.clone(), drafts: std.mem.take(mut a.quiz.drafts), till: a.quiz.till }) }
     a.type_on(a.quiz.typed && renew)
     if renew && std.mem.replace(mut a.quiz.later, false) {
         if a.at_all() {
@@ -505,25 +508,27 @@ fn App.answer_ended(mut a: App, thread: str, request: str, said: str) needs { Sy
     let .Ok(f) = try a.quiz.flying.remove(n) else { return }
     let result = if said == "" { "unknown" } else { said.clone() }
     if a.quiz.awaits(thread, request) {
+        if result != "sent" && result != "unknown" { a.quiz.till = std.sys.Clock.now() + KEEPS }
         if result == "secret" { a.quiz.phase = .Secret; a.turn_quiz() } else { a.end_quiz(result) }
         return
     }
     // Somebody has gone on, and thinks that it was sent. If that is not so they hear it, also when the shelf is closed: it comes back.
-    a.quiz.kept.retain(|x| x.0 != f.thread || x.1 != f.digest)
-    if result != "sent" && result != "unknown" { a.quiz.kept.push((f.thread.clone(), f.digest.clone(), f.drafts.clone())) }
+    a.quiz.kept.retain(|x| x.thread != f.thread || x.digest != f.digest)
+    if result != "sent" && result != "unknown" { a.quiz.kept.push(Kept { thread: f.thread.clone(), digest: f.digest.clone(), drafts: f.drafts.clone(), till: std.sys.Clock.now() + KEEPS }) }
     let words = untold(f, result)
     if words == "" { return }
     // One after the other would show the last of them alone.
     a.talk.untold = if a.note_until is .Some(_) && a.note != "" && a.note == a.talk.told { a.talk.untold + 1 } else { 1 }
     if a.talk.untold > 1 { words = "${a.talk.untold} of your answers were not sent, or may not have arrived. Check those threads." }
     a.talk.told = words.clone()
-    a.talk.keep_till = std.sys.Clock.now() + KEEPS
     if a.open { a.tell(words)? } else { a.complain(words)? }
 }
-/// So long a closed shelf stays for what was given and not sent.
+/// So long what was not sent stays, and a closed shelf with it.
 const KEEPS: u64 = 600 * SECOND
+/// The shelf is closed: only what was not sent is still kept.
+fn App.keep_unsent(mut a: App, now: u64) { a.quiz.kept.retain(|x| x.till > now) }
 /// Whether it has something for the person to come back to.
-fn App.holds_answer(a: App, now: u64) -> bool { !a.quiz.kept.is_empty() && a.talk.daemon.open() && now < a.talk.keep_till }
+fn App.holds_answer(a: App, now: u64) -> bool { a.talk.daemon.open() && a.quiz.kept.any(|x| x.till > now) }
 /// What has to be said of an answer whose card is closed, "" when all is well.
 fn untold(f: Flight, result: str) -> str {
     let name = "“${short_of(f.title, 24)}”"
@@ -538,6 +543,6 @@ fn untold(f: Flight, result: str) -> str {
         "weak" => "$no: your sign-in is not enough for it."
         "other" => "$no: another program answers there."
         "off" => "$no: T3 Code isn’t running. It is still here."
-        _ => "$no. It is still on the card."
+        _ => "$no. It is still here."
     }
 }

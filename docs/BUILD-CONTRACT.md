@@ -234,8 +234,8 @@ On the shelf the question is open on its card (`App.quiz`). While it is, the key
 still. Enter counts only for what stood in a frame that was shown (`Quiz.stood`), and not in the 0.4 s after a step unless something was given
 since (`quiz_meant`), nor while an input method still has letters. What was given is kept until the shelf closes, unless it was sent.
 An answer on its way (`Flight`) has it for longer: what was not sent, or may not have arrived, is said also when the card or the shelf is closed
-(`untold`; the shelf comes back for it). What was not sent is on the card again at the next opening if that comes within ten minutes
-(`KEEPS`) and the card still has the same question.
+(`untold`; the shelf comes back for it). What was not sent is on the card again whenever the shelf opens in the next ten minutes
+(`KEEPS`), as long as the card has the same question.
 
 In the daemon `threads.blood` keeps what came, in memory alone, and has the plugin put it in order (`threads_question`: title, project and
 `STATE;MINUTES` of each). It answers with their numbers alone: a project may be called anything, so it is never a heading. One plugin for
