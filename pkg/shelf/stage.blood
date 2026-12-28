@@ -90,6 +90,8 @@ pub struct Node {
     priv at_y: i32 = UNPLACED
     priv cut: Cut = Cut {}
     priv shade: u32 = 0xffffffff
+    /// Drawn again while it shows. That is committed when it is placed.
+    priv due: bool = false
 }
 
 /// A drawing in progress: draw with `pen`, then hand it to `Stage.finish`.
@@ -131,6 +133,8 @@ pub struct Stage {
     priv times: u32 = 0
     pub screens: Vec<Screen> = []
     pub sheets: Vec<Sheet> = []
+    /// Nodes that go with the next frame.
+    priv going: Vec<Node> = []
     priv mem: yobu.wire.Shared = yobu.wire.Shared {}
     priv pool: u32 = 0
     /// As they lie in `mem`.
@@ -631,6 +635,7 @@ pub fn Stage.close(mut s: Stage, root: u32) needs { yobu.wire.Sock, std.os.Libc 
     let .Some(i) = s.sheet_at(root) else { return }
     let w = s.sheets.remove(i) ?? Sheet { root: 0, role: 0 }
     s.take_back(w.unseen)
+    for n in std.mem.take(mut s.going) { s.unmake(n) }
     s.release_grab()
     for id in [w.view, w.scaler] { if id != 0 { s.c.plain(id, 0); s.forget(id) } }
     s.c.plain(w.role, if w.base == 0 { 7 } else { 0 })
@@ -689,9 +694,11 @@ fn Stage.take_back(mut s: Stage, buffer: u32) {
     if buffer == 0 { return }
     if s.slab_of(buffer) is .Some(i) { s.slabs[i].lent = false }
 }
-fn Stage.let_go(mut s: Stage, buffer: u32) {
-    if buffer == 0 { return }
-    if s.slab_of(buffer) is .Some(i) { s.slabs[i].kept = false }
+/// The drawing of a node is not needed any more.
+fn Stage.let_go(mut s: Stage, n: Node) {
+    if n.due { s.take_back(n.buffer) }
+    if n.buffer == 0 { return }
+    if s.slab_of(n.buffer) is .Some(i) { s.slabs[i].kept = false }
 }
 
 /// Keyboard and pointer stay with this window; a click elsewhere ends it with `Outside`.
@@ -737,8 +744,9 @@ pub fn Stage.let_through(mut s: Stage, surface: u32) {
 /// Takes the drawing off a node, here and in the compositor.
 pub fn Stage.bare(mut s: Stage, mut n: Node) {
     if n.pixels_w == 0 { return }
-    s.let_go(n.buffer)
+    s.let_go(n)
     n.buffer = 0
+    n.due = false
     n.w = 0.0
     n.h = 0.0
     n.pixels_w = 0
@@ -809,11 +817,11 @@ pub fn span(from: f64, long: f64, end: f64) -> (f64, f64) {
 
 /// Puts a drawing on a node: where the old one shows, or nowhere until the node is placed. The compositor takes
 /// its copy at once, so that it need not take them all with one frame, and the memory is free for the next one.
+/// What shows already changes only with a frame, as a whole: there it waits for `place`.
 pub fn Stage.finish(mut s: Stage, k: Sketch, mut n: Node, w: f64, h: f64) needs { Cairo } {
-    let old = n.buffer
+    s.let_go(n)
     n.buffer = s.attach(k, n.surface)
     s.slabs[k.slab].kept = true
-    s.let_go(old)
     if w != n.w || h != n.h || k.w != n.pixels_w || k.h != n.pixels_h {
         // The part that showed of the old drawing may lie outside this one: the compositor ends the connection over that.
         s.c.begin(n.view, 1)
@@ -831,7 +839,8 @@ pub fn Stage.finish(mut s: Stage, k: Sketch, mut n: Node, w: f64, h: f64) needs 
     n.pixels_w = k.w
     n.pixels_h = k.h
     if n.at_x == UNPLACED { s.dim(mut n, 0) }
-    s.c.plain(n.surface, 6)
+    n.due = n.shade != 0
+    if !n.due { s.c.plain(n.surface, 6) }
 }
 /// Shows a node at `shade`, with its next commit.
 fn Stage.dim(mut s: Stage, mut n: Node, shade: u32) {
@@ -902,18 +911,21 @@ pub fn Stage.join(mut s: Stage, mut n: Node, root: u32) {
 }
 /// Takes a node out of its window. The compositor keeps its copy of the drawing, and it can `join` the next window.
 pub fn Stage.leave(mut s: Stage, mut n: Node) {
-    s.let_go(n.buffer)
+    s.let_go(n)
     n.buffer = 0
+    n.due = false
     s.c.plain(n.sub, 0)
     n.sub = 0
     n.at_x = UNPLACED
 }
-/// The next drawing is of something else: it shows only when it is placed.
-pub fn Node.anew(mut n: Node) { n.at_x = UNPLACED }
+/// The end of a node. What shows of it goes with the next frame, and what takes its place comes with the same one.
 pub fn Stage.drop_node(mut s: Stage, n: Node) {
     if n.surface == 0 { return }
+    s.let_go(n)
+    if n.shade != 0 && n.at_x != UNPLACED { s.going.push(n) } else { s.unmake(n) }
+}
+fn Stage.unmake(mut s: Stage, n: Node) {
     if n.fade != 0 { s.c.plain(n.fade, 0) }
-    s.let_go(n.buffer)
     s.c.plain(n.view, 0)
     s.c.plain(n.sub, 0)
     s.c.plain(n.surface, 0)
@@ -962,10 +974,11 @@ pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: 
         }
     }
     if shade != n.shade { s.dim(mut n, shade); changed = true }
-    if changed { s.c.plain(n.surface, 6) }
+    if changed || n.due { s.c.plain(n.surface, 6) }
+    n.due = false
     // Whole: the compositor has its copy, so ours can go. Small ones cost less to keep than to draw.
     if n.buffer != 0 && n.w * n.h > SMALL_DRAWING && cut == n.cut && cut.w == cut.all_w && cut.h == cut.all_h && size == 1.0 {
-        s.let_go(n.buffer)
+        s.let_go(n)
         n.buffer = 0
     }
     true
@@ -989,5 +1002,6 @@ pub fn Stage.present(mut s: Stage, root: u32) {
         s.kinds.insert(id, .Feedback)
     }
     s.sheets[i].unseen = 0
+    for n in std.mem.take(mut s.going) { s.unmake(n) }
     s.c.plain(root, 6)
 }
