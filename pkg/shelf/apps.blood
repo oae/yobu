@@ -302,7 +302,7 @@ fn App.draw_app(mut a: App, i: u64, item: yobu.base.Item, mut n: Node) -> bool n
     let t = a.look.theme.telling(.Change)
     let extra = a.preview_of(item)
     let offers = a.acts.id == item.id
-    let busy = a.launch.busy && a.launch.id == item.id
+    let busy = a.starts(item.id)
     let said = if a.launch.id == item.id { a.launch.said.clone() } else { "" }
     let twice = c.deed() is .Go(_) && !offers
     let low = twice && is_low(h, said != "")
@@ -452,7 +452,7 @@ fn App.draw_acts(mut a: App, p: Pen, t: yobu.base.Colors, acts: Vec<yobu.base.Ap
 fn App.app_strip(a: App, item: yobu.base.Item, chosen: bool) -> Strip needs { Sys } {
     let t = a.look.theme.telling(.Change)
     let c = a.app_drawn(item.id)
-    let busy = a.launch.busy && a.launch.id == item.id
+    let busy = a.starts(item.id)
     let windows: u32 = if c is .Some(x) { x.windows } else { 0 }
     let does = if busy { if a.launch.going { "Switching…" } else { "Starting…" } } else if c is .Some(x) { deed_name(x.deed()) } else { "" }
     let (mark, ground, ink) = if busy { ("clock", t.raised, t.text) } else if chosen { ("enter", t.accent, t.on_accent) } else { ("", t.changed(), t.accent_text) }
@@ -462,26 +462,30 @@ fn App.app_strip(a: App, item: yobu.base.Item, chosen: bool) -> Strip needs { Sy
     let dot = if windows > 0 { WINDOW_DOT } else { 0.0 }
     Strip { age, does: l, w: (SOFT + dot + age.w + 9.0).ceil() + chip, chip, t, mark, ground, dot }
 }
+/// Whether the application `id` is on its way.
+fn App.starts(a: App, id: str) -> bool { a.launch.busy && a.launch.id == id }
 /// Whether the card with the bright line says nothing at the end of its first line, and whether it has no use for the button of `Ring.more`.
 fn App.ring_shows(a: App, id: str) -> (bool, bool) {
     if a.card_kind(id) != .App { return (false, true) }
     let acts = if a.app_drawn(id) is .Some(c) { !c.acts.is_empty() } else { false }
-    (a.acts.id == id, !acts || a.launch.busy && a.launch.id == id)
+    (a.acts.id == id, !acts)
 }
 /// The button for what else it offers, as it lies over the end of the lower line.
 fn Pen.more(p: Pen, mut icons: Icons, t: yobu.base.Colors, chosen: bool, wide: f64, on: bool) needs { Cairo, std.Unsafe } {
     p.cover(SOFT + wide, DEED, t.card)
     p.app_button(mut icons, t, more_bits(chosen, true), SOFT, DEED / 2.0 - 0.5, wide, MORE_AIR, on, t.soft)
 }
-fn App.draw_more(mut a: App, mut n: Node, chosen: bool, on: bool) needs { Sys } fails { std.os.Errno } {
+/// While that application starts there is none, only the ground: what the card had below it is not to be seen on its way out.
+fn App.draw_more(mut a: App, mut n: Node, id: str, chosen: bool, on: bool) needs { Sys } fails { std.os.Errno } {
     let wide = bits_wide(a.s.fonts, more_bits(chosen, true), MORE_AIR)
     let k = a.s.sketch(SOFT + wide, DEED, a.scale)?
-    k.pen.more(mut a.look.icons, a.look.theme.telling(.Change), chosen, wide, on)
+    let t = a.look.theme.telling(.Change)
+    if a.starts(id) { k.pen.cover(SOFT + wide, DEED, t.card) } else { k.pen.more(mut a.look.icons, t, chosen, wide, on) }
     a.s.finish(k, mut n, SOFT + wide, DEED)
 }
 /// The same on the card itself.
 fn App.mark_more(mut a: App, p: Pen, item: yobu.base.Item) needs { Sys } {
-    if a.ring_shows(item.id).1 { return }
+    if a.ring_shows(item.id).1 || a.starts(item.id) { return }
     let wide = bits_wide(p.fonts, more_bits(true, true), MORE_AIR)
     p.save()
     p.move_by(a.spot.card_w - 7.0 - wide - SOFT, a.spot.card_h - FOOT + 4.0)
@@ -494,7 +498,7 @@ fn App.draw_pointed(mut a: App, item: yobu.base.Item, index: u64) needs { Sys } 
     if a.app_drawn(item.id) is .Some(c) && !c.acts.is_empty() {
         a.bar.push(MORE.clone())
         let n = a.parts.bar
-        a.draw_more(mut n, false, a.hand.at == .Acts(index))?
+        a.draw_more(mut n, item.id, false, a.hand.at == .Acts(index))?
         a.parts.bar = n
     }
     a.hinted = true
@@ -581,6 +585,7 @@ fn App.down_right(mut a: App) needs { Sys } fails { std.os.Errno } {
 fn App.turn_app(mut a: App, id: str) {
     if a.slot_of(id) is .Some(i) { a.slots[i].turns = a.slots[i].drawn }
     a.ring.stale = true
+    a.ring.more_stale = true
     a.stale.bar = true
     a.dirty = true
 }
@@ -702,7 +707,7 @@ fn App.ask_start(mut a: App) needs { Sys } fails { std.os.Errno } {
 /// The answer: nothing, or why nothing has started. One that is late, because the shelf was closed since, does nothing.
 fn App.app_started(mut a: App, r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } {
     let .Ok(turn) = try a.talk.starts.remove(0) else { return }
-    if turn != a.launch.turn || !a.launch.busy { return }
+    if turn != a.launch.turn || !a.launch.busy || !a.open { return }
     if !r.ok { a.not_started(r.error ?? yobu.base.APP_FAILED)?; return }
     if a.hears() { a.flash()?; a.hide(); return }
     a.launch.busy = false
