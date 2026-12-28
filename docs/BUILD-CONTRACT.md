@@ -117,10 +117,12 @@ reads it, and in any case before the next request, the next copy and the end of 
 A direct paste is Hyprland's `send_shortcut` with the code of a key. Hyprland presses it in the first layout of the keymap,
 whichever one is in use, so the daemon reads from the keymap where V is there (`key_of_v`). A V asked for by name can be
 another key: Hyprland looks it up in the layout in use and remembers the answer.
-The window has 35 ms to get its focus. With the keyboard Hyprland puts the pointer into its middle, and when the shelf lets go of
-both, and once more when it is gone, the keyboard goes to the window under the pointer. If another one floats over that middle, as
-Yobu's settings often do, the daemon puts the pointer where nothing lies over the window (`clear_pointer`). A window that is
-covered wholly has no such place, and may lose the keys.
+The window has 35 ms to get its focus, and has to keep it: a program cannot read the clipboard any more once another window has
+it. With the keyboard Hyprland puts the pointer into the middle of the window. When the shelf lets go of its grab, a moment
+before that or after it, the keyboard goes to the window under the pointer. If one floats over that middle, as Yobu's settings
+often do, the daemon gives the window the keyboard once more and puts the pointer where nothing lies over it, both in one request
+(`clear_pointer`): then the order does not matter. A window that is covered wholly has no such place, and may lose the keys. With
+`cursor:no_warps` the pointer stays where it was, and a window that it is not over may lose them, too.
 Right before the keys the daemon looks once more whose the clipboard is: if another program took or emptied it, nothing is
 pressed and the request fails, which the shelf says. A program that only keeps the clipboard alive offers the same clip again,
 and that still counts as the chosen one (`held`): by its mark, or by its content where that has been read by then. A text that
