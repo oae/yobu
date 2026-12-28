@@ -1,0 +1,111 @@
+/// How an application is started: what systemd is asked, and what comes of each of its answers. Everything here is made up.
+namespace yobu.daemon
+
+test "a start: the name of its unit is one that systemd takes, whatever the id is" {
+    assert unit_name("org.made.Up", "ab") == "app-org.made.Up@ab.service" && unit_name("made-up_1:2", "ab") == r"app-made\x2dup_1:2@ab.service"
+    assert unit_name(".dot", "") == r"app-\x2edot@.service" && unit_name("a@b'c d\\e/ş", "") == r"app-a\x40b\x27c\x20d\x5ce\x2f\xc5\x9f@.service"
+    assert unit_name("-".repeat(255), "0123456789abcdef").len() < 256
+}
+
+test "a start: only a token goes along as one" {
+    assert token_of("ab12-CD_:/+=") == "ab12-CD_:/+=" && token_of("") == ""
+    for no in ["a b", "a\nPATH=/x", "a\0", "ş", "x".repeat(257)] { assert token_of(no) == "" }
+}
+
+/// The other end of the bus: every call that has come, its member and its body.
+fn calls_to(its: i32) -> Vec<(str, Vec<u8>)> needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+    let b = Bus { sock: its }
+    let _ = b.fill()
+    let out: Vec<(str, Vec<u8>)> = []
+    while b.take()? is .Some(m) { out.push((m.member, m.body)) }
+    out
+}
+fn members(all: Vec<(str, Vec<u8>)>) -> str { std.text.join([m.0.clone() for m in all], " ") }
+fn a_program() -> Program { Program { id: "made.up", title: "Made up", path: "/made/up", words: ["up", r"$HOME", ""], dir: "here", token: "t1" } }
+fn App.begins(mut a: App) -> str needs { Sys } {
+    match try a.launch(a_program(), Start { who: 1, data: "\"yes\"", why: "no", counts: .Some((7, use_of("made.up"))) }) { .Ok(_) => "", .Err(f) => f.why }
+}
+fn App.hears_systemd(mut a: App, kind: u8, from: str, to: u32) -> bool needs { Sys } { let m = Msg.default(); m.kind = kind; m.sender = from.clone(); m.reply_to = to; a.start_heard(m) }
+fn App.hears_job(mut a: App, from: str, unit: str, how: str) needs { Sys } {
+    let b = std.bytes.Bytes.new()
+    put_number(mut b, 4)
+    put_str(mut b, "/job/4")
+    put_str(mut b, unit)
+    put_str(mut b, how)
+    let m = Msg.default()
+    m.kind = SIGNAL
+    m.member = "JobRemoved"
+    m.sender = from.clone()
+    m.body = b.into_vec()
+    assert a.start_heard(m)
+}
+/// What client 1 was told since the last time.
+fn App.told_one(mut a: App) -> str { let o = std.mem.take(mut a.peers[0].out); std.text.join([std.text.from_utf8_lossy(x) for x in o], "") }
+const YES: str = "{\"ok\":true,\"data\":\"yes\",\"error\":null}\n"
+const NO: str = "{\"ok\":false,\"data\":null,\"error\":\"no\"}\n"
+
+test "a start: it counts when systemd says so, and one at a time" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            // Without a bus nothing starts, and there is no other way.
+            assert a.begins() == "no" && a.starting.unit == ""
+            let (ours, its) = std.os.unix_pair()?
+            let its = std.os.into_raw(move its)
+            defer yobu.wire.shut(its)
+            a.bus = Bus { sock: std.os.into_raw(move ours) }
+
+            assert a.begins() == ""
+            let calls = calls_to(its)?
+            assert members(calls) == "Subscribe AddMatch StartTransientUnit"
+            let unit = a.starting.unit.clone()
+            assert unit.starts_with("app-made.up@") && std.text.from_utf8_lossy(calls[1].1).contains("member='JobRemoved',arg2='$unit'")
+            // A second one before the answer is refused, and the first goes on.
+            assert a.begins() == "no" && a.starting.unit == unit && a.told_one() == ""
+            // Words of others: another call, another unit, another sender, and before systemd has taken it on.
+            assert !a.hears_systemd(RETURN, ":1.1", a.starting.serial + 1) && !a.hears_systemd(SIGNAL, ":1.1", 0)
+            a.hears_job("", unit, "done")
+            a.hears_job(":1.1", unit, "done")
+            assert a.hears_systemd(RETURN, ":1.1", a.starting.serial) && a.starting.unit == unit
+            a.hears_job(":1.6", unit, "done")
+            a.hears_job(":1.1", "app-other@1.service", "done")
+            assert a.starting.unit == unit && a.told_one() == "" && a.store.uses(7)?.is_empty()
+            a.hears_job(":1.1", unit, "done")
+            assert a.starting.unit == "" && a.told_one() == YES
+            assert members(calls_to(its)?) == "RemoveMatch Unsubscribe"
+            // One that comes too late, or is cut short.
+            a.hears_job(":1.1", unit, "failed")
+            assert a.told_one() == ""
+
+            // What does not work: systemd says no, or its program could not be run.
+            assert a.begins() == "" && a.hears_systemd(ERROR, ":1.1", a.starting.serial) && a.told_one() == NO
+            for how in ["failed", "canceled", "timeout", ""] {
+                assert a.begins() == "" && a.hears_systemd(RETURN, ":1.1", a.starting.serial)
+                let unit = a.starting.unit.clone()
+                a.hears_job(":1.1", unit, how)
+                assert a.told_one() == NO && a.starting.unit == ""
+            }
+            // Nobody answers in time, or the bus goes. Once systemd has taken it on, it has started for all that is known.
+            assert a.begins() == ""
+            a.deadline(AT_START)
+            assert a.told_one() == NO && a.begins() == "" && a.hears_systemd(RETURN, ":1.1", a.starting.serial)
+            a.deadline(AT_START)
+            assert a.told_one() == YES && a.begins() == ""
+            a.leave_bus("made up")
+            assert a.told_one() == NO && a.starting.unit == "" && a.begins() == "no"
+            a.deadline(AT_START)
+            assert a.told_one() == ""
+        }
+    }
+}
+
+test "a start: a window of another application is not gone to" {
+    let d = four()[1]
+    let open: Vec<(str, str, str)> = [("made", "", "0x1"), ("x", "b", "0x2"), ("d", "d", "0x3"), ("", "", "0x4")]
+    assert d.class == "Made" && has_window(d, open, "0x1") && has_window(d, open, "0x2") && !has_window(d, open, "0x3") && !has_window(d, open, "0x9")
+    // One without a class of its own does not have the windows that have none.
+    assert !has_window(four()[0], open, "0x4")
+}
