@@ -47,7 +47,7 @@ fn Wire.dial(mut w: Wire) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.b
     let mine = std.sys.Net.local_port(fd) ?? 0
     // It was about to end, or takes nobody on: that is as if it were not there, and the next look tries again.
     let .Some(there) = at_the_end(w.to.port, mine) else { std.sys.Net.close(move fd) ?? (); fail yobu.base.Fault { why: "off" } }
-    if there == "" || w.who != "" && there != w.who { std.sys.Net.close(move fd) ?? (); fail yobu.base.Fault { why: "other" } }
+    if there == "" || w.who != "" && !same_program(w.who, there) { std.sys.Net.close(move fd) ?? (); fail yobu.base.Fault { why: "other" } }
     w.is = there
     w.fd = std.os.into_raw(move fd)
 }
@@ -170,8 +170,8 @@ fn hex_digit(c: u8) -> Option<u64> {
     if l >= 'a' && l <= 'f' { .Some((l - 'a').to_u64() + 10) } else { .None }
 }
 
-/// Who has the other end of our connection to `port`: `unit:NAME` for a service of the person, else `file:PATH` of the program, ""
-/// when it belongs to somebody else or nobody can tell. None when nobody took it on, or it is over.
+/// Who has the other end of our connection to `port`: `file:PATH` of the program, for a service of the person
+/// after a line `unit:NAME`; "" when it belongs to somebody else or nobody can tell. None when nobody took it on, or it is over.
 fn at_the_end(port: u16, mine: u16) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
     // Until the program has taken the connection on, it belongs to nobody.
     for _ in 0..50 {
@@ -209,9 +209,9 @@ fn holder(inode: str) -> str needs { std.sys.Fs } {
         for f in std.sys.Fs.list("$dir/fd") ?? [] {
             if (std.sys.Fs.read_link("$dir/fd/${f.name}") ?? "") != is { continue }
             let group = (std.text.from_utf8_lossy(std.sys.Fs.read("$dir/cgroup") ?? [])).trim()
-            if service_of(group) is .Some(unit) { return unit }
             let words = [w.clone() for w in std.text.from_utf8_lossy(std.sys.Fs.read("$dir/cmdline") ?? []).split("\0")]
-            return program_of(std.sys.Fs.read_link("$dir/exe") ?? return "", words, std.sys.Fs.read_link("$dir/cwd") ?? "")
+            let file = program_of(std.sys.Fs.read_link("$dir/exe") ?? return "", words, std.sys.Fs.read_link("$dir/cwd") ?? "")
+            return if service_of(group) is .Some(unit) { "$unit\n$file" } else { file }
         }
     }
     ""
@@ -219,17 +219,27 @@ fn holder(inode: str) -> str needs { std.sys.Fs } {
 /// A program by its file, as it is called after an update or another start as well. One that runs what others wrote, such as Node, is
 /// that together with the file that it runs: `words` is how it was started, `cwd` where.
 fn program_of(exe: str, words: [str], cwd: str) -> str {
-    let file = if exe.ends_with(" (deleted)") { exe[0..exe.len() - 10].clone() } else { exe.clone() }
-    // An AppImage lies in a folder with another end of its name each time.
-    let parts = [if p.starts_with(".mount_") && p.len() > 13 { p[0..p.len() - 6].clone() } else { p.clone() } for p in file.split("/")]
-    let out = "file:${std.text.join(parts, "/")}"
-    let name = parts[parts.len() - 1].clone()
+    let out = "file:${steady(if exe.ends_with(" (deleted)") { exe[0..exe.len() - 10].clone() } else { exe.clone() })}"
+    let name = last_of(out)
     if !["node", "bun", "deno", "python", "perl", "ruby", "electron"].any(|n| name.starts_with(n)) { return out }
     for i in 1..words.len() {
         if words[i] == "" || words[i].starts_with("-") { continue }
-        return "$out ${if words[i].starts_with("/") { words[i].clone() } else { "$cwd/${words[i]}" }}"
+        return "$out ${steady(if words[i].starts_with("/") { words[i].clone() } else { "$cwd/${words[i]}" })}"
     }
     out
+}
+/// An AppImage lies in a folder with another end of its name each time.
+fn steady(path: str) -> str { std.text.join([if p.starts_with(".mount_") && p.len() > 13 { p[0..p.len() - 6].clone() } else { p.clone() } for p in std.path.normalize(path).split("/")], "/") }
+fn last_of(path: str) -> str {
+    let at = path.rfind("/") ?? return path.clone()
+    path[at + 1..].clone()
+}
+/// Whether both are the same program: the same file, however it was started, or a file of the same name in the same service, where an
+/// update has put it elsewhere. The service alone says too little: a terminal can be one, with all that is started from it.
+fn same_program(was: str, now: str) -> bool {
+    let (a, b) = (was.split("\n"), now.split("\n"))
+    let (x, y) = (a[a.len() - 1].clone(), b[b.len() - 1].clone())
+    x == y || a.len() == 2 && b.len() == 2 && a[0] == b[0] && last_of(x) == last_of(y)
 }
 /// The service that a control group is of. `app-NAME@RANDOM.service` counts without what is random.
 fn service_of(group: str) -> Option<str> {

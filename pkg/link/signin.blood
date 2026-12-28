@@ -67,7 +67,11 @@ fn sign_in(ask: yobu.base.LinkAsk, chan: std.os.Fd) -> yobu.base.Signed needs { 
     let (token, scope, lasts) = token_in(c) catch { std.json.Bad { .. } => fail broken }
     if token == "" { fail broken }
     if scope != READ_ONLY {
-        sign_out(mut w, where, token) ?? ()
+        // The person hears of it at once, also when T3 Code has ended just now and it takes longer.
+        if (try sign_out(mut w, where, token)) is .Err(_) {
+            tell(chan, yobu.base.LinkSays { fault: "powerful" }) ?? ()
+            forget_at_last(ask.at, token, w.who)
+        }
         fail yobu.base.Fault { why: "powerful" }
     }
     let now = std.sys.Clock.wall().ns / 1000000000
@@ -76,10 +80,10 @@ fn sign_in(ask: yobu.base.LinkAsk, chan: std.os.Fd) -> yobu.base.Signed needs { 
 
 fn token_in(c: std.json.Cursor) -> (str, str, i64) fails { std.json.Bad } { (c.str_or("access_token", "")?, c.str_or("scope", "")?, c.i64_or("expires_in", 0)?) }
 
-/// Gives a sign-in back, so that nobody can use it any more. A server that does not know it has nothing to forget.
+/// Gives a sign-in back, so that nobody can use it any more. A server that does not know it says yes as well.
 fn sign_out(mut w: Wire, where: Doors, token: str) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
     let said = w.post(where.revoke.path, "application/x-www-form-urlencoded", form([("token", token.clone())]))?
-    if said.status >= 500 { fail yobu.base.Fault { why: "broken" } }
+    if said.status / 100 != 2 { fail yobu.base.Fault { why: "broken" } }
 }
 
 /// Waits for the browser to come back with a code. Anybody on this computer can knock here: only what has our `state` counts, and

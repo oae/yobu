@@ -37,15 +37,23 @@ fn agents(mode: str) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Ran
                 tell(chan, yobu.base.LinkSays { signed: .Some(s.clone()) }) ?? ()
                 // Without a word it was not kept: the person changed their mind meanwhile, or the daemon is gone. Then nobody has it.
                 while !ear.has_line() && !ear.over { ear.hear(chan) }
-                if !ear.has_line() { forget(ask.at, s.token, s.who)? }
+                if !ear.has_line() { forget_at_last(ask.at, s.token, s.who) }
             }
-            "signout" => { forget(ask.at, ask.token, ask.who)?; tell(chan, yobu.base.LinkSays { over: true })? }
+            "signout" => { if ask.last { forget_at_last(ask.at, ask.token, ask.who) } else { forget(ask.at, ask.token, ask.who)? }; tell(chan, yobu.base.LinkSays { over: true })? }
             _ => watch_threads(ask, chan, mut ear)?
         }
     }
     if done is .Err(f) { tell(chan, yobu.base.LinkSays { fault: f.why }) ?? () }
 }
 
+/// `forget` where nobody tries it again later: for five minutes. After that nobody has this sign-in any more, and T3 Code counts it
+/// until its time is over.
+fn forget_at_last(at: str, token: str, who: str) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } {
+    for _ in 0..60 {
+        if (try forget(at, token, who)) is .Ok(_) { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000_000 })
+    }
+}
 fn forget(at: str, token: str, who: str) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
     let w = Wire { to: local(at)?, who: who.clone() }
     let where = doors(mut w)?
@@ -71,7 +79,11 @@ fn watch_threads(ask: yobu.base.LinkAsk, chan: std.os.Fd, mut ear: Ear) needs { 
                     off = false
                     // The others come when these are on the screen.
                     if !d.full {
-                        match try d.others() { .Ok(_) => continue, .Err(f) => if f.why != "off" { fail f } }
+                        match try d.others() {
+                            .Ok(_) => continue
+                            // It takes too long. Then those that are here are shown, and that there are more.
+                            .Err(f) => { if f.why != "off" { fail f }; d.more = true }
+                        }
                     }
                 }
                 "off" => { if !off { tell(chan, yobu.base.LinkSays { fault: "off" })?; off = true; said = "" } }

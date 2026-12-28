@@ -204,12 +204,13 @@ fn App.link_said(mut a: App, move s: yobu.base.LinkSays) needs { Sys } {
     }
     if s.all is .Some(t) {
         // The others come in a moment. Until then those that were here stay, and before there are any nobody hears of half of them.
-        if t.partial && a.threads.all.is_empty() { return }
+        if t.partial && !t.more && a.threads.all.is_empty() { return }
         let now = t.threads.clone()
         if t.partial {
             let have: Set<str> = Set.new()
             for x in now { have.insert(x.id.clone()) }
             for x in a.threads.all { if !have.contains(x.id) { now.push(x.clone()) } }
+            if t.more { a.threads.more = true }
         } else { a.threads.more = t.more }
         a.threads.all = now
         if a.threads.state != "on" { a.threads.state = "on"; a.threads_told() }
@@ -248,7 +249,9 @@ fn App.threads_sign(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.
     if on { a.only_one(one.plugin)?; a.back_again(one.plugin) }
     a.threads_anew(one.plugin, one.turn, if on { "signing" } else { "signed_out" })
     if on {
-        a.threads.fd = a.start_yobu_link("signin", yobu.base.LinkAsk { at: a.config.t3_code.address.clone(), name: SIGN_NAME })?
+        let got = try a.start_yobu_link("signin", yobu.base.LinkAsk { at: a.config.t3_code.address.clone(), name: SIGN_NAME })
+        let .Ok(fd) = got else { a.threads.state = "broken"; a.threads_told(); fail fault(NO_T3) }
+        a.threads.fd = fd
         a.threads.signing = true
         a.watch(a.threads.fd, LINK, false)
     }
@@ -273,8 +276,14 @@ fn App.sign_done(mut a: App, it: yobu.base.Signed) needs { Sys } {
     // Without this word `yobu-link` gives it back itself: there is none that nobody has.
     if kept { let at: u64 = 0; let _ = pour(a.threads.fd, std.bytes.of_str("${std.json.encode(yobu.base.LinkFind { find: "" })}\n"), mut at) }
     a.threads_anew(plugin, turn, if kept { "waiting" } else { "broken" })
-    // And not two of them.
-    if kept { if old is .Some(o) { a.give_back(plugin, o) } }
+    // And not two of them. The person has just signed in at this program, so it is T3 Code for the older ones too.
+    if kept {
+        let all = a.given_up(plugin)
+        if old is .Some(o) { all.push(o) }
+        for o in mut all { if o.at == s.at { o.who = s.who.clone() } }
+        a.store.set_option(plugin, "signout", std.json.encode(all)) ?? ()
+        a.back_again(plugin)
+    }
     a.threads_told()
     if there { a.sign_back() }
 }
@@ -295,7 +304,8 @@ fn App.given_up(a: App, plugin: i64) -> Vec<SignIn> needs { Sys } {
     let now = wall_seconds()
     let .Some(text) = (a.store.option(plugin, "signout") ?? .None) else { return [] }
     let all = (try std.json.decode<Vec<SignIn>>(text)).ok() ?? []
-    [s.clone() for s in all if s.until == 0 || s.until > now]
+    // One that T3 Code gave no end is let go after as long as others count.
+    [s.clone() for s in all if (if s.until == 0 { s.since + 2592000 } else { s.until }) > now]
 }
 const GIVEN_UP: u64 = 8
 /// T3 Code is to forget this one. When it cannot be told, Yobu tries again at the next opening (`back_again`).
@@ -303,16 +313,16 @@ fn App.give_back(mut a: App, plugin: i64, s: SignIn) needs { Sys } {
     let all = a.given_up(plugin)
     all.push(s.clone())
     if all.len() > GIVEN_UP { let _ = all.remove(0) ?? s.clone() }
-    // The plugin may be gone, and its options with it: then there is this one try.
     a.store.set_option(plugin, "signout", std.json.encode(all)) ?? ()
-    a.try_back(plugin, s)
+    a.try_back(plugin, s, false)
 }
-fn App.back_again(mut a: App, plugin: i64) needs { Sys } { for s in a.given_up(plugin) { a.try_back(plugin, s) } }
-fn App.try_back(mut a: App, plugin: i64, s: SignIn) needs { Sys } {
+fn App.back_again(mut a: App, plugin: i64) needs { Sys } { for s in a.given_up(plugin) { a.try_back(plugin, s, false) } }
+/// `last`: the plugin is gone, and what Yobu knew of its sign-ins with it.
+fn App.try_back(mut a: App, plugin: i64, s: SignIn, last: bool) needs { Sys } {
     if a.threads.away.any(|x| x.2 == s.token) { return }
     // What systemd says to this start is no word about the threads: without a start the channel closes.
     let serial = a.threads.serial
-    let got = try a.start_yobu_link("signout", yobu.base.LinkAsk { at: s.at.clone(), token: s.token.clone(), who: s.who.clone() })
+    let got = try a.start_yobu_link("signout", yobu.base.LinkAsk { at: s.at.clone(), token: s.token.clone(), who: s.who.clone(), last })
     a.threads.serial = serial
     let .Ok(fd) = got else { return }
     a.threads.away.push((fd, plugin, s.token.clone()))
@@ -338,7 +348,9 @@ fn App.on_back(mut a: App, fd: i32) needs { Sys } {
 /// For the page of the plugin in the settings.
 fn App.threads_until(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails { yobu.base.Fault } {
     let one = a.install(p)?
-    let out = yobu.base.SignedIn { left: a.threads.away.is_empty() && !a.given_up(one.plugin).is_empty() }
+    // One that is switched off is looked at only here.
+    if !a.threads.tried && !one.enabled { a.threads.tried = true; a.back_again(one.plugin) }
+    let out = yobu.base.SignedIn { left: !a.threads.away.any(|x| x.1 == one.plugin) && !a.given_up(one.plugin).is_empty() }
     if a.signed(one.plugin)? is .Some(s) { out.since = s.since; out.until = s.until }
     if a.threads.plugin == one.plugin { out.state = a.threads.state.clone() }
     std.json.encode(out)
@@ -348,9 +360,8 @@ fn App.is_threads(a: App, p: yobu.store.Plugin) -> bool { if a.face(p) is .Some(
 fn App.only_one(mut a: App, plugin: i64) needs { Sys } fails { yobu.base.Fault } {
     a.known()?
     for p in a.shown.plugins {
-        if p.plugin == plugin || !p.enabled { continue }
-        let face = a.face(p)
-        if face is .Some(f) && f.ability == yobu.base.ability_id(.Threads) && a.state_of(p, face).0 == "on" { fail fault("Another plugin shows your threads already. Switch it off first.") }
+        // As `sources` counts them.
+        if p.plugin != plugin && p.enabled && !a.unseen(p) && a.is_threads(p) { fail fault("Another plugin shows your threads already. Switch it off first.") }
     }
 }
 

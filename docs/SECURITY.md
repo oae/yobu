@@ -221,11 +221,12 @@ plugins are all plausible.
 - **T3 Code threads** is off until you have allowed it and signed in. Yobu's own code asks T3 Code, with a few fixed calls that only
   read; the code of the plugin gets the title, project, state and minutes of each thread and answers with their numbers in another order.
   - The page of T3 Code opens in your browser. Yobu takes only a sign-in for reading: one that can do more is given back at once, and
-    Yobu says so. It lies in the encrypted history file, counts as long as T3 Code says, today 30 days, and
-    "Sign out" makes T3 Code forget it. If T3 Code cannot be reached then, the settings say so and Yobu tries again at the next opening.
+    Yobu says so. If T3 Code ends just then, Yobu goes on trying for five minutes; it keeps no such sign-in. It lies in the encrypted history file, counts as long as T3 Code says, today 30 days, and
+    "Sign out" makes T3 Code forget it. If T3 Code cannot be reached then, the settings say so and Yobu tries again at the next opening. When you remove such a plugin there
+    is no next opening: Yobu tries for five minutes, and after that T3 Code counts the sign-in, which nobody has any more, until its time is over.
   - Yobu goes to `127.0.0.1` or `[::1]` and nowhere else. The address is a number that nobody looks up, and no redirect is followed. This
     is plain HTTP, which never leaves the computer. Before the sign-in is sent the kernel is asked who listens there: it has to be the
-    program, or the service, that was there when you signed in. Another one gets nothing, and Yobu says so.
+    program that was there when you signed in: the same file, or after an update a file of that name in the same service. Another one gets nothing, and Yobu says so.
   - Your threads are in the daemon's memory until it ends, in no file and no log. They are fetched from when
     the shelf first shows them until it closes.
   - `yobu-link` runs as a service of its own for this, because the daemon has no network. It sees the files of the system as other programs

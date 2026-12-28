@@ -47,6 +47,8 @@ class T3:
         self.asks, self.words, self.lock = {}, {}, threading.Lock()
         # So long the threads that nobody works on any more take, and a sign-in after the page.
         self.late, self.slow = 0, 0
+        # It ends the connection when it is asked for those threads, gives no sign-in back, and what its door runs, which is who listens.
+        self.cut, self.refuses, self.runs = False, False, DOOR
         outer = self
 
         class Page(http.server.BaseHTTPRequestHandler):
@@ -74,6 +76,9 @@ class T3:
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"])).decode()
                 time.sleep(outer.late if '"settled":true' in body else outer.slow if self.path.endswith("/token") else 0)
+                if outer.cut and '"settled":true' in body:
+                    self.close_connection = True
+                    return
                 with outer.lock:
                     status, what, *more = outer.answer(self.path, body, self.headers)
                 self.say(status, what, **(more[0] if more else {}))
@@ -87,7 +92,7 @@ class T3:
         self.start()
 
     def start(self):
-        self.door = subprocess.Popen(["python3", "-I", "-c", DOOR, str(PORT), str(self.web.server_port)])
+        self.door = subprocess.Popen(["python3", "-I", "-c", self.runs, str(PORT), str(self.web.server_port)])
         while True:
             try:
                 return urllib.request.urlopen(AT + "/.well-known/oauth-authorization-server").close()
@@ -115,6 +120,8 @@ class T3:
             self.tokens[token] = scope
             return 200, {"access_token": token, "token_type": "Bearer", "expires_in": 2592000, "scope": scope}
         if path.endswith("/revoke"):
+            if self.refuses:
+                return 400, {"error": "invalid_request"}
             self.tokens.pop(form["token"], None)
             self.revoked.append(form["token"])
             return 200, {}
@@ -212,7 +219,7 @@ def test(t):
     systemd.here = systemd.here or systemd.Systemd()
     shelf = t.Shelf()
     one = first_look(t, shelf)
-    for part in (signing_in, no_to_it, too_much, the_cards, live, looking, opening, off_and_on, ending, another_program, no_longer, out):
+    for part in (signing_in, no_to_it, too_much, the_cards, live, looking, opening, off_and_on, ending, another_program, no_longer, elsewhere, out):
         systemd.here.job = "done"
         one = part(t, shelf, one, t3) or one
     signed = "made-up-sign-in"
@@ -260,15 +267,23 @@ def signing_in(t, shelf, one, t3):
     for what, url in (("another path", asked["redirect_uri"].replace("signed-in", "")), ("somebody else's word", asked["redirect_uri"] + "?code=code-1&state=x")):
         t.ok(f"{what} ends nothing", get(url)[0] == 404)
     t.ok("nor does one from another server", back(iss="http://127.0.0.1:1")[0] == 404)
-    t3.late = 0.4
+    t3.cut = True
     # The person takes longer than T3 Code keeps a connection.
     time.sleep(0.6)
     t.ok("then it worked", back()[1].endswith("You can close this page. Yobu says whether it worked."))
     until = NOW + 2592000
     shelf.event("show")
     many = []
-    page, lines = comes(t, "the shelf comes back and has the threads", shelf, one, lambda p, l: many.append(len(l)) or p["state"] == "on" and len(l) == 2)
+    comes(t, "the shelf comes back; when T3 Code does not come round to the old threads, the others are shown", shelf, one, lambda p, l: p["more"] and [x[0] for x in l] == ["t1"])
+    t3.cut = False
+    comes(t, "until it does", shelf, one, lambda p, l: not p["more"] and len(l) == 2)
+    # The daemon starts from nothing with another sign-in.
+    shelf.ask("threads_sign", active=True, **who(one))
+    first, t3.late = list(t3.tokens), 0.4
+    browser(t, t3)[1]()
+    page, lines = comes(t, "the next time it has the threads", shelf, one, lambda p, l: many.append(len(l)) or p["state"] == "on" and len(l) == 2)
     t.ok("all of them at once, not some first", 1 not in many, many)
+    t.until("and of two sign-ins one is given back", lambda: t3.revoked == first and len(t3.tokens) == 1)
     t3.late = 0
     t.ok("the last ones first, each with its project", lines == [["t1", "Paint the buoy", "harbour"], ["t2", "Old plans", "lighthouse"]], lines)
     said = shelf.ask("threads_until", **who(one))
@@ -315,7 +330,7 @@ def too_much(t, shelf, one, t3):
     shelf.ask("threads_sign", active=True, **who(one))
     browser(t, t3, scope=FULL)[1]()
     comes(t, "a sign-in that can do more than read is not kept", shelf, one, lambda p, l: p["state"] == "powerful")
-    t.ok("but given back at once", t3.tokens == {} and len(t3.revoked) == 3, t3.revoked)
+    t.ok("but given back at once", t3.tokens == {} and len(t3.revoked) == 4, t3.revoked)
     shelf.ask("threads_sign", active=True, **who(one))
     browser(t, t3)[1]()
     comes(t, "the next one is", shelf, one, lambda p, l: p["state"] == "on")
@@ -331,6 +346,11 @@ def the_cards(t, shelf, one, t3):
     t.ok("who waits first, then who works, then the newest", order == ["may", "ask", "run", "back", "done", "old", "failed", "stop", "new", "lost"], order)
     states = {i: c["state"] for i, c in zip(order, page["cards"])}
     t.ok("each says how it is", states == {"may": "permission", "ask": "asks", "run": "working", "back": "working", "done": "done", "old": "done", "failed": "failed", "stop": "stopped", "new": "new", "lost": "done"}, states)
+    def looks():
+        return [sum(c[0] == what and not c[1].get("settled") for c in t3.calls) for what in ("t3_thread_list", "t3_project_list")]
+    before = looks()
+    t.until("T3 Code is looked at again and again", lambda: looks()[0] >= before[0] + 2)
+    t.ok("but a project that has no name is looked for once", looks()[1] == before[1], (before, looks()))
     names = {l[0]: l[1] for l in lines}
     t.ok("titles are one line that can be seen", names["ask"] == "Which colour" and names["back"] == "\\weird" and names["stop"] == "Untitled thread", names)
     card = page["cards"][1]
@@ -373,6 +393,18 @@ def looking(t, shelf, one, t3):
     while (got := shelf.ask("threads_found", **who(one))) is None or got["find"] != "lantern":
         shelf.event("threads_found")
     t.ok("that T3 Code could not look is said", got["failed"] and got["ids"] == [], got)
+    t3.words = {"n1": "the anchor"}
+    here, there = socket.socketpair()
+    link = subprocess.Popen([t.BIN + "/yobu-link", "threads"], stdin=there)
+    there.close()
+    here.settimeout(5)
+    here.sendall(json.dumps({"at": t3.at + "/mcp", "token": next(iter(t3.tokens))}).encode() + b'\n{"find":"anchor"}\n')
+    said = here.makefile()
+    while "found" not in (line := json.loads(said.readline())):
+        pass
+    said.close()
+    here.close()
+    t.ok("words that come together with the first line are looked for", [h["thread"]["id"] for h in line["found"]["hits"]] == ["n1"] and link.wait(5) == 0, line)
     t3.words = {}
     shelf.ask("threads_find", value="", **who(one))
     t.ok("without words nothing is found", shelf.ask("threads_found", **who(one)) is None)
@@ -410,7 +442,8 @@ def off_and_on(t, shelf, one, t3):
     t3.start()
     comes(t, "and when it is back it goes on by itself", shelf, one, lambda p, l: p["state"] == "on")
     many = []
-    while not any(c[0] == "t3_thread_list" and c[1]["settled"] for c in t3.calls):
+    end = time.monotonic() + 8
+    while time.monotonic() < end and not any(c[0] == "t3_thread_list" and c[1]["settled"] for c in t3.calls):
         many.append(len(page_of(shelf, one)[1]))
         time.sleep(0.02)
     t.ok("until the old ones have come again they stay", len(many) > 5 and set(many) == {4}, many)
@@ -476,6 +509,20 @@ def no_longer(t, shelf, one, t3):
     comes(t, "one can sign in again", shelf, one, lambda p, l: p["state"] == "on" and l != [])
 
 
+def elsewhere(t, shelf, one, t3):
+    """T3 Code was installed anew: another program for Yobu until the person signs in there."""
+    t3.end()
+    t3.runs = DOOR + "# In another place."
+    t3.start()
+    comes(t, "T3 Code in another place is another program", shelf, one, lambda p, l: p["state"] == "other")
+    old = list(t3.tokens)
+    shelf.ask("threads_sign", active=True, **who(one))
+    browser(t, t3)[1]()
+    comes(t, "until somebody signs in there", shelf, one, lambda p, l: p["state"] == "on")
+    t.until("then it hears that the old sign-in is over", lambda: t3.revoked[-1:] == old and len(t3.tokens) == 1)
+    t.until("and nothing is left to say", lambda: not shelf.ask("threads_until", **who(one))["left"])
+
+
 def out(t, shelf, one, t3):
     shelf.ask("plugin_switch", plugin=one["plugin"], turn=one["turn"], active=False)
     gone(t)
@@ -496,9 +543,17 @@ def out(t, shelf, one, t3):
     n = len(systemd.here.links)
     page_of(shelf, r)
     t.ok("it is not tried again and again", len(systemd.here.links) == n)
+    t3.refuses = True
     shelf.ask("vision_activity", active=False)
     page_of(shelf, r)
-    t.until("but at the next opening", lambda: not t3.tokens)
+    gone(t)
+    t.until("a T3 Code that says no has forgotten nothing", lambda: shelf.ask("threads_until", **who(r))["left"])
+    t3.refuses = False
+    shelf.ask("vision_activity", active=False)
+    shelf.ask("plugin_switch", active=False, **who(r))
+    r = allow.rows(shelf)["T3 Code threads"]
+    shelf.ask("threads_until", **who(r))
+    t.until("but at the next opening, also when the plugin is switched off", lambda: not t3.tokens)
     t.until("then nothing is left to say", lambda: not shelf.ask("threads_until", **who(r))["left"])
 
 

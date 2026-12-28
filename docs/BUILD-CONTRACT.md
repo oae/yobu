@@ -203,8 +203,8 @@ and no other property that needs a mount namespace of its own: with one, `/proc/
 who listens.
 
 - **`local.blood` is the only plain HTTP** in Yobu. `local` takes the address apart, letter for letter; there is no resolver, proxy or
-  redirect. `Wire.who` is who had the port at the sign-in (`unit:NAME` or `file:PATH`), looked up for each connection before a byte
-  is sent.
+  redirect. `Wire.who` is who had the port at the sign-in (`file:PATH`, for an interpreter with the file that it runs, and before it
+  `unit:NAME` for a service), looked up for each connection before a byte is sent; `same_program` compares.
 - **`t3.blood` has every call that is made.** A plugin names none. All of them read; a call that changes something needs another sign-in and
   the user's yes first.
 - `signin` is OAuth 2.1 with PKCE and a port of its own for the answer. Only the scope `orchestration:read` is taken; what can do more is
@@ -212,9 +212,10 @@ who listens.
 - `threads` looks every 2 s and says something only when it is another. The words of a search come over the same channel. After `off` it goes on
   trying; after any other fault it ends, and the daemon starts it again only when the person asks (`threads_again`).
 - **The first list may be `partial`**: only those that somebody works on. The daemon keeps the others that it had, and shows none before it
-  has had all once.
+  has had all once or hears with `more` that they could not be fetched.
 - **No sign-in is left that nobody has.** `signin` gives a new one back unless the daemon says that it is kept. One that is given up goes to the
-  option `signout` before `signout` starts, and leaves it when that says `over`; what is still there is tried again once at each opening.
+  option `signout` before `signout` starts, and leaves it when that says `over`; what is still there is tried again once at each opening. Where nobody could
+  try again (`last`, and what `signin` gives back itself) `yobu-link` goes on for five minutes.
 
 In the daemon `threads.blood` keeps what came, in memory alone, and has the plugin put it in order (`threads_question`: title, project and
 `STATE;MINUTES` of each). It answers with their numbers alone: a project may be called anything, so it is never a heading. One plugin for
