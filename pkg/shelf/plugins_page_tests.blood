@@ -472,6 +472,47 @@ fn a_link_is_not_watched(dir: str) needs { Sys, std.sys.Clock.TestControl } fail
     assert (std.os.Libc.read(fd, mut part) ?? -1) > 0
 }
 
+/// Whether a line stands whole in the window.
+fn Office.in_view(o: Office, key: str) -> bool {
+    let (at, way) = (o.line(key), o.a.prefs.roll.way)
+    if at == 0 { return false }
+    let line = o.a.prefs.lines[at - LINES].clone()
+    way.still() && line.y >= way.at && line.y + line.h <= way.at + o.a.prefs.view().h
+}
+/// The line that the words mean is there to see, below "More" and at the end of a page too: when they lead to its page, when that is
+/// open already, and when it is chosen in the list, which takes the words away.
+fn found_lines_show(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 420.0)?
+    for how in ["lead", "stay", "list"] {
+        for (words, page, key) in [("expiry", CLIPS_PAGE, "expiry"), ("too large", CLIPS_PAGE, "expiry"), ("Limits", CLIPS_PAGE, "text"), ("any item", CLIPS_PAGE, "hard"), ("storage", CLIPS_PAGE, "budget"), ("exclude", CLIPS_PAGE, "apps"), ("direct", 0, "paste"), ("json", THEMES, "add"), ("whole address", LINKS_PAGE, "raw"), ("used most", EMOJI_PAGE, "forget")] {
+            o.a.empty_words()
+            o.a.turn_by_list(if how == "stay" { page } else if page == 0 { THEMES } else { 0 })?
+            o.a.prefs.more = false
+            o.rest()?
+            if how == "list" {
+                o.a.find(words)
+                o.rest()?
+                o.click(Place { piece: NAV + page })?
+                o.rest()?
+                assert o.a.prefs.query == ""
+            } else { o.type_in(words)? }
+            assert o.a.prefs.page == page && o.in_view(key)
+        }
+    }
+    // Words that mean the page show it from the top, and what one unfolded stays.
+    o.type_in("any item")?
+    assert o.a.prefs.roll.way.at > 0.0
+    o.type_in("clipboard")?
+    assert o.a.prefs.page == CLIPS_PAGE && o.a.prefs.roll.way.at == 0.0 && o.line("hard") != 0
+    // The caret of the empty field stands before the grey words.
+    o.a.s.focus = o.a.prefs.root
+    o.press(Key { sym: HOME })?
+    o.frame()?
+    let first = o.a.prefs.caret.x
+    o.type_in("")?
+    assert o.a.prefs.caret.x == first - CARET_OUT
+}
+
 /// With one half of the image search in the file its switch is off, a line says which half is on, and the switch turns on both.
 fn half_of_the_image_search(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let o = Office.open(dir, 900.0, 900.0)?
@@ -511,7 +552,7 @@ fn a_list_has_its_letter(dir: str) needs { Sys, std.sys.Clock.TestControl } fail
     assert a != 0 && a == b && a != c && a != d && c != d && d == e
 }
 
-enum Scene { Watch, Late, Finds, Sharp, Keys, States, Switch, Below, Clear, More, Half, Letter }
+enum Scene { Watch, Late, Finds, Sharp, Keys, States, Switch, Below, Clear, More, View, Half, Letter }
 fn at_home(which: Scene) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -529,6 +570,7 @@ fn at_home(which: Scene) needs { Sys } fails { std.sys.IoError, std.os.Errno, st
             .Below => the_two_below_the_clipboard_wait(dir)?
             .Clear => the_history_is_cleared_after_a_question(dir)?
             .More => more_folds(dir)?
+            .View => found_lines_show(dir)?
             .Half => half_of_the_image_search(dir)?
             .Letter => a_list_has_its_letter(dir)?
         }
@@ -551,6 +593,9 @@ test "the history is cleared only after a yes" {
 }
 test "the limits stand below More, and the search opens it" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.More)? }
+}
+test "the line that the search found is in view" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.View)? }
 }
 test "the switch of the image search is on only when it finds text and things" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.Half)? }

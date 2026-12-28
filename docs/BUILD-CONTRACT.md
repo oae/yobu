@@ -703,6 +703,10 @@ search, which knows the words of all of them, also the names of settings that we
 its head, and Escape takes it. `PAGES` counts them (`prefs_pages.blood`), and `prefs_tests.blood` has a table of every
 setting there ever was, with its page.
 
+The line that the words mean is in view, also when it stands below "More" or at the end of its page (`meant`,
+`App.show_found`): by its name first, then by what stands below that and by a few more words (`Line.said`). A new line that
+people may look for by another word gets that word there, not at its page.
+
 **The page Plugins** (`plugins_page.blood`) asks `plugins` when the window opens, when it gets the keyboard, with every
 event `sources`, and when `~/.config/yobu/plugins` or a folder in it changes. That folder is watched only while a page about
 plugins shows. The switches of the clipboard, of image search and of link previews write the settings. Those of plugins ask
