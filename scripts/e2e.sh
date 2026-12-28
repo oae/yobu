@@ -22,7 +22,8 @@ done
 
 # What comes with Yobu and nothing else: these get installed, and the hostile plugins of the tests are not far away.
 if [[ ${1:-} != measure ]]; then
-  [[ ! -L $bin/plugins ]] && diff -r "$root/assets/plugins" "$bin/plugins" || { echo "$bin/plugins is not what is in assets/plugins: run scripts/build.sh" >&2; exit 1; }
+  [[ ! -L $bin/plugins ]] && diff -r --exclude=apps "$root/assets/plugins" "$bin/plugins" && cmp "$root/plugins/apps/plugin.json" "$bin/plugins/apps/plugin.json" &&
+    [[ $(ls "$bin/plugins/apps") =~ ^plugin.json$'\n'(x64|arm64).img$ ]] || { echo "$bin/plugins is not what comes with Yobu: run scripts/build.sh" >&2; exit 1; }
   [[ -f $root/build/test-plugins/first/x64.img ]] || { echo "build/test-plugins is missing: run scripts/build-test-plugins.sh" >&2; exit 1; }
 fi
 

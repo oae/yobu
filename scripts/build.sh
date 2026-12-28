@@ -26,7 +26,3 @@ blood build yobu.shelf.main -o build/yobu-shelf
 blood build yobu.lens.main -o build/yobu-lens
 blood build yobu.link.main --opt s --lto full -o build/yobu-link
 scripts/build-plug.sh
-
-# Yobu's own plugins, beside the programs as they are installed. An older build made a link of it.
-rm -rf build/plugins
-cp -r assets/plugins build/plugins

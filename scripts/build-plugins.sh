@@ -1,7 +1,8 @@
 #!/bin/sh
-# Writes pkg/base/shipped.blood: which plugins come with Yobu, and the digest of each. `yobu` holds that list, and only
-# `yobu` can make it, so there is another one for this in build/stage, which was built with the list as it was before.
-# Run it before `blood check`: without the file nothing compiles. scripts/build.sh does it, too.
+# Puts the plugins that come with Yobu into build/plugins: the lists of assets/plugins as they are, and those of plugins/ built, with
+# the image for this processor alone. Then it writes pkg/base/shipped.blood: which they are, and the digest of each. `yobu` holds that
+# list, and only `yobu` can build plugins and make it, so there is another one for this in build/stage, which was built with the list as
+# it was before. Run it before `blood check`: without the file nothing compiles. scripts/build.sh does it, too.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -29,14 +30,33 @@ write() {
 }
 [ -e "$list" ] || write
 
-if [ ! -x "$stage" ] || [ -n "$(find pkg/base pkg/wire pkg/store pkg/daemon kit workspace.blood -newer "$stage" ! -path "$list" | head -n 1)" ]; then
+if [ ! -x "$stage" ] || [ -n "$(find pkg/base pkg/wire pkg/store pkg/daemon pkg/plug kit plugins workspace.blood -newer "$stage" ! -path "$list" | head -n 1)" ]; then
     blood pkg fetch
     mkdir -p build/stage
+    scripts/build-plug.sh
+    cp build/yobu-plug build/stage/
+    rm -rf build/stage/plugins
     blood build yobu.daemon.main -o "$stage"
 fi
 
+# An older build made a link of it.
+rm -rf build/plugins
+cp -r assets/plugins build/plugins
+case $(uname -m) in aarch64) other=x64 ;; *) other=arm64 ;; esac
+for plugin in plugins/*; do
+    made=build/stage/$plugin
+    if [ ! -d "$made" ]; then
+        # Whoever stops it halfway gets it built again.
+        rm -rf "$made.new"
+        "$stage" plugin build "$plugin" --to "$made.new"
+        rm "$made.new/$other.img"
+        mv "$made.new" "$made"
+    fi
+    cp -r "$made" build/plugins/
+done
+
 set --
-for plugin in assets/plugins/*/; do
+for plugin in build/plugins/*/; do
     digest=$("$stage" plugin digest "$plugin")
     set -- "$@" "$(basename "$plugin")" "$digest"
 done

@@ -12,6 +12,8 @@ const PLUG_TIME: u64 = 2 * SECOND
 const PIECE: u64 = 65536
 /// So long the fields of a plugin.json may be; `yobu-plug` has room for no more.
 const PLUG_CARD: u64 = 8192
+/// So long may an answer about applications be: six headings, and a number for each of 5,000.
+const PLUG_APPS: u64 = 32768
 
 /// What `yobu-plug` is to do.
 pub struct Ask {
@@ -22,6 +24,8 @@ pub struct Ask {
     priv bytes: Vec<u8>
     /// So many of them are the text.
     priv text: u64
+    /// It is no text but applications to be put in order, and so is the answer.
+    priv apps: bool = false
 }
 
 /// The file of a plugin with the code for this processor.
@@ -48,6 +52,16 @@ pub fn Ask.run(image: str, digest: str, action: str, text: str) -> Ask fails { y
     a
 }
 
+/// Has applications put in order: `data` is an `apps_question`.
+pub fn Ask.apps(image: str, digest: str, data: [u8]) -> Ask fails { yobu.base.Fault } {
+    if image == "" || digest.len() != 64 || data.len() > yobu.base.PLUG_TEXT { fail fault("This plugin cannot be run.") }
+    let a = asked("apps", data)
+    a.image = image.clone()
+    a.digest = digest.clone()
+    a.apps = true
+    a
+}
+
 /// Reads a plugin.json.
 pub fn Ask.card(json: [u8]) -> Ask fails { yobu.base.Fault } {
     if json.len() > PLUG_JSON { fail fault("plugin.json is too long.") }
@@ -70,6 +84,8 @@ pub struct Card {
     /// The kinds and languages of the cards it may give a look, and those it may call them. `own` is its own name.
     pub looks: Vec<str> = []
     pub names: Vec<str> = []
+    /// It puts the applications in order.
+    pub apps: bool = false
 }
 @derive(Eq, Show)
 pub struct CardAction {
@@ -85,6 +101,8 @@ pub enum Reply {
     /// An answer that the door let in, and the hosts of its links that the text did not have.
     Text(str, Vec<str>)
     Card(Card)
+    /// What `apps_answer` reads.
+    Apps(Vec<u8>)
     /// A sentence of Yobu's own. The process is gone.
     Failed(str)
 }
@@ -235,7 +253,7 @@ fn Run.whole(r: Run) -> u64 fails { yobu.base.Fault } {
     if g.len() > 0 && g[0] != 'W' { fail fault(BROKEN) }
     if g.len() < 5 { return 6 }
     let n = std.bytes.load_u32_le(g, 1).to_u64()
-    if n == 0 || r.ask.reads() && n > PLUG_CARD + 1 { fail fault(BROKEN) }
+    if n == 0 || r.ask.reads() && n > PLUG_CARD + 1 || r.ask.apps && n > PLUG_APPS + 1 { fail fault(BROKEN) }
     if n > yobu.base.PLUG_ANSWER + 1 { fail fault("The answer is too long.") }
     5 + n
 }
@@ -285,8 +303,9 @@ fn Run.reply(mut r: Run) -> Option<Reply> fails { yobu.base.Fault } {
         let body = r.got.view_range(6, r.got.len())
         let read = r.ask.reads()
         match r.got.view_of()[5] {
-            'T' if !read => {}
-            'T' => return .Some(.Card(card_of(body)?))
+            'E' if r.ask.apps => return .Some(.Apps(body.to_vec()))
+            'T' if read => return .Some(.Card(card_of(body)?))
+            'T' if !r.ask.apps => {}
             'N' if read => fail fault(OLD_YOBU)
             'F' => fail fault(if read { "plugin.json cannot be read." } else { "The plugin failed." })
             _ => fail fault(BROKEN)
@@ -389,10 +408,11 @@ fn card_of(b: [u8]) -> Card fails { yobu.base.Fault } {
             card.looks = clips_of(b, mut at, |k| is_clip(k))?
             card.names = clips_of(b, mut at, |k| k == "own" || is_clip(k))?
         }
+        4 => card.apps = true
         _ => fail fault(BROKEN)
     }
     if at != b.len() { fail fault(BROKEN) }
-    if card.list == "" && card.actions.is_empty() && card.looks.is_empty() { fail fault("plugin.json has nothing that the plugin does.") }
+    if card.list == "" && card.actions.is_empty() && card.looks.is_empty() && !card.apps { fail fault("plugin.json has nothing that the plugin does.") }
     card
 }
 
