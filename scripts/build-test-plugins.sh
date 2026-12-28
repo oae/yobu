@@ -21,10 +21,11 @@ hostile() { # NAME, options for the compiler
   local name=$1 cpu target
   shift
   mkdir -p "$out/$name"
+  # The kernel's headers are the same for both, and Debian and Ubuntu keep a part of them in a folder for one kind of computer.
   for cpu in x64 arm64; do
     [[ $cpu == x64 ]] && target=x86_64-linux-gnu || target=aarch64-linux-gnu
     "${BLOOD_CC:-clang}" --no-default-config --target=$target -std=gnu17 -O1 -fPIC -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables \
-      -fvisibility=hidden -Wall -Wextra "$@" scripts/e2e/hostile.c -shared -nostdlib -fuse-ld=lld -Wl,-Bsymbolic,--build-id=none,-s,-e,yobu_image \
+      -idirafter "/usr/include/$(uname -m)-linux-gnu" -fvisibility=hidden -Wall -Wextra "$@" scripts/e2e/hostile.c -shared -nostdlib -fuse-ld=lld -Wl,-Bsymbolic,--build-id=none,-s,-e,yobu_image \
       -Wl,-z,defs,-z,separate-loadable-segments,-z,max-page-size=16384 -o "$out/$name/$cpu.elf"
     python3 -I scripts/e2e/image.py "$out/$name/$cpu.elf" "$out/$name/$cpu.img"
   done
