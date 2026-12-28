@@ -555,6 +555,8 @@ def out(t, shelf, one, t3):
     shelf.ask("threads_until", **who(r))
     t.until("but at the next opening, also when the plugin is switched off", lambda: not t3.tokens)
     t.until("then nothing is left to say", lambda: not shelf.ask("threads_until", **who(r))["left"])
+    # The other parts have it as one more source.
+    shelf.ask("plugin_switch", active=True, **who(r))
 
 
 def only_one(t, shelf, one):
