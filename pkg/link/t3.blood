@@ -6,9 +6,11 @@ namespace yobu.link
 const PROTOCOL: str = "2025-06-18"
 /// One answer.
 const ANSWER: u64 = 4_000_000
-/// So many questions are fetched, and so many bytes of them go to the daemon.
+/// So many questions are fetched. So many bytes one has at most as it goes to the daemon, and all of them together: no thread can take
+/// the place of another one.
 const ASKING: u64 = 20
-const ASKED: u64 = 1_000_000
+const ASKED: u64 = 60_000
+const ALL_ASKED: u64 = ASKING * ASKED
 /// So many seconds T3 Code has for an answer. The daemon ends it earlier, after 20 in all.
 const TAKES: i64 = 20
 
@@ -116,12 +118,13 @@ fn Desk.look(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.b
         if live[i].state != "asks" { continue }
         asked += 1
         let known: Option<yobu.base.Asked> = if d.live.find(|x| x.id == live[i].id) is .Some(x) { x.asks.clone() } else { .None }
-        if asked > ASKING { live[i].asks = known; continue }
         // One that cannot be read here is still one: its card says that somebody waits, and nothing more.
-        let now = d.asked_in(live[i].id, known) catch { std.json.Bad { .. } => continue, _ => ? }
-        let .Some(q) = now else { live[i].state = "permission"; continue }
-        let all = size + bytes_of(q)
-        if all <= ASKED { size = all; live[i].asks = .Some(q) }
+        let now = if asked > ASKING { known } else { d.asked_in(live[i].id, known) catch { std.json.Bad { .. } => continue, _ => ? } }
+        let .Some(q) = now else { if asked <= ASKING { live[i].state = "permission" }; continue }
+        let its = std.json.encode(q).len()
+        if its > ASKED || size + its > ALL_ASKED { continue }
+        size += its
+        live[i].asks = .Some(q)
     }
     if gone { d.full = false }
     d.live = live
@@ -161,11 +164,6 @@ fn Desk.asked_in(mut d: Desk, thread: str, known: Option<yobu.base.Asked>) -> Op
     // It may have been answered in this moment.
     let one = d.server.call("t3_pending_request", "{\"action\":\"read\",\"threadId\":$id,\"requestId\":${std.json.encode(request)}}") catch { yobu.base.Fault { why } => { if why != "broken" { fail yobu.base.Fault { why } }; return if why_not(d.server.no) == "answered" { .None } else if known is .Some(_) { known.clone() } else { fail unreadable() } } }
     asked_of(one)?
-}
-fn bytes_of(q: yobu.base.Asked) -> u64 {
-    let n = q.request.len()
-    for x in q.questions { n += x.id.len() + x.head.len() + x.text.len() + 200; for c in x.choices { n += c.label.len() + c.about.len() + c.value.len() + 50 } }
-    n
 }
 fn unreadable() -> std.json.Bad { std.json.Bad { at: 0, field: .None, expected: "a question", found: .Missing } }
 /// None: nothing is asked with words.

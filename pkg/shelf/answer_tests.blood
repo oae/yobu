@@ -273,7 +273,7 @@ fn earlier(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Err
 fn told_later(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.with_question(dir, ["colour"])?
     d.a.s.grabs = 1
-    for (result, before, says) in [("sent", false, ""), ("off", false, "Your answer was not sent. It is still on the card."), ("sent", true, "An earlier answer was sent. This one was not."), ("unknown", false, "Your answer may not have arrived. Check the thread.")] {
+    for (result, before, says) in [("sent", false, ""), ("off", false, "Answer not sent to “Name the harbour”: T3 Code isn’t running. It is still here."), ("sent", true, "An earlier answer to “Name the harbour” was sent, this one was not."), ("unknown", false, "Your answer to “Name the harbour” may not have arrived.")] {
         if !d.a.quiz.open { d.asks("r1", ["colour"])?; let _ = d.taps([RETURN])? }
         let went = d.taps([0x32, RETURN])?
         assert went == "a [{\"picks\":[1]}]"
@@ -294,6 +294,13 @@ fn told_later(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.
             d.pass(5.0)?
         }
         assert d.a.root == 0
+        // A closed shelf ends after a minute, but not with what was not sent.
+        let now = std.sys.Clock.now()
+        let files: Option<u64> = .None
+        d.a.leave_at = .Some(now)
+        let ends = d.a.due(mut files, now)?
+        assert ends == (result != "off")
+        if result == "off" { d.a.leave_at = .Some(now + KEEPS); let late = d.a.due(mut files, now + KEEPS)?; assert late }
         // The next time the card has what was given, once.
         d.a.show("", std.sys.Clock.now())?
         d.fit()?
@@ -327,6 +334,31 @@ fn told_later(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.
     d.result(.Answered, "off")?
     let _ = d.taps([ESCAPE, RETURN])?
     assert d.a.quiz.phase == .Ask && d.a.quiz.drafts[0].picks == [0]
+    // A thread that still asks, but without words that can be read here, has not been answered.
+    let (list, cards) = crew(["a asks lantern Name the harbour"])
+    cards[0].asks = .None
+    d.a.obey(yobu.base.Event { event: "threads" })?
+    let raw = std.bytes.Bytes.new()
+    raw.push_str(list)
+    d.a.answer_bytes(.Source, yobu.base.Reply { ok: true, data: std.json.encode(yobu.base.SourceData { size: list.len(), uses: [], tone: 0, digest: "without words", threads: .Some(yobu.base.ThreadsPage { state: "on", until: 0, more: false, cards }) }) }, raw)?
+    assert d.a.quiz.phase == .Ask && d.a.quiz.open
+    // Two that were not sent, one right after the other: both are told.
+    d.a.quiz.flying = [Flight { plugin: 1, turn: 1, thread: n.clone(), request: "r9", digest: "", title: n.clone(), words: "", drafts: [] } for n in ["b", "c"]]
+    d.a.answer_ended("b", "r9", "changed")?
+    assert d.a.note == "Answer not sent to “b”: the question has changed."
+    d.a.answer_ended("c", "r9", "unknown")?
+    assert d.a.note == "2 of your answers were not sent, or may not have arrived. Check those threads."
+    d.pass(6.0)?
+    // Whatever it says stands in the bar on two lines.
+    for result in ["sent", "unknown", "answered", "changed", "expired", "stopped", "weak", "other", "off", "broken"] {
+        for before in [false, true] {
+            let f = Flight { plugin: 1, turn: 1, thread: "a", request: "r", digest: "", title: "Show delivery options before the checkout", words: "", drafts: [], before }
+            let l = lay(d.a.s.fonts, untold(f, result), SAYS.within(NOTE_MOST - 44.0, 3), [])
+            if l.h > BAR { note("$result $before: ${l.h}") }
+            assert l.h <= BAR
+            l.drop()
+        }
+    }
 }
 /// The card of this thread is the chosen one.
 fn Desk.choose(mut d: Desk, name: str) needs { Sys } {
@@ -352,7 +384,7 @@ fn two_at_once(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os
     d.a.obey(yobu.base.Event { event: "answered" })?
     assert d.sent() == "answer_said, answer_said"
     d.result(.Answered, "off")?
-    assert d.a.note == "Your answer was not sent. It is still on the card." && d.a.quiz.result == "sending"
+    assert d.a.note == "Answer not sent to “Name the harbour”: T3 Code isn’t running. It is still here." && d.a.quiz.result == "sending"
     d.result(.Answered, "sending")?
     d.ended("sent")?
     assert d.a.quiz.tells().1 == "Sent: Blue" && d.a.quiz.flying.is_empty()

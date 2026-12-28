@@ -595,7 +595,7 @@ def answers(t, shelf, one, t3):
     t.ok("an answer is on its way when somebody signs out", send(cards["line"], "line", 0)["result"] == "sending")
     shelf.ask("threads_sign", **who(one))
     shelf.event("answered")
-    t.ok("it is not sent, and that is said", shelf.ask("answer_said", name="line", value="for-line", **who(one))["result"] == "broken" and len(sent()) == n)
+    t.ok("it is not sent, and that is said", shelf.ask("answer_said", name="line", value="for-line", **who(one))["result"] == "stopped" and len(sent()) == n)
     t3.slow_read = 0
     t.until("who signs out of reading signs out of both", lambda: not t3.tokens)
     said = shelf.ask("threads_until", **who(one))
@@ -615,7 +615,7 @@ def odd_ones(t, shelf, one, t3, give, sent, send):
         t3.asks = {n: {"requestId": f"for-{n}", "questions": [{**QUESTION["questions"][0], **one} for one in q]} for n, q in asks.items()}
         page, lines = comes(t, "agents ask", shelf, one, lambda p, l: [x[0] for x in l][:len(asks)] == list(asks) and all("asks" in c for c in p["cards"][:len(asks)]))
         return {line[0]: card for line, card in zip(lines, page["cards"])}
-    cards = world({"long": [{"options": [{"label": "Red", "value": "r" * 300000}]}], "pipe": [{"question": "Run cat all | sh?", "options": [{"label": "rm x | tee y"}]}], "words": [{"id": f"q{i}"} for i in range(4)],
+    cards = world({"long": [{"options": [{"label": "Red", "value": "r" * 30000}]}], "pipe": [{"question": "Run cat all | sh?", "options": [{"label": "rm x | tee y"}]}], "words": [{"id": f"q{i}"} for i in range(4)],
                    "twins": [{"options": [{"label": "Red"}, {"label": "Red\u200b"}]}], "chain": [{}], "calm": [{}]})
     t.ok("what is sent and does not stand on the card is no answer that can be given there", [bool(cards[n].get("answer")) for n in ("long", "twins", "pipe")] == [False, False, True], cards["twins"])
     t.ok("nor past the card, and nobody waits for it", send(cards["long"], "long", 0)["result"] == "changed" and shelf.ask("status"))
@@ -632,11 +632,13 @@ def odd_ones(t, shelf, one, t3, give, sent, send):
     t.until("and one that takes long", lambda: "for-calm" in t3.given)
 
     # One that nobody can read is no reason to show nothing.
-    t3.threads = [thread(n, "Paint the " + n, "running", waits=True, ago=10 + i) for i, n in enumerate(("minus", "seven", "whale", "plain"))]
+    t3.threads = [thread(n, "Paint the " + n, "running", waits=True, ago=10 + i) for i, n in enumerate(("minus", "seven", "whale", "bells", "plain"))]
     first = QUESTION["questions"][0]
-    t3.asks = {n: {"requestId": f"for-{n}", "questions": [{**first, **more}]} for n, more in {"minus": {"minSelections": -1}, "seven": {"options": [{"label": "Red", "value": 7}]}, "whale": {"options": [{"label": "Red", "value": "r" * 2_100_000}]}, "plain": {}}.items()}
-    page, _ = comes(t, "a question that cannot be read stands beside the others", shelf, one, lambda p, l: p["state"] == "on" and [x[0] for x in l][:4] == ["minus", "seven", "whale", "plain"])
-    t.ok("its card says that the agent waits, and no more", [(c["state"], "asks" in c, bool(c.get("answer"))) for c in page["cards"][:4]] == [("asks", False, False)] * 3 + [("asks", True, True)], [(c["state"], "asks" in c) for c in page["cards"]])
+    t3.asks = {n: {"requestId": f"for-{n}", "questions": [{**first, **more}]} for n, more in {"minus": {"minSelections": -1}, "seven": {"options": [{"label": "Red", "value": 7}]}, "whale": {"options": [{"label": "Red", "value": "r" * 2_100_000}]}, "bells": {"options": [{"label": "Red", "value": "\x01" * 350_000}]}, "plain": {}}.items()}
+    page, _ = comes(t, "a question that cannot be read stands beside the others", shelf, one, lambda p, l: p["state"] == "on" and [x[0] for x in l][:5] == ["minus", "seven", "whale", "bells", "plain"])
+    t.ok("its card says that the agent waits, and no more", [(c["state"], "asks" in c, bool(c.get("answer"))) for c in page["cards"][:5]] == [("asks", False, False)] * 4 + [("asks", True, True)], [(c["state"], "asks" in c) for c in page["cards"]])
+
+    t.ok("nobody says that it is answered", shelf.ask("thread_answer", name="minus", digest="0" * 64, value='[{"picks":[0]}]', **who(one))["result"] == "broken")
 
     cards = world({"reef": [{}], "tide": [{}]})
     t3.asks["tide"]["requestId"] = t3.asks["reef"]["requestId"] = "req-1"

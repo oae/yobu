@@ -220,7 +220,8 @@ who listens.
 - **The first list may be `partial`**: only those that somebody works on. The daemon keeps the others that it had, and shows none before it
   has had all once or hears with `more` that they could not be fetched.
 - A question that cannot be read at one look stays as it was at the last one (`asked_in`): somebody may be writing at it. Only when T3 Code says that
-  it is gone it goes. One that makes no sense here, or is too large (`ASKED`), leaves the thread waiting without its words and spoils nothing else.
+  it is gone it goes. One that makes no sense here, or is too large (`ASKED`), leaves the thread waiting without
+  its words; the other threads are as they are.
 - **No sign-in is left that nobody has.** `signin` gives a new one back unless the daemon says that it is kept. One that is given up goes to the
   option `signout` before `signout` starts, and leaves it when that says `over`; what is still there is tried again once at each opening. Where nobody could
   try again (`last`, and what `signin` gives back itself) `yobu-link` goes on for five minutes.
@@ -233,7 +234,8 @@ On the shelf the question is open on its card (`App.quiz`). While it is, the key
 still. Enter counts only for what stood in a frame that was shown (`Quiz.stood`), and not in the 0.4 s after a step unless something was given
 since (`quiz_meant`), nor while an input method still has letters. What was given is kept until the shelf closes, unless it was sent.
 An answer on its way (`Flight`) has it for longer: what was not sent, or may not have arrived, is said also when the card or the shelf is closed
-(`untold`; the shelf comes back for it), and what was not sent is still on the card at the next opening.
+(`untold`; the shelf comes back for it). What was not sent is on the card again at the next opening if that comes within ten minutes
+(`KEEPS`) and the card still has the same question.
 
 In the daemon `threads.blood` keeps what came, in memory alone, and has the plugin put it in order (`threads_question`: title, project and
 `STATE;MINUTES` of each). It answers with their numbers alone: a project may be called anything, so it is never a heading. One plugin for

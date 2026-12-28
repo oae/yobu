@@ -13,7 +13,7 @@ struct Draft { picks: Vec<u32> = [], field: Field = Field { many_lines: true }, 
 enum Phase { Ask, Check, Secret, Over }
 /// An answer on its way: the question that it is for, and in few words what it says. `before`: it was given earlier, and what somebody
 /// has just tried to send went nowhere. `drafts`: what was given, until it is known that it has arrived.
-struct Flight { plugin: i64, turn: i64, thread: str, request: str, digest: str, words: str, drafts: Vec<Draft>, before: bool = false }
+struct Flight { plugin: i64, turn: i64, thread: str, request: str, digest: str, title: str, words: str, drafts: Vec<Draft>, before: bool = false }
 /// Which of them something was asked about, or was sent for.
 pub struct Asking { thread: str, request: str, asked: bool }
 
@@ -138,6 +138,7 @@ fn Quiz.tells(q: Quiz) -> (str, str, str, bool) {
         "changed" => ("failed", "Not sent: the question has changed.", "Look at it again.", true)
         "weak" => ("failed", "Not sent: this agent can do more than your sign-in.", "Answer it in T3 Code, or sign in for answers again with “Full access”.", true)
         "expired" => ("failed", "Not sent: your sign-in for answers has ended.", "Sign in again in Settings. $still", true)
+        "stopped" => ("failed", "Not sent: you signed out, or the plugin is off.", still, true)
         "off" => ("failed", "Not sent: T3 Code isn’t running.", still, true)
         "other" => ("failed", "Not sent: another program answers where T3 Code was.", still, true)
         "gone" => ("failed", "Not sent: Yobu could not start that.", still, true)
@@ -222,7 +223,11 @@ fn App.check_quiz(mut a: App, i: u64) needs { Sys } {
     // Whoever cannot see the threads does not know.
     if k.state != "on" || a.sources[i].list is .None { return }
     let there = false
-    for x in k.all { if x.id == q.name && x.line is .Some(_) && x.card.asks is .Some(asked) { there = asked.digest() == q.digest } }
+    for x in k.all {
+        if x.id != q.name || x.line is .None { continue }
+        // One that asks without words here: it may be the same question.
+        if x.card.asks is .Some(asked) { there = asked.digest() == q.digest } else if x.card.state == "asks" { return }
+    }
     if !there { a.end_quiz("answered") }
 }
 /// Goes to T3 Code with it.
@@ -467,7 +472,7 @@ fn App.send_quiz(mut a: App, sure: bool) needs { Sys } {
     let p = yobu.base.Params { plugin: .Some(a.quiz.plugin), turn: .Some(a.quiz.turn), name: a.quiz.name.clone(), digest: a.quiz.digest.clone(), value: .Some(std.json.encode(all)), active: if sure { .Some(true) } else { .None } }
     if !a.send("thread_answer", p, .Answer) { a.end_quiz("gone"); return }
     a.talk.answers.push(Asking { thread: a.quiz.name.clone(), request: a.quiz.asked.request.clone(), asked: false })
-    a.quiz.flying.push(Flight { plugin: a.quiz.plugin, turn: a.quiz.turn, thread: a.quiz.name.clone(), request: a.quiz.asked.request.clone(), digest: a.quiz.digest.clone(), words: a.quiz.sent.clone(), drafts: a.quiz.drafts.clone() })
+    a.quiz.flying.push(Flight { plugin: a.quiz.plugin, turn: a.quiz.turn, thread: a.quiz.name.clone(), request: a.quiz.asked.request.clone(), digest: a.quiz.digest.clone(), title: a.quiz.title.clone(), words: a.quiz.sent.clone(), drafts: a.quiz.drafts.clone() })
     a.quiz.before = false
     a.end_quiz("sending")
 }
@@ -506,16 +511,33 @@ fn App.answer_ended(mut a: App, thread: str, request: str, said: str) needs { Sy
     // Somebody has gone on, and thinks that it was sent. If that is not so they hear it, also when the shelf is closed: it comes back.
     a.quiz.kept.retain(|x| x.0 != f.thread || x.1 != f.digest)
     if result != "sent" && result != "unknown" { a.quiz.kept.push((f.thread.clone(), f.digest.clone(), f.drafts.clone())) }
-    let words = untold(result, f.before)
+    let words = untold(f, result)
     if words == "" { return }
+    // One after the other would show the last of them alone.
+    a.talk.untold = if a.note_until is .Some(_) && a.note != "" && a.note == a.talk.told { a.talk.untold + 1 } else { 1 }
+    if a.talk.untold > 1 { words = "${a.talk.untold} of your answers were not sent, or may not have arrived. Check those threads." }
+    a.talk.told = words.clone()
+    a.talk.keep_till = std.sys.Clock.now() + KEEPS
     if a.open { a.tell(words)? } else { a.complain(words)? }
 }
+/// So long a closed shelf stays for what was given and not sent.
+const KEEPS: u64 = 600 * SECOND
+/// Whether it has something for the person to come back to.
+fn App.holds_answer(a: App, now: u64) -> bool { !a.quiz.kept.is_empty() && a.talk.daemon.open() && now < a.talk.keep_till }
 /// What has to be said of an answer whose card is closed, "" when all is well.
-fn untold(result: str, before: bool) -> str {
+fn untold(f: Flight, result: str) -> str {
+    let name = "“${short_of(f.title, 24)}”"
+    let no = "Answer not sent to $name"
     match result {
-        "sent" => if before { "An earlier answer was sent. This one was not." } else { "" }
-        "unknown" => if before { "This answer was not sent. Whether an earlier one arrived is unknown." } else { "Your answer may not have arrived. Check the thread." }
-        "answered" => "Your answer was not sent: that question is no longer open."
-        _ => "Your answer was not sent. It is still on the card."
+        "sent" => if f.before { "An earlier answer to $name was sent, this one was not." } else { "" }
+        "unknown" => if f.before { "$no. An earlier one may have arrived." } else { "Your answer to $name may not have arrived." }
+        "answered" => "$no: it is no longer asked."
+        "changed" => "$no: the question has changed."
+        "expired" => "$no: your sign-in has ended."
+        "stopped" => "$no: you signed out or switched it off."
+        "weak" => "$no: your sign-in is not enough for it."
+        "other" => "$no: another program answers there."
+        "off" => "$no: T3 Code isn’t running. It is still here."
+        _ => "$no. It is still on the card."
     }
 }

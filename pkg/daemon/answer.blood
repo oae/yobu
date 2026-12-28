@@ -1,7 +1,8 @@
 /// Answers to the questions of agents. They need a sign-in of their own, apart from the one that only reads: T3 Code has none that can
 /// do nothing but answer, so this one could also start, message and stop agents. Yobu hands it to `yobu-link` for one thing: to send
 /// the answer that the person has just given on the shelf to the question that they saw there, once. Whether that worked is remembered
-/// until Yobu ends, so that nothing is sent twice because nobody knew.
+/// until Yobu ends, so that nothing is sent twice because nobody knew. What it can be: "sending", "sent", "stopped" when it was held back
+/// here, and `yobu.base.FAULTS` and `UNSENT`.
 namespace yobu.daemon
 
 /// Where that sign-in lies among the options of the plugin.
@@ -121,8 +122,9 @@ fn App.thread_answer(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails
     let given = std.json.decode<Vec<yobu.base.Given>>(p.value ?? "") catch { std.json.Bad { .. } => fail fault("invalid request") }
     let its: Option<yobu.base.Thread> = a.threads.all.find(|t| t.id == p.name)
     let asks: Option<yobu.base.Asked> = if its is .Some(t) { t.asks.clone() } else { .None }
-    // Whoever does not see the threads does not know whether it is still asked.
-    let .Some(q) = asks else { return said_so(if a.threads.state == "on" { "answered" } else if a.signed(one.plugin)? is .None { "expired" } else { "broken" }) }
+    // Whoever does not see the threads, or the words of the question, does not know whether it is still asked.
+    let blind = if its is .Some(t) { t.state == "asks" } else { false }
+    let .Some(q) = asks else { return said_so(if blind { "broken" } else if a.threads.state == "on" { "answered" } else if a.signed(one.plugin)? is .None { "expired" } else { "broken" }) }
     // It is looked at again here, however long the shelf has shown it.
     if tidy_question(q).digest() != p.digest || !all_shown(q) { return said_so("changed") }
     let was = a.answer_to(p.name, q.request)
@@ -204,8 +206,10 @@ fn App.note_result(mut a: App, s: Sending, result: str) {
 /// The plugin is off, gone or another one. What is sent already cannot be taken back; everything else is not sent.
 fn App.answers_stop(mut a: App, plugin: i64) needs { Sys } {
     if a.answering.plugin == plugin { a.answers_end(); a.answering.state = "" }
+    // What it has said until now counts: it may have sent it already.
+    for s in a.answering.sends.clone() { if s.plugin == plugin && !s.going { let _ = a.on_answer(s.fd) } }
     let some = false
-    for s in a.answering.sends.clone() { if s.plugin == plugin && !s.going { a.forget(s.fd); a.note_result(s, "broken"); some = true } }
+    for s in a.answering.sends.clone() { if s.plugin == plugin && !s.going { a.forget(s.fd); a.note_result(s, "stopped"); some = true } }
     a.answering.sends.retain(|s| s.plugin != plugin || s.going)
     if some { let _ = a.tell(yobu.base.Event { event: "answered" }) }
 }
