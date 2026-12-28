@@ -43,7 +43,8 @@ Same as today, same shapes: `query`, `action`, `url_source`, `settings_get`,
 `settings_update`, `vision_details`, `vision_command`, `vision_activity`, `status`.
 `query` also takes `kind`: one of the item kinds, or `favorite`; `limit` may be up to 1000. Of clips copied in the
 same second the newest comes first. The shelf's own connection also gets `has`, the kinds there are clips of (`favorite`
-first), and nobody else does. An item has `metadata.made`, the name of the plugin that made it ("" when a damaged page took
+first), and nobody else does. With `"count":true` the answer has `total`, how many clips there are for these words and this kind; 1000 is
+"1000 or more". An item has `metadata.made`, the name of the plugin that made it ("" when a damaged page took
 the name), and `metadata.quiet` when its link is a plugin's: `open` is not in its `actions` then, and it is not looked up.
 While there is a history file that cannot be opened nobody knows which links are, so all of them are quiet.
 `ingest`, `thumbnail`, `file_preview` and the hidden CLI commands for them are gone: capture is in the daemon, previews come
@@ -595,6 +596,7 @@ Store.memory_only(s) -> bool, Store.warning(s) -> Option<str>
 Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fresh: bool, rest: u64 }   // dedupe, then retention if fresh; a text is judged up to `rest`, 0 is all that is needed; c.theme comes back as metadata.theme
 Store.look(s, query: str, kind: str, limit: u64, now: i64, images: bool) -> Vec<Item>   // complete items: actions, icons, prettified code preview; without `images` nothing that was read in pictures
 Store.query(..)                                     // the same with `images`
+Store.tally(s, query, kind, now, images) -> u64     // how many `look` finds, 1000 also when there are more
 Store.kinds(s) -> Vec<str>                          // the kinds that there are clips of, and `favorite`
 Store.payload(s, id: i64) -> Option<Stored { mime: str, kind: str, bytes: Vec<u8>, created: i64, sensitive: bool }>
 Store.touch(s, id, now)                             // copied again from history: created_at and updated_at = now

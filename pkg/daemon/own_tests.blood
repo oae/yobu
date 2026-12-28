@@ -96,6 +96,36 @@ test "the clipboard switched off: nobody gets at a clip, but it can still be del
     }
 }
 
+test "a search says how many there are when it is asked to, and no more than it may find" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Fixed(at_home(dir.path())?) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            let picture = yobu.base.Capture { mime: "image/png", kind: "image", title: "Image", preview: "", payload: .Some([1]), size: 1, placeholder: false, sensitive: false, source: yobu.base.Source {} }
+            let id = a.store.insert(picture, a.config, wall_seconds())?.id
+            let _ = a.store.vision_enqueue(id, "capture", 1)?
+            let .Some(j) = a.store.vision_next(0)? else { fail yobu.base.Fault { why: "no job" } }
+            let _ = a.store.vision_finish(yobu.base.JobResult { job: "vision", id: "$id", revision: j.revision, ocr_text: "a needle", ocr_model: "o", object_model: "m" }, 1)?
+            let asked: Vec<(str, u64, Option<u64>)> = [
+                ("", 3, .None), ("\"count\":false", 3, .None), ("\"count\":true", 3, .Some(3)), ("\"count\":true,\"limit\":1", 1, .Some(3)), ("\"count\":true,\"limit\":3", 3, .Some(3)), ("\"count\":true,\"limit\":0", 1, .Some(3))
+                ("\"count\":true,\"limit\":1,\"query\":\" needle \"", 1, .Some(2)), ("\"count\":true,\"limit\":1,\"kind\":\"url\"", 1, .Some(1)), ("\"count\":true,\"limit\":1,\"query\":\"none\"", 0, .Some(0))
+            ]
+            for (params, items, total) in asked {
+                let q = std.json.decode<yobu.base.QueryResponse>(hears(mut a, 0, "query", params))?
+                assert q.items.len() == items && q.total == total
+            }
+            // What stands in a picture is not counted either when nobody may look there.
+            std.sys.Fs.make_dir_all(yobu.base.config_dir())?
+            std.sys.write_text(yobu.base.config_path(), "[vision]\nenabled = false\n")?
+            assert std.json.decode<yobu.base.QueryResponse>(hears(mut a, 0, "query", "\"count\":true,\"limit\":1,\"query\":\"needle\""))?.total == .Some(1)
+            std.sys.write_text(yobu.base.config_path(), "[clipboard]\nenabled = false\n")?
+            assert hears(mut a, 0, "query", "\"count\":true") == OFF
+        }
+    }
+}
+
 test "answers: bytes follow their own line, whatever else the shelf is told" {
     provide { std.Unsafe, Real } {
         let dir = std.r#test.TempDir.new()?

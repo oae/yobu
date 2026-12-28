@@ -1088,6 +1088,10 @@ test "every search answers the same rows in the same order as the older program"
                 assert some == [i.id.clone() for i in s.query(q, only, 1000, now)?] && (only == "url" || some.len() > 0 || q == "ocr:cafe")
             }
         }
+        // And there are as many as are found, with the pictures and without them.
+        for q in queries { for (only, images) in [("", true), ("", false), ("favorite", true), ("image", true), ("image", false), ("oversize", true)] {
+            assert s.tally(q, only, now, images)? == s.look(q, only, 1000, now, images)?.len()
+        } }
         s.db.exec("DROP INDEX clips_list_idx; DROP INDEX clips_meta_idx;")?
         let n: u64 = 0
         let rows: u64 = 0
@@ -1101,12 +1105,50 @@ test "every search answers the same rows in the same order as the older program"
     }
 }
 
+test "how many there are: those that are over do not count, and neither does what stands in pictures when nobody may look there" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let a = add(mut s, text("a lantern on the pier"), 10)?
+        let b = add(mut s, image("a picture"), 11)?
+        let gone = add(mut s, oversize(9), 12)?
+        s.rename(gone, "lantern", 12)?
+        s.set_favorite(a, true, 12)?
+        assert s.vision_enqueue(b, "capture", 13)? && s.vision_next(0)? is .Some(j) && s.vision_finish(result(b, j.revision, "lantern", [seen("dog", 0.5, 1)]), 13)?
+        let over: i64 = 12 + 24 * 3600
+        for (words, kind, images, before, after) in [
+            ("", "", true, 3u64, 2u64), ("lantern", "", true, 3, 2), ("lantern", "", false, 2, 1), ("ocr:lantern", "", true, 1, 1), ("ocr:lantern", "", false, 0, 0), ("object:dog", "", true, 1, 1), ("object:dog", "", false, 0, 0)
+            ("", "favorite", true, 1, 1), ("lantern", "image", true, 1, 1), ("lantern", "image", false, 0, 0), ("lantern", "oversize", true, 1, 0), ("&&& ...", "", true, 0, 0), ("boat", "", true, 0, 0)
+        ] {
+            for (now, many) in [(over - 1, before), (over, after)] { assert s.tally(words, kind, now, images)? == many && s.look(words, kind, 1000, now, images)?.len() == many }
+        }
+    }
+}
+
+test "how many there are: up to a thousand" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let _ = add(mut s, text("a lantern"), 1)?
+        s.db.exec("""
+            WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<999)
+            INSERT INTO clips(digest,mime,kind,title,preview,payload,size,source_id,source_name,source_icon,source_confidence,created_at,updated_at)
+              SELECT randomblob(32),mime,kind,title,preview,payload,size,source_id,source_name,source_icon,source_confidence,i,i FROM n,clips WHERE id=1
+            """)?
+        for many in [999u64, 1000, 1000] {
+            for words in ["", "lan"] { assert s.tally(words, "", 2000, true)? == many && s.look(words, "", 1000, 2000, true)?.len() == many }
+            let _ = s.insert(text("lantern $many ${s.counts()?.items}"), yobu.base.Config { max_unpinned_items: 5000 }, 2000)?
+        }
+        assert s.counts()?.items == 1002
+    }
+}
+
 test "listing, retention and counting never read a payload" {
     provide { Sqlite } {
         let s = Store.memory("")?
         defer Store.close(move s)
         // Only the 200 chosen cards and their relations may touch the table, by id.
-        for sql in [list_sql(""), list_sql(only_sql("url")), search_sql("$IN_CLIPS UNION ALL $IN_IMAGES?1", ""), search_sql(IN_CLIPS, only_sql("url")), "SELECT id,size $LOOSE", OLDEST] {
+        for sql in [list_sql(""), list_sql(only_sql("url")), search_sql("$IN_CLIPS UNION ALL $IN_IMAGES?1", ""), search_sql(IN_CLIPS, only_sql("url")), tally_sql("", ""), tally_sql("", only_sql("url")), tally_sql("$IN_CLIPS UNION ALL $IN_IMAGES?1", ""), tally_sql(IN_CLIPS, only_sql("url")), "SELECT id,size $LOOSE", OLDEST] {
             let st = s.db.prepare("EXPLAIN QUERY PLAN $sql")?
             defer Stmt.close(move st)
             while st.step()? {
