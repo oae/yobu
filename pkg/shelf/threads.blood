@@ -27,6 +27,8 @@ pub struct Known {
     pieces: Vec<(u32, str)> = []
     /// It could not look for them.
     failed: bool = false
+    /// Since the shelf opened the daemon was asked for them, so it asks T3 Code.
+    live: bool = false
 }
 /// `line`: where it stands in the list, none for one that only the search has found, or that is gone.
 struct One { id: str, title: str, card: yobu.base.ThreadCard, line: Option<u32> = .None }
@@ -243,6 +245,8 @@ fn App.threads_came(mut a: App, i: u64, had: str, r: yobu.base.Reply, raw: std.b
     let page: Option<yobu.base.ThreadsPage> = if d is .Some(x) { x.threads.clone() } else { .None }
     let .Some(d) = d else { a.threads_say(i, "broken"); return }
     let .Some(page) = page else { a.threads_say(i, "broken"); return }
+    // It was asked for before the shelf opened again.
+    if a.open && !a.sources[i].threads.live { a.ask_list(i, a.sources[i].digest.clone()) }
     let was = a.sources[i].threads.state.clone()
     a.sources[i].threads.state = page.state.clone()
     if !a.sources[i].threads.shows() { a.threads_say(i, page.state); return }
@@ -253,7 +257,8 @@ fn App.threads_came(mut a: App, i: u64, had: str, r: yobu.base.Reply, raw: std.b
         if had != a.sources[i].digest { a.ask_list(i, a.sources[i].digest.clone()) }
         new = false
     } else if read is .Some(l) && l.len() == page.cards.len() {
-        if a.sources[i].threads.take(.Some(l), page.cards) { a.lose_list(i) }
+        // What was found goes with the numbers, and is looked for again.
+        if a.sources[i].threads.take(.Some(l), page.cards) { a.lose_list(i); if i == a.src { a.find_later() } }
         a.sources[i].list = .Some(l)
         a.sources[i].digest = d.digest.clone()
         a.sources[i].ready = false
@@ -385,11 +390,11 @@ fn says_of_state(state: str) -> Option<Says> {
         "late" => ("clock", "Nobody answered in the browser", "Sign in again, and choose “Read only” there.", SIGN_IN, true)
         "expired" => ("clock", "Your sign-in expired", "After 30 days, sign in again. Choose “Read only”.", SIGN_IN, true)
         "off" => ("threads", "T3 Code isn’t running", "Start T3 Code, then try again.", TRY_AGAIN, true)
-        "other" => ("shield", "Another program answers where T3 Code was", "Yobu stopped the connection. Check T3 Code.", TRY_AGAIN, true)
+        "other" => ("shield", "Another program answers where T3 Code was", "Yobu stopped the connection. If you installed T3 Code anew, sign in again.", TRY_AGAIN, true)
         "on" | "waiting" => return .None
         _ => ("warning", "Yobu could not read your threads", "T3 Code may be another version now.", TRY_AGAIN, true)
     }
-    .Some(Says { marks: [mark.clone(), "folder", "agent"], title: title.clone(), hint: hint.clone(), ways: [way.clone()], bad, still: way == STOP_SIGNING })
+    .Some(Says { marks: [mark.clone(), "folder", "agent"], title: title.clone(), hint: hint.clone(), ways: if state == "other" { [way.clone(), SIGN_IN.clone()] } else { [way.clone()] }, bad, still: way == STOP_SIGNING })
 }
 fn page_of(mark: str, title: str, hint: str, ways: Vec<str>) -> Says { Says { marks: [mark.clone(), "folder", "agent"], title: title.clone(), hint: hint.clone(), ways: ways.clone() } }
 fn App.says_of_threads(a: App, i: u64) -> Says {
@@ -634,27 +639,21 @@ fn App.ask_signed(mut a: App) needs { Sys } {
     let .Some(x) = a.row_named(a.prefs.one.name) else { return }
     if x.ability == "threads" && x.plugin != 0 { let _ = a.send("threads_until", yobu.base.Params { plugin: .Some(x.plugin), turn: .Some(x.turn) }, .Until) }
 }
-@derive(std.Json, Copy)
-struct Until { since: i64, until: i64 }
 fn App.signed_came(mut a: App, r: yobu.base.Reply) needs { Sys } {
     let .Some(x) = a.row_named(a.prefs.one.name) else { return }
     if !r.ok || a.prefs.root == 0 || x.ability != "threads" { return }
-    let .Ok(it) = try std.json.decode<Option<Until>>(r.data) else { return }
-    a.prefs.one.signed = .Some(if it is .Some(u) { (u.since, u.until) } else { (0, 0) })
+    let .Ok(it) = try std.json.decode<yobu.base.SignedIn>(r.data) else { return }
+    a.prefs.one.signed = .Some(it)
     // It is under way or it is not: the button says that too.
     if a.prefs.page == ONE_PAGE { a.prefs.built = .None; a.prefs.dirty = true }
 }
-/// How it stands with the source that this page is about; "" when nobody has asked yet.
-fn App.threads_state(a: App) -> str {
-    for s in a.sources { if s.card.name == a.prefs.one.name && is_threads(s.card) { return s.threads.state.clone() } }
-    ""
-}
-fn put_signin(mut out: Vec<Line>, signed: Option<(i64, i64)>, state: str) {
+fn put_signin(mut out: Vec<Line>, signed: Option<yobu.base.SignedIn>) {
     out.push(group("Threads", ""))
-    let .Some((since, until)) = signed else { return }
-    if state == "signing" { out.push(deed("signstop", "Waiting for the browser…", "Choose “Read only” on the T3 Code page.", "Cancel")) }
-    else if until == 0 { out.push(deed("signin", "Not signed in", "Your browser opens. Choose “Read only” on the T3 Code page.", "Sign in")) }
-    else { out.push(deed("signout", "Read only", "${if since > 0 { "Signed in since ${day_of(since)} · " } else { "" }}Until ${day_of(until)}", "Sign out")) }
+    let .Some(s) = signed else { return }
+    if s.state == "signing" { out.push(deed("signstop", "Waiting for the browser…", "Choose “Read only” on the T3 Code page.", "Cancel")) }
+    else if s.since == 0 { out.push(deed("signin", "Not signed in", "Your browser opens. Choose “Read only” on the T3 Code page.", "Sign in")) }
+    else { out.push(deed("signout", "Read only", "Signed in since ${day_of(s.since)}${if s.until > 0 { " · Until ${day_of(s.until)}" } else { "" }}", "Sign out")) }
+    if s.left { out.push(words("left", "T3 Code could not be told that you signed out. Yobu tries again the next time you look at your threads.")) }
     out.push(words("says", "In Threads, T3 Code searches messages. In Search all, Yobu searches titles on this computer."))
 }
 fn App.sign_there(mut a: App, key: str) needs { Sys } {

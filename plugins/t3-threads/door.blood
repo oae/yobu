@@ -11,13 +11,6 @@ pub struct Thread {
 }
 /// It asks something; needs a permission; an agent works in it; it is done, failed, was stopped; nothing has run in it yet.
 pub enum State { Asks, Permission, Working, Done, Failed, Stopped, New }
-/// Where one of them stands. The first is shown first. One that is left out is shown after the others.
-pub struct Placed {
-    /// Its number in what came in, from 0.
-    pub which: u64
-    /// The tab it is under, "" for none. At most 64 different ones; the largest have tabs.
-    pub group: str = ""
-}
 
 extern service Door { fn say(kind: u8, bytes: [u8]) = "plug_say" }
 
@@ -38,22 +31,13 @@ fn state_of(s: str) -> State { match s { "asks" => .Asks, "permission" => .Permi
         let rest = words(all, mut at).split(";")
         threads.push(Thread { title, project, state: state_of(rest[0]), minutes: std.num.parse_u64(rest[1]) ?? 0 })
     }
-    let groups: Vec<str> = []
     let out = std.bytes.Bytes.new()
-    for p in arrange(threads) {
-        let g: u64 = 0
-        if p.group != "" {
-            while g < groups.len() && groups[g] != p.group { g += 1 }
-            if g == groups.len() { groups.push(p.group.clone()) }
-            g += 1
-        }
-        // More than that ends the plugin.
-        assert p.which < n && g <= 64
-        out.push_u32_le(p.which.to_u32() | g.to_u32() << 16)
+    // No headings: the tabs are the projects.
+    out.push_u32_le(0)
+    for which in arrange(threads) {
+        // Another number ends the plugin.
+        assert which < n
+        out.push_u32_le(which.to_u32())
     }
-    let whole = std.bytes.Bytes.new()
-    whole.push_u32_le(groups.len().to_u32())
-    for g in groups { whole.push_u32_le(g.len().to_u32()); whole.push_str(g) }
-    whole.push_bytes(out.view_of())
-    provide { Door } { Door.say('E', whole.view_of()) }
+    provide { Door } { Door.say('E', out.view_of()) }
 }

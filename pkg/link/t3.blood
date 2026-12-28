@@ -51,7 +51,7 @@ fn result_in(body: [u8], id: u64) -> Vec<u8> fails { std.json.Bad, yobu.base.Fau
 }
 
 /// What `yobu-link threads` knows between two looks.
-struct Desk { server: Server, projects: Map<str, str> = Map.new(), live: Vec<yobu.base.Thread> = [], past: Vec<yobu.base.Thread> = [], more: bool = false, full: bool = false }
+struct Desk { server: Server, projects: Map<str, str> = Map.new(), live: Vec<yobu.base.Thread> = [], past: Vec<yobu.base.Thread> = [], more: bool = false, full: bool = false, nameless: Set<str> = Set.new() }
 
 /// Every page of a list, up to `most` of its rows, to `take`. Whether there are more.
 fn Server.pages(mut s: Server, tool: str, with: str, key: str, most: u64, mut out: Vec<Vec<u8>>) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
@@ -80,16 +80,20 @@ fn Desk.rows(mut d: Desk, settled: bool, most: u64) -> Vec<yobu.base.Thread> nee
     out
 }
 
+/// `rows`, and the projects again when one is in a project that nobody has heard of. Is there none after that either, it is not asked for again.
+fn Desk.named(mut d: Desk, settled: bool, most: u64) -> Vec<yobu.base.Thread> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+    let out = d.rows(settled, most)?
+    if !out.any(|t| t.project == "" && !d.nameless.contains(t.id)) { return out }
+    d.name_projects()?
+    out = d.rows(settled, most)?
+    for t in out { if t.project == "" { d.nameless.insert(t.id.clone()) } }
+    out
+}
+
 /// Looks at the threads that somebody works on, and once at all others, which only change by becoming one of these again.
 fn Desk.look(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
-    let live = d.rows(false, 300)?
-    // One in a project that nobody has heard of, or one that is gone.
-    let news = live.any(|t| t.project == "") && d.projects.is_empty()
+    let live = d.named(false, 300)?
     let gone = d.live.any(|t| !live.any(|x| x.id == t.id))
-    if news || d.projects.is_empty() || live.any(|t| t.project == "") {
-        d.name_projects()?
-        live = d.rows(false, 300)?
-    }
     let asked: u64 = 0
     for i in 0..live.len() {
         if live[i].state != "asks" { continue }
@@ -107,11 +111,11 @@ fn Desk.news(mut d: Desk) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Clock,
 }
 /// Those that nobody works on any more.
 fn Desk.others(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
-    d.past = d.rows(true, yobu.base.THREADS_MOST) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "broken" }, _ => ? }
+    d.past = d.named(true, yobu.base.THREADS_MOST) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "broken" }, _ => ? }
     d.full = true
 }
 fn Desk.all(d: Desk) -> yobu.base.Threads {
-    let out = yobu.base.Threads { threads: d.live.clone(), more: d.more }
+    let out = yobu.base.Threads { threads: d.live.clone(), more: d.more, partial: !d.full }
     for t in d.past { if !d.live.any(|x| x.id == t.id) { out.threads.push(t.clone()) } }
     out
 }

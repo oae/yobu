@@ -209,10 +209,27 @@ fn holder(inode: str) -> str needs { std.sys.Fs } {
         for f in std.sys.Fs.list("$dir/fd") ?? [] {
             if (std.sys.Fs.read_link("$dir/fd/${f.name}") ?? "") != is { continue }
             let group = (std.text.from_utf8_lossy(std.sys.Fs.read("$dir/cgroup") ?? [])).trim()
-            return service_of(group) ?? "file:${std.sys.Fs.read_link("$dir/exe") ?? return ""}"
+            if service_of(group) is .Some(unit) { return unit }
+            let words = [w.clone() for w in std.text.from_utf8_lossy(std.sys.Fs.read("$dir/cmdline") ?? []).split("\0")]
+            return program_of(std.sys.Fs.read_link("$dir/exe") ?? return "", words, std.sys.Fs.read_link("$dir/cwd") ?? "")
         }
     }
     ""
+}
+/// A program by its file, as it is called after an update or another start as well. One that runs what others wrote, such as Node, is
+/// that together with the file that it runs: `words` is how it was started, `cwd` where.
+fn program_of(exe: str, words: [str], cwd: str) -> str {
+    let file = if exe.ends_with(" (deleted)") { exe[0..exe.len() - 10].clone() } else { exe.clone() }
+    // An AppImage lies in a folder with another end of its name each time.
+    let parts = [if p.starts_with(".mount_") && p.len() > 13 { p[0..p.len() - 6].clone() } else { p.clone() } for p in file.split("/")]
+    let out = "file:${std.text.join(parts, "/")}"
+    let name = parts[parts.len() - 1].clone()
+    if !["node", "bun", "deno", "python", "perl", "ruby", "electron"].any(|n| name.starts_with(n)) { return out }
+    for i in 1..words.len() {
+        if words[i] == "" || words[i].starts_with("-") { continue }
+        return "$out ${if words[i].starts_with("/") { words[i].clone() } else { "$cwd/${words[i]}" }}"
+    }
+    out
 }
 /// The service that a control group is of. `app-NAME@RANDOM.service` counts without what is random.
 fn service_of(group: str) -> Option<str> {

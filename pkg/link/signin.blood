@@ -4,6 +4,8 @@ namespace yobu.link
 
 /// The person has this long.
 const SIGN_TIME: u64 = 300_000_000_000
+/// And whoever knocks has this long to say what they want.
+const KNOCK: u64 = 2_000_000_000
 const READ_ONLY: str = "orchestration:read"
 const SMALL: u64 = 65536
 
@@ -44,6 +46,8 @@ fn sign_in(ask: yobu.base.LinkAsk, chan: std.os.Fd) -> yobu.base.Signed needs { 
     let broken = yobu.base.Fault { why: "broken" }
     let w = Wire { to: local(ask.at)? }
     let where = doors(mut w)?
+    // From here on it is this program and no other.
+    w.who = w.is.clone()
     let ear = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 }, std.sys.ListenOptions {}) catch { _ => fail broken }
     defer std.sys.Net.close(move ear) ?? ()
     let back = "http://127.0.0.1:${std.sys.Net.local_port(ear) catch { _ => fail broken }}/signed-in"
@@ -54,6 +58,8 @@ fn sign_in(ask: yobu.base.LinkAsk, chan: std.os.Fd) -> yobu.base.Signed needs { 
     let hash = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(proof)), .UrlNoPad)
     let page = form([("response_type", "code"), ("client_id", client.clone()), ("redirect_uri", back.clone()), ("code_challenge", hash), ("code_challenge_method", "S256"), ("state", state.clone()), ("resource", ask.at.clone())])
     tell(chan, yobu.base.LinkSays { open: "${where.authorize}?$page" })?
+    // The person takes longer than a server keeps a connection, and what comes now is sent once only.
+    w.shut()
     let code = answer_of(ear, chan, state, w.to.origin)?
     let got = w.post(where.token.path, "application/x-www-form-urlencoded", form([("grant_type", "authorization_code"), ("code", code), ("redirect_uri", back), ("client_id", client), ("code_verifier", proof), ("resource", ask.at.clone())]))?
     if got.status != 200 { fail broken }
@@ -70,9 +76,10 @@ fn sign_in(ask: yobu.base.LinkAsk, chan: std.os.Fd) -> yobu.base.Signed needs { 
 
 fn token_in(c: std.json.Cursor) -> (str, str, i64) fails { std.json.Bad } { (c.str_or("access_token", "")?, c.str_or("scope", "")?, c.i64_or("expires_in", 0)?) }
 
-/// Gives a sign-in back, so that nobody can use it any more.
+/// Gives a sign-in back, so that nobody can use it any more. A server that does not know it has nothing to forget.
 fn sign_out(mut w: Wire, where: Doors, token: str) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
-    let _ = w.post(where.revoke.path, "application/x-www-form-urlencoded", form([("token", token.clone())]))?
+    let said = w.post(where.revoke.path, "application/x-www-form-urlencoded", form([("token", token.clone())]))?
+    if said.status >= 500 { fail yobu.base.Fault { why: "broken" } }
 }
 
 /// Waits for the browser to come back with a code. Anybody on this computer can knock here: only what has our `state` counts, and
@@ -108,9 +115,10 @@ fn answer_of(ear: std.os.Fd, chan: std.os.Fd, state: str, issuer: str) -> str ne
 const STYLE: str = "<!doctype html><meta name=color-scheme content=\"light dark\"><title>Yobu</title><style>body{font:18px system-ui;display:grid;place-items:center;height:90vh;margin:0}</style>"
 
 /// The code in one request, or that the person said no. None for anything that is not the answer.
-fn knock(one: std.os.Fd, state: str, issuer: str) -> Option<Result<str, yobu.base.Fault>> needs { std.sys.Net } {
+fn knock(one: std.os.Fd, state: str, issuer: str) -> Option<Result<str, yobu.base.Fault>> needs { std.sys.Net, std.sys.Clock } {
     let b = std.bytes.Bytes.new()
-    while after_head(b.view_of()) == 0 { if b.len() > HEAD || (std.sys.Net.recv_upto(one, mut b, 8192) ?? 0) == 0 { return .None } }
+    let end = std.sys.Clock.now() + KNOCK
+    while after_head(b.view_of()) == 0 { if b.len() > HEAD || std.sys.Clock.now() > end || (std.sys.Net.recv_upto(one, mut b, 8192) ?? 0) == 0 { return .None } }
     let line = std.text.from_utf8_lossy(b.view_range(0, std.bytes.find_byte(b.view_of(), 0, b.len(), '\r')))
     if !line.starts_with("GET /signed-in?") || !line.ends_with(" HTTP/1.1") { return .None }
     let query = line[15..line.len() - 9].clone()

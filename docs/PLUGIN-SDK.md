@@ -125,10 +125,11 @@ it an `id` and a `name` of your own. Its `door.blood` has the two types; `yobu p
 
 ## Threads
 
-With `"threads": "t3code"` in place of `actions` a plugin fills the row of cards with the threads of T3 Code. Its one function is again
+With `"threads": "t3code"` in place of `actions` a plugin fills the row of cards with the threads of T3 Code. Its one function gives the
+numbers of them, from 0, in the order in which they are shown:
 
 ```blood
-pub fn arrange(all: Vec<Thread>) -> Vec<Placed>
+pub fn arrange(all: Vec<Thread>) -> Vec<u64>
 ```
 
 | | |
@@ -136,11 +137,9 @@ pub fn arrange(all: Vec<Thread>) -> Vec<Placed>
 | `Thread.title`, `Thread.project` | what they are called there |
 | `Thread.state` | `.Asks`, `.Permission`, `.Working`, `.Done`, `.Failed`, `.Stopped` or `.New` |
 | `Thread.minutes` | since its last change |
-| `Placed.which` | its number in `all`, from 0 |
-| `Placed.group` | the tab it is under, or "" for none. At most 64 different ones; those with the most threads have tabs |
 
-Yobu signs in, asks T3 Code, searches, draws the cards and opens the chosen thread. The plugin gets no message, no question, no address and
-nothing that is typed. What it leaves out stands behind the others, and what does not count is as for applications.
+The tabs are the projects, and Yobu makes them. One plugin at a time can show the threads of T3 Code. Yobu signs in, asks T3 Code, searches, draws the cards and opens the chosen thread. The plugin gets no message, no question, no address and
+nothing that is typed. What it leaves out stands behind the others; a number that is not there or comes twice is as for applications.
 [`plugins/t3-threads`](../plugins/t3-threads) is the one that comes with Yobu. A plugin for another app needs a Yobu that knows that app.
 
 ## What Yobu refuses in an answer

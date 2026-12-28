@@ -219,17 +219,19 @@ plugins are all plausible.
   log. One place is different and says so in its search field: what you type at **T3 Code threads** goes to T3 Code on this computer,
   from two letters on, so that it can look through the messages.
 - **T3 Code threads** is off until you have allowed it and signed in. Yobu's own code asks T3 Code, with a few fixed calls that only
-  read; the code of the plugin gets the title, project, state and minutes of each thread and answers with numbers and headings.
+  read; the code of the plugin gets the title, project, state and minutes of each thread and answers with their numbers in another order.
   - The page of T3 Code opens in your browser. Yobu takes only a sign-in for reading: one that can do more is given back at once, and
-    Yobu says so. It lies in the encrypted history file, counts as long as T3 Code says, today 30 days, and "Sign out" makes T3 Code forget it.
+    Yobu says so. It lies in the encrypted history file, counts as long as T3 Code says, today 30 days, and
+    "Sign out" makes T3 Code forget it. If T3 Code cannot be reached then, the settings say so and Yobu tries again at the next opening.
   - Yobu goes to `127.0.0.1` or `[::1]` and nowhere else. The address is a number that nobody looks up, and no redirect is followed. This
     is plain HTTP, which never leaves the computer. Before the sign-in is sent the kernel is asked who listens there: it has to be the
     program, or the service, that was there when you signed in. Another one gets nothing, and Yobu says so.
-  - Your threads are in the daemon's memory until it ends, in no file and no log. They are fetched while the shelf shows them.
+  - Your threads are in the daemon's memory until it ends, in no file and no log. They are fetched from when
+    the shelf first shows them until it closes.
   - `yobu-link` runs as a service of its own for this, because the daemon has no network. It sees the files of the system as other programs
     do: hiding them from it would also hide who listens.
   - What is not promised: a program that runs as you can read your threads from T3 Code without Yobu. An update can put T3 Code at another
-    place; then Yobu asks you to sign in again.
+    place; then Yobu says that another program answers there, and you decide whether to sign in again.
 - **Applications** is off until you have allowed it, also the one that comes with Yobu. The code of such a plugin gets the names,
   the search words and the kinds of your applications, and answers with up to six headings and a number for each application: its
   place. It does not get what you use, which windows are open, what you type, or where anything lies, and cannot start anything: Yobu

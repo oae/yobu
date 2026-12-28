@@ -211,16 +211,21 @@ who listens.
   revoked at once (`powerful`).
 - `threads` looks every 2 s and says something only when it is another. The words of a search come over the same channel. After `off` it goes on
   trying; after any other fault it ends, and the daemon starts it again only when the person asks (`threads_again`).
+- **The first list may be `partial`**: only those that somebody works on. The daemon keeps the others that it had, and shows none before it
+  has had all once.
+- **No sign-in is left that nobody has.** `signin` gives a new one back unless the daemon says that it is kept. One that is given up goes to the
+  option `signout` before `signout` starts, and leaves it when that says `over`; what is still there is tried again once at each opening.
 
 In the daemon `threads.blood` keeps what came, in memory alone, and has the plugin put it in order (`threads_question`: title, project and
-`STATE;MINUTES` of each). On the shelf's channel:
+`STATE;MINUTES` of each). It answers with their numbers alone: a project may be called anything, so it is never a heading. One plugin for
+threads can be on (`only_one`). On the shelf's channel:
 
 | Request | |
 |---|---|
-| `source_data` | `threads`: a `ThreadsPage` with the state, until when the sign-in counts, and the cards; the list is id, title, project and heading |
+| `source_data` | `threads`: a `ThreadsPage` with the state, until when the sign-in counts, and the cards; the list is id, title and project. `active`: the shelf is open; only then T3 Code is asked |
 | `threads_sign` | `active` true begins a sign-in, false gives it up, without it Yobu signs out |
 | `threads_again` | after `off`, `other` or `broken` |
-| `threads_until` | since when and until when Yobu is signed in, for the settings |
+| `threads_until` | a `SignedIn` for the settings: since when, until when, the state, and whether T3 Code still counts one that was given up |
 | `threads_find`, `threads_found` | words for the messages, and which threads have them |
 | `thread_open` | `name` is the id, `value` the activation token: the link that T3 Code gave for it, as `t3code://`, is opened by systemd |
 

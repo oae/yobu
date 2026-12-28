@@ -14,6 +14,7 @@ struct Ear { got: std.bytes.Bytes = std.bytes.Bytes.new(), over: bool = false }
 fn Ear.hear(mut e: Ear, chan: std.os.Fd) needs { std.sys.Net } {
     if (std.sys.Net.recv_upto(chan, mut e.got, 16384) ?? 0) == 0 || e.got.len() > 65536 { e.over = true }
 }
+fn Ear.has_line(e: Ear) -> bool { std.bytes.find_byte(e.got.view_of(), 0, e.got.len(), '\n') < e.got.len() }
 fn Ear.line(mut e: Ear) -> Option<str> {
     let end = std.bytes.find_byte(e.got.view_of(), 0, e.got.len(), '\n')
     if end == e.got.len() { return .None }
@@ -27,20 +28,28 @@ fn agents(mode: str) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Ran
     let chan = std.os.from_raw(0)
     defer std.sys.Net.close(move chan) ?? ()
     let ear = Ear {}
-    while ear.got.len() == std.bytes.find_byte(ear.got.view_of(), 0, ear.got.len(), '\n') { ear.hear(chan); if ear.over { return } }
+    while !ear.has_line() { ear.hear(chan); if ear.over { return } }
     let ask = std.json.decode<yobu.base.LinkAsk>(ear.line() ?? "") catch { std.json.Bad { .. } => return }
     let done = try {
         match mode {
-            "signin" => { let s = sign_in(ask, chan)?; tell(chan, yobu.base.LinkSays { signed: .Some(s) })? }
-            "signout" => {
-                let w = Wire { to: local(ask.at)?, who: ask.who.clone() }
-                let where = doors(mut w)?
-                sign_out(mut w, where, ask.token)?
+            "signin" => {
+                let s = sign_in(ask, chan)?
+                tell(chan, yobu.base.LinkSays { signed: .Some(s.clone()) }) ?? ()
+                // Without a word it was not kept: the person changed their mind meanwhile, or the daemon is gone. Then nobody has it.
+                while !ear.has_line() && !ear.over { ear.hear(chan) }
+                if !ear.has_line() { forget(ask.at, s.token, s.who)? }
             }
+            "signout" => { forget(ask.at, ask.token, ask.who)?; tell(chan, yobu.base.LinkSays { over: true })? }
             _ => watch_threads(ask, chan, mut ear)?
         }
     }
     if done is .Err(f) { tell(chan, yobu.base.LinkSays { fault: f.why }) ?? () }
+}
+
+fn forget(at: str, token: str, who: str) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+    let w = Wire { to: local(at)?, who: who.clone() }
+    let where = doors(mut w)?
+    sign_out(mut w, where, token)?
 }
 
 /// Looks at the threads again and again, and says so when something is another. A search comes in between.
@@ -70,12 +79,15 @@ fn watch_threads(ask: yobu.base.LinkAsk, chan: std.os.Fd, mut ear: Ear) needs { 
             }
             due = std.sys.Clock.now() + LOOK
         }
-        let ready: Vec<std.sys.PollEvent> = []
-        let now = std.sys.Clock.now()
-        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(if due > now { due - now } else { 0 })) catch { _ => fail broken }
-        if ready.is_empty() { continue }
-        ear.hear(chan)
-        if ear.over { return }
+        // Words may have come together with the first line.
+        if !ear.has_line() {
+            let ready: Vec<std.sys.PollEvent> = []
+            let now = std.sys.Clock.now()
+            let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(if due > now { due - now } else { 0 })) catch { _ => fail broken }
+            if ready.is_empty() { continue }
+            ear.hear(chan)
+            if ear.over { return }
+        }
         // Only the last words count: the person has gone on typing.
         let words = ""
         while ear.line() is .Some(l) { if (try std.json.decode<yobu.base.LinkFind>(l)) is .Ok(f) { words = f.find } }
