@@ -40,7 +40,7 @@ These are screenshots of the program itself in Hyprland, with made-up clips.
 | `yobu` | always, and as the command line tool | capture, encrypted history, search, tray |
 | `yobu-shelf` | from opening until a minute after closing | draws the shelf and the settings window |
 | `yobu-lens` | while there is an image or code to look at | decodes images, runs the models |
-| `yobu-link` | for one link, and only if you allow it | fetches a link's title and picture |
+| `yobu-link` | for one link, or while the shelf shows your threads, and only if you allow it | fetches a link's title and picture, or asks T3 Code on this computer |
 | `yobu-plug` | for one plugin | runs its code on what it is given, without files, network or anything else |
 
 See [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md) and the [plugin SDK](docs/PLUGIN-SDK.md).
@@ -161,6 +161,10 @@ service that is not part of X. It learns which post it is and your internet addr
 [providers.x_pictures]
 network = true
 ```
+
+The plugin **T3 Code threads** shows what your agents work on: which ones wait for you, which ones work, and what they ask. Allow it in the
+settings and sign in once; choose "Read only" on the page that T3 Code opens. Yobu then talks to T3 Code on this computer, nowhere else, and
+only while the shelf is open. Enter opens the chosen thread in T3 Code.
 
 ## Development
 

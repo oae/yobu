@@ -11,7 +11,7 @@ cairo/pango/harfbuzz/fontconfig/xkbcommon (`shelf`; pango brings harfbuzz along)
 | `yobu` | `yobu.daemon` | always; also the CLI | decode images, run models, draw, touch the network |
 | `yobu-shelf` | `yobu.shelf` | from open until 60 s after close | decode images, read the database |
 | `yobu-lens` | `yobu.lens` | while there is a job | touch the network |
-| `yobu-link` | `yobu.link` | one URL | anything but HTTPS metadata |
+| `yobu-link` | `yobu.link` | one URL, or while the shelf shows threads | anything but HTTPS metadata, and T3 Code on this computer |
 | `yobu-plug` | `yobu.plug` | one question to a plugin, or while the shelf is open | anything but read 0, write 1, end |
 
 Libraries: `yobu.base` (types, config, protocol, safe files), `yobu.wire` (Wayland wire client), `yobu.store`
@@ -194,6 +194,37 @@ printed; a picture that comes when they are not there any more, because the clip
 The program reads the settings when it starts. So when either permission is taken back, the shelf ends those that run
 (`App.look_ups`).
 It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes both with the clip.
+
+## Threads of T3 Code: `yobu-link threads`, `signin`, `signout`
+
+The daemon has systemd start it (`link_unit`), because its own service allows Unix sockets only. The input of the program is one end of a socket
+pair: a `LinkAsk` a line goes in, a `LinkSays` a line comes out, and it ends when the daemon hangs up. The unit has **no `ProtectSystem`**
+and no other property that needs a mount namespace of its own: with one, `/proc/PID/fd` of others cannot be read, and so nobody could tell
+who listens.
+
+- **`local.blood` is the only plain HTTP** in Yobu. `local` takes the address apart, letter for letter; there is no resolver, proxy or
+  redirect. `Wire.who` is who had the port at the sign-in (`unit:NAME` or `file:PATH`), looked up for each connection before a byte
+  is sent.
+- **`t3.blood` has every call that is made.** A plugin names none. All of them read; a call that changes something needs another sign-in and
+  the user's yes first.
+- `signin` is OAuth 2.1 with PKCE and a port of its own for the answer. Only the scope `orchestration:read` is taken; what can do more is
+  revoked at once (`powerful`).
+- `threads` looks every 2 s and says something only when it is another. The words of a search come over the same channel. After `off` it goes on
+  trying; after any other fault it ends, and the daemon starts it again only when the person asks (`threads_again`).
+
+In the daemon `threads.blood` keeps what came, in memory alone, and has the plugin put it in order (`threads_question`: title, project and
+`STATE;MINUTES` of each). On the shelf's channel:
+
+| Request | |
+|---|---|
+| `source_data` | `threads`: a `ThreadsPage` with the state, until when the sign-in counts, and the cards; the list is id, title, project and heading |
+| `threads_sign` | `active` true begins a sign-in, false gives it up, without it Yobu signs out |
+| `threads_again` | after `off`, `other` or `broken` |
+| `threads_until` | since when and until when Yobu is signed in, for the settings |
+| `threads_find`, `threads_found` | words for the messages, and which threads have them |
+| `thread_open` | `name` is the id, `value` the activation token: the link that T3 Code gave for it, as `t3code://`, is opened by systemd |
+
+The events `threads` and `threads_found` say that there is something new and nothing else. `scripts/e2e/threads.py` tries all this with a made-up T3 Code.
 
 ## Settings: `config.toml`
 

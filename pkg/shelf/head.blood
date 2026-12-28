@@ -57,7 +57,7 @@ fn App.draw_bar(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale.bar = false
     let .Some(index) = a.hot else { return }
     let .Some(at) = a.item_at(index) else { return }
-    if a.items[at].kind == APP { a.draw_pointed(a.items[at].clone(), index)?; return }
+    if says_itself(a.items[at]) { a.draw_pointed(a.items[at].clone(), index)?; return }
     a.hinted = false
     if a.at_all() { a.draw_does(a.items[at].clone())? }
     let list = deeds(a.items[at], a.look.peek, a.cfg.image_search())
@@ -93,6 +93,7 @@ fn App.with_rest(a: App, move s: Strip, does: str, ink: u32) -> Strip needs { Sy
 }
 fn App.strip_for(a: App, item: yobu.base.Item) -> Strip needs { Sys } {
     if item.kind == APP { return a.app_strip(item, true) }
+    if item.kind == THREAD { return a.thread_strip(item, true) }
     let t = a.look.worn_by(item)
     let age = lay(a.s.fonts, if is_entry(item) { "" } else { ago(std.num.max(a.look.now - item.created_at, 0)) }, Type { px: 13.0, weight: 500, color: t.muted }, [])
     let does = if a.look.offer.asks == item.id { ANSWERS[a.look.offer.mark].clone() } else if !a.stands_whole(item) { "Show all" } else if a.conf().direct_paste { "Paste" } else { "Copy" }
@@ -151,7 +152,7 @@ fn App.deed_at(a: App, x: f64, y: f64) -> Option<u64> {
 /// Whether `x`, `y` is where the card at place `index`, of the clip `id`, has its buttons, also while they do not show.
 fn App.by_deeds(a: App, id: str, index: u64, x: f64, y: f64) -> bool {
     let .Some(at) = a.item_at(a.place_of(id)) else { return false }
-    if a.items[at].kind == APP { return false }
+    if says_itself(a.items[at]) { return false }
     let box = a.box_of(index)
     let wide = bar_wide(deeds(a.items[at], a.look.peek, a.cfg.image_search()).len()) - SOFT
     rect(box.x + box.w - 7.0 - wide, box.y + box.h - FOOT, wide, FOOT).has(x, y)
@@ -168,32 +169,36 @@ fn App.tab_name(a: App, tab: u64) -> str {
     match a.pack {
         0 => t.name.clone()
         // Only the marks: without one it is the first letter.
-        3 => if t.mark == "" { std.text.upper(first_of(t.name)) } else { "" }
+        3 => if a.tab_mark(tab) == "" { std.text.upper(first_of(t.name)) } else { "" }
         _ => t.short.clone()
     }
 }
 /// What stands on a tab: its name, and how wide its mark is with the gap after it. A group of a list that somebody wrote has none.
 fn App.tab_words(a: App, tab: u64, color: u32, weight: i32) -> (Text, f64) needs { Cairo, std.Unsafe } {
     let side = a.spot.side
-    let mark: f64 = if a.tabs[tab].mark == "" { 0.0 } else if side { 16.0 + 5.0 } else if a.pack == 3 { 18.0 } else { 18.0 + 9.0 }
+    let mark: f64 = if a.tab_mark(tab) == "" { 0.0 } else if side { 16.0 + 5.0 } else if a.pack == 3 { 18.0 } else { 18.0 + 9.0 }
     let look = Type { px: if side { 12.0 } else { 14.0 }, weight, color }
     // On a side edge all tabs are as wide as each other, and no name leaves its own.
-    if side { look = look.within(a.tab_at[tab].w - mark - TAB_AIR, 1) }
+    if side { let (more, gap) = a.tally(tab); look = look.within(a.tab_at[tab].w - mark - TAB_AIR - more - gap, 1) }
     (lay(a.s.fonts, a.tab_name(tab), look, []), mark)
 }
 /// How wide a tab with a name is.
 fn App.tab_wide(a: App, tab: u64) -> f64 needs { Cairo, std.Unsafe } {
     let (l, mark) = a.tab_words(tab, 0, 600)
     l.drop()
-    l.w.ceil() + mark + if a.pack == 2 { 14.0 } else { 28.0 }
+    let (more, gap) = a.tally(tab)
+    l.w.ceil() + mark + more + gap + if a.pack == 2 { 14.0 } else { 28.0 }
 }
 const TAB_AIR: f64 = 12.0
 /// Where the tabs are, each from the first one's left end, and how wide the search field is. It keeps its width (`keep`) while
-/// the shelf is open. The words about a deletion have their place beside them from the start: nothing moves for them.
+/// the shelf is open, but the names of projects are needed to find a thread: there it may be less wide, once (`field_there`). The words about a deletion have their place beside them from the start: nothing moves for them.
 fn App.measure_tabs(mut a: App, keep: bool) needs { Sys } {
     if a.at_all() { a.measure_all(); return }
     // It may have been measured at no place that has it.
     let keep = keep && a.field_w > 0.0
+    let threads = a.at_threads() && !a.tabs.is_empty()
+    let stay = keep && (!threads || a.field_there > 0.0)
+    let held = if threads { a.field_there } else { a.field_w }
     if a.spot.side {
         a.pack = 1
         a.tab_at.clear()
@@ -206,24 +211,28 @@ fn App.measure_tabs(mut a: App, keep: bool) needs { Sys } {
     let room = all - a.undo_w - APART * 2.0
     if room < MARKS_CLOSE + LEAST { room = all }
     // What is shown already keeps its names.
-    for pack in (if keep { a.pack } else { 0 })..4 {
+    for pack in (if stay { a.pack } else { 0 })..4 {
         a.pack = pack
         a.tab_at.clear()
         let x: f64 = 0.0
         // On a narrow screen the marks stand closer together, so that the last one is not under those words. There is room for all that the
         // clipboard can have: another one moves none of them.
-        let each = std.num.min((room + 4.0 - if keep { a.field_w } else { LEAST }) / std.num.max(a.tabs.len(), CLIPS.len()).to_f64() - 4.0, 46.0).floor()
+        let more: f64 = 0.0
+        for tab in 0..a.tabs.len() { let (own, gap) = a.tally(tab); more += own + gap }
+        let each = std.num.min((room + 4.0 - more - if stay { held } else { LEAST }) / std.num.max(a.tabs.len(), CLIPS.len()).to_f64() - 4.0, 46.0).floor()
         for tab in 0..a.tabs.len() {
-            let w = if pack == 3 { std.num.max(each, 18.0) } else { a.tab_wide(tab) }
+            let w = if pack == 3 { let (own, gap) = a.tally(tab); std.num.max(each, 18.0) + own + gap } else { a.tab_wide(tab) }
             a.tab_at.push(rect(x, 0.0, w, BAR))
             x += w + 4.0
         }
-        if room - a.tabs_wide() >= (if keep { a.field_w } else { BESIDE[pack] }) { break }
+        if room - a.tabs_wide() >= (if stay { held } else { BESIDE[pack] }) { break }
     }
     // Other tabs may come: the marks of as many as the clipboard can have always find room, and names if that leaves the field 200.
     let own = room - std.num.max(a.tabs_wide(), MARKS_WIDE)
     if !a.icons.is_empty() { own = std.num.max(std.num.min(own, 200.0), room - std.num.max(a.tabs_wide(), NAMES_WIDE)) }
-    if !keep { a.field_w = std.num.clamp(own, LEAST, FIELD).round() }
+    own = std.num.clamp(own, LEAST, FIELD).round()
+    if !keep { a.field_w = own }
+    if threads && !stay { a.field_there = std.num.min(own, a.field_w) }
 }
 fn App.tabs_wide(a: App) -> f64 { let n = a.tab_at.len(); if n == 0 { 0.0 } else { a.tab_at[n - 1].x + a.tab_at[n - 1].w } }
 
@@ -232,7 +241,7 @@ fn App.lead(a: App) -> f64 { if a.spot.side { 0.0 } else if a.icons.is_empty() {
 /// The search field. It never moves and never changes its size. On a side edge it ends where the cards do.
 fn App.field_at(a: App) -> Rect {
     let h = a.spot.head
-    rect(h.x + a.lead(), a.spot.field_y, if a.spot.side { h.w } else if a.at_all() { a.field_there } else { a.field_w }, BAR)
+    rect(h.x + a.lead(), a.spot.field_y, if a.spot.side { h.w } else if a.at_all() || a.at_threads() && a.field_there > 0.0 { a.field_there } else { a.field_w }, BAR)
 }
 fn App.tabs_at(a: App) -> (f64, f64) {
     if a.spot.side { return (a.spot.tabs.x, a.spot.tabs.y) }
@@ -283,7 +292,7 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
     }
     // What is typed ends before words that lie over the field.
     if a.note_over() && a.note_until is .Some(_) { end = std.num.max(end, a.parts.note.w + APART) }
-    a.caret_at = p.search_field(mut a.look.icons, t, mut a.query, rect(lead, 0.0, wide, BAR), a.field_hint(wide - FIELD_IN - end), a.typing, end)
+    a.caret_at = p.search_field(mut a.look.icons, t, mut a.query, rect(lead, 0.0, wide, BAR), a.field_hint(wide - FIELD_IN - end), a.typing, end, a.field_told(wide - FIELD_IN - end))
     if count is .Some(l) { p.show(l, w - 16.0 - l.w, 22.0 - l.h / 2.0); l.drop() }
     let n = a.parts.search
     a.finish_part(k, mut n, w, BAR)
@@ -293,19 +302,20 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
         a.s.typing(true, rect(x + a.caret_at.x, y + a.caret_at.y, 2.0, a.caret_at.h))
     }
 }
-/// A field to search with in `r`: its mark, and what is typed there or `says`. `end`: the room that is taken at its end. Answers where
-/// the caret is.
-fn Pen.search_field(p: Pen, mut icons: Icons, t: yobu.base.Colors, mut f: Field, r: Rect, says: str, typing: bool, end: f64) -> Rect needs { Cairo, std.Unsafe } {
+/// A field to search with in `r`: its mark, and what is typed there or `says`. `end`: the room that is taken at its end; `under`: small
+/// words below what is typed. Answers where the caret is.
+fn Pen.search_field(p: Pen, mut icons: Icons, t: yobu.base.Colors, mut f: Field, r: Rect, says: str, typing: bool, end: f64, under: str) -> Rect needs { Cairo, std.Unsafe } {
     let x = p.whole(r.x)
     let y = p.whole(r.y)
     let box = rect(x, y, p.whole(r.x + r.w) - x, p.whole(r.y + r.h) - y)
     p.fill(box, round(16.0), t.card)
     if typing { p.outline(box, 16.0, t.accent, 2.0) } else { p.outline(box, 16.0, t.line, 1.0) }
     p.mark(mut icons, "do-search", rect(r.x + 15.0, r.y + 12.0, 20.0, 20.0), if typing { t.accent_text } else { t.muted })
-    let inner = rect(r.x + FIELD_IN, r.y + 3.0, r.w - FIELD_IN - end, 38.0)
+    let inner = rect(r.x + FIELD_IN, r.y + (if under == "" { 3.0 } else { 2.0 }), r.w - FIELD_IN - end, if under == "" { 38.0 } else { 23.0 })
+    if under != "" { let l = p.lay(under, UNDER_FIELD.in_color(t.muted), []); p.show(l, inner.x, r.y + 31.5 - l.h / 2.0); l.drop() }
     if f.text == "" && f.half == "" {
         let l = p.lay(says, WORDS.in_color(t.muted).within(inner.w, 1), [])
-        p.show(l, inner.x, r.y + 22.0 - l.h / 2.0)
+        p.show(l, inner.x, inner.y + inner.h / 2.0 - l.h / 2.0)
         l.drop()
     }
     let caret = p.field(t, mut f, inner, WORDS.in_color(t.text), typing)
@@ -336,9 +346,11 @@ fn App.draw_tab(mut a: App, p: Pen, tab: u64, r: Rect, color: u32, weight: i32) 
     if a.at_all() { a.draw_count_tab(p, tab, r, color, weight == 600); return }
     let size: f64 = if a.spot.side { 16.0 } else { 18.0 }
     let (l, mark) = a.tab_words(tab, color, weight)
-    let x = r.x + (r.w - l.w - mark) / 2.0
-    if mark > 0.0 { p.mark(mut a.look.icons, a.tabs[tab].mark.clone(), rect(x, r.y + (r.h - size) / 2.0, size, size), color) }
+    let (more, gap) = a.tally(tab)
+    let x = r.x + (r.w - l.w - mark - more - gap) / 2.0
+    if mark > 0.0 { p.mark(mut a.look.icons, a.tab_mark(tab), rect(x, r.y + (r.h - size) / 2.0, size, size), color) }
     p.show(l, x + mark, r.y + (r.h - l.h) / 2.0)
+    a.draw_tally(p, tab, x + mark + l.w + gap, r.y + r.h / 2.0, color, weight == 600)
     l.drop()
 }
 fn App.draw_tabs(mut a: App) needs { Sys } fails { std.os.Errno } {

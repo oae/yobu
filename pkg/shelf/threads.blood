@@ -1,0 +1,677 @@
+/// Threads of agents: their cards, their tabs, the way in to T3 Code, and the search in their messages.
+///
+/// The list of them changes while somebody looks at it. So a card is not named by its line, as with other lists, but by a number that
+/// its thread keeps for as long as the shelf runs (`Known`), and one that is seen moves only when it becomes another kind of thread.
+namespace yobu.shelf
+
+/// The kind of the items that stand for threads. No clip has it.
+const THREAD: str = "thread"
+fn is_threads(card: yobu.base.SourceCard) -> bool { card.ability == "threads" }
+
+/// What the daemon says of the threads of a source, beside its list.
+pub struct Known {
+    /// As `yobu.base.ThreadsPage` has it.
+    state: str = "waiting"
+    /// All that have been here, and the number of the first of them. No number is given twice.
+    first: u32 = 0
+    all: Vec<One> = []
+    /// The number of the thread in each line of the list.
+    lines: Vec<u32> = []
+    /// Those in the row, each with its class: as long as somebody looks at them they keep that order.
+    row: Vec<(u32, u64)> = []
+    /// The words that T3 Code was asked for, those that it has answered, what it found, each with its place in a message, and which of
+    /// that is in the row.
+    asked: str = ""
+    found: str = ""
+    hits: Vec<(u32, str)> = []
+    pieces: Vec<(u32, str)> = []
+    /// It could not look for them.
+    failed: bool = false
+}
+/// `line`: where it stands in the list, none for one that only the search has found, or that is gone.
+struct One { id: str, title: str, card: yobu.base.ThreadCard, line: Option<u32> = .None }
+
+/// Whether there are threads to show now, and not why there are none.
+fn Known.shows(k: Known) -> bool { k.state == "on" || k.state == "waiting" }
+fn Known.at(k: Known, n: u32) -> Option<u64> { if n >= k.first && (n - k.first).to_u64() < k.all.len() { .Some((n - k.first).to_u64()) } else { .None } }
+/// Whether this one can still be meant.
+fn Known.has(k: Known, n: u32) -> bool { if k.at(n) is .Some(i) { k.all[i].line is .Some(_) || k.hits.any(|h| h.0 == n) } else { false } }
+/// The number of the thread `id`, which looks like this now.
+fn Known.number(mut k: Known, mut have: Map<str, u64>, id: str, title: str, card: yobu.base.ThreadCard, line: Option<u32>) -> u32 {
+    if have.lookup(id) is .Some(i) {
+        k.all[i].title = title.clone()
+        k.all[i].card = card.clone()
+        if line is .Some(_) { k.all[i].line = line }
+        return k.first + i.to_u32()
+    }
+    have.insert(id.clone(), k.all.len())
+    k.all.push(One { id: id.clone(), title: title.clone(), card: card.clone(), line })
+    k.first + (k.all.len() - 1).to_u32()
+}
+fn Known.places(k: Known) -> Map<str, u64> {
+    let have: Map<str, u64> = Map.new()
+    for i in 0..k.all.len() { have.insert(k.all[i].id.clone(), i) }
+    have
+}
+/// Another list has come, or none. True when all of them have other numbers now: too many had been here that are gone.
+fn Known.take(mut k: Known, list: Option<view yobu.base.List>, cards: Vec<yobu.base.ThreadCard>) -> bool {
+    let anew = k.all.len() > cards.len() * 2 + 400
+    if anew { k.first += k.all.len().to_u32(); k.all = []; k.hits = []; k.pieces = []; k.found = ""; k.asked = ""; k.row = [] }
+    for x in mut k.all { x.line = .None }
+    k.lines = []
+    let .Some(l) = list else { return anew }
+    let have = k.places()
+    for i in 0..cards.len() {
+        let line = i.to_u32()
+        k.lines.push(k.number(mut have, l.text(line).to_owned(), l.name(line).to_owned(), cards[i], .Some(line)))
+    }
+    anew
+}
+/// What T3 Code has found. A thread that is in the list stays as it says there.
+fn Known.take_hits(mut k: Known, h: yobu.base.ThreadsHits) {
+    let have = k.places()
+    let hits: Vec<(u32, str)> = []
+    for i in 0..std.num.min(h.ids.len(), std.num.min(h.titles.len(), h.cards.len())) {
+        let here = have.lookup(h.ids[i])
+        let n = if here is .Some(x) && k.all[x].line is .Some(_) { k.first + x.to_u32() } else { k.number(mut have, h.ids[i], h.titles[i], h.cards[i], .None) }
+        if !hits.any(|x| x.0 == n) { hits.push((n, h.cards[i].piece.clone())) }
+    }
+    k.hits = hits
+    k.found = h.find.clone()
+    k.failed = h.failed
+}
+/// The names that may stand on the tabs.
+fn Known.projects(k: Known) -> str {
+    let seen: Map<str, bool> = Map.new()
+    let out = ""
+    for x in k.all { if !seen.contains(x.card.project) { seen.insert(x.card.project.clone(), true); out.push(x.card.project) } }
+    out
+}
+/// Nobody searches there any more.
+fn Known.forget_search(mut k: Known) {
+    k.asked = ""
+    k.found = ""
+    k.hits = []
+    k.pieces = []
+    k.row = []
+    k.failed = false
+}
+
+/// The three kinds of threads that stand together, in this order: those that wait for the person, those in which an agent works, and
+/// all others.
+fn class_of(state: str) -> u64 { match state { "asks" | "permission" => 0, "working" => 1, _ => 2 } }
+/// The groups of the first two tabs. No project is called that.
+const WAITING: str = "\u{1}waiting"
+const WORKING: str = "\u{1}working"
+fn belongs(card: yobu.base.ThreadCard, group: str) -> bool {
+    if group == "" { true } else if group == WAITING { class_of(card.state) == 0 } else if group == WORKING { card.state == "working" } else { card.project == group }
+}
+/// `now` in the order in which it is to stand when `was` stood there a moment ago, each with its class. What stays what it was stays
+/// where it was; what has become something else stands first among those. Of a search (`typed`) the new ones stand last. A list that
+/// does not go by those classes is taken as it is.
+fn calmly(now: Vec<(u32, u64)>, was: Vec<(u32, u64)>, typed: bool) -> Vec<(u32, u64)> {
+    let last: u64 = 0
+    for x in now { if !typed && x.1 < last { return now.clone() }; last = x.1 }
+    let class: Map<u32, u64> = Map.new()
+    for x in now { class.insert(x.0, x.1) }
+    let out: Vec<(u32, u64)> = []
+    let there: Map<u32, bool> = Map.new()
+    if typed {
+        for x in was { if class.lookup(x.0) is .Some(c) { out.push((x.0, c)); there.insert(x.0, true) } }
+        for x in now { if !there.contains(x.0) { out.push(x) } }
+        return out
+    }
+    for x in was { if class.lookup(x.0) == .Some(x.1) { there.insert(x.0, true) } }
+    for c in 0..3u64 {
+        for x in now { if x.1 == c && !there.contains(x.0) { out.push(x) } }
+        for x in was { if x.1 == c && there.contains(x.0) { out.push(x) } }
+    }
+    out
+}
+
+/// The thread with the number `n` as an item. Its `preview` is all that its card shows beside the title, so another one draws it anew.
+fn thread_item(s: Source, n: u32) -> yobu.base.Item {
+    let one = if s.threads.at(n) is .Some(i) { s.threads.all[i].clone() } else { One { id: "", title: "", card: yobu.base.ThreadCard { state: "", at: 0, project: "" } } }
+    let card = one.card.clone()
+    card.piece = ""
+    for x in s.threads.pieces { if x.0 == n { card.piece = x.1.clone() } }
+    yobu.base.Item {
+        id: entry_id(s.card, n), provider: s.card.name.clone(), kind: THREAD.clone(), title: one.title.clone(), subtitle: card.project.clone(), size: 0, preview: std.json.encode(card)
+        icon: "threads", created_at: card.at, source: .None, favorite: false, sensitive: false, placeholder: false, tags: [], collections: [], actions: [], metadata: yobu.base.Metadata {}
+    }
+}
+/// The numbers of the threads for what is typed and the chosen tab, in the order of the row.
+fn App.thread_hits(mut a: App, how: Change) -> Vec<u32> {
+    let typed = a.query.text.trim().clone()
+    let group = a.group()
+    let i = a.src
+    let now: Vec<(u32, u64)> = []
+    let pieces: Vec<(u32, str)> = []
+    let k = a.sources[i].threads
+    if a.sources[i].list is .Some(list) && k.shows() {
+        for line in list.search(typed, "", 0xffffffff) {
+            let n = k.lines[line.to_u64()]
+            if k.at(n) is .Some(x) && belongs(k.all[x].card, group) { now.push((n, class_of(k.all[x].card.state))) }
+        }
+    }
+    if typed != "" && k.found == typed && k.shows() {
+        let there: Map<u32, bool> = Map.new()
+        for x in now { there.insert(x.0, true) }
+        for h in k.hits {
+            if there.contains(h.0) { continue }
+            if k.at(h.0) is .Some(x) && belongs(k.all[x].card, group) { now.push((h.0, class_of(k.all[x].card.state))); pieces.push(h.clone()) }
+        }
+    }
+    let row = if how == .Refresh { calmly(now, k.row, typed != "") } else { now }
+    let out = [x.0 for x in row]
+    a.sources[i].threads.row = row
+    a.sources[i].threads.pieces = pieces
+    out
+}
+
+/// The tabs: all of them, those that wait, those in which an agent works, and the projects with the most. None while there is no list.
+fn thread_tabs(s: Source, chosen: str) -> Vec<Tab> {
+    if !s.ready || !s.threads.shows() { return [] }
+    let waits: u64 = 0
+    let projects: Vec<(str, u64)> = []
+    let at: Map<str, u64> = Map.new()
+    for x in s.threads.all {
+        if x.line is .None { continue }
+        if class_of(x.card.state) == 0 { waits += 1 }
+        if x.card.project == "" { continue }
+        if at.lookup(x.card.project) is .Some(i) { projects[i].1 += 1 } else { at.insert(x.card.project.clone(), projects.len()); projects.push((x.card.project.clone(), 1)) }
+    }
+    let out: Vec<Tab> = [Tab { name: "All", short: "All", mark: "all" }]
+    if projects.is_empty() && s.list is .None && chosen == "" { return out }
+    out.push(Tab { name: "Waiting", short: "Waiting", mark: "waiting", group: WAITING.clone(), says: if waits > 99 { "99+" } else { "$waits" } })
+    out.push(Tab { name: "Working", short: "Working", mark: "working", group: WORKING.clone() })
+    let shown: Vec<str> = []
+    while shown.len() < GROUPS_MOST {
+        let best: Option<u64> = .None
+        for i in 0..projects.len() { if projects[i].1 > 0 && (best is .None || best is .Some(b) && projects[i].1 > projects[b].1) { best = .Some(i) } }
+        let .Some(b) = best else { break }
+        shown.push(projects[b].0.clone())
+        projects[b].1 = 0
+    }
+    if chosen != "" && chosen != WAITING && chosen != WORKING && !shown.contains(chosen) { shown.push(chosen.clone()) }
+    for name in shown { out.push(Tab { name: short_of(name, GROUP_NAME), short: short_of(name, GROUP_SHORT), mark: "folder", group: name.clone() }) }
+    out
+}
+/// The number of those that wait is on its tab, and changes there without anything else in the bar.
+fn App.renew_waiting(mut a: App) {
+    if !a.at_threads() || a.src >= a.sources.len() { return }
+    let now = thread_tabs(a.sources[a.src], "")
+    for t in mut a.tabs {
+        if t.group != WAITING { continue }
+        for x in now { if x.group == WAITING && x.says != t.says { t.says = x.says.clone(); a.stale.tabs = true; a.glow.new = true; a.dirty = true } }
+    }
+}
+/// The mark of a tab as it is drawn: a project has one only beside a long enough name.
+fn App.tab_mark(a: App, tab: u64) -> str { if a.at_threads() && a.tabs[tab].mark == "folder" && (a.spot.side || a.pack == 3) { "" } else { a.tabs[tab].mark.clone() } }
+/// How wide the number on a tab is, and the gap before it; 0 for a tab without one.
+fn App.tally(a: App, tab: u64) -> (f64, f64) { if !a.at_threads() || a.tabs[tab].says == "" { (0.0, 0.0) } else if a.spot.side || a.pack == 3 { (20.0, 4.0) } else { (26.0, 9.0) } }
+fn App.draw_tally(a: App, p: Pen, tab: u64, x: f64, mid: f64, color: u32, lit: bool) needs { Sys } {
+    let (w, _) = a.tally(tab)
+    if w == 0.0 { return }
+    let t = a.look.theme.telling(.Change)
+    let some = a.tabs[tab].says != "0"
+    let r = rect(x, mid - 10.5, w, 21.0)
+    if some && !lit { p.fill(r, round(7.0), t.changed()) }
+    p.label(a.tabs[tab].says, r, Type { px: if w < 26.0 { 11.0 } else { 12.0 }, weight: if some { 600 } else { 500 }, color: if lit { color } else if some { t.accent_text } else { t.muted } })
+}
+
+fn App.at_threads(a: App) -> bool { a.src < a.sources.len() && is_threads(a.sources[a.src].card) }
+/// The source of threads that the shelf is at, also under its tab at "Search all".
+fn App.threads_here(a: App) -> u64 {
+    if a.at_threads() { return a.src }
+    if a.tab_plugin() is .Some(n) { let i = a.source_of(n); if i != AWAY && is_threads(a.sources[i].card) { return i } }
+    AWAY
+}
+/// The thread of a card, unless it is gone, and its source.
+fn App.thread_of(a: App, id: str) -> Option<(u64, view One)> {
+    let (i, n) = a.line_of(id)?
+    if !is_threads(a.sources[i].card) { return .None }
+    let x = a.sources[i].threads.at(n)?
+    .Some((i, a.sources[i].threads.all[x]))
+}
+
+/// The answer about source `i`, whose list with the digest `had` was here when it was asked. `raw`: a new list, or nothing.
+fn App.threads_came(mut a: App, i: u64, had: str, r: yobu.base.Reply, raw: std.bytes.Bytes) needs { Sys } {
+    a.sources[i].old = false
+    a.dirty = true
+    let d: Option<yobu.base.SourceData> = if r.ok { (try std.json.decode<yobu.base.SourceData>(r.data)).ok() } else { .None }
+    let page: Option<yobu.base.ThreadsPage> = if d is .Some(x) { x.threads.clone() } else { .None }
+    let .Some(d) = d else { a.threads_say(i, "broken"); return }
+    let .Some(page) = page else { a.threads_say(i, "broken"); return }
+    let was = a.sources[i].threads.state.clone()
+    a.sources[i].threads.state = page.state.clone()
+    if !a.sources[i].threads.shows() { a.threads_say(i, page.state); return }
+    let read: Option<yobu.base.List> = if raw.len() > 0 { (try yobu.base.List.read_by_name(raw.view_of())).ok() } else { .None }
+    let new = true
+    if raw.len() == 0 && d.digest == had {
+        // It was about another list than the one that has come since.
+        if had != a.sources[i].digest { a.ask_list(i, a.sources[i].digest.clone()) }
+        new = false
+    } else if read is .Some(l) && l.len() == page.cards.len() {
+        if a.sources[i].threads.take(.Some(l), page.cards) { a.lose_list(i) }
+        a.sources[i].list = .Some(l)
+        a.sources[i].digest = d.digest.clone()
+        a.sources[i].ready = false
+    } else if raw.len() > 0 { a.threads_say(i, "broken"); return } else {
+        let _ = a.sources[i].threads.take(.None, [])
+        a.sources[i].list = .None
+        a.sources[i].digest = d.digest.clone()
+    }
+    if was != page.state { a.stale.search = true }
+    // Nobody knows yet whether there are any. Only when that takes long the page says so.
+    if a.sources[i].list is .None && (page.state == "waiting" || d.digest == "") {
+        if a.at_all() { a.sources[i].ready = false }
+        if !a.sources[i].ready && a.wait_at is .None { a.wait_at = .Some(std.sys.Clock.now() + SLOW) }
+        return
+    }
+    if a.sources[i].list is .None { a.sources[i].ready = true }
+    // Words that came while nobody listened there.
+    if was != "on" && page.state == "on" { a.sources[i].threads.asked = ""; a.find_later() }
+    if a.sources[i].ready { if new || was != page.state || !a.filled || a.at_all() { a.list_changed(i) } } else { a.make_ready(i) }
+}
+/// There are no threads to show, and `state` says why. What was there goes.
+fn App.threads_say(mut a: App, i: u64, state: str) needs { Sys } {
+    a.sources[i].threads.state = state.clone()
+    let _ = a.sources[i].threads.take(.None, [])
+    a.sources[i].threads.forget_search()
+    a.sources[i].list = .None
+    a.sources[i].digest = ""
+    a.sources[i].ready = true
+    a.list_changed(i)
+    a.stale.search = true
+    // Signed out, nobody expects anything of it.
+    if yobu.base.one_of(["off", "other", "broken"], state) { a.has_failed(i) }
+}
+/// So long nobody is told that T3 Code has not answered yet.
+const SLOW: u64 = 400000000
+fn App.still_waits(mut a: App) needs { Sys } {
+    a.wait_at = .None
+    if !a.open || !a.at_threads() || a.sources[a.src].ready || a.sources[a.src].list is .Some(_) { return }
+    a.sources[a.src].ready = true
+    a.list_changed(a.src)
+}
+/// The daemon knows something new of them.
+fn App.threads_told(mut a: App) needs { Sys } {
+    a.ask_signed()
+    if !a.open { return }
+    for i in 0..a.sources.len() {
+        if !is_threads(a.sources[i].card) || i != a.src && !a.takes_part(a.sources[i].card.plugin) || a.talk.brings(a.sources[i].card) { continue }
+        a.ask_list(i, a.sources[i].digest.clone())
+    }
+}
+
+// Searching in messages.
+
+/// T3 Code is asked when nobody has typed for so long, and for no fewer letters.
+const PAUSE: u64 = 250000000
+const LETTERS_LEAST: u64 = 2
+/// What is typed at the threads is another word now. It goes to T3 Code in a moment.
+fn App.find_later(mut a: App) needs { Sys } {
+    a.find_at = .None
+    if !a.at_threads() || !a.open { return }
+    if std.text.char_count(a.query.text.trim()) >= LETTERS_LEAST { a.find_at = .Some(std.sys.Clock.now() + PAUSE) } else { a.find_words(a.src, "") }
+}
+fn App.find_now(mut a: App) needs { Sys } {
+    a.find_at = .None
+    if a.at_threads() && a.sources[a.src].threads.state == "on" { a.find_words(a.src, a.query.text.trim().clone()) }
+}
+fn App.find_words(mut a: App, i: u64, words: str) needs { Sys } {
+    if a.sources[i].threads.asked == words { return }
+    a.sources[i].threads.asked = words.clone()
+    let _ = a.send("threads_find", yobu.base.Params { plugin: .Some(a.sources[i].card.plugin), turn: .Some(a.sources[i].card.turn), value: .Some(words.clone()) }, .Nothing)
+}
+/// T3 Code has found something, or that there is nothing.
+fn App.ask_found(mut a: App) needs { Sys } {
+    if a.open && a.at_threads() && a.sources[a.src].threads.asked != "" { let _ = a.send("threads_found", yobu.base.Params { plugin: .Some(a.sources[a.src].card.plugin), turn: .Some(a.sources[a.src].card.turn) }, .Hits) }
+}
+fn App.found_came(mut a: App, r: yobu.base.Reply) needs { Sys } {
+    if !r.ok || !a.open || !a.at_threads() || a.sources[a.src].threads.asked == "" { return }
+    let .Ok(h) = try std.json.decode<Option<yobu.base.ThreadsHits>>(r.data) else { return }
+    let .Some(h) = h else { return }
+    if h.find != a.sources[a.src].threads.asked || !a.sources[a.src].threads.shows() { return }
+    let failed = h.failed
+    a.sources[a.src].threads.take_hits(h)
+    a.ask()
+    // Without a card the page says it.
+    if failed && !a.shown.is_empty() { a.tell("Couldn’t search messages.") ?? () }
+}
+/// Whether messages are still searched for what is typed.
+fn App.finds(a: App) -> bool {
+    let word = a.query.text.trim()
+    a.at_threads() && a.sources[a.src].threads.state == "on" && std.text.char_count(word) >= LETTERS_LEAST && a.sources[a.src].threads.found != word
+}
+/// Another source takes the row, or the shelf closes: nothing is searched for any more, and nothing of it is kept.
+fn App.leave_find(mut a: App) needs { Sys } {
+    a.find_at = .None
+    for i in 0..a.sources.len() {
+        if !is_threads(a.sources[i].card) { continue }
+        a.find_words(i, "")
+        a.sources[i].threads.forget_search()
+    }
+}
+
+// Signing in, and the pages without a card.
+
+const SIGN_IN: str = "Sign in to T3 Code"
+const STOP_SIGNING: str = "Cancel"
+const TRY_AGAIN: str = "Try again"
+const ALL_THREADS: str = "Show all threads"
+fn App.sign(mut a: App, i: u64, method: str, on: Option<bool>) needs { Sys } fails { std.os.Errno } {
+    if !a.send(method, yobu.base.Params { plugin: .Some(a.sources[i].card.plugin), turn: .Some(a.sources[i].card.turn), active: on }, .Act) { a.tell("Unable to connect to the Yobu daemon")? }
+}
+/// Does what one of those buttons says. False when it is none of them.
+fn App.thread_way(mut a: App, way: str) -> bool needs { Sys } fails { std.os.Errno } {
+    let i = a.threads_here()
+    if i == AWAY { return false }
+    if way == SIGN_IN { a.sign(i, "threads_sign", .Some(true))? }
+    else if way == STOP_SIGNING { a.sign(i, "threads_sign", .Some(false))? }
+    else if way == TRY_AGAIN { a.sign(i, "threads_again", .None)? }
+    else if way == ALL_THREADS { a.choose_tab(0) }
+    else { return false }
+    true
+}
+/// Why there are no threads at all; none when there could be some.
+fn says_of_state(state: str) -> Option<Says> {
+    let (mark, title, hint, way, bad) = match state {
+        "signed_out" => ("threads", "See your T3 Code threads", "Choose “Read only” in the browser.", SIGN_IN, false)
+        "signing" => ("browser", "Waiting for the browser…", "Choose “Read only” on the T3 Code page.", STOP_SIGNING, false)
+        "refused" => ("lock", "Sign-in refused", "To try again, choose “Read only” in the browser.", SIGN_IN, true)
+        "powerful" => ("lock", "This sign-in can do too much", "Yobu gave it back. Choose “Read only” in the browser.", SIGN_IN, true)
+        "late" => ("clock", "Nobody answered in the browser", "Sign in again, and choose “Read only” there.", SIGN_IN, true)
+        "expired" => ("clock", "Your sign-in expired", "After 30 days, sign in again. Choose “Read only”.", SIGN_IN, true)
+        "off" => ("threads", "T3 Code isn’t running", "Start T3 Code, then try again.", TRY_AGAIN, true)
+        "other" => ("shield", "Another program answers where T3 Code was", "Yobu stopped the connection. Check T3 Code.", TRY_AGAIN, true)
+        "on" | "waiting" => return .None
+        _ => ("warning", "Yobu could not read your threads", "T3 Code may be another version now.", TRY_AGAIN, true)
+    }
+    .Some(Says { marks: [mark.clone(), "folder", "agent"], title: title.clone(), hint: hint.clone(), ways: [way.clone()], bad, still: way == STOP_SIGNING })
+}
+fn page_of(mark: str, title: str, hint: str, ways: Vec<str>) -> Says { Says { marks: [mark.clone(), "folder", "agent"], title: title.clone(), hint: hint.clone(), ways: ways.clone() } }
+fn App.says_of_threads(a: App, i: u64) -> Says {
+    let s = a.sources[i]
+    if says_of_state(s.threads.state) is .Some(x) { return x }
+    if s.list is .None && s.threads.state == "waiting" { return page_of("clock", "Connecting to T3 Code…", "Your threads show up here in a moment.", []) }
+    let word = a.query.text.trim()
+    let group = a.group()
+    if word != "" {
+        if a.finds() { return page_of("clock", "Searching messages…", "No title has these words.", []) }
+        if group != "" { return page_of("do-search", "No matches in this tab", ELSEWHERE, [ALL_THREADS.clone(), NO_WORDS.clone()]) }
+        if s.threads.failed && s.threads.found == word { return page_of("do-search", "Couldn’t search messages", "No title has these words. T3 Code gave no answer about the messages.", [NO_WORDS.clone()]) }
+        return page_of("do-search", "No matching threads", if std.text.char_count(word) < LETTERS_LEAST { "From the second letter on, messages are searched too." } else { OTHERS }, [NO_WORDS.clone()])
+    }
+    if group == WAITING { return page_of("done", "Nothing waiting for you", "When an agent asks a question or needs permission, it shows up here.", [ALL_THREADS.clone()]) }
+    if group == WORKING { return page_of("working", "No threads working", "Threads appear here while an agent is working.", [ALL_THREADS.clone()]) }
+    if group == "" { return page_of("threads", "No threads yet", "Start a thread in T3 Code.", []) }
+    page_of("folder", "No threads in this project now", "Its threads have gone.", [ALL_THREADS.clone()])
+}
+/// What the search field says below its words, if it has `room` for that.
+fn App.field_told(a: App, room: f64) -> str needs { Cairo, std.Unsafe } {
+    if !a.at_threads() || !a.sources[a.src].threads.shows() { return "" }
+    for s in GOES_THERE { let l = lay(a.s.fonts, s, UNDER_FIELD, []); l.drop(); if l.w <= room { return s.clone() } }
+    ""
+}
+const GOES_THERE: [str; 2] = ["What you type here goes to T3 Code.", "Goes to T3 Code."]
+const UNDER_FIELD: Type = Type { px: 12.0 }
+
+// Opening one.
+
+/// Enter or a click on the card `id`: T3 Code opens that thread. It gets the keyboard first, as an application does (`App.start_app`).
+fn App.open_thread(mut a: App, id: str) needs { Sys } fails { std.os.Errno } {
+    if a.launch.busy || !a.open { return }
+    let .Some((from, one)) = a.thread_of(id) else { return }
+    let name = one.id.clone()
+    a.unsay()
+    a.attend()
+    let ask = yobu.base.Params { plugin: .Some(a.sources[from].card.plugin), turn: .Some(a.sources[from].card.turn), name: name.clone() }
+    a.launch = Launch { id: id.clone(), app: name, how: "thread_open", busy: true, turn: a.launch.turn + 1, ask: .Some(ask) }
+    a.turn_app(id)
+    a.look_under()
+    if a.hears() { a.s.typing(false, a.caret_at) }
+    a.s.give_up(a.root)?
+}
+
+// The card.
+
+/// What stands above the title: the mark and the word for a state.
+fn state_of(state: str) -> (str, str) {
+    match state {
+        "asks" => ("waiting", "Waiting for you")
+        "permission" => ("shield", "Waiting for you")
+        "working" => ("working", "Working")
+        "done" => ("done", "Done")
+        "failed" => ("failed", "Failed")
+        "stopped" => ("stopped", "Stopped")
+        "new" => ("idle", "Not started")
+        _ => ("", "")
+    }
+}
+/// The sizes of what stands on a card, by its height and whether there is a box below the title.
+@derive(Copy)
+struct Sizes {
+    /// Between the parts.
+    gap: f64
+    /// The state: how high its ground is, its letters, its mark.
+    sign: f64, word: f64, icon: f64
+    /// The title.
+    px: f64, line: f64, lines: i32
+    /// The box: its letters, their line, how many, its margins, its corner, how much its first line takes; 0: that stands before the
+    /// text, and there is no ground.
+    small: f64, row: f64, rows: i32, found: i32, side: f64, top: f64, corner: f64, head: f64, label: f64
+}
+fn sizes_of(h: f64, boxed: bool) -> Sizes {
+    if h >= 368.0 {
+        let tall = h >= 400.0
+        let s = Sizes { gap: if tall { 18.0 } else if boxed { 13.0 } else { 16.0 }, sign: if boxed && !tall { 32.0 } else { 36.0 }, word: 15.0, icon: 23.0, px: 24.0, line: 31.0, lines: 5, small: 15.0, row: 21.0, rows: if tall { 4 } else { 3 }, found: 4, side: 13.0, top: 11.0, corner: 14.0, head: 23.0, label: 13.0 }
+        if boxed && !tall { s.px = 22.0; s.line = 28.0; s.lines = 3 } else if boxed { s.lines = 4 }
+        return s
+    }
+    if h >= 310.0 { return Sizes { gap: if boxed { 9.0 } else { 16.0 }, sign: if boxed { 32.0 } else { 36.0 }, word: 15.0, icon: 23.0, px: if boxed { 21.0 } else { 22.0 }, line: if boxed { 27.0 } else { 28.0 }, lines: if boxed { 2 } else { 5 }, small: 15.0, row: 21.0, rows: 3, found: 3, side: 13.0, top: 9.0, corner: 14.0, head: 21.0, label: 13.0 } }
+    if h >= 240.0 { return Sizes { gap: 8.0, sign: 27.0, word: 13.0, icon: 18.0, px: if boxed { 19.0 } else { 20.0 }, line: if boxed { 23.0 } else { 25.0 }, lines: if boxed { 2 } else { 4 }, small: 14.0, row: 18.0, rows: 2, found: 2, side: 9.0, top: 5.0, corner: 9.0, head: 16.0, label: 12.0 } }
+    Sizes { gap: 5.0, sign: 24.0, word: 13.0, icon: 18.0, px: 18.0, line: 22.0, lines: if boxed { 1 } else { 2 }, small: 13.0, row: 18.0, rows: 1, found: 1, side: 0.0, top: 0.0, corner: 0.0, head: 0.0, label: 13.0 }
+}
+/// The box below a title: what an agent asks or needs, or the place in a message.
+struct Below { mark: str, label: str, text: str, end: str, found: bool }
+fn below_of(c: yobu.base.ThreadCard) -> Option<Below> {
+    if c.piece != "" { return .Some(Below { mark: "threads", label: "In a message", text: c.piece.clone(), end: "", found: true }) }
+    if c.state == "permission" { return .Some(Below { mark: "shield", label: "Agent needs your permission", text: "Review it in T3 Code.", end: "", found: false }) }
+    if c.asks is .Some(q) && q.questions.len() > 0 {
+        let n = q.questions.len()
+        return .Some(Below { mark: "agent", label: "Agent asks", text: q.questions[0].text.replace("\n", " "), end: if n > 1 { "1 of $n" } else { "" }, found: false })
+    }
+    .None
+}
+const FOOT_WORDS: Type = Type { px: 13.0, weight: 500 }
+
+/// Draws the card of a thread on `n`.
+fn App.draw_thread(mut a: App, i: u64, item: yobu.base.Item, mut n: Node) needs { Sys } fails { std.os.Errno } {
+    let c = std.json.decode<yobu.base.ThreadCard>(item.preview) catch { std.json.Bad { .. } => return }
+    let w = a.spot.card_w
+    let h = a.spot.card_h
+    let t = a.look.theme.telling(.Change)
+    let typed = a.query.text.clone()
+    let edge = alpha(t.line, 0.48)
+    let k = a.s.sketch(w, h, a.scale)?
+    let p = k.pen
+    p.fill(rect(0.0, 0.0, w, h), round(ROUND), t.card)
+    let own = a.head_there(item, false, "")
+    let among = own is .Some(_)
+    if own is .Some(s) { p.origin(mut a.look, t); a.rest_there(p, s) } else {
+        // The age stands where it does on a clip, and the name leaves room for what the chosen card says.
+        let s = a.thread_strip(item, true)
+        p.show(s.age, w - 16.0 - s.age.w, 23.0 - s.age.h / 2.0)
+        let end = w - 16.0 - s.chip - 9.0 - s.age.w - 9.0
+        s.drop()
+        p.mark(mut a.look.icons, if c.pinned { "pin" } else { "threads" }, rect(16.0, 14.0, 18.0, 18.0), t.accent_text)
+        let l = p.lay(if c.project == "" { "T3 Code" } else { c.project.clone() }, Type { px: 14.0, weight: 600, color: t.text }.within(end - 43.0, 1), [])
+        p.show(l, 43.0, 23.0 - l.h / 2.0)
+        l.drop()
+    }
+    let _ = p.thread_body(mut a.look.icons, a.look.theme, c, item.title, typed, w, h)
+    let foot = h - 21.5
+    let right = if c.piece != "" { "" } else if c.state == "asks" { "Read only" } else if c.state == "permission" { "In T3 Code" } else { "" }
+    let x = w - 16.0
+    if among { if c.model != "" { x -= p.foot_words(mut a.look.icons, "agent", c.model, x, foot, (w - 32.0) * 0.48, true, t.accent_text, t.muted) + 12.0 } }
+    else if right != "" { x -= p.foot_words(mut a.look.icons, "", right, x, foot, w, true, t.accent_text, t.muted) + 12.0 }
+    let (mark, words) = if among { ("folder", c.project.clone()) } else { ("agent", c.model.clone()) }
+    if words != "" { let _ = p.foot_words(mut a.look.icons, mark, words, 16.0, foot, x - 16.0, false, t.accent_text, t.soft) }
+    p.fill(rect(2.0, h - FOOT, w - 4.0, 1.0), round(0.0), edge)
+    p.outline(rect(0.0, 0.0, w, h), ROUND, edge, 1.0)
+    // Drawn on its way in, it has what lies on the chosen card.
+    a.slots[i].marked = a.slots[i].dim == 0.0 && !a.slots[i].show.still() && a.slots[i].id == a.ring.id
+    if a.slots[i].marked { a.mark_card(p, item) }
+    a.s.finish(k, mut n, w, h)
+}
+/// Words with a mark, in the lower line of a card: from `x` on, or up to there (`last`). Answers how wide they are.
+fn Pen.foot_words(p: Pen, mut icons: Icons, mark: str, words: str, x: f64, mid: f64, most: f64, last: bool, ink: u32, color: u32) -> f64 needs { Cairo, std.Unsafe } {
+    let own = if mark == "" { 0.0 } else { 16.0 + 7.0 }
+    let l = p.lay(words, FOOT_WORDS.in_color(color).within(std.num.max(most - own, 20.0), 1), [])
+    let w = own + l.line().1
+    let from = if last { x - w } else { x }
+    if mark != "" { p.mark(mut icons, mark, rect(from, mid.ceil() - 8.0, 16.0, 16.0), ink) }
+    p.show(l, from + own, mid - l.h / 2.0)
+    l.drop()
+    w
+}
+/// The state, the title, and the box below it: together in the middle between the first line of the card and the last. Answers where
+/// they begin and end.
+fn Pen.thread_body(p: Pen, mut icons: Icons, theme: yobu.base.Colors, c: yobu.base.ThreadCard, title: str, typed: str, w: f64, h: f64) -> (f64, f64) needs { Cairo, std.Unsafe } {
+    let t = theme.telling(.Change)
+    let bad = theme.telling(.Warning)
+    let under = below_of(c)
+    let s = sizes_of(h, under is .Some(_))
+    let (mark, word) = state_of(c.state)
+    let wide = w - 36.0
+    let room = h - HEAD - FOOT - 8.0
+    let flat = s.head == 0.0
+    // The box first: the title has the room that it leaves.
+    let box: f64 = 0.0
+    let text: Option<Text> = .None
+    if under is .Some(u) {
+        let marks: Vec<Tint> = []
+        let said = u.text.clone()
+        let ahead: u32 = 0
+        if flat {
+            // What to do about a permission stands on the card anyway.
+            said = if c.state == "permission" && !u.found { u.label.clone() } else { "${u.label}: ${u.text}" }
+            ahead = std.num.min(u.label.len() + 2, said.len()).to_u32()
+            marks.push(Tint { from: 0, to: ahead, color: if u.found { t.muted } else { t.accent_text } })
+        }
+        if u.found { for m in found_marks(u.text, typed, t) { let far = m; far.from += ahead; far.to += ahead; marks.push(far) } }
+        let l = p.lay(said, Type { px: s.small, color: if u.found { t.soft } else { t.text }, width: wide - s.side * 2.0, lines: if u.found { s.found } else { s.rows }, leading: s.row / (s.small * 1.362) }, marks.view_of())
+        box = l.h.ceil() + s.head + s.top * 2.0
+        text = .Some(l)
+    }
+    let above = if word == "" { 0.0 } else { s.sign + s.gap }
+    let left = room - above - if box > 0.0 { box + s.gap } else { 0.0 }
+    let lines = std.num.clamp((left / s.line).floor().to_i64().to_i32(), 1, s.lines)
+    let name = p.lay(title, Type { px: s.px, weight: 600, color: t.text, width: wide, lines, leading: s.line / (s.px * 1.362) }, found_marks(title, typed, t).view_of())
+    let all = above + name.h + if box > 0.0 { box + s.gap } else { 0.0 }
+    let y = (HEAD + std.num.max((h - HEAD - FOOT - all) / 2.0, 4.0)).round()
+    if word != "" {
+        let waits = class_of(c.state) == 0
+        let failed = c.state == "failed"
+        let small = s.sign < 30.0
+        let icon = if waits && !small { 20.0 } else { s.icon }
+        let ink = if waits { t.on_accent } else if failed { bad.danger } else if c.state == "working" { t.accent_text } else { t.soft }
+        let l = p.lay(word, Type { px: if waits { std.num.min(s.word, 14.0) } else { s.word }, weight: 600, color: ink }, [])
+        let mid = y + s.sign / 2.0
+        let x: f64 = 18.0
+        if waits || failed {
+            p.fill(rect(x, y, (10.0 + icon + 7.0 + l.w + 12.0).ceil(), s.sign), round(if small { 9.0 } else if waits { 10.0 } else { 12.0 }), if waits { t.accent } else { bad.alarm() })
+            x += 10.0
+        }
+        p.mark(mut icons, mark, rect(x, (mid - icon / 2.0).round(), icon, icon), if ink == t.soft { t.muted } else { ink })
+        p.show(l, x + icon + if waits || failed { 7.0 } else { 9.0 }, mid - l.h / 2.0)
+        l.drop()
+    }
+    p.show(name, 18.0, y + above)
+    let top = (y + above + name.h + s.gap).round()
+    name.drop()
+    if under is .Some(u) && text is .Some(l) {
+        let x = 18.0 + s.side
+        if u.found && !flat { p.fill(rect(18.0, top, 3.0, box), round(1.5), t.line) } else if !flat { p.fill(rect(18.0, top, wide, box), round(s.corner), t.changed()) }
+        if !flat {
+            let mid = top + s.top + 9.0
+            let ink = if u.found { t.muted } else { t.accent_text }
+            let own: f64 = 0.0
+            if s.label >= 13.0 { p.mark(mut icons, u.mark, rect(x, (mid - 8.0).round(), 16.0, 16.0), ink); own = 22.0 }
+            let end: f64 = 0.0
+            if u.end != "" { let e = p.lay(u.end, Type { px: 12.0, weight: 500, color: t.soft }, []); p.show(e, w - 18.0 - s.side - e.w, mid - e.h / 2.0); end = e.w + 8.0; e.drop() }
+            let head = p.lay(u.label, Type { px: s.label, weight: if u.found { 500 } else { 600 }, color: ink }.within(wide - s.side * 2.0 - own - end, 1), [])
+            p.show(head, x + own, mid - head.h / 2.0)
+            head.drop()
+        }
+        p.show(l, x, top + s.top + s.head)
+        l.drop()
+    }
+    (y, y + all)
+}
+
+/// The end of the first line of its card when it is the chosen one (`chosen`), or below the pointer.
+fn App.thread_strip(a: App, item: yobu.base.Item, chosen: bool) -> Strip needs { Sys } {
+    let t = a.look.theme.telling(.Change)
+    let busy = a.starts(item.id)
+    let does = if busy { "Opening…" } else { "Open thread" }
+    let (mark, ground, ink) = if busy { ("clock", t.raised, t.text) } else if chosen { ("enter", t.accent, t.on_accent) } else { ("", t.changed(), t.accent_text) }
+    let age = lay(a.s.fonts, if item.created_at == 0 { "" } else { ago(std.num.max(a.look.now - item.created_at, 0)) }, SMALL.in_color(t.muted), [])
+    let l = lay(a.s.fonts, does, TOLD_OF.in_color(ink), [])
+    let chip = (if mark == "" { 17.0 } else { 37.0 } + l.w).ceil()
+    a.with_rest(Strip { age, does: l, w: (SOFT + age.w + 9.0).ceil() + chip, chip, t, mark, ground }, does, t.soft)
+}
+/// Whether what is drawn in slot `i` is no clip and no entry: such a card says itself what a click does with it.
+fn App.tells(a: App, i: u64) -> bool { a.slots[i].app is .Some(_) || a.card_kind(a.slots[i].id) == .Thread }
+
+// The page of the plugin in the settings.
+
+/// Asks since when Yobu is signed in, for the page that shows it.
+fn App.ask_signed(mut a: App) needs { Sys } {
+    if a.prefs.root == 0 || a.prefs.one.name == "" { return }
+    let .Some(x) = a.row_named(a.prefs.one.name) else { return }
+    if x.ability == "threads" && x.plugin != 0 { let _ = a.send("threads_until", yobu.base.Params { plugin: .Some(x.plugin), turn: .Some(x.turn) }, .Until) }
+}
+@derive(std.Json, Copy)
+struct Until { since: i64, until: i64 }
+fn App.signed_came(mut a: App, r: yobu.base.Reply) needs { Sys } {
+    let .Some(x) = a.row_named(a.prefs.one.name) else { return }
+    if !r.ok || a.prefs.root == 0 || x.ability != "threads" { return }
+    let .Ok(it) = try std.json.decode<Option<Until>>(r.data) else { return }
+    a.prefs.one.signed = .Some(if it is .Some(u) { (u.since, u.until) } else { (0, 0) })
+    // It is under way or it is not: the button says that too.
+    if a.prefs.page == ONE_PAGE { a.prefs.built = .None; a.prefs.dirty = true }
+}
+/// How it stands with the source that this page is about; "" when nobody has asked yet.
+fn App.threads_state(a: App) -> str {
+    for s in a.sources { if s.card.name == a.prefs.one.name && is_threads(s.card) { return s.threads.state.clone() } }
+    ""
+}
+fn put_signin(mut out: Vec<Line>, signed: Option<(i64, i64)>, state: str) {
+    out.push(group("Threads", ""))
+    let .Some((since, until)) = signed else { return }
+    if state == "signing" { out.push(deed("signstop", "Waiting for the browser…", "Choose “Read only” on the T3 Code page.", "Cancel")) }
+    else if until == 0 { out.push(deed("signin", "Not signed in", "Your browser opens. Choose “Read only” on the T3 Code page.", "Sign in")) }
+    else { out.push(deed("signout", "Read only", "${if since > 0 { "Signed in since ${day_of(since)} · " } else { "" }}Until ${day_of(until)}", "Sign out")) }
+    out.push(words("says", "In Threads, T3 Code searches messages. In Search all, Yobu searches titles on this computer."))
+}
+fn App.sign_there(mut a: App, key: str) needs { Sys } {
+    let .Some(x) = a.row_named(a.prefs.one.name) else { return }
+    let on: Option<bool> = match key { "signin" => .Some(true), "signstop" => .Some(false), _ => .None }
+    if !a.send("threads_sign", yobu.base.Params { plugin: .Some(x.plugin), turn: .Some(x.turn), active: on }, .Plugin) { a.blame(NO_DAEMON) }
+}
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+/// The day of a moment, as "12 May 2026".
+fn day_of(at: i64) -> str {
+    // Days since 1 March of the year 0: a year ends with the day that not every one has.
+    let z = std.num.max(at, 0) / 86400 + 719468
+    let era = z / 146097
+    let day = z - era * 146097
+    let year = (day - day / 1460 + day / 36524 - day / 146096) / 365
+    let rest = day - (365 * year + year / 4 - year / 100)
+    let m = (5 * rest + 2) / 153
+    let month = if m < 10 { m + 2 } else { m - 10 }
+    "${rest - (153 * m + 2) / 5 + 1} ${MONTHS[month.to_u64()]} ${year + era * 400 + if month < 2 { 1 } else { 0 }}"
+}

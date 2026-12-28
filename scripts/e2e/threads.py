@@ -1,6 +1,6 @@
 """Threads of T3 Code from its port to the shelf, with the real programs and a made-up T3 Code: it answers as the real one does, in the
 same words. `t` is e2e.py with its helpers. The browser of the person is this script."""
-import base64, hashlib, http.server, json, os, re, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, collections, hashlib, http.server, json, os, re, socket, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
 import allow, apps, systemd
 
 NAME, PORT = "yobu/app.yobu.t3-threads", 3773
@@ -141,7 +141,7 @@ class T3:
             return page("threads", [{k: v for k, v in one.items() if k != "settled"} for one in self.threads if one["settled"] == args["settled"]])
         if name == "t3_thread_search":
             return {"matches": [{**one, "source": "message" if args["query"] in self.words.get(one["threadId"], "") else "title", "snippet": self.words.get(one["threadId"], one["title"])}
-                                for one in self.threads if args["query"] in one["title"] or args["query"] in self.words.get(one["threadId"], "")]}
+                                for one in self.threads if args["query"] in one["title"] or args["query"] in self.words.get(one["threadId"], "")]} if self.words is not None else None
         if name == "t3_pending_request" and args["action"] in ("list", "read"):
             q = self.asks.get(args["threadId"])
             return {"requestIds": [q["requestId"]] if q else []} if args["action"] == "list" else q
@@ -207,7 +207,7 @@ def test(t):
     systemd.here = systemd.here or systemd.Systemd()
     shelf = t.Shelf()
     one = first_look(t, shelf)
-    for part in (signing_in, no_to_it, too_much, the_cards, live, looking, opening, off_and_on, another_program, no_longer, out):
+    for part in (signing_in, no_to_it, too_much, the_cards, live, looking, opening, off_and_on, ending, another_program, no_longer, out):
         systemd.here.job = "done"
         one = part(t, shelf, one, t3) or one
     signed = "made-up-sign-in"
@@ -230,7 +230,7 @@ def first_look(t, shelf):
     page, lines, _ = page_of(shelf, one)
     t.ok("where nobody is signed in", (page["state"], lines, page["cards"]) == ("signed_out", [], []) and systemd.here.links == [], page)
     plain = t.Shelf(attach=False)
-    for what in ("threads_sign", "threads_find", "threads_found", "thread_open", "threads_until"):
+    for what in ("threads_sign", "threads_find", "threads_found", "thread_open", "threads_until", "threads_again"):
         t.ok("which is nobody's business but the shelf's", plain.refused(what, plugin=one["plugin"], turn=one["turn"], name="t1", active=True) == "Only Yobu's own window may do this.")
     plain.close()
     return one
@@ -338,6 +338,12 @@ def looking(t, shelf, one, t3):
         shelf.event("threads_found")
         got = shelf.ask("threads_found", **who(one))
     t.ok("words in a message find the thread", got["ids"] == ["n1"] and got["cards"][0]["piece"] == t3.words["n1"] and got["cards"][0]["state"] == "done", got)
+    t3.words = None
+    shelf.ask("threads_find", value="lantern", **who(one))
+    while (got := shelf.ask("threads_found", **who(one))) is None or got["find"] != "lantern":
+        shelf.event("threads_found")
+    t.ok("that T3 Code could not look is said", got["failed"] and got["ids"] == [], got)
+    t3.words = {}
     shelf.ask("threads_find", value="", **who(one))
     t.ok("without words nothing is found", shelf.ask("threads_found", **who(one)) is None)
 
@@ -345,6 +351,9 @@ def looking(t, shelf, one, t3):
 def opening(t, shelf, one, t3):
     systemd.here.apps.clear()
     shelf.ask("thread_open", name="run", **who(one))
+    shelf.ask("thread_open", name="run", value="made-up-token", **who(one))
+    t.ok("and its window may come to the front", "XDG_ACTIVATION_TOKEN=made-up-token" in systemd.here.apps[-1][2]["Environment"], systemd.here.apps[-1])
+    systemd.here.apps.pop()
     t.ok("a thread opens in the app", systemd.here.apps[-1][2]["ExecStartEx"][0][1] == ["xdg-open", "t3code://threads/env-1/run"], systemd.here.apps)
     t.ok("one that is gone does not", shelf.refused("thread_open", name="nothing", **who(one)) == "This thread is no longer there.")
     t3.threads.append(thread("bad", "Bad link", "running", link="https://app.t3.codes/threads/env-1/x?y=z"))
@@ -367,6 +376,32 @@ def off_and_on(t, shelf, one, t3):
     comes(t, "and when it is back it goes on by itself", shelf, one, lambda p, l: p["state"] == "on")
 
 
+def ending(t, shelf, one, t3):
+    """A program that ends at any moment after it took the connection on. That is no other program at its port."""
+    said = collections.Counter()
+    for turn in range(6):
+        links = []
+        for n in range(20):
+            ear = socket.create_server(("127.0.0.1", 0))
+            its = os.fork()
+            if its == 0:
+                ear.accept()
+                time.sleep((n * 6 + turn) / 3000)
+                os._exit(0)
+            at = f"http://127.0.0.1:{ear.getsockname()[1]}/mcp"
+            ear.close()
+            here, there = socket.socketpair()
+            links.append((its, here, subprocess.Popen([t.BIN + "/yobu-link", "threads"], stdin=there)))
+            there.close()
+            here.sendall(json.dumps({"at": at, "token": "made-up-sign-in"}).encode() + b"\n")
+        for its, here, link in links:
+            said[json.loads(here.makefile().readline())["fault"]] += 1
+            here.close()
+            link.wait()
+            os.waitpid(its, 0)
+    t.ok("a program that is about to end is not taken for another", set(said) == {"off"}, said)
+
+
 def another_program(t, shelf, one, t3):
     """Something else listens there: it gets no sign-in."""
     t3.end()
@@ -381,6 +416,9 @@ def another_program(t, shelf, one, t3):
     page_of(shelf, one)
     page_of(shelf, one)
     t.ok("nor is it tried again and again", len(systemd.here.links) == n)
+    shelf.ask("threads_again", **who(one))
+    comes(t, "but once when somebody wants that", shelf, one, lambda p, l: p["state"] == "other" and len(systemd.here.links) == n + 1)
+    gone(t)
     other.kill()
     other.wait()
     t3.start()

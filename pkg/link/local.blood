@@ -45,7 +45,8 @@ fn Wire.dial(mut w: Wire) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.b
     let fd = std.sys.Net.connect(w.to.addr, .Some(std.os.Timespec { sec: 1, nsec: 0 })) catch { _ => fail yobu.base.Fault { why: "off" } }
     for way in [20i32, 21] { let _ = yobu.base.Posix.timeout(fd.borrow().raw_fd(), 1, way, [5, 0], 16) }
     let mine = std.sys.Net.local_port(fd) ?? 0
-    let there = at_the_end(w.to.port, mine)
+    // It was about to end, or takes nobody on: that is as if it were not there, and the next look tries again.
+    let .Some(there) = at_the_end(w.to.port, mine) else { std.sys.Net.close(move fd) ?? (); fail yobu.base.Fault { why: "off" } }
     if there == "" || w.who != "" && there != w.who { std.sys.Net.close(move fd) ?? (); fail yobu.base.Fault { why: "other" } }
     w.is = there
     w.fd = std.os.into_raw(move fd)
@@ -170,17 +171,20 @@ fn hex_digit(c: u8) -> Option<u64> {
 }
 
 /// Who has the other end of our connection to `port`: `unit:NAME` for a service of the person, else `file:PATH` of the program, ""
-/// when it belongs to somebody else or nobody can tell.
-fn at_the_end(port: u16, mine: u16) -> str needs { std.sys.Fs, std.sys.Clock } {
+/// when it belongs to somebody else or nobody can tell. None when nobody took it on, or it is over.
+fn at_the_end(port: u16, mine: u16) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
     // Until the program has taken the connection on, it belongs to nobody.
     for _ in 0..50 {
-        if socket_of(port, mine) is .Some((uid, inode)) {
-            if uid != (std.os.current_euid() ?? 0xffffffff) && inode != "0" { return "" }
-            if inode != "0" { return holder(inode) }
+        if socket_of(port, mine) is .Some((uid, inode)) && inode != "0" {
+            if uid != (std.os.current_euid() ?? 0xffffffff) { return .Some("") }
+            let who = holder(inode)
+            // A program that ends while it is looked for is found nowhere, and its connection ends with it.
+            if who != "" || socket_of(port, mine) is .Some(_) { return .Some(who) }
+            return .None
         }
         std.sys.Clock.sleep(std.time.Duration { ns: 4000000 })
     }
-    ""
+    .None
 }
 /// The line of the kernel for that end: whose it is, and its number.
 fn socket_of(port: u16, mine: u16) -> Option<(u32, str)> needs { std.sys.Fs } {

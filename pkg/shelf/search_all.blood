@@ -81,12 +81,14 @@ fn App.ask_all(mut a: App) needs { Sys } {
 }
 fn App.ask_clips(mut a: App) needs { Sys } { if a.takes_part(0) { a.ask_history() } }
 /// Looks for the words in the list of source `i`. With nothing typed only what was used stands there, what was used most first.
+/// Of threads only the titles are searched, here: the words go nowhere.
 fn App.search_in(mut a: App, i: u64) {
     let n = a.sources[i].card.plugin
     let hits: Vec<u32> = []
     if a.sources[i].list is .Some(list) {
         hits = list.search(a.query.text.trim(), "", 0xffffffff)
         if a.query.text.trim() == "" { hits.retain(|x| list.uses(x) > 0) }
+        if is_threads(a.sources[i].card) { hits = [a.sources[i].threads.lines[line.to_u64()] for line in hits] }
     }
     a.got.lists.retain(|x| x.0 != n)
     a.got.lists.push((n, hits))
@@ -158,7 +160,7 @@ fn App.put_all(mut a: App, how: Change) needs { Sys } {
         for s in a.slots { if s.id != "" && !s.leaving { end = std.num.max(end, s.index + 1) } }
         for i in 0..std.num.min(end, a.shown.len()) {
             let old = a.items[a.shown[i]]
-            if is_entry(old) { if a.line_of(old.id) is .Some(_) { kept.push(old.clone()) } }
+            if is_entry(old) { if a.line_of(old.id) is .Some((from, n)) { kept.push(if old.kind == THREAD { thread_item(a.sources[from], n) } else { old.clone() }) } }
             else { for x in a.got.clips { if x.id == old.id { kept.push(x.clone()) } } }
         }
     } else { a.got.drawn = 0 }
@@ -202,7 +204,7 @@ fn App.in_turns(a: App, move kept: Vec<yobu.base.Item>, many: u64) -> Vec<yobu.b
         for k in 0..a.got.lists.len() { if a.got.lists[k].0 == n { at = k } }
         if n != 0 && at == AWAY { continue }
         turns.push((i, at, 0))
-        if !bare || n == 0 || is_apps(a.sources[i].card) { continue }
+        if !bare || n == 0 || is_apps(a.sources[i].card) || is_threads(a.sources[i].card) { continue }
         if a.sources[i].list is .Some(list) { for line in a.got.lists[at].1 { used.insert(list.toned(line, a.sources[i].tone).to_owned(), true) } }
     }
     loop {
@@ -216,6 +218,12 @@ fn App.in_turns(a: App, move kept: Vec<yobu.base.Item>, many: u64) -> Vec<yobu.b
                     let x = a.got.clips[at]
                     at += 1
                     if !have.contains(x.id) && !a.is_gone(x.id) && !(bare && used.contains(x.preview)) { next = .Some(x.clone()) }
+                }
+            } else if is_threads(a.sources[i].card) {
+                while next is .None && at < a.got.lists[lines].1.len() {
+                    let n = a.got.lists[lines].1[at]
+                    at += 1
+                    if !have.contains(entry_id(a.sources[i].card, n)) { next = .Some(thread_item(a.sources[i], n)) }
                 }
             } else if a.sources[i].list is .Some(list) {
                 while next is .None && at < a.got.lists[lines].1.len() {
@@ -294,11 +302,14 @@ fn App.tabs_of_all(a: App) -> Vec<Tab> {
         let i = a.source_of(n)
         if i == AWAY || out.len() > (if a.spot.side { TABS_ASIDE } else { TABS_THERE }) { continue }
         let card = a.sources[i].card
-        out.push(Tab { name: card.title.clone(), short: if is_apps(card) && card.title == APPS_NAME { "Apps" } else { card.title.clone() }, mark: source_mark(card), plugin: .Some(n) })
+        out.push(Tab { name: title_of(card), short: if is_apps(card) && card.title == APPS_NAME { "Apps" } else { title_of(card) }, mark: source_mark(card), plugin: .Some(n) })
     }
     out
 }
 const APPS_NAME: str = "Applications"
+/// What a source is called beside others. Yobu's own threads have a shorter name there.
+fn title_of(card: yobu.base.SourceCard) -> str { if card.name == THREADS && is_threads(card) { "Threads" } else { card.title.clone() } }
+const THREADS: str = "yobu/app.yobu.t3-threads"
 /// How many hits this plugin has, as far as that is known.
 fn App.count_of(a: App, plugin: i64) -> u64 {
     if plugin != 0 { for x in a.got.lists { if x.0 == plugin { return x.1.len() } }; return 0 }

@@ -2,9 +2,10 @@
 
 A plugin adds one thing to Yobu. What Yobu uses today is a **list** of things to choose from, which has no code and is
 described in [LISTS.md](LISTS.md). This page is about plugins with code: **text tools**, a text goes in and a text comes out,
-looks for cards, and **applications**, which puts the applications of the computer in order.
+looks for cards, **applications**, which puts the applications of the computer in order, and **threads**, which does the same with the
+threads of T3 Code.
 
-**Of these Yobu uses only the last one yet.** The kit builds and tests the others, and the wall that they will run behind is there, but
+**Of these Yobu uses only the last two yet.** The kit builds and tests the others, and the wall that they will run behind is there, but
 no card has a button of a tool so far, and no plugin gets a clip. What stands here in the present tense about buttons, answers and
 results is what a tool can count on once they are there.
 
@@ -59,6 +60,7 @@ At most 4 KB. All fields are needed but `icon`, and one that Yobu does not know 
 | `about` | one or two sentences, at most 200 characters |
 | `icon` | may be left out. `text`, or one of the languages that have a mark: `c`, `cpp`, `csharp`, `css`, `dart`, `docker`, `go`, `html`, `java`, `javascript`, `json`, `kotlin`, `lua`, `php`, `powershell`, `python`, `ruby`, `rust`, `shell`, `solidity`, `sql`, `swift`, `typescript`, `vue`, `zig` |
 | `apps` | `true`, in place of `actions`: it puts the applications in order, see below |
+| `threads` | `"t3code"`, in place of `actions`: it puts the threads of T3 Code in order, see below |
 | `actions` | at most 16. `id` is the name of a function, `label` stands on the button and has at most 24 letters, `for` says which clips get it: `text`, `code`, `url`, `color`, `emoji`, `html`, `email`, `phone`, `data-url` |
 
 What is there to be read must be readable: no characters that cannot be seen or that turn the direction of writing, no `id` or
@@ -120,6 +122,26 @@ searches, puts what is used most first when somebody types, and starts the chose
 
 [`plugins/apps`](../plugins/apps) is the one that comes with Yobu, 25 lines with tests. Take a copy of that folder to begin with, and give
 it an `id` and a `name` of your own. Its `door.blood` has the two types; `yobu plugin build` writes that file anew each time.
+
+## Threads
+
+With `"threads": "t3code"` in place of `actions` a plugin fills the row of cards with the threads of T3 Code. Its one function is again
+
+```blood
+pub fn arrange(all: Vec<Thread>) -> Vec<Placed>
+```
+
+| | |
+|---|---|
+| `Thread.title`, `Thread.project` | what they are called there |
+| `Thread.state` | `.Asks`, `.Permission`, `.Working`, `.Done`, `.Failed`, `.Stopped` or `.New` |
+| `Thread.minutes` | since its last change |
+| `Placed.which` | its number in `all`, from 0 |
+| `Placed.group` | the tab it is under, or "" for none. At most 64 different ones; those with the most threads have tabs |
+
+Yobu signs in, asks T3 Code, searches, draws the cards and opens the chosen thread. The plugin gets no message, no question, no address and
+nothing that is typed. What it leaves out stands behind the others, and what does not count is as for applications.
+[`plugins/t3-threads`](../plugins/t3-threads) is the one that comes with Yobu. A plugin for another app needs a Yobu that knows that app.
 
 ## What Yobu refuses in an answer
 

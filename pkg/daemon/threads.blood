@@ -59,6 +59,14 @@ fn App.threads_rest(mut a: App) needs { Sys } {
     if a.threads.state != "on" { a.threads.state = "waiting" }
 }
 
+/// Somebody wants another try, after something that signing in anew does not mend.
+fn App.threads_again(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } {
+    let one = a.source_meant(p, .Threads)?
+    if (one.plugin, one.turn) != (a.threads.plugin, a.threads.turn) || a.threads.signing || !yobu.base.one_of(["off", "other", "broken"], a.threads.state) { return }
+    a.link_ends()
+    a.threads.state = "waiting"
+    a.threads_told()
+}
 /// Everything that was known goes: it was of another install, another sign-in, or of none.
 fn App.threads_anew(mut a: App, plugin: i64, turn: i64, state: str) needs { Sys } {
     a.link_ends()
@@ -229,7 +237,7 @@ fn App.sign_page(mut a: App, url: str) needs { Sys } {
     let cut = at.len()
     let slashes: u64 = 0
     for i in 0..at.len() { if at.byte(i) == '/' { slashes += 1; if slashes == 3 { cut = i } } }
-    let opened = url.starts_with("${at[0..cut]}/") && url.len() < 8192 && (try a.start_url(0, url, "null")) is .Ok(_)
+    let opened = url.starts_with("${at[0..cut]}/") && url.len() < 8192 && (try a.start_url(0, url, "null", "")) is .Ok(_)
     if !opened { a.link_fault("broken") } else { let _ = a.tell(yobu.base.Event { event: "hide" }) }
 }
 fn App.sign_done(mut a: App, it: yobu.base.Signed) needs { Sys } {
@@ -385,7 +393,7 @@ fn App.threads_find(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.
 fn App.threads_found(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails { yobu.base.Fault } {
     let _ = a.source_meant(p, .Threads)?
     let .Some(f) = a.threads.found else { return "null" }
-    let out = yobu.base.ThreadsHits { find: f.find.clone(), ids: [], titles: [], cards: [] }
+    let out = yobu.base.ThreadsHits { find: f.find.clone(), ids: [], titles: [], cards: [], failed: f.failed }
     for h in f.hits {
         let .Some(t) = tidy(h.thread) else { continue }
         out.ids.push(t.id.clone())
@@ -406,5 +414,5 @@ fn App.thread_open(mut a: App, i: u64, p: yobu.base.Params) needs { Sys } fails 
     let .Some(t) = its else { fail fault("This thread is no longer there.") }
     let .Some(clean) = tidy(t) else { fail fault(NO_T3) }
     if clean.link == "" { fail fault(NO_T3) }
-    a.start_url(a.peers[i].number, clean.link, "null")?
+    a.start_url(a.peers[i].number, clean.link, "null", p.value ?? "")?
 }

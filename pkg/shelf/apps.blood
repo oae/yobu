@@ -21,6 +21,8 @@ pub struct Launch {
     app: str = ""
     /// It goes to a window.
     going: bool = false
+    /// What the daemon is asked to do: to start an application, or to open a thread.
+    how: str = "start"
     busy: bool = false
     said: str = ""
     /// Counts them: an answer to another one than the last does nothing.
@@ -519,7 +521,7 @@ fn App.draw_pointed(mut a: App, item: yobu.base.Item, index: u64) needs { Sys } 
     }
     if a.at_all() { a.draw_does(item)?; return }
     a.hinted = true
-    let s = a.app_strip(item, false)
+    let s = if item.kind == THREAD { a.thread_strip(item, false) } else { a.app_strip(item, false) }
     s.w = a.even(s.w)
     let k = a.s.sketch(s.w, KEY, a.scale)?
     k.pen.strip(mut a.look.icons, s, 1.0, 1.0)
@@ -531,7 +533,7 @@ fn App.draw_pointed(mut a: App, item: yobu.base.Item, index: u64) needs { Sys } 
 /// Stands in `App.bar` for that button.
 const MORE: str = "more"
 /// How much of what the pointer brings is on the card of slot `i`: the chosen application has its own.
-fn App.pointed(a: App, i: u64) -> f64 { if a.slots[i].app is .Some(_) && a.slots[i].id == a.ring.id { 1.0 - ease(a.ring.chip) } else { 1.0 } }
+fn App.pointed(a: App, i: u64) -> f64 { if a.tells(i) && a.slots[i].id == a.ring.id { 1.0 - ease(a.ring.chip) } else { 1.0 } }
 
 /// What is on the card at place `index` at `x`, `y`.
 fn App.on_app(a: App, index: u64, x: f64, y: f64) -> Spotted {
@@ -721,7 +723,7 @@ fn App.start_app(mut a: App, m: Meant) needs { Sys } fails { std.os.Errno } {
 fn App.ask_start(mut a: App) needs { Sys } fails { std.os.Errno } {
     let .Some(ask) = std.mem.replace(mut a.launch.ask, .None) else { return }
     if ask.action != "go" { ask.value = .Some(std.mem.take(mut a.s.token)) }
-    if a.send("start", ask, .Start) { a.talk.starts.push(a.launch.turn) } else { a.not_started("Unable to connect to the Yobu daemon")? }
+    if a.send(a.launch.how, ask, .Start) { a.talk.starts.push(a.launch.turn) } else { a.not_started("Unable to connect to the Yobu daemon")? }
 }
 /// The answer: nothing, or why nothing has started. One that is late, because the shelf was closed since, does nothing.
 fn App.app_started(mut a: App, r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } {
@@ -803,7 +805,9 @@ fn App.ask_apps(mut a: App, wait: bool) needs { Sys } {
     if a.at_all() { for i in 0..a.sources.len() { a.answered(i, false); if a.takes.contains(a.sources[i].card.plugin) { a.ask_apps_of(i, wait) } } }
 }
 fn App.ask_apps_of(mut a: App, i: u64, wait: bool) needs { Sys } {
-    if i >= a.sources.len() || !is_apps(a.sources[i].card) || a.sources[i].digest == "" { return }
+    // Threads that were never here come when the row is filled.
+    let one = i < a.sources.len() && (if is_threads(a.sources[i].card) { a.sources[i].ready } else { is_apps(a.sources[i].card) && a.sources[i].digest != "" })
+    if !one { return }
     if !a.talk.brings(a.sources[i].card) { a.ask_list(i, a.sources[i].digest.clone()) }
     a.sources[i].old = wait && a.talk.brings(a.sources[i].card)
 }
@@ -851,6 +855,8 @@ fn App.apps_came(mut a: App, i: u64, had: str, r: yobu.base.Reply, raw: std.byte
 /// The words in the empty search field, which has `room` for them.
 fn App.field_hint(a: App, room: f64) -> str needs { Cairo, std.Unsafe } {
     if a.at_all() { return if room < 103.0 { "Search" } else { a.field_says() } }
+    if a.at_threads() && !a.sources[a.src].threads.shows() { return a.sources[a.src].card.title.clone() }
+    if a.at_threads() { return if room < 112.0 { "Search" } else { "Search threads" } }
     if !a.at_apps() { return a.field_says() }
     for s in APP_FIELD { let l = lay(a.s.fonts, s, WORDS, []); l.drop(); if l.w <= room { return s.clone() } }
     APP_FIELD[2].clone()

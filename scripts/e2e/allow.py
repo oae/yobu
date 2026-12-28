@@ -452,7 +452,7 @@ def many(t, daemon):
         plain.items()
         slow = max(slow, time.monotonic() - from_)
     got = [json.loads(a.f.readline()) for a in askers]
-    t.ok("everybody gets the same page", all(g == got[0] and len(g["data"]["plugins"]) == 26 for g in got), got[0])
+    t.ok("everybody gets the same page", all(g == got[0] and len(g["data"]["plugins"]) == 27 for g in got), got[0])
     t.ok("and a search in between does not wait for it", slow < 0.025, slow)
     print(f"plugins: 24 folders of 8 MB each, and the longest search meanwhile took {slow * 1000:.1f} ms")
     for a in askers:

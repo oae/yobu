@@ -15,6 +15,8 @@ pub struct Viewed {
     /// Its name, as in `PluginRow`. "" when there is none.
     priv name: str = ""
     priv look: Option<yobu.base.PluginLook> = .None
+    /// Of threads: since when and until when Yobu is signed in, once that is known, `(0, 0)` when it is not.
+    priv signed: Option<(i64, i64)> = .None
     /// The lines of its list, or "", and cut into rows for the page as wide as it is.
     priv text: str = ""
     priv list: Rows = Rows {}
@@ -67,6 +69,7 @@ fn App.ask_look(mut a: App) needs { Sys } {
     a.prefs.dirty = true
     if a.prefs.one.stale { return }
     if !a.send("plugin_look", yobu.base.Params { name: a.prefs.one.name.clone() }, .Look) { a.blame(NO_DAEMON) }
+    a.ask_signed()
 }
 /// The page is left. What the daemon keeps for it is not needed any more.
 fn App.close_one(mut a: App) needs { Sys } {
@@ -104,7 +107,7 @@ pub fn App.look_came(mut a: App, r: yobu.base.Reply, list: std.bytes.Bytes) need
     let other = if got is .Some(x) && a.prefs.one.look is .Some(old) { x.look != 0 || x.digest != old.digest } else { false }
     let say = if a.prefs.one.say != "" || !(again && other) { a.prefs.one.say.clone() } else { LOOK_AGAIN.clone() }
     let why = if got is .Some(_) { "" } else { yobu.base.capital(r.error ?? "Invalid response from the Yobu daemon") }
-    a.prefs.one = Viewed { name: a.prefs.one.name.clone(), look: got, text, say: if why == "" { say } else { "" }, why }
+    a.prefs.one = Viewed { name: a.prefs.one.name.clone(), signed: a.prefs.one.signed, look: got, text, say: if why == "" { say } else { "" }, why }
     a.not_ready()
     if list.len() > 0 && a.prefs.one.text == "" { a.prefs.one.why = "This list cannot be shown." }
     if a.prefs.page == ONE_PAGE { a.prefs.built = .None } else { a.turn_to(ONE_PAGE)? }
@@ -296,6 +299,7 @@ fn App.one_lines(a: App, wide: f64) -> Vec<Line> needs { Sys } {
     let (title, by, version, about) = if v.look is .Some(l) { (l.title.clone(), l.by.clone(), l.version.clone(), l.about.clone()) } else { (row.title.clone(), row.by.clone(), row.version.clone(), row.about.clone()) }
     if v.look is .Some(l) { for x in l.warns { out.push(words("bad", x)) } }
     if row.ability == "apps" && can_switch(row) { out.push(deed("forget", "Forget what I use", "What you start most stands first. This starts anew.", "Forget")); out.push(group("About it", "")) }
+    if row.ability == "threads" && row.state == "on" { put_signin(mut out, v.signed, a.threads_state()); out.push(group("About it", "")) }
     // Of a change also what stood there until now.
     let old = row.plugin != 0 && !v.name.starts_with("yobu/")
     out.push(own("name", "Name", title, ""))

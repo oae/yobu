@@ -238,6 +238,7 @@ fn App.main_deed(a: App, index: u64, ctrl: bool) -> str {
 fn App.use_card(mut a: App, id: str, ctrl: bool) needs { Sys } fails { std.os.Errno } {
     let i = a.place_of(id)
     if a.card_kind(id) == .App { a.use_app(id, ctrl)?; return }
+    if a.card_kind(id) == .Thread { if i != AWAY { a.open_thread(id)? }; return }
     if a.item_at(i) is .Some(_) { a.deed(i, a.main_deed(i, ctrl))?; return }
     // The answer to a search has taken its place, and is not to see yet. An entry of a list that is not shown any more does nothing.
     if id != "" && a.card_kind(id) == .Clip { a.paste(yobu.base.Params { id: .Some(id.clone()), action: "paste" })? }
@@ -247,8 +248,8 @@ fn App.use_card(mut a: App, id: str, ctrl: bool) needs { Sys } fails { std.os.Er
 /// comes into view and is the chosen one, and the next key is for that.
 fn App.use_number(mut a: App, index: u64) needs { Sys } fails { std.os.Errno } {
     let id = a.numbered(index)
-    // A digit is easily pressed for a card that has just changed places: none starts a program.
-    if a.card_kind(id) == .App || a.only_selects(id, false) { return }
+    // A digit is easily pressed for a card that has just changed places: none starts a program or opens a thread.
+    if a.card_kind(id) == .App || a.card_kind(id) == .Thread || a.only_selects(id, false) { return }
     let i = a.place_of(id)
     if a.item_at(i) is .Some(at) && is_foreign(a.items[at]) && id != a.chosen_seen() && id != a.card_whole(index) { a.pick(i, true); return }
     a.use_card(id, false)?
@@ -288,6 +289,7 @@ fn App.asked_other(mut a: App) needs { Sys } {
     a.talk.turned = false
     a.talk.many = PAGE
     a.type_on(a.typing)
+    a.find_later()
     a.ask()
 }
 
@@ -324,7 +326,7 @@ pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
         .Clip => {}
         .Entry => { if name == "paste" || name == "copy" { a.use_entry(at, name)? }; return }
         // Nothing of it can be pasted, copied or kept.
-        .App | .Gone => return
+        .App | .Thread | .Gone => return
     }
     let p = yobu.base.Params { id: .Some(a.items[at].id.clone()), action: name.clone() }
     if a.items[at].placeholder && (name == "paste" || name == "copy") { a.tell("This one was too large to keep, so it cannot be pasted")?; return }
@@ -437,7 +439,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         if n == 0 && a.filled && (!a.talk.asking || a.at_all()) && a.seen().many == 0 { if a.empty.says is .Some(s) && s.still { return }; a.go_way(0)?; return }
         let id = a.chosen_seen()
         // The one that started the last one may still be down.
-        if k.again && a.card_kind(id) == .App || a.only_selects(id, k.again) { return }
+        if k.again && (a.card_kind(id) == .App || a.card_kind(id) == .Thread) || a.only_selects(id, k.again) { return }
         a.use_card(id, k.ctrl)?
         return
     }

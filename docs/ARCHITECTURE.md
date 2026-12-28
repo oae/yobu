@@ -10,13 +10,15 @@ interface and code rules.
    Without the daemon it leaves too. It never opens the database.
 3. `yobu-lens` decodes images and runs the models. As a worker it takes jobs from the daemon until there are none; as
    a preview helper it answers the shelf. Its memory goes back to the system when it exits.
-4. `yobu-link` fetches the title and picture of one link, if the user allowed network access, and exits.
+4. `yobu-link` fetches the title and picture of one link, if the user allowed network access, and exits. For the threads of T3 Code
+   the daemon has systemd start it with one end of a channel. Then it asks T3 Code on this computer every two seconds, until
+   the daemon hangs up because the shelf was closed.
 5. `yobu-plug` runs one plugin: machine code made from Blood. It takes a copy of the file that nobody can change, looks
    whether that is the one that was allowed, gives up everything but reading its input, writing its answer and ending,
    and only then runs its first instruction. It has no files, no network and no environment. For an action it is a new
    process each time, which gets the text through a pipe and answers through another; for the looks of cards it is one
    that stays while the shelf is open, and the cards go through shared memory. It does not outlive whoever started it.
-   No clip gets there yet. The daemon starts it to have applications put in order, the daemon and `yobu plugin build` to have a
+   No clip gets there yet. The daemon starts it to have applications or threads put in order, the daemon and `yobu plugin build` to have a
    `plugin.json` read, and `yobu doctor` to see whether the wall can be raised.
 
 ## Provider contract
@@ -27,12 +29,15 @@ actions. `provider` is `clipboard`, or the name of the plugin that an entry come
 ## Sources and plugins
 
 A **source** fills the row of cards. The clipboard is the first one and part of Yobu; a plugin can be another, as a list or by putting
-the applications of this computer in order. Plugins that bring tools, a text in and a text out, are still to come. Sources of all kinds use the same tabs, cards, keys and search
+the applications of this computer or the threads of T3 Code in order. Plugins that bring tools, a text in and a text out, are still to come. Sources of all kinds use the same tabs, cards, keys and search
 field. The shelf searches a list itself; the daemon hands it over once and counts what was used. Entries of a list never enter
 the history.
 
 **Applications** are read, counted and started by the daemon; the plugin only says in which order they stand and under which headings.
 The daemon asks the person's systemd for a service for each start, so nothing that was started belongs to Yobu.
+
+**Threads** are those that agents work in, in an app of this computer that the person signed Yobu in to; today that is T3 Code. Yobu knows how
+to ask it, and the plugin again only says in which order they stand. They are in memory while the daemon runs, never in the history file.
 
 What comes with Yobu is a plugin like any other, with the same `plugin.json` and the same wall. Its digest is built into `yobu`, so a
 list needs no yes; one with code does. Everything else lies in `~/.config/yobu/plugins` and is off until somebody has looked
