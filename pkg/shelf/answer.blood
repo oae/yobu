@@ -515,7 +515,7 @@ fn App.answer_ended(mut a: App, thread: str, request: str, said: str) needs { Sy
     // Somebody has gone on, and thinks that it was sent. If that is not so they hear it, also when the shelf is closed: it comes back.
     a.quiz.kept.retain(|x| x.thread != f.thread || x.digest != f.digest)
     if result != "sent" && result != "unknown" { a.quiz.kept.push(Kept { thread: f.thread.clone(), digest: f.digest.clone(), drafts: f.drafts.clone(), till: std.sys.Clock.now() + KEEPS }) }
-    let words = untold(f, result)
+    let words = a.untold_of(f, result)
     if words == "" { return }
     // One after the other would show the last of them alone.
     a.talk.untold = if a.note_until is .Some(_) && a.note != "" && a.note == a.talk.told { a.talk.untold + 1 } else { 1 }
@@ -529,13 +529,22 @@ const KEEPS: u64 = 600 * SECOND
 fn App.keep_unsent(mut a: App, now: u64) { a.quiz.kept.retain(|x| x.till > now) }
 /// Whether it has something for the person to come back to.
 fn App.holds_answer(a: App, now: u64) -> bool { a.talk.daemon.open() && a.quiz.kept.any(|x| x.till > now) }
-/// What has to be said of an answer whose card is closed, "" when all is well.
-fn untold(f: Flight, result: str) -> str {
-    let name = "“${short_of(f.title, 24)}”"
+/// What has to be said of an answer whose card is closed, "" when all is well. It stands on two lines: in a wide font less of the title does.
+fn App.untold_of(a: App, f: Flight, result: str) -> str needs { Cairo, std.Unsafe } {
+    for most in [24u64, 18, 12] {
+        let words = untold(f, result, most)
+        let l = lay(a.s.fonts, words, SAYS.within(NOTE_MOST - 44.0, 3), [])
+        l.drop()
+        if l.h <= BAR { return words }
+    }
+    untold(f, result, 8)
+}
+fn untold(f: Flight, result: str, most: u64) -> str {
+    let name = "“${short_of(f.title, most)}”"
     let no = "Answer not sent to $name"
     match result {
-        "sent" => if f.before { "An earlier answer to $name was sent, this one was not." } else { "" }
-        "unknown" => if f.before { "$no. An earlier one may have arrived." } else { "Your answer to $name may not have arrived." }
+        "sent" => if f.before { "$no. An earlier one was sent." } else { "" }
+        "unknown" => if f.before { "Not sent to $name. An earlier one may have arrived." } else { "Your answer to $name may not have arrived." }
         "answered" => "$no: it is no longer asked."
         "changed" => "$no: the question has changed."
         "expired" => "$no: your sign-in has ended."
