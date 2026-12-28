@@ -190,9 +190,9 @@ fn desk_of(id: str, path: str, b: [u8], h: Here) -> Option<Desk> {
     if d.card.icon.len() > 1000 || !all_plain(d.card.icon) { d.card.icon = "" }
     for i in 0..titles.len() { d.acts[i].name = in_line(titles[i].text, NAME_BYTES) }
     let kept: Vec<Act> = []
-    for id in offered {
-        if id.len() > NAME_BYTES || !all_plain(id) || kept.any(|x| x.id == id) { continue }
-        if d.acts.find(|x| x.id == id) is .Some(x) { if x.name != "" && kept.len() < ACTS { kept.push(x) } }
+    for act in offered {
+        if act.len() > NAME_BYTES || !all_plain(act) || kept.any(|x| x.id == act) { continue }
+        if d.acts.find(|x| x.id == act) is .Some(x) { if x.name != "" && kept.len() < ACTS { kept.push(x) } }
     }
     d.acts = kept
     .Some(d)
@@ -235,6 +235,17 @@ fn exec_words(d: Desk, exec: str) -> Option<Vec<str>> {
 }
 fn is_gap(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' }
 
+/// What a code stands for. None: nobody knows it.
+fn code_of(d: Desk, code: u8) -> Option<str> {
+    match code {
+        '%' => .Some("%")
+        'c' => .Some(d.name.clone())
+        'k' => .Some(d.path.clone())
+        // Files and addresses that nobody gave, and what older files had.
+        'f' | 'F' | 'u' | 'U' | 'd' | 'D' | 'n' | 'N' | 'v' | 'm' => .Some("")
+        _ => .None
+    }
+}
 /// Adds one word with its codes filled in, two for the icon, none when it was only the place of a file. False: it cannot be read.
 fn filled(d: Desk, word: [u8], quoted: bool, mut room: u64, mut out: Vec<str>) -> bool {
     if word == b"%i" {
@@ -251,14 +262,7 @@ fn filled(d: Desk, word: [u8], quoted: bool, mut room: u64, mut out: Vec<str>) -
     while i < word.len() {
         if word[i] != '%' { made.push_byte(word[i]); there = true; i += 1; continue }
         if i + 1 == word.len() { return false }
-        let more = match word[i + 1] {
-            '%' => "%"
-            'c' => d.name.clone()
-            'k' => d.path.clone()
-            // Files and addresses that nobody gave, and what older files had.
-            'f' | 'F' | 'u' | 'U' | 'd' | 'D' | 'n' | 'N' | 'v' | 'm' => ""
-            _ => return false
-        }
+        let .Some(more) = code_of(d, word[i + 1]) else { return false }
         if more.len() > room { return false }
         room -= more.len()
         if more != "" { there = true }
@@ -443,7 +447,7 @@ fn apps_answer(b: [u8], asked: u64) -> Option<(Vec<str>, Vec<(u64, u64)>)> {
     }
     if many > 0 {
         // The same rules as for a list of somebody: read as one, with a line for each.
-        let l = yobu.base.List.read(std.bytes.of_str(list)) catch { _ => return .None }
+        let .Ok(l) = (try yobu.base.List.read(std.bytes.of_str(list))) else { return .None }
         if l.groups().len() != many || groups_flaw(l) != "" { return .None }
         for i in 0..many { if l.group(i.to_u32()) != heads[i] { return .None } }
     }
