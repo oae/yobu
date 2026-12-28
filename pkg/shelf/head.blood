@@ -584,6 +584,15 @@ fn App.beside(a: App) -> Rect {
 }
 /// On a side edge the words that show, or those about a deletion, have no room beside the icons on one line.
 fn App.note_over(a: App) -> bool { a.spot.side && a.spot.head.w - TOOLS - a.icons_wide() < std.num.max(a.note_w, a.undo_w) + APART * 2.0 }
+/// Where the words that show stand: in that room, and when they need more for one line in the place of the last tab as well, which they
+/// cover whole then. They leave it alone when it is the chosen one, or when a warning stands there.
+fn App.note_at(a: App) -> Rect {
+    let free = a.beside()
+    let n = a.tab_at.len()
+    if a.spot.side || a.after_banner() > 0.0 || a.note_w <= free.w || a.note_w > NOTE_MOST || a.tab + 1 >= n { return free }
+    let x = a.tabs_at().0 + a.tab_at[n - 1].x
+    if a.note_w > free.x + free.w - x { free } else { rect(x, free.y, free.x + free.w - x, BAR) }
+}
 fn App.draw_banner(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.warning == "" { return }
     let n = a.parts.banner
@@ -620,12 +629,12 @@ pub fn App.end_note(mut a: App) {
     if a.spot.side { a.stale.search = true }
     a.dirty = true
 }
-/// Words too long for their place take two lines of it. What is longer still lies over the end of the tabs, never over a card or
-/// a warning.
+/// Words too long for one line of their place take two. What is longer still lies over the end of the tabs, never over a card or a
+/// warning.
 fn App.draw_note(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.note_w = wide_as(a.s.fonts, a.note, a.note_key) - if a.note_key == "" { 28.0 } else { 0.0 }
     let after = a.after_banner()
-    let most = if a.note_over() { NOTE_MOST } else { std.num.clamp(a.beside().w - after, a.undo_w, NOTE_MOST) }
+    let most = if a.note_over() { NOTE_MOST } else { std.num.clamp(a.note_at().w - after, a.undo_w, NOTE_MOST) }
     while after == 0.0 && most < NOTE_MOST {
         let l = lay(a.s.fonts, a.note, SAYS.within(most - 32.0, 3), [])
         l.drop()
@@ -654,9 +663,9 @@ fn App.lay_rest(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno
     a.lay_empty(dx, dy, (1.0 - std.num.max(a.report.show.at, a.full.show.at)) * (1.0 - 0.6 * a.chooser.show.at))?
 
     let note = a.parts.note
-    let free = a.beside()
+    let free = a.note_at()
     // It stays where it is when a tab goes.
-    a.note_x = std.num.max(if a.note_show.at == 0.0 { 0.0 } else { a.note_x }, free.x + a.after_banner())
+    a.note_x = if free.x < a.beside().x { free.x } else { std.num.max(if a.note_show.at == 0.0 { 0.0 } else { a.note_x }, free.x + a.after_banner()) }
     let there = ease(a.note_show.at)
     let _ = a.put(mut note, std.num.min(a.note_x, free.x + free.w - note.w) - a.note_from * (1.0 - there) + dx, free.y + dy, if free.y > a.spot.head.y { there * a.below_chooser() } else { there })
     a.parts.note = note
