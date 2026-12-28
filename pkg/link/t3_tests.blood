@@ -93,7 +93,16 @@ test "a sign-in is only kept with the rights that it was asked for" {
 }
 fn code_of_no(code: str) -> str { refused_in(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":${std.json.encode("{\"code\":\"$code\"}")}}]}}")) ?? "broken" }
 test "what T3 Code says when it does not take an answer" {
-    for (code, why) in [("invalid_request", "answered"), ("runtime_mode_escalation_denied", "weak"), ("interaction_mode_escalation_denied", "weak"), ("capability_denied", "weak"), ("something new", "unknown")] { assert code_of_no(code) == code.clone() && why_not(code) == why.clone() }
+    for (code, why) in [("invalid_request", "answered"), ("runtime_mode_escalation_denied", "weak"), ("interaction_mode_escalation_denied", "weak"), ("capability_denied", "weak"), ("thread_not_found", "answered"), ("rate_limited", "broken"), ("something new", "unknown")] { assert code_of_no(code) == code.clone() && why_not(code) == why.clone() }
     assert (refused_in(b"{\"result\":{\"content\":[]}}") ?? "broken") == "" && (refused_in(b"{\"result\":{\"isError\":true,\"content\":[]}}") ?? "broken") == ""
     assert (try refused_in(b"not json")) is .Err(_) && (try refused_in(b"{\"result\":{\"isError\":true,\"content\":[{\"text\":\"plain words\"}]}}")) is .Err(_)
+}
+test "an answer has arrived only when T3 Code says so" {
+    let ok = "{\"id\":3,\"result\":{\"structuredContent\":{}}}"
+    let no = "{\"id\":3,\"result\":{\"isError\":true,\"content\":[{\"text\":\"{\\\"code\\\":\\\"rate_limited\\\"}\"}]}}"
+    for (status, json, body, why) in [
+        (200u32, true, ok.clone(), "sent"), (200, true, no.clone(), "broken"), (200, false, ok.clone(), "unknown"), (200, true, "{\"id\":4,\"result\":{\"structuredContent\":{}}}", "unknown"), (200, true, "", "unknown")
+        (202, true, "", "unknown"), (302, true, ok.clone(), "unknown"), (500, true, ok.clone(), "unknown"), (503, false, "", "unknown")
+        (400, true, "", "broken"), (404, true, "", "broken"), (413, false, "", "broken"), (429, true, ok.clone(), "broken")
+    ] { assert outcome(Said { status, json, body: std.bytes.of_str(body) }, 3) == why.clone() }
 }

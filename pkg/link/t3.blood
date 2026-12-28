@@ -30,6 +30,7 @@ fn Server.send(mut s: Server, body: str, again: bool) -> Said needs { std.sys.Ne
 /// The answer to one tool, as JSON. A session that the server has forgotten is begun again, once.
 fn Server.call(mut s: Server, tool: str, with: str) -> Vec<u8> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
     let broken = yobu.base.Fault { why: "broken" }
+    s.no = ""
     for _ in 0..2 {
         if s.session == "" {
             let hello = s.send("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"$PROTOCOL\",\"capabilities\":{},\"clientInfo\":{\"name\":\"Yobu\",\"version\":\"1\"}}}", true)?
@@ -110,7 +111,8 @@ fn Desk.look(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.b
     for i in 0..live.len() {
         if live[i].state != "asks" { continue }
         asked += 1
-        if asked <= ASKING { live[i].asks = d.asked_in(live[i].id)? }
+        let known: Option<yobu.base.Asked> = if d.live.find(|x| x.id == live[i].id) is .Some(x) { x.asks.clone() } else { .None }
+        live[i].asks = if asked <= ASKING { d.asked_in(live[i].id, known)? } else { known }
         if live[i].asks is .None { live[i].state = "permission" }
     }
     if gone { d.full = false }
@@ -140,15 +142,16 @@ fn Desk.name_projects(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Cloc
     }
 }
 
-/// The question that a thread waits with, none when it is a permission: those can only be given in T3 Code.
-fn Desk.asked_in(mut d: Desk, thread: str) -> Option<yobu.base.Asked> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+/// The question that a thread waits with, none when it is a permission: those can only be given in T3 Code. `known`: the one from the
+/// last look, which stands as long as T3 Code gives no answer. Somebody may be writing at it.
+fn Desk.asked_in(mut d: Desk, thread: str, known: Option<yobu.base.Asked>) -> Option<yobu.base.Asked> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
     let id = std.json.encode(thread)
-    let all = d.server.call("t3_pending_request", "{\"action\":\"list\",\"threadId\":$id}") catch { yobu.base.Fault { why } => { if why != "broken" { fail yobu.base.Fault { why } }; return .None } }
+    let all = d.server.call("t3_pending_request", "{\"action\":\"list\",\"threadId\":$id}") catch { yobu.base.Fault { why } => { if why != "broken" { fail yobu.base.Fault { why } }; return if why_not(d.server.no) == "answered" { .None } else { known.clone() } } }
     let list = std.json.Cursor.new(all).field("requestIds")?
     let .Some(first) = list.next_elem()? else { return .None }
     let request = first.as_str()?
     // It may have been answered in this moment.
-    let one = d.server.call("t3_pending_request", "{\"action\":\"read\",\"threadId\":$id,\"requestId\":${std.json.encode(request)}}") catch { yobu.base.Fault { why } => { if why != "broken" { fail yobu.base.Fault { why } }; return .None } }
+    let one = d.server.call("t3_pending_request", "{\"action\":\"read\",\"threadId\":$id,\"requestId\":${std.json.encode(request)}}") catch { yobu.base.Fault { why } => { if why != "broken" { fail yobu.base.Fault { why } }; return if why_not(d.server.no) == "answered" { .None } else { known.clone() } } }
     asked_of(one)?
 }
 fn asked_of(json: [u8]) -> Option<yobu.base.Asked> fails { std.json.Bad } {
@@ -223,29 +226,44 @@ fn Desk.find(mut d: Desk, words: str) -> yobu.base.ThreadsFound needs { std.sys.
 
 // Answering.
 
-/// Sends the answer of the person to the question of `ask`, once. `going` is called just before: a fault from then on is only one of
-/// UNSENT when T3 Code itself has said no, and "unknown" for everything else.
+/// Sends the answer of the person to the question of `ask`, once. `going` is called just before: a fault from then on is only another
+/// one than "unknown" when T3 Code itself has said no.
 fn Server.answer(mut s: Server, ask: yobu.base.LinkAsk, chan: std.os.Fd) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
-    let (thread, request) = (std.json.encode(ask.thread), std.json.encode(ask.request))
     // What stands there now has to be what the person has seen. This makes the session too, so that nothing but the answer is sent below.
-    let now = s.call("t3_pending_request", "{\"action\":\"read\",\"threadId\":$thread,\"requestId\":$request}") catch { yobu.base.Fault { why } => fail yobu.base.Fault { why: if s.no == "invalid_request" { "answered" } else { why } } }
+    s.still_asks(ask)?
+    if s.wire.fd < 0 { s.wire.dial()? }
+    s.count += 1
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":${s.count},\"method\":\"tools/call\",\"params\":{\"name\":\"t3_pending_request\",\"arguments\":{\"action\":\"respond\",\"threadId\":${std.json.encode(ask.thread)},\"requestId\":${std.json.encode(ask.request)},\"answers\":${ask.given}}}}"
+    tell(chan, yobu.base.LinkSays { going: true })?
+    let said = s.send(body, false) catch { yobu.base.Fault { why } => fail yobu.base.Fault { why: if why == "expired" { why } else { "unknown" } } }
+    match outcome(said, s.count) {
+        "sent" => {}
+        // It was answered elsewhere, or T3 Code does not like this answer: only the first of them is the end of the question.
+        "answered" => { s.still_asks(ask) catch { yobu.base.Fault { why } => fail yobu.base.Fault { why: if yobu.base.one_of(["answered", "changed"], why) { why } else { "broken" } } }; fail yobu.base.Fault { why: "broken" } }
+        why => fail yobu.base.Fault { why }
+    }
+}
+/// Fails unless T3 Code still asks what the person has seen.
+fn Server.still_asks(mut s: Server, ask: yobu.base.LinkAsk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+    let now = s.call("t3_pending_request", "{\"action\":\"read\",\"threadId\":${std.json.encode(ask.thread)},\"requestId\":${std.json.encode(ask.request)}}") catch { yobu.base.Fault { why } => fail yobu.base.Fault { why: if why_not(s.no) == "answered" { "answered" } else { why } } }
     let asked = asked_of(now) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "broken" } }
     let same = if asked is .Some(q) { q.request == ask.request && q.digest() == ask.same } else { false }
     if !same { fail yobu.base.Fault { why: "changed" } }
-    s.count += 1
-    let body = "{\"jsonrpc\":\"2.0\",\"id\":${s.count},\"method\":\"tools/call\",\"params\":{\"name\":\"t3_pending_request\",\"arguments\":{\"action\":\"respond\",\"threadId\":$thread,\"requestId\":$request,\"answers\":${ask.given}}}}"
-    tell(chan, yobu.base.LinkSays { going: true })?
-    let said = s.send(body, false) catch { yobu.base.Fault { why } => fail yobu.base.Fault { why: if why == "expired" { why } else { "unknown" } } }
-    // It did not take the call at all.
-    if said.status == 400 || said.status == 404 { fail yobu.base.Fault { why: "broken" } }
-    let no = refused_in(said.body) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "unknown" } }
-    if no != "" { fail yobu.base.Fault { why: why_not(no) } }
-    let _ = result_in(said.body, s.count) catch { _ => fail yobu.base.Fault { why: "unknown" } }
+}
+/// What T3 Code has said to an answer: "sent" only when it says so itself. Any number from 400 to 499 means that it did not take the call.
+fn outcome(said: Said, id: u64) -> str {
+    if said.status >= 400 && said.status < 500 { return "broken" }
+    if said.status != 200 || !said.json { return "unknown" }
+    let no = refused_in(said.body) catch { std.json.Bad { .. } => return "unknown" }
+    if no != "" { return why_not(no) }
+    let _ = result_in(said.body, id) catch { _ => return "unknown" }
+    "sent"
 }
 fn why_not(code: str) -> str {
     match code {
-        "invalid_request" => "answered"
+        "invalid_request" | "thread_not_found" => "answered"
         "runtime_mode_escalation_denied" | "interaction_mode_escalation_denied" | "capability_denied" => "weak"
+        "rate_limited" => "broken"
         _ => "unknown"
     }
 }

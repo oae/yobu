@@ -9,9 +9,13 @@ const ANSWERING: str = "answering"
 /// So it is called on the page of T3 Code.
 const ANSWER_NAME: str = "Yobu: answers to agents"
 const RESULTS: u64 = 50
+/// So long an answer may take, in microseconds.
+const ANSWER_LIMIT: u64 = 20_000_000
+/// So long the names may be that T3 Code gives to a question, a part of it and a choice.
+const PART_NAMES: u64 = 400
 
-/// One answer on its way.
-struct Sending { fd: i32, plugin: i64, turn: i64, request: str, inbox: std.bytes.Bytes = std.bytes.Bytes.new(), going: bool = false }
+/// One answer on its way: to which question of which thread, and the sign-in that goes with it.
+struct Sending { fd: i32, plugin: i64, turn: i64, thread: str, request: str, token: str, inbox: std.bytes.Bytes = std.bytes.Bytes.new(), going: bool = false }
 struct Answering {
     /// The channel of a sign-in that is under way, -1 without one, and for which install.
     fd: i32 = -1
@@ -21,8 +25,8 @@ struct Answering {
     /// How the last sign-in ended when it did not work, or "signing".
     state: str = ""
     sends: Vec<Sending> = []
-    /// What became of the answers to these questions: "sent", or one of FAULTS and UNSENT.
-    said: Vec<(str, str)> = []
+    /// What became of the answers to these questions, each with its thread: "sent", or one of FAULTS and UNSENT.
+    said: Vec<(str, str, str)> = []
 }
 
 // Signing in.
@@ -58,6 +62,10 @@ fn App.answers_end(mut a: App) needs { Sys } {
     a.answering.fd = -1
     a.answering.inbox = std.bytes.Bytes.new()
 }
+/// One for another address than the one that is meant now is of no use, and nobody would see that it is there.
+fn App.answers_moved(mut a: App, plugin: i64) needs { Sys } fails { yobu.base.Fault } {
+    if a.stored_as(plugin, ANSWERING)? is .Some(s) && s.at != a.config.t3_code.address { a.answers_out(plugin)? }
+}
 /// Forgets the sign-in for answers, and T3 Code forgets it as well.
 fn App.answers_out(mut a: App, plugin: i64) needs { Sys } fails { yobu.base.Fault } {
     let s = a.stored_as(plugin, ANSWERING)?
@@ -82,7 +90,7 @@ fn App.answers_said(mut a: App, s: yobu.base.LinkSays) needs { Sys } {
     if !kept { a.answers_fault("broken"); return }
     a.answers_end()
     a.answering.state = ""
-    if old is .Some(o) { a.give_back(plugin, o) }
+    a.only_new(plugin, new, old)
     a.threads_order()
     a.threads_told()
     // Where the questions are.
@@ -96,10 +104,10 @@ fn App.answers_page(a: App, plugin: i64) -> yobu.base.Answers needs { Sys } fail
 
 // Sending.
 
-/// What became of an answer to this question, "" when none was given.
-fn App.answer_to(a: App, request: str) -> str {
-    if a.answering.sends.any(|s| s.request == request) { return "sending" }
-    if a.answering.said.find(|x| x.0 == request) is .Some(x) { x.1.clone() } else { "" }
+/// What became of an answer to this question of this thread, "" when none was given.
+fn App.answer_to(a: App, thread: str, request: str) -> str {
+    if a.answering.sends.any(|s| s.thread == thread && s.request == request) { return "sending" }
+    if a.answering.said.find(|x| x.0 == thread && x.1 == request) is .Some(x) { x.2.clone() } else { "" }
 }
 /// The person has given an answer: `name` is the thread, `digest` that of the question as it stood on the card, `value` the
 /// `yobu.base.Given` for each of its parts. `active`: they were told that it looks like a password, and have said yes again.
@@ -112,26 +120,28 @@ fn App.thread_answer(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails
     let .Some(q) = asks else { return said_so("answered") }
     // It is looked at again here, however long the shelf has shown it.
     if tidy_question(q).digest() != p.digest || !all_shown(q) { return said_so("changed") }
-    let was = a.answer_to(q.request)
-    if yobu.base.one_of(["sending", "sent", "unknown"], was) { return said_so(was) }
+    let was = a.answer_to(p.name, q.request)
+    if yobu.base.one_of(["sending", "sent", "unknown"], was) { return std.json.encode(yobu.base.AnswerSaid { result: was, before: true }) }
     let .Some(words) = q.given(given) else { fail fault("invalid request") }
     if p.active != .Some(true) && given.any(|g| yobu.base.any_secret(std.bytes.of_str(g.own))) { return said_so("secret") }
     let .Some(s) = a.signed_as(one.plugin, ANSWERING)? else { return said_so("expired") }
-    a.answering.said.retain(|x| x.0 != q.request)
     let fd = a.link_apart("answer", yobu.base.LinkAsk { at: s.at.clone(), token: s.token.clone(), who: s.who.clone(), thread: p.name.clone(), same: q.digest(), request: q.request.clone(), given: words })?
-    a.answering.sends.push(Sending { fd, plugin: one.plugin, turn: one.turn, request: q.request.clone() })
+    a.answering.said.retain(|x| x.0 != p.name || x.1 != q.request)
+    a.answering.sends.push(Sending { fd, plugin: one.plugin, turn: one.turn, thread: p.name.clone(), request: q.request.clone(), token: s.token.clone() })
     a.watch(fd, LINK, false)
     said_so("sending")
 }
 fn said_so(result: str) -> str { std.json.encode(yobu.base.AnswerSaid { result: result.clone() }) }
-/// `name`: the id of a question that was answered here.
+/// `name`: the thread, `value`: the id of its question that was answered here.
 fn App.answer_said(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails { yobu.base.Fault } {
     let _ = a.source_meant(p, .Threads)?
-    said_so(a.answer_to(p.name))
+    said_so(a.answer_to(p.name, p.value ?? ""))
 }
-/// Whether the shelf shows every word of it and it can be answered there.
+/// Whether the shelf shows every word of it, tells its choices apart, and can answer it.
 fn all_shown(q: yobu.base.Asked) -> bool {
-    q.can_answer() && q.questions.all(|x| x.head.len() <= PROJECTS && x.text.len() <= QUESTION && x.choices.all(|c| c.label.len() <= THREAD_TEXT && c.about.len() <= THREAD_TEXT))
+    q.request.len() <= PART_NAMES && q.can_answer() && tidy_question(q).can_answer() && q.questions.all(|x| {
+        x.id.len() <= PART_NAMES && x.head.len() <= PROJECTS && x.text.len() <= QUESTION && x.choices.all(|c| c.label.len() <= THREAD_TEXT && c.about.len() <= THREAD_TEXT && c.value.len() <= PART_NAMES)
+    })
 }
 
 /// Something came over one of these channels. False when it is none of them.
@@ -174,12 +184,11 @@ fn App.answer_over(mut a: App, i: u64, why: str) needs { Sys } {
     let s = a.answering.sends.remove(i) catch { std.NotFound { .. } => return }
     a.forget(s.fd)
     let result = if why == "sent" || yobu.base.one_of(yobu.base.FAULTS, why) || yobu.base.one_of(yobu.base.UNSENT, why) { why.clone() } else if s.going { "unknown" } else { "broken" }
-    if a.answering.said.len() >= RESULTS { let _ = a.answering.said.remove(0) ?? ("", "") }
-    a.answering.said.push((s.request.clone(), result.clone()))
-    // Such a sign-in will never count again.
+    if a.answering.said.len() >= RESULTS { let _ = a.answering.said.remove(0) ?? ("", "", "") }
+    a.answering.said.push((s.thread.clone(), s.request.clone(), result.clone()))
     if result == "expired" {
-        a.store.set_option(s.plugin, ANSWERING, "") ?? ()
-        if a.answering.fd < 0 { a.answering.plugin = s.plugin; a.answering.state = "expired" }
+        a.over_with(s.plugin, ANSWERING, s.token)
+        if a.answering.fd < 0 && !a.can_send(s.plugin) { a.answering.plugin = s.plugin; a.answering.state = "expired" }
         a.threads_told()
     }
     let _ = a.tell(yobu.base.Event { event: "answered" })
@@ -195,7 +204,7 @@ fn App.answers_stop(mut a: App, plugin: i64) needs { Sys } {
 
 /// A thread as it is after what was sent: T3 Code may still show the question for a moment.
 fn App.after_answer(a: App, move t: yobu.base.Thread) -> yobu.base.Thread {
-    let sent = if t.asks is .Some(q) { a.answer_to(q.request) == "sent" } else { false }
+    let sent = if t.asks is .Some(q) { a.answer_to(t.id, q.request) == "sent" } else { false }
     if sent { t.state = "working"; t.asks = .None }
     t
 }
@@ -203,7 +212,7 @@ fn App.after_answer(a: App, move t: yobu.base.Thread) -> yobu.base.Thread {
 fn App.card_of(a: App, t: yobu.base.Thread, raw: Option<yobu.base.Asked>, can: bool) -> yobu.base.ThreadCard {
     let c = card_of_thread(t)
     if t.asks is .Some(_) && raw is .Some(q) {
-        c.unsure = a.answer_to(q.request) == "unknown"
+        c.unsure = a.answer_to(t.id, q.request) == "unknown"
         c.answer = can && !c.unsure && all_shown(q)
     }
     c

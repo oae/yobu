@@ -87,7 +87,7 @@ fn one_question(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.o
     d.result(.Answer, "sending")?
     assert d.a.quiz.result == "sending"
     d.ended("sent")?
-    assert d.a.quiz.tells().1 == "Sent: Red" && d.a.quiz.flying == ""
+    assert d.a.quiz.tells().1 == "Sent: Red" && d.a.quiz.flying.is_empty()
     let _ = d.taps([ESCAPE])?
     assert !d.a.quiz.open && d.a.open && d.a.quiz.kept.is_empty()
 }
@@ -235,8 +235,189 @@ fn answering(which: u32) needs { Sys } fails { std.sys.IoError, std.os.Errno, st
     defer t.close_quiet()
     let dir = t.path()
     let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
-    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { match which { 0 => one_question(dir)?, 1 => four_questions(dir)?, 2 => not_sent(dir)?, 3 => meanwhile(dir)?, 4 => by_hand(dir)?, _ => for seed in [5u64, 7, 18, 52] { questions_in_any_order(dir, seed, 120)? } } }
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { match which { 0 => one_question(dir)?, 1 => four_questions(dir)?, 2 => not_sent(dir)?, 3 => meanwhile(dir)?, 4 => by_hand(dir)?, 6 => earlier(dir)?, 7 => two_at_once(dir)?, 8 => one_too_many(dir)?, 9 => half_written(dir)?, 10 => gone_and_back(dir)?, 11 => behind_it(dir)?, _ => for seed in [5u64, 7, 18, 52] { questions_in_any_order(dir, seed, 120)? } } }
 }
+/// "a" and "b" ask this, "" for one that does not and is `state`.
+fn Desk.both(mut d: Desk, one: str, two: str, state: str, parts: [str]) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let names = [one.clone(), two.clone()]
+    let (list, cards) = crew(["a ${if one == "" { state.clone() } else { "asks" }} lantern Name the harbour", "b ${if two == "" { state.clone() } else { "asks" }} tides Boats of two"])
+    for i in 0..2u64 { if names[i] != "" { cards[i].asks = .Some(yobu.base.Asked { request: names[i].clone(), questions: [a_part(p) for p in parts] }); cards[i].answer = true } }
+    d.a.obey(yobu.base.Event { event: "threads" })?
+    while d.a.talk.lists.len() > 0 {
+        let raw = std.bytes.Bytes.new()
+        raw.push_str(list)
+        let page = yobu.base.ThreadsPage { state: "on", until: 0, more: false, cards: cards.clone() }
+        d.a.answer_bytes(.Source, yobu.base.Reply { ok: true, data: std.json.encode(yobu.base.SourceData { size: list.len(), uses: [], tone: 0, digest: "of $one $two $state", threads: .Some(page) }) }, raw)?
+    }
+    let _ = d.rest()?
+}
+fn earlier(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    // Red is on its way, the shelf has been away meanwhile and does not know, and Blue is chosen.
+    let d = Desk.with_question(dir, ["colour"])?
+    let _ = d.taps([0x31, RETURN])?
+    d.result(.Answer, "sending")?
+    d.a.quiz.flying = []
+    let _ = d.taps([ESCAPE, RETURN, 0x32, RETURN])?
+    d.a.answer(.Answer, yobu.base.Reply { ok: true, data: std.json.encode(yobu.base.AnswerSaid { result: "sending", before: true }) })?
+    d.settled()?
+    assert d.a.quiz.tells().1 == "An earlier answer is on its way."
+    // Also for somebody who comes back to the card.
+    let _ = d.taps([ESCAPE, RETURN])?
+    assert d.a.quiz.tells().2 == "This one was not sent."
+    let _ = d.sent()
+    d.result(.Answered, "sending")?
+    d.ended("sent")?
+    assert d.a.quiz.tells().1 == "An earlier answer was sent."
+}
+/// The card of this thread is the chosen one.
+fn Desk.choose(mut d: Desk, name: str) needs { Sys } {
+    for n in 0..d.a.shown.len() { if d.a.thread_of(d.a.items[d.a.shown[n]].id) is .Some((_, x)) && x.id == name { d.a.pick(n, true); return } }
+}
+fn two_at_once(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    // Both threads call their question the same.
+    let d = Desk.with_question(dir, ["colour"])?
+    d.both("r1", "r1", "", ["colour"])?
+    let _ = d.taps([ESCAPE])?
+    d.choose("a")
+    let went = d.taps([RETURN, 0x31, RETURN])?
+    assert went == "a [{\"picks\":[0]}]"
+    d.result(.Answer, "sending")?
+    let _ = d.taps([ESCAPE])?
+    d.choose("b")
+    let _ = d.taps([RETURN])?
+    assert d.a.quiz.name == "b" && d.a.quiz.phase == .Ask && d.a.quiz.drafts[0].picks == []
+    let went = d.taps([0x32, RETURN])?
+    assert went == "b [{\"picks\":[1]}]"
+    d.result(.Answer, "sending")?
+    // Each of them is asked for. The first was not sent, which is told although another card is open.
+    d.a.obey(yobu.base.Event { event: "answered" })?
+    assert d.sent() == "answer_said, answer_said"
+    d.result(.Answered, "off")?
+    assert d.a.note == "Your answer was not sent." && d.a.quiz.result == "sending"
+    d.result(.Answered, "sending")?
+    d.ended("sent")?
+    assert d.a.quiz.tells().1 == "Sent: Blue" && d.a.quiz.flying.is_empty()
+    // What was chosen for the first is still there.
+    let _ = d.taps([ESCAPE])?
+    d.choose("a")
+    let _ = d.taps([RETURN])?
+    assert d.a.quiz.name == "a" && d.a.quiz.drafts[0].picks == [0]
+}
+fn one_too_many(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_question(dir, ["colour", "ropes"])?
+    let _ = d.taps([0x31, RETURN, 0x31])?
+    assert d.a.quiz.offers().0 == "Review"
+    // Enter twice, or a double click, is one step. What was given is looked at before it goes.
+    d.press(Key { sym: RETURN })?
+    for _ in 0..30 { d.frame()?; d.press(Key { sym: RETURN })? }
+    assert d.sent() == "" && d.a.quiz.phase == .Check
+    let _ = d.taps([ESCAPE])?
+    let (x, y) = d.on_card(GO_AHEAD)
+    d.a.take(.Move { root: d.a.root, x, y })?
+    d.settled()?
+    d.tap((x, y))?
+    for _ in 0..12 { d.frame()? }
+    d.tap((x, y))?
+    assert d.sent() == "" && d.a.quiz.phase == .Check
+    d.settled()?
+    let went = d.taps([RETURN])?
+    assert went != ""
+    // Whoever has chosen something meanwhile has seen it, and need not wait.
+    d.asks("r2", ["colour", "ropes"])?
+    let _ = d.taps([ESCAPE])?
+    d.a.pick(0, true)
+    let _ = d.taps([RETURN, 0x31])?
+    d.press(Key { sym: RETURN })?
+    while d.a.quiz.stood != .Shown { d.frame()? }
+    d.press(Key { sym: 0x32, text: "2" })?
+    d.press(Key { sym: RETURN })?
+    assert d.a.quiz.phase == .Check
+}
+fn half_written(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_question(dir, ["name"])?
+    d.types("yes, but ")?
+    d.turn()
+    d.a.take(.Preedit { text: "not today" })?
+    d.settled()?
+    // The card says more than the answer has yet.
+    let (x, y) = d.on_card(GO_AHEAD)
+    let went = d.press_on(x, y)?
+    assert went == "" && d.a.quiz.writing
+    let went = d.taps([RETURN])?
+    assert went == ""
+    d.a.take(.Preedit { text: "" })?
+    d.a.take(.Commit { text: "not today" })?
+    d.settled()?
+    let went = d.taps([RETURN])?
+    assert went == "a [{\"picks\":[],\"own\":\"yes, but not today\"}]"
+}
+fn gone_and_back(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_question(dir, ["name"])?
+    d.types("a long answer that somebody has written")?
+    d.settled()?
+    d.both("", "", "permission", ["name"])?
+    assert d.a.quiz.tells().1 == "No longer waiting"
+    let _ = d.taps([ESCAPE])?
+    d.asks("r1", ["name"])?
+    d.a.pick(0, true)
+    let _ = d.taps([RETURN])?
+    assert d.a.quiz.open && d.a.quiz.drafts[0].field.text == "a long answer that somebody has written"
+}
+/// "Search all" with threads that ask, the clipboard, and emoji whose list is not there yet when `late`.
+fn Desk.threads_among(own: str, late: bool, words: str) -> Desk needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    std.sys.Fs.make_dir_all(own) ?? ()
+    let d = Desk.open(own)?
+    let all: Vec<yobu.base.SourceCard> = [yobu.base.search_all_card(), only_clips()[0].card.clone(), threads_card(1)]
+    if late { let x = switched_on(2)[1].clone(); x.ability = "list"; all.push(x) }
+    d.offer(all, [])?
+    d.a.go_all()?
+    d.a.talk.lists.retain(|x| x.0 == 6)
+    d.both("r1", "r2", "", ["colour"])?
+    d.say(dozen())?
+    let _ = d.rest()?
+    d.types(words)?
+    while d.a.talk.asking { d.clips([], 0)? }
+    d.a.talk.lists = []
+    d.pass(0.5)?
+    let _ = d.rest()?
+    d.keys = true
+    d
+}
+fn behind_it(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    // Another letter, and Enter for the card that stands there before the clipboard has answered.
+    let d = Desk.threads_among("$dir/all", false, "bo")?
+    d.types("a")?
+    d.press(Key { sym: RETURN })?
+    assert d.a.quiz.open && d.a.got.until is .Some(_)
+    d.pass(1.0)?
+    while d.a.talk.asking { d.clips([], 0)? }
+    d.pass(1.0)?
+    let none: Option<u64> = .None
+    let now = std.sys.Clock.now()
+    let _ = d.a.due(mut none, now)?
+    // Nothing is due, so nobody looks again at once.
+    assert d.a.sleep(none, now) != 0
+    let _ = d.taps([ESCAPE])?
+    while d.a.talk.asking { d.clips([], 0)? }
+    d.settled()?
+    assert !d.a.quiz.open && d.a.got.until is .None && d.a.filled
+    // A list that comes behind the question is in the row after it.
+    let d = Desk.threads_among("$dir/late", true, "o")?
+    let of = d.a.sources[d.a.source_of(7)].card.clone()
+    let threads = d.row()
+    d.a.pick(d.a.place_of(entry_id(d.a.sources[d.a.source_of(6)].card, 0)), true)
+    let _ = d.taps([RETURN])?
+    assert d.a.quiz.open && !threads.contains("e:7")
+    d.a.talk.lists = [(7, of.turn, "")]
+    d.hand_over(LIST)?
+    d.settled()?
+    assert d.a.quiz.open && d.row() == threads
+    let _ = d.taps([ESCAPE])?
+    while d.a.talk.asking { d.clips([], 0)? }
+    d.settled()?
+    assert d.row().contains("e:7")
+}
+
 test "a question is answered once, by a key that was meant for it" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(0)? }
 }
@@ -251,6 +432,25 @@ test "the row stands still behind a question, and an old question cannot be answ
 }
 test "a click chooses, and only the one on the chip sends" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(4)? }
+}
+
+test "an earlier answer is not told as the one that was just given" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(6)? }
+}
+test "two answers on their way, for questions of the same name in two threads" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(7)? }
+}
+test "one Enter or click too many is no second step" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(8)? }
+}
+test "half-written letters are not left out of an answer" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(9)? }
+}
+test "a question that comes back finds what was written" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(10)? }
+}
+test "the shelf rests behind a question at Search all" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { answering(11)? }
 }
 
 /// A person, the daemon and T3 Code in any order. Every answer goes out once, for the question that stood on the card.
@@ -274,7 +474,7 @@ fn questions_in_any_order(dir: str, seed: u64, turns: u64) needs { Sys, std.sys.
             6 | 7 | 8 | 9 | 10 | 11 => { let all: [u32; 14] = [DOWN, UP, RETURN, RETURN, RETURN, ESCAPE, TAB, BACK_TAB, BACKSPACE, PAGE_DOWN, HOME, END, LEFT, RETURN]; d.press(Key { sym: all[r.roll(14)], shift: r.roll(6) == 0, again: r.roll(8) == 0 })? }
             12 | 13 | 14 => d.types(["1", "2", "3", " ", "a", "9"][r.roll(6)])?
             15 => { if d.a.quiz.spots.len() > 0 { let (x, y) = d.on_card(d.a.quiz.spots[r.roll(d.a.quiz.spots.len())].1); d.a.take(.Move { root: d.a.root, x, y })?; d.tap((x, y))? } }
-            16 => { d.a.take(.Preedit { text: "ha" })?; if r.roll(2) == 0 { d.a.take(.Preedit { text: "" })?; d.a.take(.Commit { text: "ca" })? } }
+            16 => { d.turn(); d.a.take(.Preedit { text: "ha" })?; if r.roll(2) == 0 { d.a.take(.Preedit { text: "" })?; d.a.take(.Commit { text: "ca" })? } }
             17 => { d.a.fetched_for = d.a.here(.Quiz); if r.roll(2) == 0 { d.press(Key { sym: ESCAPE })? }; d.a.pasted("cal")? }
             18 => if r.roll(4) == 0 { d.a.hide(); d.pass(0.6)? }
             _ => { d.a.cfg.edge = ["bottom", "left"][r.roll(2)].clone(); d.a.dress()?; if d.a.root != 0 && !d.a.ready { d.fit()? } }
@@ -289,8 +489,8 @@ fn questions_in_any_order(dir: str, seed: u64, turns: u64) needs { Sys, std.sys.
             let i = d.a.talk.wants.find_index(|w| w == .Answer || w == .Answered) ?? 0
             let want = d.a.talk.wants.remove(i) ?? Want.Nothing
             let what = ["sending", "sent", "off", "weak", "unknown", "secret"][r.roll(6)].clone()
-            if want == .Answer && what != "sending" && what != "sent" && what != "unknown" { let _ = went.remove(d.a.talk.answers[0]) }
-            d.a.answer(want, yobu.base.Reply { ok: true, data: std.json.encode(yobu.base.AnswerSaid { result: if want == .Answered { "sent" } else { what } }) })?
+            if what != "sending" && what != "sent" && what != "unknown" { let _ = went.remove(d.a.talk.answers[0].request) }
+            d.a.answer(want, yobu.base.Reply { ok: true, data: std.json.encode(yobu.base.AnswerSaid { result: what, before: want == .Answer && r.roll(9) == 0 }) })?
         }
         if d.a.root != 0 && !d.a.ready { d.fit()? }
         if d.a.open && d.a.src != 1 && r.roll(3) == 0 { d.a.enter_source(1, "")?; d.asks(request, last)? }

@@ -108,6 +108,10 @@ class Systemd:
             self.links.append((name, mode, properties))
             path, words, _ = properties["ExecStart"][0]
             self.linked.append(subprocess.Popen(words, executable=path, stdin=fd, env={"PATH": "/usr/bin"}))
+            if "RuntimeMaxUSec" in properties:
+                end = threading.Timer(properties["RuntimeMaxUSec"] / 1e6, self.linked[-1].terminate)
+                end.daemon = True
+                end.start()
             os.close(fd)
             return True
         self.asked.append((name, mode, properties))

@@ -226,11 +226,13 @@ plugins are all plausible.
     is no next opening: Yobu tries for five minutes, and after that T3 Code counts the sign-in, which nobody has any more, until its time is over.
   - **Answers to agents** need a second sign-in, which is off until you begin it in the settings. T3 Code has none that can only answer: this
     one could also start, message and stop agents, and one with "Full access" could change T3 Code's settings and your source control.
-    Yobu's code has one call that uses it: it sends the answer that you gave on the card, after T3 Code has said that it still asks that very
-    question. It is sent once. If the connection breaks just then, Yobu says that nobody knows, and does not send it again. It
+    Yobu uses it for one thing: to send the answer that you gave on the card. With it Yobu opens a session, reads that one question again to
+    see that it is still the same, sends the answer once, and, when T3 Code refuses it, looks once more whether the question is still there. If the connection breaks
+    or T3 Code has not answered after 20 seconds, Yobu says that nobody knows, and does not send it again. It
     never gives an agent a permission. An answer that looks like a password is sent only after a second yes. Your answers are in no file and no log of Yobu;
     T3 Code keeps them in the thread, and the agent hands them to its model. Whoever can read your unlocked history file can also read this sign-in there. "Sign out"
-    makes T3 Code forget it, and signing out of reading ends both.
+    makes T3 Code forget it. It is also given back when the sign-in for reading ends in any way, when T3 Code does not take it any more, and
+    when you give Yobu another address for T3 Code.
   - Yobu goes to `127.0.0.1` or `[::1]` and nowhere else. The address is a number that nobody looks up, and no redirect is followed. This
     is plain HTTP, which never leaves the computer. Before the sign-in is sent the kernel is asked who listens there: it has to be the
     program that was there when you signed in: the same file, or after an update a file of that name in the same service. Another one gets nothing, and Yobu says so.

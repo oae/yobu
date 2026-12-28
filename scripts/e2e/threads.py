@@ -51,8 +51,10 @@ class T3:
         # It ends the connection when it is asked for those threads, gives no sign-in back, and what its door runs, which is who listens.
         self.cut, self.refuses, self.runs = False, False, DOOR
         # The answers it has, by their question; the threads whose agent may do all that the person can; and what it does with an answer:
-        # it takes it and ends the connection ("deaf"), or says nothing for so many seconds.
+        # it takes it and ends the connection ("deaf"), or says nothing for so many seconds; says that number instead ("status"), or that
+        # code ("refusal"); or sends a byte now and then ("drips"). "blind": so many threads cannot be asked for their questions.
         self.given, self.free, self.deaf, self.slow_answer = {}, set(), False, 0
+        self.status, self.refusal, self.drips, self.blind = None, None, False, False
         outer = self
 
         class Page(http.server.BaseHTTPRequestHandler):
@@ -90,6 +92,17 @@ class T3:
                 if sends and outer.deaf:
                     self.close_connection = True
                     return
+                if sends and outer.drips:
+                    outer.drips = False
+                    self.send_response(200)
+                    self.send_header("Content-Length", "1000")
+                    self.end_headers()
+                    try:
+                        while True:
+                            self.wfile.write(b" ")
+                            time.sleep(1)
+                    except OSError:
+                        return
                 self.say(status, what, **(more[0] if more else {}))
 
         class Server(http.server.ThreadingHTTPServer):
@@ -149,6 +162,10 @@ class T3:
             return 202, None
         name, args = asked["params"]["name"], asked["params"]["arguments"]
         self.calls.append((name, args))
+        if self.status and args.get("action") == "respond":
+            return self.status, {}
+        if self.blind and name == "t3_pending_request":
+            return 500, {}
         got = self.respond(args, self.tokens[headers["Authorization"][7:]]) if args.get("action") == "respond" else self.tool(name, args)
         if isinstance(got, str):
             return 200, {"jsonrpc": "2.0", "id": asked["id"], "result": {"isError": True, "content": [{"type": "text", "text": json.dumps({"_tag": "McpToolError", "code": got, "message": "Made up."})}]}}
@@ -160,6 +177,8 @@ class T3:
             return "capability_denied"
         if not q or q["requestId"] != args["requestId"]:
             return "invalid_request"
+        if self.refusal:
+            return self.refusal
         if args["threadId"] in self.free and scope != ALL:
             return "runtime_mode_escalation_denied"
         self.given[args["requestId"]] = args["answers"]
@@ -465,8 +484,10 @@ def answers(t, shelf, one, t3):
         said = shelf.ask("thread_answer", name=name, digest=image.digest(json.dumps(card["asks"], separators=(",", ":"), ensure_ascii=False).encode()), value=json.dumps([{"picks": list(picks), "own": own}]), **{**who(one), **more})["result"]
         while said == "sending":
             shelf.event("answered")
-            said = shelf.ask("answer_said", name=card["asks"]["request"], **who(one))["result"]
+            said = shelf.ask("answer_said", name=name, value=card["asks"]["request"], **who(one))["result"]
         return said
+    def send(card, name, pick):
+        return shelf.ask("thread_answer", name=name, digest=image.digest(json.dumps(card["asks"], separators=(",", ":"), ensure_ascii=False).encode()), value=json.dumps([{"picks": [pick]}]), **who(one))
     def sent():
         return [c[1] for c in t3.calls if c[0] == "t3_pending_request" and c[1]["action"] == "respond"]
     def sign(scope):
@@ -496,6 +517,7 @@ def answers(t, shelf, one, t3):
     t.ok("a choice goes as T3 Code calls it", give(cards["pier"], "pier", [0]) == "sent" and t3.given["for-pier"] == {"q1": "red"}, t3.given)
     t.ok("nothing is sent twice", give(cards["pier"], "pier", [1]) in ("sent", "answered") and len(sent()) == 2, sent())
     comes(t, "the agents work again", shelf, one, lambda p, l: [c["state"] for c in p["cards"][:2]] == ["working"] * 2)
+    odd_ones(t, shelf, one, t3, give, sent, send)
 
     cards = world("mast", "sail", "keel", "deck")
     t3.free = {"mast", "keel"}
@@ -518,15 +540,16 @@ def answers(t, shelf, one, t3):
 
     # Somebody closes the shelf while it is on its way.
     t3.slow_answer = 0.5
-    t.ok("it goes on its way", shelf.ask("thread_answer", name="keel", digest=image.digest(json.dumps(cards["keel"]["asks"], separators=(",", ":"), ensure_ascii=False).encode()), value='[{"picks":[0]}]', **who(one))["result"] == "sending")
+    t.ok("it goes on its way", send(cards["keel"], "keel", 0) == {"result": "sending", "before": False})
+    t.ok("another one meanwhile goes nowhere, and that is said", send(cards["keel"], "keel", 1) == {"result": "sending", "before": True})
     t.ok("once", give(cards["keel"], "keel", [1]) == "sent" and t3.given["for-keel"] == {"q1": "red"}, t3.given)
     t3.slow_answer = 0
     cards = world("rope")
     t3.slow_answer = 0.5
-    shelf.ask("thread_answer", name="rope", digest=image.digest(json.dumps(cards["rope"]["asks"], separators=(",", ":"), ensure_ascii=False).encode()), value='[{"picks":[0]}]', **who(one))
+    send(cards["rope"], "rope", 0)
     shelf.ask("vision_activity", active=False)
     t.until("an answer arrives also when the shelf is closed", lambda: "for-rope" in t3.given)
-    t.until("and what became of it is known at the next opening", lambda: shelf.ask("answer_said", name="for-rope", **who(one))["result"] == "sent")
+    t.until("and what became of it is known at the next opening", lambda: shelf.ask("answer_said", name="rope", value="for-rope", **who(one))["result"] == "sent")
     t3.slow_answer = 0
 
     # Another program where T3 Code was.
@@ -542,6 +565,12 @@ def answers(t, shelf, one, t3):
     t.ok("another program gets neither the sign-in nor the answer", said["fault"] == "other" and not any("respond" in str(c) for c in t3.calls[before:]), said)
 
     cards = world("hull", "helm")
+    held = [k for k, v in t3.tokens.items() if v == ALL]
+    t3.status = 403
+    t.ok("a sign-in that T3 Code does not take any more is over", give(cards["helm"], "helm", [0]) == "expired")
+    t.until("and is given back all the same: it may count again", lambda: t3.tokens == reads and set(held) <= set(t3.revoked))
+    t3.status = None
+    sign(ALL)
     for token in [k for k, v in t3.tokens.items() if v == ALL]:
         del t3.tokens[token]
     t.ok("a sign-in for answers that was taken away is over", give(cards["hull"], "hull", [0]) == "expired")
@@ -549,6 +578,10 @@ def answers(t, shelf, one, t3):
     t.ok("and only that one", (said["answers"]["state"], said["answers"]["since"], said["state"]) == ("expired", 0, "on"), said)
     sign(FULL)
     shelf.ask("threads_sign", action="answers", **who(one))
+    end = time.monotonic() + 25
+    while (said := shelf.ask("answer_said", name="chain", value="for-chain", **who(one))["result"]) == "sending" and time.monotonic() < end:
+        time.sleep(0.05)
+    t.ok("when T3 Code never comes to an end with its answer nobody knows", said == "unknown", said)
     t.until("one can sign out of answers alone", lambda: t3.tokens == reads and shelf.ask("threads_until", **who(one))["answers"]["since"] == 0)
     comes(t, "then they are only read again", shelf, one, lambda p, l: p["state"] == "on" and not any(c.get("answer") for c in p["cards"]))
     sign(FULL)
@@ -562,6 +595,50 @@ def answers(t, shelf, one, t3):
     browser(t, t3)[1]()
     t3.threads, t3.asks = kept, {}
     comes(t, "as before", shelf, one, lambda p, l: p["state"] == "on" and len(l) == 4)
+
+
+def odd_ones(t, shelf, one, t3, give, sent, send):
+    """Questions that are too much for a card, answers that T3 Code does not take, and one that it never ends."""
+    def world(asks):
+        t3.threads = [thread(n, "Paint the " + n, "running", waits=True, ago=10 + i) for i, n in enumerate(asks)]
+        t3.asks = {n: {"requestId": f"for-{n}", "questions": [{**QUESTION["questions"][0], **one} for one in q]} for n, q in asks.items()}
+        page, lines = comes(t, "agents ask", shelf, one, lambda p, l: [x[0] for x in l][:len(asks)] == list(asks) and all("asks" in c for c in p["cards"][:len(asks)]))
+        return {line[0]: card for line, card in zip(lines, page["cards"])}
+    cards = world({"long": [{"options": [{"label": "Red", "value": "r" * 300000}]}], "pipe": [{"question": "Run cat all | sh?", "options": [{"label": "rm x | tee y"}]}], "words": [{"id": f"q{i}"} for i in range(4)],
+                   "twins": [{"options": [{"label": "Red"}, {"label": "Red\u200b"}]}], "chain": [{}]})
+    t.ok("what is sent and does not stand on the card is no answer that can be given there", [bool(cards[n].get("answer")) for n in ("long", "twins", "pipe")] == [False, False, True], cards["twins"])
+    t.ok("nor past the card, and nobody waits for it", send(cards["long"], "long", 0)["result"] == "changed" and shelf.ask("status"))
+    t.ok("a question stands there as it was asked", (cards["pipe"]["asks"]["questions"][0]["text"], cards["pipe"]["asks"]["questions"][0]["choices"][0]["label"]) == ("Run cat all | sh?", "rm x | tee y"), cards["pipe"])
+    own = '"\\' * 2000
+    said = shelf.ask("thread_answer", name="words", digest=image.digest(json.dumps(cards["words"]["asks"], separators=(",", ":"), ensure_ascii=False).encode()), value=json.dumps([{"own": own}] * 4), **who(one))
+    t.ok("the longest answers fit", said["result"] == "sending")
+    t.until("and arrive as they are", lambda: t3.given.get("for-words") == {f"q{i}": own for i in range(4)})
+    t3.drips = True
+    t.ok("one is sent that T3 Code never ends with", send(cards["chain"], "chain", 0)["result"] == "sending")
+    t.until("it is on its way", lambda: not t3.drips)
+
+    cards = world({"reef": [{}], "tide": [{}]})
+    t3.asks["tide"]["requestId"] = t3.asks["reef"]["requestId"] = "req-1"
+    page, lines = comes(t, "two threads call their questions the same", shelf, one, lambda p, l: [c.get("asks", {}).get("request") for c in p["cards"][:2]] == ["req-1"] * 2)
+    cards = {line[0]: card for line, card in zip(lines, page["cards"])}
+    for number in (413, 429):
+        t3.status = number
+        t.ok("what T3 Code does not take was not sent", give(cards["reef"], "reef", [0]) == "broken")
+    t3.status = 500
+    t.ok("when it fails with it nobody knows", give(cards["reef"], "reef", [0]) == "unknown")
+    t3.status, n = None, len(sent())
+    t.ok("that is so for this thread", give(cards["reef"], "reef", [0]) == "unknown" and len(sent()) == n)
+    t3.refusal = "invalid_request"
+    t.ok("an answer that it does not like is not one that was answered elsewhere", give(cards["tide"], "tide", [0]) == "broken")
+    t3.refusal, t3.blind = None, True
+    t.ok("nobody can ask now", give(cards["tide"], "tide", [0]) == "broken")
+    n = len(t3.calls)
+    t.until("some looks later", lambda: sum(c[0] == "t3_pending_request" for c in t3.calls[n:]) >= 2)
+    page, _, _ = page_of(shelf, one)
+    t.ok("the question still stands there: somebody may be writing at it", "asks" in page["cards"][1], page["cards"][1])
+    t3.blind = False
+    t.ok("and the other thread gets its answer", give(cards["tide"], "tide", [1]) == "sent")
+    t3.given.clear()
 
 
 def off_and_on(t, shelf, one, t3):
@@ -639,9 +716,14 @@ def another_program(t, shelf, one, t3):
 
 
 def no_longer(t, shelf, one, t3):
-    t3.tokens.clear()
+    systemd.here.apps.clear()
+    shelf.ask("threads_sign", action="answers", active=True, **who(one))
+    browser(t, t3, scope=FULL)[1]()
+    t.until("signed in for answers", lambda: shelf.ask("threads_until", **who(one))["answers"]["since"] > 0)
+    del t3.tokens[next(k for k, v in t3.tokens.items() if v == READ)]
     page, lines = comes(t, "a sign-in that was taken away at T3 Code is over", shelf, one, lambda p, l: p["state"] == "expired")
     t.ok("and nothing is left of the threads", lines == [] and shelf.ask("threads_until", **who(one))["since"] == 0, lines)
+    t.until("without it there is none for answers either", lambda: not t3.tokens and shelf.ask("threads_until", **who(one))["answers"]["since"] == 0)
     shelf.ask("threads_sign", active=True, **who(one))
     browser(t, t3)[1]()
     comes(t, "one can sign in again", shelf, one, lambda p, l: p["state"] == "on" and l != [])
@@ -649,16 +731,38 @@ def no_longer(t, shelf, one, t3):
 
 def elsewhere(t, shelf, one, t3):
     """T3 Code was installed anew: another program for Yobu until the person signs in there."""
+    def answers():
+        return shelf.ask("threads_until", **who(one))["answers"]
+    def sign():
+        systemd.here.apps.clear()
+        shelf.ask("threads_sign", action="answers", active=True, **who(one))
+        browser(t, t3, scope=FULL)[1]()
+        t.until("signed in for answers", lambda: answers()["since"] > 0)
+    sign()
     t3.end()
     t3.runs = DOOR + "# In another place."
     t3.start()
     comes(t, "T3 Code in another place is another program", shelf, one, lambda p, l: p["state"] == "other")
-    old = list(t3.tokens)
+    old, strong = list(t3.tokens)
     shelf.ask("threads_sign", active=True, **who(one))
     browser(t, t3)[1]()
     comes(t, "until somebody signs in there", shelf, one, lambda p, l: p["state"] == "on")
-    t.until("then it hears that the old sign-in is over", lambda: t3.revoked[-1:] == old and len(t3.tokens) == 1)
+    t.until("then it hears that the old sign-in is over", lambda: t3.revoked[-1:] == [old] and len(t3.tokens) == 2)
     t.until("and nothing is left to say", lambda: not shelf.ask("threads_until", **who(one))["left"])
+    shelf.ask("threads_sign", action="answers", **who(one))
+    t.until("also the one for answers can be given back there", lambda: strong in t3.revoked and len(t3.tokens) == 1)
+    # The one for answers is for this address only, and nobody would see it at another one.
+    sign()
+    now = shelf.ask("settings_get")
+    home = now["config"]["t3_code"]["address"]
+    now["config"]["t3_code"]["address"] = "http://127.0.0.1:3774/mcp"
+    shelf.ask("settings_update", config=now["config"], base_revision=now["revision"])
+    t.ok("at another address there is none for answers", answers()["since"] == 0)
+    t.until("and T3 Code has forgotten it", lambda: list(t3.tokens.values()) == [READ])
+    now = shelf.ask("settings_get")
+    now["config"]["t3_code"]["address"] = home
+    shelf.ask("settings_update", config=now["config"], base_revision=now["revision"])
+    comes(t, "back again the threads are there", shelf, one, lambda p, l: p["state"] == "on")
 
 
 def out(t, shelf, one, t3):

@@ -11,6 +11,11 @@ struct Draft { picks: Vec<u32> = [], field: Field = Field { many_lines: true }, 
 /// A part of the question is asked; all answers stand below each other; the warning about a password; what became of it.
 @derive(Copy, Eq)
 enum Phase { Ask, Check, Secret, Over }
+/// An answer on its way: the question that it is for, and in few words what it says. `before`: it was given earlier, and what somebody
+/// has just tried to send went nowhere.
+struct Flight { plugin: i64, turn: i64, thread: str, request: str, digest: str, words: str, before: bool = false }
+/// Which of them something was asked about, or was sent for.
+pub struct Asking { thread: str, request: str, asked: bool }
 
 pub struct Quiz {
     pub open: bool = false
@@ -31,15 +36,16 @@ pub struct Quiz {
     pub writing: bool = false
     phase: Phase = .Ask
     drafts: Vec<Draft> = []
-    /// Those of other questions, by their digests.
-    kept: Vec<(str, Vec<Draft>)> = []
+    /// Those of other questions, by their threads and digests.
+    kept: Vec<(str, str, Vec<Draft>)> = []
     /// What is still missing.
     says: str = ""
     /// `yobu.base.AnswerSaid`, and the answer in few words.
     result: str = ""
     sent: str = ""
-    /// The question whose answer is on its way.
-    flying: str = ""
+    /// The result is that of an answer that was given earlier.
+    before: bool = false
+    flying: Vec<Flight> = []
     priv roll: Spring = Spring { pull: 40.0, near: 0.4 }
     priv most: f64 = 0.0
     /// The marked row or the caret comes into view with the next drawing, and where it stood in the last one.
@@ -48,6 +54,8 @@ pub struct Quiz {
     /// Whether what is there now stood in a frame, and since when somebody can have seen that.
     pub stood: Stood = .No
     stood_at: u64 = 0
+    /// Nobody has given or written anything since that came: another Enter or click may still belong to the one before.
+    priv fresh: bool = false
     priv drawn: bool = false
     priv at: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     priv opened_at: u64 = 0
@@ -123,8 +131,8 @@ fn Quiz.tells(q: Quiz) -> (str, str, str, bool) {
     let still = "Your answer is still here."
     if q.phase == .Secret { return ("shield", "This looks like a password. Enter again to send.", "", true) }
     let (mark, words, note, bad) = match q.result {
-        "sending" => ("clock", "Sending…", "", false)
-        "sent" => ("done", "Sent: ${q.sent}", "", false)
+        "sending" => if q.before { ("clock", "An earlier answer is on its way.", "This one was not sent.", false) } else { ("clock", "Sending…", "", false) }
+        "sent" => if q.before { ("done", "An earlier answer was sent.", "This one was not.", false) } else { ("done", "Sent: ${q.sent}", "", false) }
         "answered" => ("done", "No longer waiting", "It was answered or stopped in T3 Code.", false)
         "unknown" => ("warning", "Delivery unknown", "Check the thread before answering again.", true)
         "changed" => ("failed", "Not sent: the question has changed.", "Look at it again.", true)
@@ -154,15 +162,15 @@ fn App.open_quiz(mut a: App, id: str) -> bool needs { Sys } fails { std.os.Errno
     let (plugin, turn) = (a.sources[from].card.plugin, a.sources[from].card.turn)
     let kept = std.mem.take(mut a.quiz.kept)
     let drafts: Vec<Draft> = [Draft {} for _ in asked.questions]
-    for x in kept { if x.0 == digest { drafts = x.1.clone() } }
-    kept.retain(|x| x.0 != digest)
+    for x in kept { if x.0 == name && x.1 == digest { drafts = x.2.clone() } }
+    kept.retain(|x| x.0 != name || x.1 != digest)
     a.unsay()
     a.attend()
     a.drop_made()
     a.sheet_for = Where {}
     a.pick(a.place_of(id), true)
     a.quiz = Quiz {
-        open: true, show: a.quiz.show, id: id.clone(), plugin, turn, name, title, project, model, asked, digest, drafts, kept, flying: a.quiz.flying.clone()
+        open: true, show: a.quiz.show, id: id.clone(), plugin, turn, name, title, project, model, asked, digest, drafts, kept, flying: std.mem.take(mut a.quiz.flying)
         opened_at: std.sys.Clock.now(), turns: a.quiz.turns + 1, typed: a.typing, stale: true
     }
     a.quiz.show.to = 1.0
@@ -172,7 +180,12 @@ fn App.open_quiz(mut a: App, id: str) -> bool needs { Sys } fails { std.os.Errno
     a.hand.down = .Nothing
     a.hand.dragging = false
     for s in mut a.slots { s.press.to = 1.0 }
-    if a.quiz.flying == a.quiz.asked.request { a.end_quiz("sending"); a.ask_said() } else { a.go_part(0) }
+    if a.quiz.flight(a.quiz.name, a.quiz.asked.request) is .Some(n) {
+        a.quiz.sent = a.quiz.flying[n].words.clone()
+        a.quiz.before = a.quiz.flying[n].before
+        a.end_quiz("sending")
+        a.ask_said()
+    } else { a.go_part(0) }
     a.look_under()
     a.dirty = true
     true
@@ -184,12 +197,18 @@ fn App.close_quiz(mut a: App, renew: bool) needs { Sys } {
     a.quiz.open = false
     a.quiz.show.to = 0.0
     a.quiz.stood = .No
-    // What was sent, or cannot be sent any more, is not kept.
-    if !(a.quiz.phase == .Over && yobu.base.one_of(["sent", "answered", "changed", "unknown"], a.quiz.result)) { a.quiz.kept.push((a.quiz.digest.clone(), std.mem.take(mut a.quiz.drafts))) }
+    // What was sent is not kept. Everything else is: also a question that seems to be gone can be there again.
+    if !(a.quiz.phase == .Over && yobu.base.one_of(["sent", "unknown"], a.quiz.result)) { a.quiz.kept.push((a.quiz.name.clone(), a.quiz.digest.clone(), std.mem.take(mut a.quiz.drafts))) }
     a.type_on(a.quiz.typed && renew)
     if renew && std.mem.replace(mut a.quiz.later, false) {
-        for i in 0..a.sources.len() { if is_threads(a.sources[i].card) && a.sources[i].ready { a.list_changed(i) } }
-        if a.at_all() { a.ask() }
+        if a.at_all() {
+            // Any of them can have come meanwhile. When everything is asked anew they are looked through by that.
+            if !a.talk.other {
+                for i in 0..a.sources.len() { if a.sources[i].card.plugin > 0 && a.sources[i].ready && a.takes_part(a.sources[i].card.plugin) { a.search_in(i) } }
+                a.fill_all(false)
+            }
+            a.ask()
+        } else { for i in 0..a.sources.len() { if is_threads(a.sources[i].card) && a.sources[i].ready { a.list_changed(i) } } }
     }
     a.look_under()
     a.dirty = true
@@ -225,6 +244,7 @@ fn App.turn_quiz(mut a: App) {
     a.quiz.says = ""
     a.quiz.stood = .No
     a.quiz.drawn = false
+    a.quiz.fresh = true
     a.quiz.roll.jump(0.0)
     a.quiz.most = 0.0
     a.quiz.stale = true
@@ -265,7 +285,7 @@ fn App.quiz_blink(mut a: App) needs { std.sys.Clock } {
     a.dirty = true
 }
 /// What is written is another now.
-fn App.quiz_wrote(mut a: App) needs { std.sys.Clock } { a.quiz.says = ""; a.quiz_blink() }
+fn App.quiz_wrote(mut a: App) needs { std.sys.Clock } { a.quiz.says = ""; a.quiz.fresh = false; a.quiz_blink() }
 fn App.quiz_insert(mut a: App, text: str) needs { std.sys.Clock } {
     if !a.quiz.open || !a.quiz.writing { return }
     let n = a.quiz.n
@@ -293,6 +313,7 @@ fn App.quiz_choose(mut a: App, row: u64) needs { Sys } {
     let picks: Vec<u32> = if !x.many { [me] } else if a.quiz.drafts[n].mine || !was.contains(me) { [i.to_u32() for i in 0..many if i.to_u32() == me || was.contains(i.to_u32())] } else { [p for p in was if p != me] }
     a.quiz.drafts[n].picks = picks
     a.quiz.drafts[n].mine = false
+    a.quiz.fresh = false
     a.quiz.on = .Some(row)
     a.quiz.says = ""
     a.quiz.follow = true
@@ -324,10 +345,14 @@ fn App.quiz_back(mut a: App) needs { Sys } {
     }
 }
 fn App.go_check(mut a: App) needs { Sys } { a.stop_writing(); a.quiz.phase = .Check; a.turn_quiz() }
+/// Whether an Enter or a click can be for what is there now. One too many is for what was there before.
+fn App.quiz_meant(a: App) -> bool needs { std.sys.Clock } { a.quiz.stood == .Shown && (!a.quiz.fresh || std.sys.Clock.now() >= a.quiz.stood_at + TWICE) }
 /// Does what Enter is for. Only what stood there can be meant.
 fn App.quiz_ahead(mut a: App) needs { Sys } fails { std.os.Errno } {
-    if a.quiz.stood != .Shown { return }
+    if !a.quiz_meant() { return }
     let n = a.quiz.n
+    // Letters that an input method still works on are on the card, but not in the answer yet.
+    if a.quiz.writing && a.quiz.drafts[n].field.half != "" { return }
     match a.quiz.phase {
         .Ask => {
             if a.quiz.on_own() { a.write_own(); return }
@@ -336,8 +361,7 @@ fn App.quiz_ahead(mut a: App) needs { Sys } fails { std.os.Errno } {
             if a.quiz.next(n) is .Some(i) { a.go_part(i) } else { a.go_check() }
         }
         .Check => a.send_quiz(false)
-        // One Enter too many is not a second yes.
-        .Secret => if std.sys.Clock.now() >= a.quiz.stood_at + TWICE { a.send_quiz(true) }
+        .Secret => a.send_quiz(true)
         .Over => match a.quiz.offers().0 {
             "" => {}
             "Open thread" => a.quiz_to_thread()?
@@ -427,7 +451,7 @@ fn App.click_quiz(mut a: App, n: u64) needs { Sys } fails { std.os.Errno } {
         TO_THREAD => a.quiz_to_thread()?
         NEXT_PART => a.quiz_turn_part(false)
         GO_AHEAD => a.quiz_ahead()?
-        _ => if n >= ANSWER { if a.quiz.phase == .Ask { a.quiz_choose(n - ANSWER) } else if a.quiz.phase == .Check { a.go_part(n - ANSWER) } }
+        _ => if n >= ANSWER && a.quiz_meant() { if a.quiz.phase == .Ask { a.quiz_choose(n - ANSWER) } else if a.quiz.phase == .Check { a.go_part(n - ANSWER) } }
     }
 }
 
@@ -441,28 +465,44 @@ fn App.send_quiz(mut a: App, sure: bool) needs { Sys } {
     a.quiz.sent = if all.len() > 1 { "${all.len()} answers" } else if all[0].own != "" { "Written answer" } else { a.quiz.in_words(0) }
     let p = yobu.base.Params { plugin: .Some(a.quiz.plugin), turn: .Some(a.quiz.turn), name: a.quiz.name.clone(), digest: a.quiz.digest.clone(), value: .Some(std.json.encode(all)), active: if sure { .Some(true) } else { .None } }
     if !a.send("thread_answer", p, .Answer) { a.end_quiz("gone"); return }
-    a.talk.answers.push(a.quiz.asked.request.clone())
-    a.quiz.flying = a.quiz.asked.request.clone()
+    a.talk.answers.push(Asking { thread: a.quiz.name.clone(), request: a.quiz.asked.request.clone(), asked: false })
+    a.quiz.flying.push(Flight { plugin: a.quiz.plugin, turn: a.quiz.turn, thread: a.quiz.name.clone(), request: a.quiz.asked.request.clone(), digest: a.quiz.digest.clone(), words: a.quiz.sent.clone() })
+    a.quiz.before = false
     a.end_quiz("sending")
 }
-/// The daemon has taken it, or not.
+fn Quiz.flight(q: Quiz, thread: str, request: str) -> Option<u64> { q.flying.find_index(|f| f.thread == thread && f.request == request) }
+/// Whether the card that is open says how this one stands.
+fn Quiz.awaits(q: Quiz, thread: str, request: str) -> bool { q.open && q.name == thread && q.asked.request == request && q.phase == .Over && q.result == "sending" }
+/// The daemon has taken it, or not, or says what became of it.
 fn App.answer_taken(mut a: App, r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } {
-    let .Ok(request) = try a.talk.answers.remove(0) else { return }
-    let said = if r.ok { if (try std.json.decode<yobu.base.AnswerSaid>(r.data)) is .Ok(x) { x.result.clone() } else { "broken" } } else { "gone" }
-    if said != "sending" { a.answer_ended(request, said)? }
+    let .Ok(of) = try a.talk.answers.remove(0) else { return }
+    let it = yobu.base.AnswerSaid { result: if of.asked { "unknown" } else { "gone" } }
+    if r.ok { it = if (try std.json.decode<yobu.base.AnswerSaid>(r.data)) is .Ok(x) { x } else { yobu.base.AnswerSaid { result: "unknown" } } }
+    if it.before && a.quiz.flight(of.thread, of.request) is .Some(n) {
+        // Another one than the person has just given: its words are not known here.
+        a.quiz.flying[n].before = true
+        a.quiz.flying[n].words = ""
+        if a.quiz.awaits(of.thread, of.request) { a.quiz.before = true; a.quiz.sent = ""; a.quiz.stale = true; a.dirty = true }
+    }
+    if it.result != "sending" { a.answer_ended(of.thread, of.request, it.result)? }
 }
-/// Asks what became of the one on its way.
+/// Asks what became of those on their way.
 fn App.ask_said(mut a: App) needs { Sys } {
-    if a.quiz.flying == "" || a.quiz.plugin == 0 { return }
-    if a.send("answer_said", yobu.base.Params { plugin: .Some(a.quiz.plugin), turn: .Some(a.quiz.turn), name: a.quiz.flying.clone() }, .Answered) { a.talk.answers.push(a.quiz.flying.clone()) }
+    for f in a.quiz.flying.clone() {
+        if a.talk.answers.any(|m| m.asked && m.thread == f.thread && m.request == f.request) { continue }
+        let p = yobu.base.Params { plugin: .Some(f.plugin), turn: .Some(f.turn), name: f.thread.clone(), value: .Some(f.request.clone()) }
+        if a.send("answer_said", p, .Answered) { a.talk.answers.push(Asking { thread: f.thread.clone(), request: f.request.clone(), asked: true }) }
+    }
 }
-fn App.answer_ended(mut a: App, request: str, result: str) needs { Sys } fails { std.os.Errno } {
-    if request != a.quiz.flying { return }
-    a.quiz.flying = ""
-    let here = a.quiz.open && a.quiz.asked.request == request && a.quiz.phase == .Over && a.quiz.result == "sending"
-    if here && result == "secret" { a.quiz.phase = .Secret; a.turn_quiz(); return }
-    if here { a.end_quiz(if result == "" { "unknown" } else { result }); return }
+fn App.answer_ended(mut a: App, thread: str, request: str, said: str) needs { Sys } fails { std.os.Errno } {
+    let n = a.quiz.flight(thread, request) ?? return
+    let .Ok(f) = try a.quiz.flying.remove(n) else { return }
+    let result = if said == "" { "unknown" } else { said.clone() }
+    if a.quiz.awaits(thread, request) {
+        if result == "secret" { a.quiz.phase = .Secret; a.turn_quiz() } else { a.end_quiz(result) }
+        return
+    }
     // Somebody has gone on. The card says what is not known, and the rest is told.
-    if result == "sent" || result == "answered" { let digest = a.quiz.digest.clone(); if a.quiz.asked.request == request { a.quiz.kept.retain(|x| x.0 != digest) } }
-    else if a.open && !yobu.base.one_of(["unknown", "secret", ""], result) { a.tell("Your answer was not sent.")? }
+    if result == "sent" || result == "unknown" { a.quiz.kept.retain(|x| x.0 != f.thread || x.1 != f.digest) }
+    else if a.open && result != "secret" && result != "answered" { a.tell("Your answer was not sent.")? }
 }

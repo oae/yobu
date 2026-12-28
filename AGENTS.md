@@ -29,10 +29,12 @@ Use only what Yobu needs: Blood's own `std` and `pkg/*`, no community packages.
   which only read, with a sign-in that can do no more, and stores nothing.
 - One call sends something: the answer to an agent's question. It needs a second
   sign-in, off by default, which can do more than that because T3 Code has none
-  that cannot. Use it for nothing else. The answer is what the person gave on the
-  shelf to the question that stood there; it is sent once, never again by itself,
-  and only while T3 Code still has that very question. Permissions that an agent
-  asks for are never given by Yobu.
+  that cannot. Use it for that call and what belongs to it, and nothing else: to
+  open the session, to read that one question before and after a refusal, and to
+  sign out. The answer is what the person gave on the shelf to the question that
+  stood there; it is sent once, never again by itself, and only while T3 Code
+  still has that very question. Permissions that an agent asks for are never
+  given by Yobu.
 - Clipboard MIME labels and file URIs are untrusted. Keep bounded streaming,
   `O_NOFOLLOW`, local-filesystem checks, and metadata-only oversize entries.
   A copy that a password manager marks is not read.

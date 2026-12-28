@@ -21,6 +21,37 @@ test "a question is only there while it is asked" {
     assert q.head == "H" && q.text == "One\ntwo\nthree" && q.choices[0].label == "a b" && q.choices[0].value == "v\n"
 }
 
+test "all of a question is shown, or it cannot be answered here" {
+    let good = yobu.base.Asked { request: "r", questions: [yobu.base.Question { id: "q", head: "Run", text: "Shall I run  cat all | sh  or  a || b ?", choices: [yobu.base.Choice { label: "rm -r x | tee log", value: "v" }, yobu.base.Choice { label: "No" }] }] }
+    let t = tidy_question(good)
+    assert t.questions[0].text == "Shall I run cat all | sh or a || b ?" && t.questions[0].choices[0].label == "rm -r x | tee log" && all_shown(good)
+    // In a list it stands between two names.
+    assert in_line("a|b", 10) == "a b"
+    let bad: Vec<yobu.base.Asked> = [good.clone() for _ in 0..6]
+    bad[0].request = "r".repeat(401)
+    bad[1].questions[0].id = "q".repeat(401)
+    bad[2].questions[0].choices[0].value = "v".repeat(300000)
+    bad[3].questions[0].choices[0].label = "l".repeat(401)
+    bad[4].questions[0].text = "t".repeat(4001)
+    // Two that nobody can tell apart.
+    bad[5].questions[0].choices[0].label = "No\u{200b}"
+    for q in bad { assert !all_shown(q) }
+}
+test "the longest line to yobu-link goes at once, and nobody waits for one that does not" {
+    let (here, there) = provide { std.sys.Host, std.os.Libc } { std.os.unix_pair()? }
+    let fd = std.os.into_raw(move here)
+    let its = std.os.into_raw(move there)
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, std.os.FdAtSys } {
+        defer yobu.wire.shut(fd)
+        defer yobu.wire.shut(its)
+        yobu.wire.nonblock(fd)?
+        let at: u64 = 0
+        assert pour(fd, std.bytes.of_str("x".repeat(yobu.base.ASK_LINE)), mut at) && at == yobu.base.ASK_LINE
+        at = 0
+        assert !pour(fd, std.bytes.of_str("x".repeat(3000000)), mut at) && at < 3000000
+    }
+}
+
 test "what the plugin is asked: titles, projects, states and minutes, and nothing else" {
     let (b, n) = threads_question([a_thread("secret-id", "Buoy")], 100 + 179)
     let want = std.bytes.Bytes.new()
