@@ -719,7 +719,8 @@ next attempt is ten minutes later; otherwise, or when `App.surely` still cannot 
 
 A clip is hidden if `clips.sensitive` is set **or** its id is in `clip_covered`: every new SQL that tells secrets apart has to
 ask for both. The second is for what is known only after a clip came, because changing its own row walks and writes the whole
-content, 15 ms for 4 MB. Whoever hands the text of a clip to a plugin or looks its link up asks `Store.plain` right before.
+content, 15 ms for 4 MB. No search finds or counts a hidden clip (`PLAIN` in `search.blood`), so that nobody can guess at it; the
+history with nothing typed has it. Whoever hands the text of a clip to a plugin or looks its link up asks `Store.plain` right before.
 `App.rescan` judges long texts in pieces (`piece_sensitive`, `next_piece`), new ones back to back, the history with a tenth
 of the time. When a page of `clip_covered` is damaged nobody knows what it covered: every text waits again then, and a
 picture without a result stays covered.

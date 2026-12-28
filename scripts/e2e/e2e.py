@@ -118,6 +118,10 @@ class Shelf:
     def items(self, query="", **more):
         return self.ask("query", query=query, **more)["items"]
 
+    def with_word(self, word):
+        """Every clip with it, covered ones too: a search leaves those out."""
+        return [i for i in self.items(limit=1000) if word in i["title"] + i["preview"]]
+
     def bytes(self, id):
         head = self.ask("payload", id=str(id))
         return head, self.f.read(head["size"])
@@ -298,7 +302,7 @@ def hostile(daemon, shelf):
     hypr.close()
     copy("after the safe")
     last = shelf.newest(lambda i: i["title"] == "after the safe", "copies are captured again")
-    ok("nothing is kept that may come from an excluded application", not shelf.items("vault"))
+    ok("nothing is kept that may come from an excluded application", not shelf.with_word("vault"), shelf.with_word("vault"))
     for i in (odd, shot, last):
         shelf.act(i["id"], "delete")
 
@@ -350,7 +354,7 @@ def marked(shelf, note, secret):
         copy(f"open, quicker {i}")
         copy(f"vault, quicker {i}", None, "--sensitive")
     time.sleep(0.15)
-    ok("no marked copy slips in with the others", shelf.items("vault") == [], shelf.items("vault"))
+    ok("no marked copy slips in with the others", not shelf.with_word("vault"), shelf.with_word("vault"))
 
     # Yobu marks a covered clip the same way, with a mark of its own beside it.
     before = {i["id"]: i for i in shelf.items(limit=1000)}
@@ -763,7 +767,8 @@ def test():
     told = json.loads(cli("query", "--limit", "200")[1])["items"]
     covered = [dict(i, title="Hidden content", preview="") if i["sensitive"] else i for i in shelf.items(limit=200)]
     ok("but does not tell secrets", told == covered and any(i["sensitive"] for i in told), told)
-    ok("unless it is asked to", json.loads(cli("query", "--secrets", "--query", "hunter2")[1])["items"] == shelf.items("hunter2") != [])
+    ok("unless it is asked to", json.loads(cli("query", "--secrets", "--limit", "200")[1])["items"] == shelf.items(limit=200))
+    ok("a search finds none of them", shelf.items("hunter2") == json.loads(cli("query", "--secrets", "--query", "hunter2")[1])["items"] == [])
     ok("a bad request says little", shelf.refused("action", id="1", action="sing") == "unsupported clipboard action")
     pasting(shelf, note, image, secret)
 
@@ -855,7 +860,7 @@ def test():
     cli("pause", "--minutes", "1")
     copy("while paused")
     time.sleep(0.2)
-    ok("nothing is captured while paused", not shelf.items("paused"))
+    ok("nothing is captured while paused", not shelf.with_word("paused"))
     cli("resume")
 
     # Stop, and start again. What was copied before a daemon came is not taken: it may be of an excluded application.
@@ -1064,8 +1069,9 @@ def damaged_history():
         damage(page)
         daemon = start_daemon()
         shelf = Shelf()
-        small = shelf.items("small")
-        ok(f"with page {page} damaged all clips are there", len(shelf.items()) == 11 and len(small) == 9, shelf.items())
+        ok(f"with page {page} damaged all clips are there", len(shelf.items()) == 11 and len(shelf.with_word("small")) == 9, shelf.items())
+        # Where nobody knows any more what was covered, a search finds a text only when it has been judged again.
+        small = until("and are found", lambda: (lambda got: got if len(got) == 9 else None)(shelf.items("small")), 5)
         shelf.act(small[4]["id"], "copy")
         ok("an old one can be copied", pasted() == small[4]["title"].encode())
         if page in (14, 19):

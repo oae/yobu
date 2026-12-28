@@ -137,10 +137,11 @@ def last_pid():
 
 
 def nothing_uncovered(t, shelf):
-    """A secret is found and says that it is one. What stands in a picture is found, and counted, only while Image search is on."""
+    """A secret is neither found nor counted by its words. What stands in a picture is found, and counted, only while Image search is on."""
     shelf.seen = {i["id"] for i in shelf.items(limit=1000)}
     t.copy(f"password: {WORD}77{WORD}77")
-    secret = shelf.newest(lambda i: i["sensitive"], "a secret has the word", query=WORD)
+    secret = t.until("a secret has the word", lambda: [i for i in shelf.with_word(WORD) if i["id"] not in shelf.seen and i["sensitive"]])[0]
+    shelf.seen.add(secret["id"])
     t.copy(f"a {WORD} on the pier")
     plain = shelf.newest(lambda i: not i["sensitive"], "a clip has it", query=WORD + " on the pier")
     t.copy(t.written(f"The {WORD}"), "image/png")
@@ -150,17 +151,20 @@ def nothing_uncovered(t, shelf):
     def found(query, **more):
         got = shelf.ask("query", query=query, count=True, **more)
         return {i["id"]: i["sensitive"] for i in got["items"]}, got["total"]
-    all_, both = {secret["id"]: True, plain["id"]: False, picture["id"]: False}, {secret["id"]: True, plain["id"]: False}
-    t.ok("all three are found, and the secret is marked as one", found(WORD, limit=24) == (all_, 3), found(WORD, limit=24))
-    t.ok("their number is that of all, however few come", [found(WORD, limit=n)[1] for n in (1, 2, 3)] == [3] * 3 and len(found(WORD, limit=1)[0]) == 1, found(WORD, limit=1))
-    told = json.loads(t.cli("query", "--query", WORD, "--limit", "24")[1])["items"]
-    t.ok("the command line does not tell the secret", {i["id"]: i["title"] for i in told}[secret["id"]] == "Hidden content" and f"{WORD}77" not in json.dumps(told), told)
+    all_, both = {plain["id"]: False, picture["id"]: False}, {plain["id"]: False}
+    t.ok("the two that are no secret are found", found(WORD, limit=24) == (all_, 2), found(WORD, limit=24))
+    t.ok("their number is that of all, however few come", [found(WORD, limit=n)[1] for n in (1, 2, 3)] == [2] * 3 and len(found(WORD, limit=1)[0]) == 1, found(WORD, limit=1))
+    guesses = [f"{WORD}7", f"{WORD}77{WORD}77", "password"]
+    t.ok("no guess at the secret finds or counts it", all(secret["id"] not in found(g, limit=24)[0] and found(g, limit=1)[1] == len(found(g, limit=24)[0]) for g in guesses), [found(g, limit=24) for g in guesses])
+    t.ok("with nothing typed it is there, marked as one", found("", limit=24)[0].get(secret["id"]) is True, found("", limit=24))
+    told = [json.loads(t.cli("query", "--limit", "24", *more)[1])["items"] for more in ([], ["--query", WORD])]
+    t.ok("the command line does not tell it either", {i["id"]: i["title"] for i in told[0]}[secret["id"]] == "Hidden content" and secret["id"] not in {i["id"] for i in told[1]} and f"{WORD}77" not in json.dumps(told), told)
     t.settle(shelf, lambda c: c["vision"].update(enabled=False))
-    t.ok("with Image search off the text of the picture is neither found nor counted", [found(WORD, limit=n) for n in (24, 2)] == [(both, 2)] * 2 and found(WORD, limit=1)[1] == 2, [found(WORD, limit=n) for n in (24, 2, 1)])
+    t.ok("with Image search off the text of the picture is neither found nor counted", [found(WORD, limit=n) for n in (24, 2)] == [(both, 1)] * 2 and found(WORD, limit=1)[1] == 1, [found(WORD, limit=n) for n in (24, 2, 1)])
     t.ok("not even when somebody asks for it", (found("ocr:" + WORD, limit=24), found("ocr:" + WORD, limit=1)) == (({}, 0), ({}, 0)), found("ocr:" + WORD, limit=24))
     t.settle(shelf, lambda c: c["vision"].update(enabled=True))
-    t.ok("and is again when it is on", found(WORD, limit=24) == (all_, 3), found(WORD, limit=24))
-    for i in all_:
+    t.ok("and is again when it is on", found(WORD, limit=24) == (all_, 2), found(WORD, limit=24))
+    for i in [*all_, secret["id"]]:
         shelf.act(i, "delete")
     t.ok("what is deleted is not counted", found(WORD, limit=24) == ({}, 0), found(WORD, limit=24))
 

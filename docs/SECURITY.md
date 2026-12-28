@@ -196,6 +196,8 @@ plugins are all plausible.
   search, scrolling it away, 30 seconds or closing the shelf covers it again, closing also deletes its preview, and
   showing never marks the item as harmless. Covering guards against onlookers and screen sharing, not against programs
   of the same user: the text is in the shelf's memory.
+- A search neither finds nor counts a covered clip, so nobody at the open shelf can guess what it says word by word. It is
+  in the history, and under its kind, when nothing is typed.
 - A sensitive item goes back to the clipboard with the `x-kde-passwordManagerHint` type, so that other clipboard
   managers can leave it out. Yobu's own `application/x-yobu-clip` beside it tells Yobu that this is its own clip.
 - A plugin with code is machine code, which `yobu-plug` runs behind a wall of its own: it can read what it is

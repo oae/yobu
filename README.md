@@ -16,7 +16,8 @@ These are screenshots of the program itself in Hyprland, with made-up clips.
 
 - Keeps text, links, images, code, colours, emoji, files, rich text, e-mail addresses and phone numbers in an
   encrypted history, and shows them as cards on a shelf at any edge of the screen.
-- Searches everything, including text and objects found inside images. `ocr:query` and `object:query` search only those.
+- Searches everything but covered clips, including text and objects found inside images. `ocr:query` and
+  `object:query` search only those.
 - Copies, pastes straight into the window you came from, opens links, and keeps favourites for good.
 - Recognises code languages, reads text in images and finds objects offline, with models inside the program.
 - Shows which application a copy came from, never a window or document title. A screenshot that comes through swappy

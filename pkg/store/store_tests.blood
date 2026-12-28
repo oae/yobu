@@ -682,7 +682,7 @@ test "what cannot be read for a moment costs nothing" {
             provide { std.sys.Clock.Healing(path, good) } { assert !s.mend(false)?.any() }
             assert std.sys.Clock.now() - was <= 2000000000 && s.aside() is .None
             assert s.counts()?.items == 24 && intact(s)? == 24 && ids(s, "ocr:lantern", 99)? == "4"
-            assert s.query("clip20", "", 9, 99)?[0].tags == ["t"] && s.query("clip20", "", 9, 99)?[0].collections == ["work"]
+            assert s.query("", "", 99, 99)?.any(|i| i.id == "11" && i.sensitive && i.tags == ["t"] && i.collections == ["work"])
             mended += 1
         }
         assert mended > 90
@@ -1013,12 +1013,27 @@ test "what only `clip_covered` hides is hidden for all who ask for a clip" {
             assert !s.classify(id, id, "d", "rust", 0.5, "Rust snippet")? && !s.vision_enqueue(id, "manual", 5)?
         }
         for (words, kind, id) in [("word", "", long.id), ("line", "code", waits.id), ("page", "url", link)] {
-            let found = s.query(words, kind, 9, 5)?
-            assert found.len() == 1 && found[0].id == "$id" && found[0].sensitive && found[0].metadata.theme is .None
+            // No search finds or counts it, by whatever is asked. It stands in the history, and there under its kind.
+            assert s.query(words, kind, 9, 5)?.is_empty() && s.tally(words, kind, 5, true)? == 0 && s.query(words, "", 9, 5)?.is_empty()
+            let there = s.query("", kind, 9, 5)?.filter(|i| i.id == "$id")
+            assert there.len() == 1 && there[0].sensitive && there[0].metadata.theme is .None
         }
         assert s.unjudged(1)? == .Some([]) && s.vision_reindex(true, 5)? == 0 && s.vision_status()?.eligible == 0
         // Judged to its end it is free; one with a secret never is.
         assert s.harmless(waits.id)? == 2 && !covered(s, waits.id) && s.plain(waits.id)? && s.harmless(long.id)? == 0 && covered(s, long.id)
+        assert s.query("line", "code", 9, 5)?.len() == 1 && s.tally("line", "", 5, true)? == 1
+        // Nor one that was a secret when it came, by its text, by its exact word or by where it is from; and it is in the number of all.
+        let from = yobu.base.Source { name: "Kestrel", ..yobu.base.Source {} }
+        let _ = add(mut s, yobu.base.Capture { sensitive: true, source: from.clone(), ..text("password: otterword77") }, 6)?
+        let plain = add(mut s, yobu.base.Capture { source: from.clone(), ..text("an otterword") }, 7)?
+        for words in ["o", "otterword", "kestrel"] { assert s.tally(words, "", 9, true)? == 1 && ids(s, words, 9)? == "$plain" }
+        assert s.tally("otterword77", "", 9, true)? == 0 && s.query("otterword77", "", 9, 9)?.is_empty() && s.tally("", "", 9, true)? == 6
+        // The text that was read in a picture before it was covered.
+        let sheet = add(mut s, image("made up too"), 8)?
+        assert s.vision_enqueue(sheet, "capture", 9)? && s.vision_next(0)? is .Some(_) && s.vision_finish(result(sheet, 8, "lantern", []), 9)?
+        assert s.tally("ocr:lantern", "", 9, true)? == 1 && s.tally("lantern", "", 9, true)? == 1
+        s.db.exec("INSERT INTO clip_covered VALUES($sheet,1)")?
+        assert s.tally("ocr:lantern", "", 9, true)? == 0 && s.query("lantern", "image", 9, 9)?.is_empty()
     }
 }
 

@@ -35,12 +35,16 @@ fn only_sql(kind: str) -> str {
 const IN_CLIPS: str = "SELECT rowid AS id,rank FROM clips_fts WHERE clips_fts MATCH ?1"
 const IN_IMAGES: str = "SELECT rowid AS id,rank FROM clip_vision_fts WHERE clip_vision_fts MATCH "
 
+/// A clip that is covered is in no answer to a search, and in no number of one: whoever stands at the open shelf could ask word by word
+/// what it says. With nothing typed it stands in its place.
+const PLAIN: str = "AND m.sensitive=0 AND m.id NOT $COVERED"
+
 /// The search over `matches`, one of the sources above: a clip counts once, with its best rank.
 fn search_sql(matches: str, only: str) -> str {
     """
     WITH ranked AS (SELECT id,min(rank) AS first FROM ($matches) GROUP BY id),
     top AS MATERIALIZED (SELECT m.id,r.first,$LIGHT FROM ranked r CROSS JOIN clips m INDEXED BY clips_meta_idx ON m.id=r.id
-      WHERE ifnull(m.expires_at>?2,1) $only
+      WHERE ifnull(m.expires_at>?2,1) $PLAIN $only
       ORDER BY m.favorite DESC,r.first,m.created_at DESC,m.id DESC LIMIT ?3)
     $CARDS
     """
@@ -52,11 +56,12 @@ fn tally_sql(matches: str, only: str) -> str {
     let from = if matches == "" { "clips m INDEXED BY clips_list_idx" } else {
         "(SELECT DISTINCT id FROM (${matches.replace(",rank", "")})) r CROSS JOIN clips m INDEXED BY clips_meta_idx ON m.id=r.id"
     }
-    "SELECT count(*) FROM (SELECT 1 FROM $from WHERE ifnull(m.expires_at>?2,1) $only LIMIT ?3)"
+    let plain = if matches == "" { "" } else { PLAIN }
+    "SELECT count(*) FROM (SELECT 1 FROM $from WHERE ifnull(m.expires_at>?2,1) $plain $only LIMIT ?3)"
 }
 
 /// The history, or what matches `query`: up to 12 words that all have to occur, each as the start of a word.
-/// `ocr:` and `object:` search only the text or the things found in images. `kind` is an item kind, `favorite` or "".
+/// None of them is covered. `ocr:` and `object:` search only the text or the things found in images. `kind` is an item kind, `favorite` or "".
 pub fn Store.query(s: Store, query: str, kind: str, limit: u64, now: i64) -> Vec<yobu.base.Item> needs { Sqlite } fails { yobu.base.Fault } { s.look(query, kind, limit, now, true)? }
 
 /// The same. Without `images` nothing that was read in a picture is searched or told.
