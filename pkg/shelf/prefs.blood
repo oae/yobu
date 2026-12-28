@@ -118,6 +118,8 @@ pub struct Prefs {
     /// What the lines that are gone were drawn on. It goes with the next frame, which puts the others in their places.
     priv gone: Vec<Node> = []
     priv query: str = ""
+    /// The words that were there when a page was chosen in the list: they go, but the page opens at what they found.
+    priv lead: str = ""
     /// The pages that stand in the list: the first few, or those that the search finds.
     priv found: Vec<bool> = usual_pages()
     /// What to try when none has it.
@@ -567,13 +569,21 @@ fn App.typed(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.prefs.typing.piece == SEARCH {
         a.find(a.prefs.field.text.clone())
         let page = a.prefs.page
-        if a.prefs.plugins.sought.is_empty() || page == PLUGINS_PAGE && a.prefs.plugins.own || page < PAGES.len() && a.prefs.found[page] { return }
+        if a.prefs.plugins.sought.is_empty() || page == PLUGINS_PAGE && a.prefs.plugins.own || page < PAGES.len() && a.prefs.found[page] { a.show_found(a.prefs.query.clone(), false); return }
         a.prefs.left = .None
         if a.best_page() is .Some(i) { a.turn_to(i)? }
     } else if a.prefs.kind(a.prefs.typing.piece) == .Apps {
         a.prefs.conf.capture.excluded_apps = apps_in(a.prefs.field.text)
         a.try_on()?
     }
+}
+/// Has the line that the words mean show, below "More" too. `now`: the page has just been built.
+fn App.show_found(mut a: App, words: str, now: bool) needs { Sys } {
+    let page = a.prefs.page
+    if words.trim() == "" || a.prefs.built != .Some(page) || page == PLUGINS_PAGE || page >= PAGES.len() { return }
+    if page == CLIPS_PAGE && !a.prefs.more && more_has(words) { a.prefs.more = true; a.words_changed() }
+    if meant(page, a.prefs.lines, words) is .Some(i) { a.show_line(LINES + i) } else { a.prefs.roll.way.to = 0.0 }
+    if now { a.prefs.roll.way.jump(a.prefs.roll.way.to) }
 }
 /// What may help when no page has `words`. When none has their first letter, fewer of them do not.
 fn advice_for(words: str) -> str {
@@ -821,7 +831,7 @@ fn App.click(mut a: App, at: Place) needs { Sys } fails { std.os.Errno } {
     else if at.piece == VERDICT { a.click_verdict(at.cell)? }
     else if at.piece >= NAV && at.piece < CLOSE {
         if a.prefs.typing.piece == SEARCH { a.drop_field() }
-        a.prefs.more = a.prefs.more || at.piece == NAV + CLIPS_PAGE && more_has(a.prefs.query)
+        if a.prefs.built != .Some(at.piece - NAV) { a.prefs.lead = a.prefs.query.clone() }
         a.find("")
         a.turn_by_list(at.piece - NAV)?
     } else if at.piece == RESET && a.prefs.loaded { a.ask_about(.Defaults) }
@@ -955,7 +965,6 @@ fn App.build_page(mut a: App, now: u64) needs { Sys } {
     a.really_drop()
     a.prefs.gallery = Gallery {}
     if page == THEMES { let _ = a.prefs.gallery.look() }
-    if page == CLIPS_PAGE && more_has(a.prefs.query) { a.prefs.more = true }
     if page == ONE_PAGE { a.cut_list() }
     // On the way back from the page of a row every row is where it was.
     if page == PLUGINS_PAGE { a.put_in_order(a.prefs.left is .None) }
@@ -971,6 +980,8 @@ fn App.build_page(mut a: App, now: u64) needs { Sys } {
     a.prefs.hold_at = .None
     a.prefs.focus = NOWHERE
     a.come_to_plugins(page)
+    let lead = std.mem.take(mut a.prefs.lead)
+    a.show_found(if a.prefs.query == "" { lead } else { a.prefs.query.clone() }, true)
     a.prefs.tally_at = if page == IMAGES_PAGE { .Some(now) } else { .None }
     a.prefs.swept = false
 }

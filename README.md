@@ -104,14 +104,15 @@ yobu vision status
 and `yobu toggle` does the same from a script. Arrows move across cards, typing searches, Enter or a click pastes, Tab
 switches between cards and search, Ctrl+Tab cycles types, Ctrl+S toggles favourite, Ctrl+H shows or covers a secret,
 Ctrl+C copies the chosen card, Alt switches favourites and all, Delete removes the item (while a search is typed, only
-with the cursor at its end) and Ctrl+Z brings it back within five seconds, Ctrl+1 to 9 activates a card that is wholly
-in view, Ctrl+Enter or Ctrl+click opens a link, or uses a theme. The icons before the search are what can fill the
+with the cursor at its end) and Ctrl+Z brings it back within five seconds, Ctrl+1 to 9 pastes one of the first nine
+cards, Ctrl+Enter or Ctrl+click opens a link, or uses a theme. The icons before the search are what can fill the
 shelf: the clipboard, the emoji, lists. Alt+1 to 9 goes to one of them and takes along what you typed, and `:` as the
 first letter goes to the emoji. Alt+0 shows all of them, with a field to find one by its name; when there are more
 than six, a click on "…" behind the icons does too. An entry of a list that does not fit on its card opens with Enter,
-and is pasted by one more once you have seen its end. What counts is the card you saw when the key went down, also when
-a new clip has just moved the row. If another program takes the clipboard before the paste, nothing is pasted and the
-shelf comes back for a few seconds to say so, while what you type still goes to your window.
+and is pasted by one more once you have seen its end. Where the card of an entry that somebody else wrote is not wholly
+in view, Ctrl and its number first bring it there, and the next press pastes it. What counts is the card you saw when the
+key went down, also when a new clip has just moved the row. If another program takes the clipboard before the paste,
+nothing is pasted and the shelf comes back for a few seconds to say so, while what you type still goes to your window.
 
 ## Themes
 

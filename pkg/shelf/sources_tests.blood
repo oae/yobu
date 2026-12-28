@@ -171,8 +171,8 @@ fn Desk.has_a_place(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails 
         d.frame()?
         let there = ease(n.to_f64() / 10.0)
         let note = d.a.parts.note
-        if n == 1 { x = d.a.beside().x.round().to_i32() }
-        assert near(note.strength().to_f64() / OPAQUE.to_f64(), there) && note.at_y == d.a.beside().y.round().to_i32() && (note.at_x.to_f64() - x.to_f64() + 4.0 * (1.0 - there)).abs() <= 0.51
+        if n == 1 { x = d.a.note_at().x.round().to_i32() }
+        assert near(note.strength().to_f64() / OPAQUE.to_f64(), there) && note.at_y == d.a.note_at().y.round().to_i32() && (note.at_x.to_f64() - x.to_f64() + 4.0 * (1.0 - there)).abs() <= 0.51
     }
     let note = d.a.parts.note
     let box = rect(note.at_x.to_f64(), note.at_y.to_f64(), d.a.undo_w, BAR)
@@ -183,6 +183,8 @@ fn Desk.has_a_place(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails 
     assert now.len() == all.len()
     for i in 0..all.len() {
         assert same_box(all[i], now[i])
+        // On a side edge where the icons take their room they lie over the end of the field, and end with it.
+        if i == 0 && d.a.note_over() { assert box.y == all[0].y.round() && (box.x + box.w - all[0].x - all[0].w).abs() <= 0.51; continue }
         assert (all[i].y - box.y).abs() >= BAR || all[i].x >= box.x + box.w + APART - 0.51 || box.x >= all[i].x + all[i].w + APART - 0.51
     }
     // Another one, and it stays.
@@ -201,13 +203,13 @@ fn Desk.has_a_place(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails 
 }
 
 /// The other short messages stand there too: beside everything where they fit, on two lines at most, else over what is before them
-/// in the bar. They never lie on a card or a warning, and no word is lost.
+/// in the bar. They never lie on a card or a warning, and no word is lost. Few words have one line where the last tab has room for it,
+/// and always on a side edge.
 fn Desk.says_in_the_bar(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
-    let free = d.a.beside()
     for words in ["Copied", "Signs can be used now", "Queued for image analysis", "Unable to connect to the Yobu daemon", "This one was too large to keep, so it cannot be pasted"] {
         d.a.tell(words)?
         d.pass(0.2)?
-        let note = d.a.parts.note
+        let (note, free) = (d.a.parts.note, d.a.note_at())
         let one = lay(d.a.s.fonts, words, SAYS, [])
         let all = lay(d.a.s.fonts, words, SAYS.within(note.w - 32.0, 5), [])
         let (x, end) = (note.at_x.to_f64(), note.at_x.to_f64() + note.w)
@@ -217,6 +219,9 @@ fn Desk.says_in_the_bar(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fa
         if words == "Copied" || note.w <= free.w { assert x == free.x.round() }
         // On most screens they fit.
         if d.a.undo_w == 146.0 && words.len() < 26 && free.w >= 146.0 { assert note.w <= free.w }
+        if one.w + 32.0 <= (if d.a.spot.side { NOTE_MOST } else { std.num.min(free.w, NOTE_MOST) }) { assert all.h == one.h }
+        // It lies on the last tab as a whole, or on none.
+        if !d.a.spot.side && note.w <= free.w { assert x >= d.after_tabs() + APART - 0.51 || x == (d.a.tabs_at().0 + d.a.tab_at[d.a.tab_at.len() - 1].x).round() }
         one.drop()
         all.drop()
     }
@@ -551,12 +556,6 @@ fn keys_have_their_place(dir: str) needs { Sys, std.sys.Clock.TestControl } fail
     // Held down it goes there once, and not back and forth.
     d.press(Key { sym: 0x32, alt: true, again: true })?
     assert d.a.at_clips()
-    // A card that was not drawn yet has been seen by nobody.
-    assert d.a.card_whole(1) != ""
-    let drawn = std.mem.replace(mut d.a.sight.cards, [])
-    d.a.flying = false
-    assert d.a.card_whole(1) == "" && d.digit(2)? == ""
-    d.a.sight.cards = move drawn
     // `:` goes to the emoji only as the first letter, and only from the clipboard.
     d.a.type_on(true)
     d.letter("a")?
@@ -573,8 +572,12 @@ fn keys_have_their_place(dir: str) needs { Sys, std.sys.Clock.TestControl } fail
     // There are no favorites in a list.
     d.alt()?
     assert names(d.a.tabs) == "All Copied Animals Food Other" && d.a.at_list() && d.a.tab == 0
-    // One that is not to see whole has no number.
+    // One that is not to see whole, or not drawn yet, has been read by nobody.
     assert is_entry(d.a.items[4]) && d.a.card_whole(2) == "e:7:1:2"
+    let drawn = std.mem.replace(mut d.a.sight.cards, [])
+    d.a.flying = false
+    assert d.a.card_whole(2) == ""
+    d.a.sight.cards = move drawn
     d.a.scroll.jump(100.0)
     d.frame()?
     d.frame()?

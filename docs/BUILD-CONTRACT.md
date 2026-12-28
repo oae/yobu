@@ -139,12 +139,14 @@ What a key or a click on the shelf means is in `sight.blood`: Ctrl+1 to 9, Enter
 stood at that place in the last frame the compositor had drawn when they went down, not the one there in the newest
 list. Where no card was drawn yet a click means nothing. A card chosen with the arrows counts for Enter at once, before
 the line around it is to see, unless that frame still shows another row, or another card at its place and not this one:
-then Enter means nothing until the card is there (`Sight.lets`). One that Ctrl+Z brings back counts at once too. A
-number with Ctrl counts only for a card that stood there whole (`card_whole`), with the panel in its place. Where the
-chosen card is out of sight, Enter takes the newest list, because nobody has seen that place. A card is no card where
-its buttons are, whether they show yet or not, nor for the second click of two on what has come to that place after the
-first, whether that was on a card or on a button of the empty shelf. A button of the mouse that is let go after the
-shelf has closed was no click: the compositor does that by itself.
+then Enter means nothing until the card is there (`Sight.lets`). One that Ctrl+Z brings back counts at once too. Where
+the chosen card is out of sight, Enter takes the newest list, because nobody has seen that place, and so does a number
+with Ctrl for a place where no card was drawn (`numbered`). An entry of somebody else's list has to have stood there
+whole for a number (`card_whole`), with the panel in its place: where it did not, the key chooses it and brings it into
+view (`use_number`), and the next one pastes it. A card is no card where its buttons are, whether they show yet or not,
+nor for the second click of two on what has come to that place after the first, whether that was on a card or on a
+button of the empty shelf. A button of the mouse that is let go after the shelf has closed was no click: the compositor
+does that by itself.
 
 ## Previews: `yobu-lens preview`, started by the shelf
 
@@ -180,6 +182,9 @@ It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes
 - **One question, one function**: `Config.link_previews(c)`, whether copied links may be looked up, `Config.x_pictures(c)`,
   whether FxTwitter may be asked for the pictures of X posts, and `Config.image_search(c)`, whether copied pictures are
   looked into. Everybody who wants to know asks these.
+- Copied pictures are looked into for text (`vision.ocr_enabled`) and for things (`vision.object_detection_enabled`). The settings
+  have one switch for both: it is on only when both are (`VisionConfig.whole`) and turns on both. With one of them the
+  daemon looks for that, and the line below the name says which it is (`about_page`).
 - Keys of older versions still say what they said: `Config.parse` takes them over, so nothing that somebody switched off
   comes on by an update. The next save takes them out of the file (`LEGACY`). `plugins.enabled` is the exception: it stays
   until the row of Emoji in the history file has it (`had_plugins_off`, and `taken` of `Config.save`).
@@ -569,8 +574,11 @@ open a new one comes in at the end where there is room for it, else with the nex
 
 - With one source the mark of Yobu stands before the field, with two to six their icons do. When there are more, the first five
   have one and "…" has the place of the sixth; on a narrow screen it comes sooner. On a side edge the icons, or that mark, have a line of their own above the field,
-  with settings and close, and there is room for two lines of tabs, so that no card moves when the source changes. Everything in
-  the bar is `BAR` high.
+  with settings and close, and the field ends where the cards do. Everything in the bar is `BAR` high.
+- On a side edge the shown source has the lines that its tabs fill, four to a line (`App.spot_for`). Its cards come in with them: with
+  another source the lines may be more or fewer, but while one stays nothing moves (`App.tabs_seen`). A tab that has no room in the
+  lines that are there comes with the next opening, and Favorites that Alt asks for take the place of the last one. All sources have
+  cards of one size, also on a low screen: that of two lines.
 - "…" and Alt+0 open the panel with all sources (`chooser.blood`). It lies over the row, inside of the body of the shelf, and
   moves as the sheet about a picture does; the row steps back, and on a side edge the field and the tabs, which it covers, go.
   A warning with a line of its own is not covered: the panel stands below it (`App.chooser_box`).
@@ -586,11 +594,14 @@ open a new one comes in at the end where there is room for it, else with the nex
 - A source without an icon that is chosen, there or with its key, takes the fifth place (`App.guest`) until another one needs
   it or the shelf opens anew. The four before it never move.
 - The words that show for a moment ("Deleted Ctrl+Z" and all others) stand in the bar (`App.beside`): after the tabs, and on a
-  side edge after the icons or at the end of the field. `measure_tabs` keeps what those about a deletion need, with 14 px on
+  side edge after the icons or, without room there for one line, over the end of the field (`App.note_over`): what is typed ends
+  before them then. `measure_tabs` keeps what those about a deletion need, with 14 px on
   each side, from the first frame on: a field that is a little shorter, then shorter names of the tabs. Nothing moves for them.
   On a narrow screen the marks of the tabs stand closer together for it, and `icons_fit` leaves some icons to "…", three places at
   least, so that eight tabs have 32 px each. Only below some 900 px do the words lie on the last marks.
-  Longer ones take two lines, and what does not fit then lies over the end of the tabs, never over a card or a warning.
+  Words that are too long for one line there take the place of the last tab as well and cover it whole, unless it is the chosen
+  one (`App.note_at`). Without room there too they take two lines, and what does not fit then lies over the end of the tabs, never
+  over a card or a warning.
   `App.lay_bar` fits them and a warning again when the bar gets other icons or tabs.
 - Hyprland shows the last row of pixels twice when a surface is no whole number of pixels high, as with a scale of 1.6.
   So a part of the bar is drawn with `sketch_part` and `finish_part`: it has a row more then, with nothing in it, and what
@@ -701,6 +712,10 @@ search, which knows the words of all of them, also the names of settings that we
 its head, and Escape takes it. `PAGES` counts them (`prefs_pages.blood`), and `prefs_tests.blood` has a table of every
 setting there ever was, with its page.
 
+The line that the words mean is in view, also when it stands below "More" or at the end of its page (`meant`,
+`App.show_found`): by its name first, then by what stands below that and by a few more words (`Line.said`). A new line that
+people may look for by another word gets that word there, not at its page.
+
 **The page Plugins** (`plugins_page.blood`) asks `plugins` when the window opens, when it gets the keyboard, with every
 event `sources`, and when `~/.config/yobu/plugins` or a folder in it changes. That folder is watched only while a page about
 plugins shows. The switches of the clipboard, of image search and of link previews write the settings. Those of plugins ask
@@ -718,6 +733,8 @@ is meant by them, all rows stay.
   them. The list at the side shows which pages have them, and Down goes into the rows, or to the first of those pages when there
   is no row. From another page words lead to the first page that has them, "clipboard" or "emoji" to that page and not to its
   row (`App.best_page`); the arrows go through all of those pages, and after the last one into the rows.
+- A list without an icon has the first letter of its name (`Pen.letter`), here as in the bar and the panel. Before it was allowed
+  it has the mark of all plugins: its name is nobody's word yet.
 - `mark_colors` gives the mark of a hit, here and in the panel with all sources, for the ground that the words stand on.
 - `Installed.rows` has all rows, fitted once for a width (`App.fitted`); `App.narrowed` takes from them what the words and
   the choice leave, and counts. Every row is as tall as the tallest of all, so nothing changes its height while somebody

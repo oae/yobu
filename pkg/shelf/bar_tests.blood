@@ -79,13 +79,75 @@ fn tabs_come_in(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.o
     d.hand_over(LIST)?
     let _ = d.rest()?
     assert d.a.pack == 0 && d.a.tabs.len() == 4
-    // On a side edge there is a line for each four of them.
-    d.has_kinds(2)
-    d.on_screen("left", 1920.0, 1080.0, 1.0)?
+}
+/// The field, the cards and the close button end at one line, and the cards begin right below that many tabs.
+fn Desk.lines_up(d: Desk, tabs: u64) -> bool {
+    let (f, x, y) = (d.a.field_at(), d.a.spot.card(0.0).0, d.a.spot.card(0.0).1)
+    let end = f.x + f.w
+    d.a.tabs.len() == tabs && f.x == x && end == x + d.a.spot.card_w && end == d.a.buttons_at().0 + TOOLS && y == d.a.tabs_at().1 + d.a.tab_at[tabs - 1].y + BAR + 14.0
+}
+/// On a side edge a source has the lines that its tabs fill, every card has one size, and nothing moves while a source stays.
+fn lines_beside_the_edge(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_titled(dir, 9)?
+    for (edge, wide, high, scale) in [("left", 1920.0f64, 1080.0f64, 1.0f64), ("right", 1920.0, 1080.0, 1.25), ("right", 1920.0, 1080.0, 1.6), ("left", 5120.0, 2160.0, 1.6)] { for n in [1u64, 2, 9] { for kinds in [0u64, 3, 4, 7] {
+        d.offer(titled(n), [])?
+        d.has_kinds(kinds)
+        d.on_screen(edge, wide, high, scale)?
+        d.say(dozen())?
+        let _ = d.rest()?
+        assert d.lines_up(kinds + 1)
+        if n < 9 { continue }
+        // Another source has lines of its own, from the frame with its cards on, and the light glides to its icon all the same.
+        let high = d.a.spot.card_h
+        for (to, list, tabs) in [(2u64, grouped([("Arrows", 2), ("Codes", 2)]), 3u64), (3, grouped([("Arrows", 2), ("Codes", 2), ("Words", 2), ("Git", 2)]), 5)] {
+            let x = d.a.src_glow.x.at
+            d.a.go_source(to)?
+            if d.a.sources[to].list is .None { d.hand_over(list)? }
+            assert d.cards() == (0, 0) && (to == 2 || d.a.src_glow.x.at == x && !d.a.src_glow.x.still())
+            d.frame()?
+            assert d.lines_up(tabs) && d.a.spot.card_h == high
+            let _ = d.rest()?
+        }
+        d.a.go_source(0)?
+        d.say(dozen())?
+        let _ = d.rest()?
+        assert d.lines_up(kinds + 1) && d.a.spot.card_h == high
+    } } }
+    // A fifth tab waits for the next opening, and Favorites that are asked for take the place of the last one.
+    d.has = ["url", "image", "code"]
+    d.on_screen("right", 1920.0, 1080.0, 1.0)?
     d.say(dozen())?
-    d.has_kinds(7)
+    let _ = d.rest()?
+    let was = d.in_bar()
+    d.has.push("color")
     d.say(dozen())?
-    assert d.a.tabs.len() == 8
+    let _ = d.rest()?
+    d.alt()?
+    let _ = d.rest()?
+    assert d.a.kind() == "favorite" && d.a.tab == 3 && d.lines_up(4)
+    let now = d.in_bar()
+    for i in 0..was.len() { assert same_box(was[i], now[i]) }
+    d.on_screen("right", 1920.0, 1080.0, 1.0)?
+    d.say(dozen())?
+    let _ = d.rest()?
+    assert names(d.a.tabs) == "All Links Images Code Colors" && d.lines_up(5)
+}
+/// What is typed on a side edge ends before words that lie over the field, and has it all again when they are gone.
+fn typed_beside_words(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_titled(dir, 9)?
+    d.on_screen("right", 1920.0, 1080.0, 1.0)?
+    d.say(dozen())?
+    let _ = d.rest()?
+    for c in "meet at the north pier for the last ferry of the day".chars() { let s = ""; s.push_char(c); d.press(Key { sym: 0x100, text: s })? }
+    let _ = d.rest()?
+    let free = d.a.caret_at.x
+    d.a.tell("Unable to connect to the Yobu daemon")?
+    d.pass(0.2)?
+    let note = d.a.parts.note
+    assert d.a.note_over() && free > d.a.field_at().w - 60.0 && d.a.field_at().x + d.a.caret_at.x < note.at_x.to_f64() && note.at_x.to_f64() + note.w == d.a.field_at().x + d.a.field_at().w
+    d.wait(5)
+    let _ = d.rest()?
+    assert d.a.caret_at.x == free
 }
 /// Marks are no wider than an icon, and give way to the field where that is wide: other sources get icons then, and the words
 /// about a deletion keep their place.
@@ -129,6 +191,11 @@ fn grounds_are_round(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { 
         assert (d.dot(d.a.parts.icons, r.x + 22.0, 4.0) == raised) == over
     }
 }
+/// The words that show stand after the tabs. For one line they may take the place of the last one as well, and then they hide it whole.
+fn Desk.gives_way(d: Desk) -> bool {
+    let (note, last) = (d.a.parts.note, d.a.tabs_at().0 + d.a.tab_at[d.a.tab_at.len() - 1].x)
+    note.at_x.to_f64() >= d.after_tabs() + APART - 0.51 || d.a.note_w <= note.w && note.at_x.to_f64() == last.round() && note.at_x.to_f64() + note.w >= d.after_tabs()
+}
 /// What stands in the bar for a moment, and a warning there, are fitted again to what comes in before them.
 fn words_give_way(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.with_titled(dir, 9)?
@@ -140,20 +207,44 @@ fn words_give_way(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std
         d.say_warned(bad)?
         d.a.tell("Calculator can be used now")?
         d.pass(0.3)?
-        assert d.a.parts.note.at_x.to_f64() >= d.after_tabs() + APART - 0.51
+        assert d.gives_way()
         d.has_kinds(7)
         match how { "tabs" => d.say_warned(bad)?, "sources" => { d.offer(titled(9), [])?; d.say_warned(bad)? }, _ => { d.alt_digit(2)?; d.hand_over(LIST)? } }
         d.pass(0.3)?
         let (note, banner) = (d.a.parts.note, d.a.parts.banner)
         assert note.strength() == OPAQUE && note.at_x.to_f64() + note.w <= d.a.buttons_at().0 - APART + 0.51
-        assert (if wide > 2200.0 { banner.at_x.to_f64() } else { note.at_x.to_f64() }) >= d.after_tabs() + APART - 0.51
+        assert if wide > 2200.0 { banner.at_x.to_f64() >= d.after_tabs() + APART - 0.51 } else { d.gives_way() }
         if wide > 2200.0 { assert banner.strength() == OPAQUE && note.at_x.to_f64() >= banner.at_x.to_f64() + banner.w + 9.0 }
         d.a.end_note()
         d.a.go_source(0)?
     } }
 }
 
-enum Row { Icons, In, Marks, Round, Words }
+/// On a screen of 1280 px too the words about a plugin have one line, with as many tabs as there are.
+fn few_words_have_one_line(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for n in [2u64, 3, 4, 5] { for kinds in [3u64, 4, 5, 6, 7] {
+        d.offer(titled(n), [])?
+        d.has_kinds(kinds)
+        d.opened(1280.0)?
+        d.a.tell("Snippets can be used now")?
+        d.pass(0.3)?
+        assert d.gives_way()
+        let narrow = d.a.parts.note.w < d.a.note_w
+        // The last tab is the chosen one: they leave it to be seen.
+        d.a.choose_tab(kinds)
+        d.say(dozen())?
+        d.pass(0.3)?
+        assert d.a.parts.note.at_x.to_f64() >= d.after_tabs() + APART - 0.51
+        if narrow && d.a.undo_w <= 150.0 { note("two lines with $n sources and $kinds kinds"); assert false }
+        d.a.end_note()
+        d.a.choose_tab(0)
+        d.say(dozen())?
+        let _ = d.rest()?
+    } }
+}
+
+enum Row { Icons, In, Marks, Round, Words, Beside, Typed, Few }
 fn bar_alone(which: Row) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -166,6 +257,9 @@ fn bar_alone(which: Row) needs { Sys } fails { std.sys.IoError, std.os.Errno, st
             .Marks => marks_heed_the_field(dir)?
             .Round => grounds_are_round(dir)?
             .Words => words_give_way(dir)?
+            .Beside => lines_beside_the_edge(dir)?
+            .Typed => typed_beside_words(dir)?
+            .Few => few_words_have_one_line(dir)?
         }
     }
 }
@@ -174,6 +268,15 @@ test "a narrow screen has fewer icons from the first frame of an opening" {
 }
 test "nothing in the bar moves when a tab comes in" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { bar_alone(.In)? }
+}
+test "on a side edge the field ends with the cards, and the tabs of a source take no more lines than they fill" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { bar_alone(.Beside)? }
+}
+test "what is typed on a side edge ends before words that lie over the field" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { bar_alone(.Typed)? }
+}
+test "a few words in the bar have one line on a screen of 1280 px" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { bar_alone(.Few)? }
 }
 test "the marks of the tabs heed the field and the place of the words" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { bar_alone(.Marks)? }
