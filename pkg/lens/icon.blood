@@ -86,7 +86,7 @@ fn index_of(text: str) -> (Vec<Part>, Vec<str>) {
         let v = l[eq + 1..].trim()
         if first {
             if key == "Directories" || key == "ScaledDirectories" { for d in v.split(",") { if d.trim() != "" && !d.contains("..") { named.insert("${d.trim()}") } } }
-            else if key == "Inherits" { for m in v.split(",") { more.push("${m.trim()}") } }
+            else if key == "Inherits" { for m in v.split(",") { let one = "${m.trim()}"; if more.len() < THEMES_MOST && !yobu.base.one_of(more, one) { more.push(one) } } }
             continue
         }
         let n = std.num.min(std.num.parse_u64(v) ?? 0, 100000)
@@ -114,9 +114,10 @@ fn Icons.look(mut a: Icons, want: u32) needs { std.sys.Fs, std.os.Libc } {
     let names = chosen_themes(a.config)
     let done: Vec<str> = []
     let i: u64 = 0
-    while i <= names.len() && i < THEMES_MOST {
-        // All of them fall back to this one in the end.
-        let last = i == names.len()
+    let last = false
+    while !last {
+        // All of them fall back to this one in the end, however many there are.
+        last = i >= names.len() || done.len() >= THEMES_MOST
         let name = if last { "hicolor" } else { names[i].clone() }
         i += 1
         if !last && (name == "" || name == "hicolor" || name.contains("/") || name.starts_with(".") || yobu.base.one_of(done, name)) { continue }
@@ -128,7 +129,7 @@ fn Icons.look(mut a: Icons, want: u32) needs { std.sys.Fs, std.os.Libc } {
             parts = found
             // What a theme comes from stands right behind it.
             let at = i
-            for m in more { if !last { names.insert(at, m.clone()) ?? (); at += 1 } }
+            for m in more { if !last && !yobu.base.one_of(done, m) { names.insert(at, m.clone()) ?? (); at += 1 } }
             break
         }
         // How well it fits, and which folder it is, whatever leads there.
@@ -208,9 +209,26 @@ fn dressed(s: str) -> str {
     s.replace("currentColor", color[0..color.floor_char_boundary(7)])
 }
 
+/// A file of a few thousand letters can ask for millions of shapes, one on top of the other, or for the same long outline thousands of
+/// times. So one that uses a part of itself again, or is long, is drawn very small first, which costs little: when that takes long, or
+/// has too many shapes for `px`, nobody waits for it.
+const PLAIN_BYTES: u64 = 65_536
+const TRIAL_PX: u64 = 16
+const TRIAL_MOST: u64 = 100_000_000
+const SHAPES_MOST: u64 = 536_870_912
+fn is_costly(b: [u8], s: str, px: u64) -> bool needs { std.sys.Clock } fails { svg.Error } {
+    if b.len() <= PLAIN_BYTES && !s.contains("<use") && !s.contains(":use") { return false }
+    let began = std.sys.Clock.now()
+    let small = svg.probe_svg_viewport(b, TRIAL_PX, TRIAL_PX)?
+    let canvas = svg.canvas_try_new(small.width, small.height)?
+    let c = svg.svg_context_new()
+    svg.render_svg_into(b, small, 0, false, mut canvas, mut c)
+    c.visit_count * px * px > SHAPES_MOST || std.sys.Clock.now() - began > TRIAL_MOST
+}
+
 /// The picture for `name` in a square of `px`, not premultiplied. One of pixels that is not half as large is made for the tile that the
 /// shelf puts behind it, and never grows to more than twice its size.
-fn Icons.draw(a: Icons, name: str, px: u32) -> image.Image needs { std.sys.Fs, std.os.Libc } fails { Failed } {
+fn Icons.draw(a: Icons, name: str, px: u32) -> image.Image needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Failed } {
     let gone = Failed { code: "unavailable" }
     for ends in [["png", "svg"], ["png", "png"]] {
         let .Some(path) = a.find(name, ends) else { fail gone }
@@ -220,7 +238,9 @@ fn Icons.draw(a: Icons, name: str, px: u32) -> image.Image needs { std.sys.Fs, s
             let s = std.text.from_utf8_slice(b.view_of()) catch { _ => fail gone }
             if !s.contains("<svg") { fail gone }
             if is_beyond(s) { continue }
-            let r = svg.render(std.bytes.of_str(dressed(s)), px.to_u64(), px.to_u64()) catch { _ => fail gone }
+            let whole = dressed(s)
+            if is_costly(std.bytes.of_str(whole), whole, px.to_u64()) catch { _ => fail gone } { continue }
+            let r = svg.render(std.bytes.of_str(whole), px.to_u64(), px.to_u64()) catch { _ => fail gone }
             // One that comes out empty says nothing.
             let i: u64 = 3
             while i < r.pixels.len() && r.pixels[i] == 0 { i += 4 }
@@ -240,7 +260,7 @@ fn Icons.draw(a: Icons, name: str, px: u32) -> image.Image needs { std.sys.Fs, s
 }
 
 fn icon_card(ask: yobu.base.PreviewAsk, icons: std.sync.Mutex<Icons>, dir: str) -> yobu.base.Preview
-    needs { std.sys.Fs, std.sys.Random, std.os.Libc } fails { Failed }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.os.Libc } fails { Failed }
 {
     if ask.w == 0 || ask.w != ask.h || ask.w > ICON_MOST || ask.name.len() > 4096 { fail Failed { code: "invalid_request" } }
     let here = icons.with { mut a => a.look(ask.w); a.clone() }

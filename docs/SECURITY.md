@@ -101,8 +101,10 @@ plugins are all plausible.
   word is a name in the folders of the icon themes or a whole path, and leads to
   a regular file of at most 512 KB that is a PNG or an SVG by what is in it. An
   SVG can name no other file and no address: the decoder has no way to open one.
-  The shelf gets rows of pixels. One that is made to cost much keeps a core busy
-  for two seconds at most in our tests, and the cards do not wait for it.
+  The shelf gets rows of pixels. An SVG that uses a part of itself again, or is
+  longer than 64 KB, is drawn very small first: when that takes long or has too many
+  shapes, it counts as none. One that is made to cost much keeps a core busy for
+  three seconds at most in our tests, and the cards do not wait for it.
 - OCR and object detection run offline in one low-priority worker using embedded
   models. Inputs are limited to supported compressed images, 16 MiB for local
   files, 25 MiB for direct captures, 8192 px per side, and 20 megapixels. Local
@@ -216,15 +218,16 @@ plugins are all plausible.
   the search words and the kinds of your applications, and answers with up to six headings and a number for each application: its
   place. It does not get what you use, which windows are open, what you type, or where anything lies, and cannot start anything: Yobu
   does. What it leaves out stands behind the others, so it cannot hide an application. It can only put them in a bad order.
-- An application's file is text from anywhere. It is read by the daemon, within limits, and no line of it ever gets to a shell: the
+- An application's file is text from anywhere. It is read by the daemon, within limits (what goes beyond them, such as more than
+  5,000 applications, is left out, and nothing says so), and no line of it ever gets to a shell: the
   words go to the program as they are. Only the file that was drawn starts: with the key goes a digest of what the card was made
   from, the file is read once more, and what has other bytes or lies elsewhere by then starts nothing. A card says when a file in
   your own folder stands in the place of one of the system ("changed by you"), or is only there: any program that runs as
   you can put one there, under any name and with any icon.
 - An application is started by your systemd as a service of its own, never by Yobu itself, also when that fails. So it has none of
   Yobu's limits, and nothing of Yobu's: no descriptor, no variable but the token that lets its window come to the front. Only
-  Yobu's own window can start one; the control socket cannot. What you start does not stand in the log or the journal, unless it
-  fails. How often you start each is kept in the encrypted history file, and Settings forgets it.
+  Yobu's own window can start one; the control socket cannot. Yobu writes nothing about what you start into its log or the journal.
+  systemd does when it fails, and what a program writes about itself stands there too. How often you start each is kept in the encrypted history file, and Settings forgets it.
 - What is not promised of applications: the digest is that of the file that describes one. The program, a script or its libraries may
   have changed, and so may its settings, its icon, the terminal it runs in and where programs are looked for. The same bytes at the
   same path count as the same application. A window can say that it belongs to any application, so Enter can lead to one that only

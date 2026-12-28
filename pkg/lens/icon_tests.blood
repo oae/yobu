@@ -20,7 +20,7 @@ fn Home.put(h: Home, name: str, what: [u8]) needs { std.sys.Fs } fails { std.sys
 /// A square of one colour in an SVG of its own.
 fn square(color: str) -> str { "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\" fill=\"$color\"/></svg>" }
 fn first_px(i: image.Image) -> str { let at = (i.h / 2 * i.w + i.w / 2).to_u64() * 4; "${i.w}x${i.h} ${i.pixels[at]} ${i.pixels[at + 1]} ${i.pixels[at + 2]} ${i.pixels[at + 3]}" }
-fn drawn(a: Icons, name: str, px: u32) -> str needs { std.sys.Fs, std.os.Libc } { match try a.draw(name, px) { .Ok(i) => first_px(i), .Err(e) => e.code } }
+fn drawn(a: Icons, name: str, px: u32) -> str needs { std.sys.Fs, std.sys.Clock, std.os.Libc } { match try a.draw(name, px) { .Ok(i) => first_px(i), .Err(e) => e.code } }
 
 test "icons: the picture lies where the chosen theme, those it comes from and the common one say" {
     provide { std.sys.Host, std.os.Libc } {
@@ -115,6 +115,55 @@ test "icons: what would come out wrong, or is no picture of a known size, is non
             h.put("$at/half.png", red[0..red.len() - 20])?
             assert drawn(a, "jpeg", 96) == "unavailable" && drawn(a, "old", 96) == "unavailable" && drawn(a, "${h.at}/$at/old.xpm", 96) == "unavailable"
             assert drawn(a, "other", 96) == "96x96 255 0 0 255" && drawn(a, "half", 96) == "decode_failed"
+        }
+    }
+}
+
+/// `leaf` drawn `wide` times `wide` times `wide` by a file that has it once.
+fn fan(leaf: str, wide: u64) -> str {
+    let s = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 10 10\"><defs><g id=\"g0\">$leaf</g>"
+    for k in 1..4 { s.push("<g id=\"g$k\">${"<use xlink:href=\"#g${k - 1}\"/>".repeat(wide)}</g>") }
+    "$s</defs><use xlink:href=\"#g3\"/></svg>"
+}
+test "icons: nobody waits for a file that is made to cost much, and what uses a part of itself again is drawn" {
+    provide { std.sys.Host, std.os.Libc, yobu.base.Posix } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = Home.new(dir.path())?
+        let env = std.sys.EnvMap.from([("HOME", h.at.clone()), ("XDG_DATA_DIRS", "${h.at}/d")])?
+        provide { std.sys.Env.Fixed(env) } {
+            let (one, line) = ("<rect width=\"10\" height=\"10\" fill=\"#0000ff\"/>", "<path fill=\"#0000ff\" d=\"M0 0${"V10V0".repeat(50000)}H10V10H0z\"/>")
+            h.write("d/pixmaps/few.svg", fan(one, 3))?
+            h.write("d/pixmaps/many.svg", fan(one, 60))?
+            h.write("d/pixmaps/long.svg", fan(line, 1))?
+            h.write("d/pixmaps/lines.svg", fan(line, 9))?
+            h.write("d/pixmaps/also.svg", fan(one, 60))?
+            h.put("d/pixmaps/also.png", image.png_encode(solid(96, 96, [255, 0, 0, 255]))?)?
+            let a = Icons.open()
+            a.look(96)
+            assert drawn(a, "few", 96) == "96x96 0 0 255 255" && drawn(a, "long", 96) == "96x96 0 0 255 255"
+            assert drawn(a, "many", 96) == "unavailable" && drawn(a, "lines", 96) == "unavailable" && drawn(a, "also", 96) == "96x96 255 0 0 255"
+            // How many shapes are too many depends on the size.
+            h.write("d/pixmaps/some.svg", fan(one, 21))?
+            assert drawn(a, "some", 96) == "96x96 0 0 255 255" && drawn(a, "some", 512) == "unavailable"
+        }
+    }
+}
+test "icons: the common theme is looked at, however many others there are" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = Home.new(dir.path())?
+        let env = std.sys.EnvMap.from([("HOME", h.at.clone()), ("XDG_DATA_DIRS", "${h.at}/d")])?
+        provide { std.sys.Env.Fixed(env) } {
+            // Each comes from the one before it, and from itself and the next thousands of times.
+            for n in 0..40 { h.write("d/icons/${if n == 0 { "Mine" } else { "T$n" }}/index.theme", "[Icon Theme]\nInherits=${"T${n + 1},T$n,Mine,".repeat(2000)}\nDirectories=apps\n[apps]\nSize=96\n")? }
+            h.write("d/icons/T${THEMES_MOST - 1}/apps/last.svg", square("#010000"))?
+            h.write("d/icons/T$THEMES_MOST/apps/after.svg", square("#020000"))?
+            h.write("d/icons/hicolor/96x96/apps/common.svg", square("#030000"))?
+            let a = Icons.open()
+            a.look(96)
+            assert drawn(a, "common", 96) == "96x96 3 0 0 255" && drawn(a, "last", 96) == "96x96 1 0 0 255" && drawn(a, "after", 96) == "unavailable"
         }
     }
 }

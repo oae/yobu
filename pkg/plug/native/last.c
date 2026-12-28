@@ -30,12 +30,13 @@ HERE void died(int signal) { (void)signal; quit(SILENT); }
 // the program did with them before is not for a plugin.
 _Static_assert(offsetof(struct plan, image) == 32, "enter: takes it from there");
 #if defined(__x86_64__)
-// All that `xrstor` knows of goes back to how it is in a new process, but for the keys of the memory (bit 9).
+// All that `xrstor` knows of goes back to how it is in a new process, but for the keys of the memory (bit 9), and the tiles of Intel's
+// AMX (bit 18): Linux keeps these locked until a program asks for them, which ends whoever touches them. So nobody has left anything there.
 __asm__(".pushsection lastpage, \"ax\"\n"
     ".balign 64\nempty: .skip 24\n .long 0x1f80\n .skip 548\n"
     ".globl enter\nenter:\n"
     ".irp r, rbx, rbp, r12, r13, r14, r15\n push %\\r\n .endr\n"
-    " sub $8, %rsp\n mov %rdx, %r8\n mov $-1, %edx\n mov $~0x200, %eax\n xrstor empty(%rip)\n mov %r8, %rdx\n"
+    " sub $8, %rsp\n mov %rdx, %r8\n mov $-1, %edx\n mov $~0x40200, %eax\n xrstor empty(%rip)\n mov %r8, %rdx\n"
     ".irp r, eax, ebx, ebp, r8d, r9d, r10d, r11d, r12d, r13d, r14d, r15d\n xor %\\r, %\\r\n .endr\n"
     " call *32(%rdi)\n add $8, %rsp\n"
     ".irp r, r15, r14, r13, r12, rbp, rbx\n pop %\\r\n .endr\n"
