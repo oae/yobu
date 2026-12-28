@@ -1,0 +1,331 @@
+/// "Search all": the place that searches every source at once. Its row has cards of several of them, so whatever is done with one
+/// asks which source it is from (`App.card_source`, `App.card_kind`), and never which one is chosen.
+///
+/// The row is filled once for what is typed, when everybody has answered: the lists are here, and the clipboard's answer comes as
+/// fast as at the clipboard. Until then the old row stands, and keys mean that. What takes longer than `PATIENCE` comes in later,
+/// behind the last card that was drawn.
+namespace yobu.shelf
+
+/// Clips asked for at first; with the lists between them that is more than any screen shows.
+const CLIPS_FIRST: u64 = 24
+/// So many sources have a tab beside All there, and so many on a side edge. The cards of the others stand under All.
+const TABS_THERE: u64 = 7
+const TABS_ASIDE: u64 = 5
+
+/// What the sources have for the words in the field. Nothing else is kept.
+pub struct Found {
+    words: str = ""
+    /// The clips asked for so far, the newest answer, and how many there are, up to `MOST`.
+    clips: Vec<yobu.base.Item> = []
+    total: u64 = 0
+    /// The lines of each list that has been searched, by the number of its plugin.
+    lists: Vec<(i64, Vec<u32>)> = []
+    /// Until when the row waits for those that have not answered; none once it stands.
+    pub until: Option<u64> = .None
+    /// Everything that is known is in the row, and so many cards from its beginning have been to see.
+    done: bool = false
+    drawn: u64 = 0
+}
+
+/// What each of the first places of the row has on its card and does with it, and since when that is to see: 0 for one that was there from
+/// the start, `COMING` for one that no frame has shown yet. `on`: a row was there before, so a card that comes now is another one
+/// than the person has seen.
+pub struct Calm { on: bool = false, cards: Vec<str> = [], since: Vec<u64> = [] }
+/// So long nobody has read a card that has just come: a key that means it only chooses it.
+const HOLD: u64 = 250000000
+const COMING: u64 = 0xffffffffffffffff
+
+pub fn App.at_all(a: App) -> bool { a.src < a.sources.len() && a.sources[a.src].card.plugin == yobu.base.ALL_OF_THEM }
+/// Whether hits of this plugin, 0 for the clipboard, stand there.
+fn App.takes_part(a: App, plugin: i64) -> bool { a.at_all() && a.takes.contains(plugin) && a.source_of(plugin) != AWAY }
+/// The plugin that the chosen tab is for, none for All.
+fn App.tab_plugin(a: App) -> Option<i64> { if a.at_all() && a.tab < a.tabs.len() { a.tabs[a.tab].plugin } else { .None } }
+
+/// Who takes part, and in which order, as the settings have it now: after `sources` has come, and after config.toml was read.
+pub fn App.set_order(mut a: App) needs { Sys } {
+    let now = [c.plugin for c in a.cfg.search_all.taking([s.card.clone() for s in a.sources])]
+    if now == a.takes { return }
+    a.takes = now
+    if a.open && a.at_all() { a.begin_anew() }
+}
+/// Others take part there now: other tabs, and the row is asked for once more.
+fn App.begin_anew(mut a: App) needs { Sys } {
+    a.set_tabs()
+    a.arrange()
+    a.got = Found {}
+    a.talk.other = true
+    a.ask()
+}
+/// Goes there from wherever the shelf is, with what is typed, and there to the tab for all of them.
+fn App.go_all(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let i = a.source_of(yobu.base.ALL_OF_THEM)
+    if a.at_all() { a.choose_tab(0) } else if i != AWAY { a.enter_source(i, a.query.text.clone())? }
+}
+
+/// Asks all of them. The clipboard first: the daemon works while the lists are searched here.
+fn App.ask_all(mut a: App) needs { Sys } {
+    a.talk.ask_at = .None
+    let out = a.got.until is .Some(_) && a.got.words == a.query.text
+    // Only clips change by themselves.
+    if out || a.filled && !a.talk.other { a.ask_clips(); return }
+    a.got = Found { words: a.query.text.clone(), until: .Some(std.sys.Clock.now() + PATIENCE) }
+    a.talk.many = CLIPS_FIRST
+    a.ask_clips()
+    for n in a.takes.clone() {
+        let i = a.source_of(n)
+        // One that could not be read is asked for again when somebody comes here again.
+        if n == 0 || i == AWAY || a.sources[i].failed { continue }
+        if a.sources[i].ready && !a.sources[i].old { a.search_in(i) } else { a.want_list(i) }
+    }
+    a.fill_all(false)
+}
+fn App.ask_clips(mut a: App) needs { Sys } { if a.takes_part(0) { a.ask_history() } }
+/// Looks for the words in the list of source `i`. With nothing typed only what was used stands there, what was used most first.
+fn App.search_in(mut a: App, i: u64) {
+    let n = a.sources[i].card.plugin
+    let hits: Vec<u32> = []
+    if a.sources[i].list is .Some(list) {
+        hits = list.search(a.query.text.trim(), "", 0xffffffff)
+        if a.query.text.trim() == "" { hits.retain(|x| list.uses(x) > 0) }
+    }
+    a.got.lists.retain(|x| x.0 != n)
+    a.got.lists.push((n, hits))
+}
+/// The clipboard has answered.
+fn App.clips_came(mut a: App, move q: yobu.base.QueryResponse) needs { Sys } {
+    a.talk.more = q.items.len() >= a.talk.many && a.talk.many < MOST
+    a.has = q.has
+    // One that was copied again since it was deleted stays. The others are left out when the row is filled: until the daemon has
+    // deleted them they can come back.
+    if !a.talk.undo.is_empty() { let seen = q.items.clone(); a.leave_out(mut seen) }
+    a.got.total = std.num.max(q.total ?? 0, q.items.len())
+    a.got.clips = q.items
+    a.unsaved = q.memory_only
+    a.answered(a.source_of(0), false)
+    a.fill_all(false)
+    a.warn(q.warning ?? "")
+}
+/// Source `i` has said something, or that it cannot.
+fn App.answered(mut a: App, i: u64, failed: bool) {
+    if i >= a.sources.len() { return }
+    a.sources[i].failed = failed
+    a.sources[i].late = false
+}
+/// It cannot. The row does not wait for it, and its tab says so.
+fn App.has_failed(mut a: App, i: u64) needs { Sys } {
+    // A list that is here still does.
+    a.answered(i, i < a.sources.len() && a.sources[i].list is .None)
+    if a.open && a.at_all() { a.fill_all(false) }
+}
+/// The list of source `i` is another one, or its cards show something else: nothing of the old one stays.
+fn App.lose_list(mut a: App, i: u64) needs { Sys } {
+    let n = a.sources[i].card.plugin
+    a.got.lists.retain(|x| x.0 != n)
+    if !a.shows_list(i) { return }
+    a.clear_row()
+    a.await_row()
+    if !a.at_all() { return }
+    // The same ids may stand for others now.
+    a.note_change()
+    a.got.drawn = 0
+    a.got.until = .Some(std.sys.Clock.now() + PATIENCE)
+}
+
+/// Whether source `i` still has to say what it has. One that has said that it cannot, has not.
+fn App.owes(a: App, i: u64) -> bool {
+    let s = a.sources[i]
+    if s.failed { return false }
+    if s.card.plugin == 0 { a.talk.asking || a.talk.ask_at is .Some(_) } else { !s.ready || s.old }
+}
+/// Whether the row waits for somebody. For one that was late once it does not wait again, until that is here.
+fn App.is_out(a: App) -> bool {
+    for n in a.takes { let i = a.source_of(n); if i != AWAY && !a.sources[i].late && a.owes(i) { return true } }
+    false
+}
+/// Puts what is known in the row, once everybody has answered. `now`: whoever has not comes in later.
+fn App.fill_all(mut a: App, now: bool) needs { Sys } {
+    if a.got.until is .Some(_) {
+        if !now && a.is_out() { return }
+        for i in 0..a.sources.len() { if a.takes.contains(a.sources[i].card.plugin) && a.owes(i) { a.sources[i].late = true } }
+    }
+    a.put_all(a.talk.change(!a.filled, .Refresh))
+}
+fn App.put_all(mut a: App, how: Change) needs { Sys } {
+    // What was drawn for the same words keeps its place, all else is put in order anew behind it.
+    let kept: Vec<yobu.base.Item> = []
+    if how == .Refresh && a.got.until is .None {
+        let end = a.got.drawn
+        for s in a.slots { if s.id != "" && !s.leaving { end = std.num.max(end, s.index + 1) } }
+        for i in 0..std.num.min(end, a.shown.len()) {
+            let old = a.items[a.shown[i]]
+            if is_entry(old) { if a.line_of(old.id) is .Some(_) { kept.push(old.clone()) } }
+            else { for x in a.got.clips { if x.id == old.id { kept.push(x.clone()) } } }
+        }
+    } else { a.got.drawn = 0 }
+    let many = if how == .Refresh { std.num.max(a.items.len(), PAGE) } else { PAGE }
+    a.got.until = .None
+    a.filled = true
+    a.look.now = wall()
+    let items = a.in_turns(kept, many)
+    a.got.done = items.len() < many
+    a.fill(items, how)
+    // Those in view may have lost theirs with the daemon before.
+    for i in 0..a.slots.len() {
+        if a.slots[i].id == "" || a.slots[i].leaving { continue }
+        if a.item_at(a.slots[i].index) is .Some(at) { a.want_preview(at) }
+    }
+    a.mark_words()
+    a.say_again()
+}
+/// Another tab: it has the cards of one source out of what is known, and nobody is asked. While the row waits the old one stands.
+fn App.narrow(mut a: App) needs { Sys } { if a.got.until is .Some(_) { a.talk.turned = true } else { a.put_all(.Tab) } }
+
+/// Whether a clip is deleted and could still come back.
+fn App.is_gone(a: App, id: str) -> bool { a.talk.undo.any(|g| g.item.id == id) }
+/// `kept`, and behind it the others up to `many`: round after round each source gives its next one, in the person's order, and who
+/// has none left is passed over. With nothing typed a clip with the very text of an entry stands there once.
+fn App.in_turns(a: App, move kept: Vec<yobu.base.Item>, many: u64) -> Vec<yobu.base.Item> {
+    let out = kept
+    let have: Map<str, bool> = Map.new()
+    // Of the entries that were used, and of the clips that stand there already.
+    let used: Map<str, bool> = Map.new()
+    let there: Map<str, bool> = Map.new()
+    let one = a.tab_plugin()
+    let bare = one is .None && a.query.text.trim() == ""
+    for x in out { have.insert(x.id.clone(), true); if bare && !is_entry(x) { there.insert(x.preview.clone(), true) } }
+    // The place of each source, its lines in `Found.lists`, and how many of its hits have had their turn.
+    let turns: Vec<(u64, u64, u64)> = []
+    for n in a.takes {
+        let i = a.source_of(n)
+        if i == AWAY || one is .Some(p) && p != n { continue }
+        let at = AWAY
+        for k in 0..a.got.lists.len() { if a.got.lists[k].0 == n { at = k } }
+        if n != 0 && at == AWAY { continue }
+        turns.push((i, at, 0))
+        if !bare || n == 0 || is_apps(a.sources[i].card) { continue }
+        if a.sources[i].list is .Some(list) { for line in a.got.lists[at].1 { used.insert(list.toned(line, a.sources[i].tone).to_owned(), true) } }
+    }
+    loop {
+        let any = false
+        for k in 0..turns.len() {
+            if out.len() >= many { return out }
+            let (i, lines, at) = turns[k]
+            let next: Option<yobu.base.Item> = .None
+            if lines == AWAY {
+                while next is .None && at < a.got.clips.len() {
+                    let x = a.got.clips[at]
+                    at += 1
+                    if !have.contains(x.id) && !a.is_gone(x.id) && !(bare && used.contains(x.preview)) { next = .Some(x.clone()) }
+                }
+            } else if a.sources[i].list is .Some(list) {
+                while next is .None && at < a.got.lists[lines].1.len() {
+                    let line = a.got.lists[lines].1[at]
+                    at += 1
+                    if have.contains(entry_id(a.sources[i].card, line)) || bare && there.contains(list.toned(line, a.sources[i].tone).to_owned()) { continue }
+                    next = .Some(entry_item(a.sources[i], list, line))
+                }
+            }
+            turns[k] = (i, lines, at)
+            if next is .Some(x) { out.push(x); any = true }
+        }
+        if !any { return out }
+    }
+}
+/// The row nears its end: `many` more of what is known, and more clips. No card moves.
+fn App.more_of_all(mut a: App, many: u64) needs { Sys } {
+    // The row is still that of the words before.
+    if a.got.until is .Some(_) { return }
+    if !a.got.done {
+        let all = std.u64.saturating_add(a.shown.len(), many)
+        let items = a.in_turns(std.mem.take(mut a.items), all)
+        a.got.done = items.len() < all
+        for i in a.shown.len()..items.len() { a.shown.push(i) }
+        a.items = items
+    }
+    if !a.talk.more || a.talk.asking || a.tab_plugin() is .Some(n) && n != 0 { return }
+    a.talk.more = false
+    a.talk.many += PAGE
+    a.ask_clips()
+}
+/// The cards that show now, or will with the next frame, keep their places from now on.
+fn App.note_drawn(mut a: App) { if a.got.until is .None { a.got.drawn = std.num.max(a.got.drawn, a.near().1) } }
+
+/// What the card `id` does: `app` is the deed of an application.
+fn does(id: str, app: Option<yobu.base.AppDeed>) -> str { if app is .Some(d) { if d is .Go(window) { return "go $window $id" }; "start $id" } else { "paste $id" } }
+/// The row was filled, or an application says something else: whatever has another card now, or one that does something else, is still
+/// to see.
+fn App.note_change(mut a: App) {
+    let was = std.mem.replace(mut a.calm, Calm { on: true })
+    for i in 0..std.num.min(a.shown.len(), PAGE) {
+        let id = a.items[a.shown[i]].id.clone()
+        let card = does(id, if a.app_of(id) is .Some(c) { .Some(c.deed()) } else { .None })
+        a.calm.since.push(if !was.on { 0 } else if i < was.cards.len() && was.cards[i] == card { was.since[i] } else { COMING })
+        a.calm.cards.push(card)
+    }
+}
+/// A frame with the cards of `s` is about to be shown.
+fn App.note_calm(mut a: App, s: Sight) needs { std.sys.Clock } {
+    if !a.at_all() { return }
+    for (i, id) in s.cards {
+        if i >= a.calm.since.len() || a.calm.since[i] != COMING { continue }
+        let deed: Option<yobu.base.AppDeed> = .None
+        for x in s.apps { if x.id == id { deed = .Some(x.deed.clone()) } }
+        if a.calm.cards[i] == does(id, deed) { a.calm.since[i] = std.sys.Clock.now() }
+    }
+}
+/// Whether a key that means the card `id` came too soon after the row has changed there, or is still held down from the last one.
+/// Then it only chooses the card. A card that is gone by now is for no key.
+fn App.only_selects(mut a: App, id: str, again: bool) -> bool needs { Cairo, std.sys.Clock } {
+    if !a.at_all() || id == "" { return false }
+    let i = a.place_of(id)
+    if i == AWAY { return true }
+    if !again && (i >= a.calm.since.len() || a.calm.since[i] == 0 || a.calm.since[i] != COMING && a.calm.since[i] + HOLD <= std.sys.Clock.now()) { return false }
+    a.pick(i, true)
+    true
+}
+
+/// What the number on a tab is about.
+@derive(Copy, Eq)
+pub enum Counted { Known, Waits, Failed }
+/// The tabs there: All, and one for each source that takes part. None comes or goes with what is typed.
+fn App.tabs_of_all(a: App) -> Vec<Tab> {
+    let out: Vec<Tab> = [Tab { name: "All", short: "All", mark: "all" }]
+    for n in a.takes {
+        let i = a.source_of(n)
+        if i == AWAY || out.len() > (if a.spot.side { TABS_ASIDE } else { TABS_THERE }) { continue }
+        let card = a.sources[i].card
+        out.push(Tab { name: card.title.clone(), short: if is_apps(card) && card.title == APPS_NAME { "Apps" } else { card.title.clone() }, mark: source_mark(card), plugin: .Some(n) })
+    }
+    out
+}
+const APPS_NAME: str = "Applications"
+/// How many hits this plugin has, as far as that is known.
+fn App.count_of(a: App, plugin: i64) -> u64 {
+    if plugin != 0 { for x in a.got.lists { if x.0 == plugin { return x.1.len() } }; return 0 }
+    let gone: u64 = 0
+    for x in a.got.clips { if a.is_gone(x.id) { gone += 1 } }
+    a.got.total - std.num.min(gone, a.got.total)
+}
+fn count_text(n: u64) -> str { if n > 999 { "999+" } else { "$n" } }
+/// The tabs say how many there are, once the row is that of the words. With nothing typed they say nothing.
+fn App.renew_counts(mut a: App) {
+    if a.got.until is .Some(_) { return }
+    let typed = a.query.text.trim() != ""
+    let all: u64 = 0
+    for n in a.takes { all += a.count_of(n) }
+    for k in 0..a.tabs.len() {
+        let many = all
+        let state: Counted = .Known
+        if a.tabs[k].plugin is .Some(n) {
+            many = a.count_of(n)
+            let i = a.source_of(n)
+            if i != AWAY { state = if a.sources[i].failed { .Failed } else if a.owes(i) && (a.sources[i].late || n != 0) { .Waits } else { .Known } }
+        }
+        let says = if typed { count_text(many) } else { "" }
+        if a.tabs[k].says == says && a.tabs[k].state == state { continue }
+        a.tabs[k].says = says
+        a.tabs[k].state = state
+        a.stale.tabs = true
+        a.glow.new = true
+    }
+}

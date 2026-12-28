@@ -59,6 +59,7 @@ fn App.draw_bar(mut a: App) needs { Sys } fails { std.os.Errno } {
     let .Some(at) = a.item_at(index) else { return }
     if a.items[at].kind == APP { a.draw_pointed(a.items[at].clone(), index)?; return }
     a.hinted = false
+    if a.at_all() { a.draw_does(a.items[at].clone())? }
     let list = deeds(a.items[at], a.look.peek, a.cfg.image_search())
     let t = a.look.worn_by(a.items[at])
     let w = bar_wide(list.len())
@@ -80,8 +81,16 @@ fn App.draw_bar(mut a: App) needs { Sys } fails { std.os.Errno } {
 const KEY: f64 = 26.0
 /// The end of a chosen card's first line: its age, and what Enter does. `chip` is how wide that is.
 /// `mark` stands before that, "" for none, on `ground`. `dot`: the room for the one before the age.
-struct Strip { age: Text, does: Text, w: f64, chip: f64, t: yobu.base.Colors, mark: str = "enter", ground: u32, dot: f64 = 0.0 }
-fn Strip.drop(s: Strip) needs { Cairo } { s.age.drop(); s.does.drop() }
+/// `rest`: at "Search all" every card says what Enter does, so the one that is not chosen has these words there.
+struct Strip { age: Text, does: Text, w: f64, chip: f64, t: yobu.base.Colors, mark: str = "enter", ground: u32, dot: f64 = 0.0, rest: Option<Text> = .None }
+fn Strip.drop(s: Strip) needs { Cairo } { s.age.drop(); s.does.drop(); if s.rest is .Some(l) { l.drop() } }
+/// Those words. What is on the card ends before it, so nothing has to fade below it.
+fn App.with_rest(a: App, move s: Strip, does: str, ink: u32) -> Strip needs { Sys } {
+    if !a.at_all() { return s }
+    s.rest = .Some(lay(a.s.fonts, does, BUTTON.in_color(ink), []))
+    s.w = (9.0 + s.dot + s.age.w + 9.0 + s.chip).ceil()
+    s
+}
 fn App.strip_for(a: App, item: yobu.base.Item) -> Strip needs { Sys } {
     if item.kind == APP { return a.app_strip(item, true) }
     let t = a.look.worn_by(item)
@@ -89,14 +98,24 @@ fn App.strip_for(a: App, item: yobu.base.Item) -> Strip needs { Sys } {
     let does = if a.look.offer.asks == item.id { ANSWERS[a.look.offer.mark].clone() } else if !a.stands_whole(item) { "Show all" } else if a.conf().direct_paste { "Paste" } else { "Copy" }
     let l = lay(a.s.fonts, does, Type { px: 13.0, weight: 600, color: t.on_accent }, [])
     let chip = (8.0 + 15.0 + 5.0 + l.w + 9.0).ceil()
-    Strip { age, does: l, w: (SOFT + age.w + 9.0).ceil() + chip, chip, t, ground: t.accent }
+    // Nothing can be done with one that is not here.
+    if a.at_all() && item.placeholder { does = ""; chip = 0.0 }
+    a.with_rest(Strip { age, does: l, w: (SOFT + age.w + 9.0).ceil() + chip, chip, t, ground: t.accent }, does, t.soft)
 }
 /// The age has gone `moved` of the way that makes room for the button, which is there by `lit`. With 0 for both it all
 /// looks as on a card that is not chosen.
 fn Pen.strip(p: Pen, mut icons: Icons, s: Strip, moved: f64, lit: f64) needs { Cairo } {
     let t = s.t
-    p.cover(s.w, KEY, t.card)
-    let x = s.w - s.age.w - (s.chip + 9.0) * moved
+    // The words that are there at rest, with their gap.
+    let own: f64 = 0.0
+    if s.rest is .Some(l) {
+        p.fill(rect(0.0, 0.0, s.w, KEY), round(0.0), t.card)
+        if l.w > 0.0 && s.chip > 0.0 { own = l.w + 9.0 }
+        let plain = l
+        plain.color = alpha(l.color, 1.0 - lit)
+        if lit < 1.0 { p.show(plain, s.w - l.w, (KEY - l.h) / 2.0) }
+    } else { p.cover(s.w, KEY, t.card) }
+    let x = s.w - s.age.w - own - (s.chip + 9.0 - own) * moved
     p.show(s.age, x, (KEY - s.age.h) / 2.0)
     if s.dot > 0.0 { p.fill(rect(x - s.dot, KEY / 2.0 - 3.0, 6.0, 6.0), round(3.0), t.accent_text) }
     if lit <= 0.0 { return }
@@ -171,6 +190,9 @@ const TAB_AIR: f64 = 12.0
 /// Where the tabs are, each from the first one's left end, and how wide the search field is. It keeps its width (`keep`) while
 /// the shelf is open. The words about a deletion have their place beside them from the start: nothing moves for them.
 fn App.measure_tabs(mut a: App, keep: bool) needs { Sys } {
+    if a.at_all() { a.measure_all(); return }
+    // It may have been measured at no place that has it.
+    let keep = keep && a.field_w > 0.0
     if a.spot.side {
         a.pack = 1
         a.tab_at.clear()
@@ -209,7 +231,7 @@ fn App.lead(a: App) -> f64 { if a.spot.side { 0.0 } else if a.icons.is_empty() {
 /// The search field. It never moves and never changes its size. On a side edge it ends where the cards do.
 fn App.field_at(a: App) -> Rect {
     let h = a.spot.head
-    rect(h.x + a.lead(), a.spot.field_y, if a.spot.side { h.w } else { a.field_w }, BAR)
+    rect(h.x + a.lead(), a.spot.field_y, if a.spot.side { h.w } else if a.at_all() { a.field_there } else { a.field_w }, BAR)
 }
 fn App.tabs_at(a: App) -> (f64, f64) {
     if a.spot.side { return (a.spot.tabs.x, a.spot.tabs.y) }
@@ -244,7 +266,8 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
     if lead > 0.0 { a.draw_yobu(p) }
     let end: f64 = 15.0
     let count: Option<Text> = .None
-    if a.query.text != "" && a.shown.len() > 0 {
+    // At "Search all" the tabs say it.
+    if a.query.text != "" && a.shown.len() > 0 && !a.at_all() {
         let l = p.lay("${if a.asks_history() { a.shown.len() } else { a.hits.len() }}${if a.talk.more { "+" } else { "" }}", Type { px: 13.0, weight: 500, color: t.muted }, [])
         end += l.w + 12.0
         count = .Some(l)
@@ -301,6 +324,7 @@ fn App.place_in(a: App, f: Field, x: f64) -> u64 needs { Cairo, std.Unsafe } {
 
 /// One tab's mark and name in the middle of `r`.
 fn App.draw_tab(mut a: App, p: Pen, tab: u64, r: Rect, color: u32, weight: i32) needs { Sys } {
+    if a.at_all() { a.draw_count_tab(p, tab, r, color, weight == 600); return }
     let size: f64 = if a.spot.side { 16.0 } else { 18.0 }
     let (l, mark) = a.tab_words(tab, color, weight)
     let x = r.x + (r.w - l.w - mark) / 2.0
@@ -511,6 +535,8 @@ pub struct Tip {
     /// When it comes, and the source it is for; `AWAY` for "…".
     pub at: Option<u64> = .None
     pub of: u64 = 0
+    /// At "Search all" it can be about a tab.
+    pub tab: Option<u64> = .None
     pub show: Spring = Spring { pull: QUICK, near: 0.004 }
 }
 const RESTS: u64 = 350000000
@@ -519,7 +545,8 @@ fn App.tip_over(mut a: App, at: Spotted) needs { std.sys.Clock } {
     a.tip.show.to = 0.0
     a.tip.at = .None
     let of: Option<u64> = match at { .Source(i) => .Some(i), .More => .Some(AWAY), _ => .None }
-    if of is .Some(i) { a.tip.of = i; a.tip.at = .Some(std.sys.Clock.now() + RESTS) }
+    if of is .Some(i) { a.tip.of = i; a.tip.tab = .None; a.tip.at = .Some(std.sys.Clock.now() + RESTS) }
+    if at is .Tab(i) && a.tab_tip(i) != "" { a.tip.tab = .Some(i); a.tip.at = .Some(std.sys.Clock.now() + RESTS) }
 }
 /// It has rested there. The list of that source is asked for already.
 fn App.tip_comes(mut a: App) needs { Sys } fails { std.os.Errno } {
@@ -527,10 +554,14 @@ fn App.tip_comes(mut a: App) needs { Sys } fails { std.os.Errno } {
     if !a.open || a.tip.of >= a.sources.len() && a.tip.of != AWAY { return }
     let words = "All plugins"
     let key = "Alt+0"
-    if a.tip.of != AWAY {
+    if a.tip.tab is .Some(i) {
+        words = a.tab_tip(i)
+        key = ""
+        if words == "" { return }
+    } else if a.tip.of != AWAY {
         a.want_list(a.tip.of)
         words = a.sources[a.tip.of].card.title.clone()
-        key = if a.sources[a.tip.of].card.number <= 9 { "Alt+${a.sources[a.tip.of].card.number}" } else { "" }
+        key = key_of(a.sources[a.tip.of].card)
     }
     let n = a.parts.tip
     a.pill(mut n, words, key, 420.0, 1, false, true)?
@@ -538,11 +569,20 @@ fn App.tip_comes(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.tip.show.to = 1.0
     a.dirty = true
 }
+/// The key that goes to a source.
+fn key_of(card: yobu.base.SourceCard) -> str { if card.plugin == yobu.base.ALL_OF_THEM { "Alt+A" } else if card.number <= 9 { "Alt+${card.number}" } else { "" } }
 fn App.lay_tip(mut a: App, dx: f64, dy: f64) {
     let x = a.spot.head.x
+    let n = a.parts.tip
+    if a.tip.tab is .Some(i) && i < a.tab_at.len() {
+        let (tx, ty) = a.tabs_at()
+        let end = a.spot.head.x + a.spot.head.w - n.w
+        let _ = a.put(mut n, std.num.min(tx + a.tab_at[i].x, end) + dx, ty + a.tab_at[i].y + BAR + 6.0 + dy, a.tip.show.at)
+        a.parts.tip = n
+        return
+    }
     for n in 0..a.icons.len() { if a.icons[n] == a.tip.of { x += a.icon_at[n].x } }
     if a.tip.of == AWAY && a.more_at() is .Some(r) { x += r.x }
-    let n = a.parts.tip
     let _ = a.put(mut n, x + dx, a.spot.head.y + BAR + 6.0 + dy, a.tip.show.at)
     a.parts.tip = n
 }

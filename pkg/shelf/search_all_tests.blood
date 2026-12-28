@@ -1,0 +1,707 @@
+/// "Search all": one row with cards of clips, of two lists and of applications. All of them are made up.
+namespace yobu.shelf
+
+const BASKET: str = "Kind regards,\tregards\tletter fox\n🧺\tbasket\tfox carries\nfoxglove\tflower\tplant\nMade-up words 4\ta doublet\tfox\n"
+const FLEET: str = "foxtail\tFoxtail\twebsites\tInternet\nharbour\tHarbour\tfox letters\tWork\nimbat\tImbat\tweather\t-\n"
+fn fleet() -> Vec<yobu.base.AppCard> { [app_card("Browse the web", 1, ["New window", "Show history"]), app_card("Write letters", 0, ["New letter"]), app_card("Weather at the coast", 0, [])] }
+/// The place, the clipboard, the emoji (7), the signs (8) and with `apps` the launcher (9).
+fn all_on(apps: bool) -> Vec<yobu.base.SourceCard> {
+    let all = switched_on(3)
+    for x in mut all { if x.plugin > 0 { x.ability = "list" } }
+    all.insert(0, yobu.base.search_all_card()) ?? ()
+    if apps { all.push(launcher(1)) }
+    all
+}
+/// Signs first, then clips, emoji and applications. Every list is here, and nothing is typed.
+fn Desk.with_all(dir: str, apps: bool) -> Desk needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let own = "$dir/${std.sys.Clock.now()}"
+    std.sys.Fs.make_dir_all(own) ?? ()
+    let d = Desk.with_emoji(own)?
+    d.offer(switched_on(3), [])?
+    d.a.want_list(2)
+    d.hand_over(BASKET)?
+    d.a.cfg.search_all.order = [SIGNS, "folder/not-here", "clips", EMOJI]
+    d.offer(all_on(apps), [])?
+    let _ = d.rest()?
+    d.a.go_source(0)?
+    if apps { d.apps(FLEET, "one", fleet())? }
+    d.say(dozen())?
+    let _ = d.rest()?
+    let _ = d.done()
+    d.keys = true
+    d
+}
+fn Desk.row(d: Desk) -> str { std.text.join([d.a.items[i].id.clone() for i in d.a.shown], " ") }
+/// Which source each card is from: `s`, `c`, `e` and `a`.
+fn Desk.from(d: Desk) -> str {
+    let out = ""
+    for i in d.a.shown { let id = d.a.items[i].id; out.push(if id.starts_with("e:8") { "s" } else if id.starts_with("e:7") { "e" } else if id.starts_with("e:9") { "a" } else { "c" }) }
+    out
+}
+fn some(ids: [str]) -> Vec<yobu.base.Item> {
+    let out = [x.clone() for x in dozen() if yobu.base.one_of(ids, x.id)]
+    for x in mut out { x.size = x.preview.len().to_i64() }
+    out
+}
+/// The clipboard's answer, when there are `total` of them.
+fn Desk.clips(mut d: Desk, items: Vec<yobu.base.Item>, total: u64) needs { Sys } fails { std.os.Errno } {
+    let data = std.json.encode(yobu.base.QueryResponse { elapsed_micros: 1, has: d.has.clone(), items: items.clone(), memory_only: false, query: "", warning: .None, total: .Some(total) })
+    d.a.answer(.Query, yobu.base.Reply { ok: true, data })?
+}
+/// What the daemon was asked to do since the last time, whichever kind of card it was for.
+fn Desk.done(mut d: Desk) -> str needs { Sys } {
+    let part: [u8; 65536] = [0; 65536]
+    let n = std.num.max(Posix.recv(d.ends[1], mut part, 65536, 0x40) ?? 0, 0).to_u64()
+    let out: Vec<str> = []
+    for line in std.text.from_utf8_lossy(part[0..n]).split("\n") {
+        let r = std.json.decode<yobu.base.Request>(line) catch { std.json.Bad { .. } => continue }
+        let .Some(p) = r.params else { continue }
+        match r.method {
+            "entry" => out.push("${p.plugin ?? 0}:${p.value ?? ""}")
+            "action" => out.push("${p.action} ${p.id ?? ""}")
+            "start" => out.push("${p.action}${if p.action == "go" { " ${p.value ?? ""}" } else { "" }} ${p.name} ${p.digest}")
+            _ => {}
+        }
+    }
+    std.text.join(out, ", ")
+}
+/// What a key did. An application starts when the compositor has heard that the keyboard is free, and here none ever does.
+fn Desk.key(mut d: Desk, move k: Key) -> str needs { Sys } fails { std.os.Errno } {
+    d.press(k)?
+    d.leads_to()?
+}
+fn Desk.leads_to(mut d: Desk) -> str needs { Sys } fails { std.os.Errno } {
+    let out = d.done()
+    if !d.a.launch.busy { return out }
+    d.heard()?
+    out = d.done()
+    d.started(yobu.base.APP_FAILED)?
+    out
+}
+fn digit_key(n: u32) -> Key { Key { sym: 0x30 + n, ctrl: true } }
+const YES: Key = Key { sym: RETURN }
+
+/// Whether they are the same; if not, both are said.
+fn is_as(got: str, want: str) -> bool needs { std.sys.Stdio } { if got != want { std.sys.Stdio.eprintln("there is $got, and not $want") }; got == want }
+
+/// Filled once for what is typed, one card from each in turn.
+fn once_and_in_turns(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, false)?
+    // Nothing typed, and nothing of the lists was used yet: there are clips alone.
+    assert d.row().starts_with("12 11 10") && !d.row().contains("e:")
+    let before = d.seen()
+    d.letter("f")?
+    d.letter("o")?
+    // The old row stands until the clipboard has answered, and keys mean it.
+    for _ in 0..4 { d.frame()?; assert d.a.shown.len() == 12 && d.seen().len() == before.len() }
+    assert d.key(digit_key(2))? == "paste 11"
+    d.say([])?
+    // That was the answer for the letter before.
+    assert d.a.shown.len() == 12
+    d.say(some(["11", "8", "7"]))?
+    assert is_as(d.from(), "scescsc")
+    // A split second after that nobody has read them: a key only chooses.
+    for _ in 0..8 { d.frame()? }
+    assert d.key(YES.clone())? == "" && d.key(digit_key(3))? == "" && d.a.sel == 2
+    // The clip 11 was at the second place before, too: that one counts at once.
+    assert d.key(digit_key(2))? == "paste 11"
+    d.pass(0.3)?
+    // The next letter leaves the first card as it is, and that one counts at once.
+    d.a.pick(0, true)
+    d.letter("x")?
+    d.say(some(["7", "8"]))?
+    d.frame()?
+    d.frame()?
+    assert d.from().starts_with("sc")
+    assert d.key(YES.clone())?.starts_with("8:")
+    // Not by a key that is held down, and the next press does.
+    assert d.key(Key { sym: RETURN, again: true })? == ""
+    let _ = d.rest()?
+    d.pass(0.3)?
+    let there = d.a.items.clone()
+    for n in 1u32..5 {
+        let x = there[n.to_u64() - 1]
+        assert d.key(digit_key(n))? == if is_entry(x) { "${x.id.split(":")[1]}:${x.preview}" } else { "paste ${x.id}" }
+    }
+}
+/// The order is that of the settings, who has nothing is passed over, and nobody comes twice.
+fn the_persons_order(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    d.letter("f")?
+    d.letter("o")?
+    d.letter("x")?
+    d.say([])?
+    d.say(some(["11", "8", "7", "6"]))?
+    assert is_as(d.from(), "sceascascc")
+    let row = d.a.items.clone()
+    for i in 0..row.len() { for k in 0..i { assert row[i].id != row[k].id } }
+    // The settings change while it is open: the row is asked for anew, with the same words.
+    let _ = d.rest()?
+    d.a.cfg.search_all.order = [LAUNCHER, EMOJI, "clips", SIGNS]
+    d.a.set_order()
+    assert d.a.query.text == "fox" && names(d.a.tabs) == "All Apps Emoji Clipboard Signs"
+    d.say(some(["11", "8", "7", "6"]))?
+    assert d.from().starts_with("aecsacs")
+    // Without the clipboard nobody asks it, and there is nothing to bring back.
+    d.a.cfg.search_all.without = ["clips"]
+    d.a.set_order()
+    assert !d.a.talk.asking && !d.from().contains("c") && d.from().starts_with("aesas") && !d.a.asks_history()
+    // The page of the settings and the row ask the same question: nothing changes when nothing did.
+    let was = d.a.got.lists.len()
+    d.a.set_order()
+    assert d.a.got.lists.len() == was && d.a.got.until is .None
+    // Nobody at all: that is said, and the place stays.
+    d.a.cfg.search_all.without = ["clips", EMOJI, SIGNS, LAUNCHER]
+    d.a.set_order()
+    let _ = d.rest()?
+    assert d.a.shown.is_empty() && d.a.at_all() && names(d.a.tabs) == "All"
+}
+/// With nothing typed: the newest clips, and of the lists only what was used, what was used most first. The same text stands there once.
+fn what_was_used(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    assert is_as(d.from(), "cccccccccccc")
+    for (i, line, n) in [(2u64, 1u32, 1u64), (2, 3, 4), (3, 3, 2), (4, 1, 3)] {
+        let .Some(l) = std.mem.replace(mut d.a.sources[i].list, .None) else { return assert false }
+        for _ in 0..n { l.was_used(line) }
+        d.a.sources[i].list = .Some(l)
+    }
+    d.a.begin_anew()
+    d.say(dozen())?
+    // "Made-up words 4" is a clip as well, and that clip is left out.
+    assert is_as(d.row()[..27].clone(), "e:8:1:3 12 e:7:1:3 e:9:1:1 ")
+    assert d.a.shown.len() == 15 && !d.a.items.any(|x| x.id == "8")
+    // Under the tab of the clipboard it stands there.
+    d.a.choose_tab(2)
+    assert is_as(d.from(), "cccccccccccc") && d.a.items.any(|x| x.id == "8")
+}
+
+/// The clipboard takes longer than it may: the lists are there, and what comes later stands behind all that was drawn.
+fn late_ones_stand_behind(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, false)?
+    d.letter("f")?
+    d.pass(0.07)?
+    assert d.a.shown.len() == 12 && is_as(d.from(), "cccccccccccc")
+    d.pass(0.03)?
+    assert is_as(d.from(), "sesesesee")
+    let _ = d.rest()?
+    let was = d.seen()
+    let row = d.row()
+    assert was.len() >= 4
+    d.say(some(["12", "11", "10"]))?
+    let stays = std.text.join(row.split(" ")[..was.len()].to_vec(), " ")
+    assert d.row().starts_with(stays) && d.from().count("c") == 3 && d.a.shown.len() == 12
+    for _ in 0..40 {
+        d.frame()?
+        let now = d.seen()
+        for (id, x) in was { assert now.any(|n| n.0 == id && n.1 == x) }
+        let did = d.key(YES.clone())?
+        assert did == "" || did.starts_with("8:")
+    }
+    assert d.key(YES.clone())?.starts_with("8:")
+    // The history changes: the drawn ones stay, one that is gone makes room.
+    d.a.obey(yobu.base.Event { event: "changed" })?
+    d.say(some(["12", "10", "9"]))?
+    assert d.row().starts_with(stays) && !d.row().contains(" 11") && d.row().contains(" 9")
+    // It was late once, so the next letter does not wait for it.
+    d.letter("o")?
+    d.frame()?
+    assert d.from().starts_with("cccc") == false
+}
+/// A list that is read late or anew: nothing that was to see goes to another place, and no key means what is gone.
+fn a_list_comes_last(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, false)?
+    // The signs are another version now, so they are read anew.
+    let all = all_on(false)
+    all[3].turn = 2
+    all[3].digest = "other"
+    d.offer(all, [])?
+    if d.a.talk.asking { d.say(dozen())? }
+    let _ = d.rest()?
+    d.letter("f")?
+    if d.a.talk.asking { d.say(some(["12", "11", "10"]))? }
+    d.pass(0.1)?
+    let _ = d.rest()?
+    let was = d.seen()
+    let row = d.row()
+    assert is_as(d.from(), "cececeee")
+    d.hand_over(BASKET)?
+    let stays = std.text.join(row.split(" ")[..was.len()].to_vec(), " ")
+    assert d.row().starts_with(stays) && d.row().contains("e:8:2:0")
+    let _ = d.rest()?
+    d.pass(0.3)?
+    assert d.key(digit_key(2))?.starts_with("7:")
+    // Another list with the same number while its cards are to see: they are gone at once, and what comes is read first.
+    let i = d.a.source_of(8)
+    d.a.ask_list(i, "x")
+    d.a.pick(0, true)
+    d.hand_over("fox two\tfb\tfox\nfox one\tfa\tfox\n")?
+    let row = d.row()
+    assert is_as(row[..23].clone(), "e:8:2:0 12 e:7:1:0 e:8:")
+    d.frame()?
+    d.frame()?
+    assert d.key(YES.clone())? == ""
+    d.pass(0.3)?
+    assert is_as(d.key(digit_key(1))?, "8:fox two")
+}
+/// One that fails, and one that never comes: the row waits for each once, not with every letter, and their tabs say it.
+fn nobody_is_held_up_twice(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, false)?
+    d.a.go_source(1)?
+    d.say(dozen())?
+    let all = all_on(false)
+    for x in mut all { if x.plugin > 0 { x.turn = 5 } }
+    d.offer(all, [])?
+    d.a.go_all()?
+    d.say(dozen())?
+    // The emoji cannot be read, the signs do not come.
+    assert is_as("${d.a.talk.lists.len()} ${d.a.shown.len()}", "2 0")
+    let first = d.a.talk.lists[0].0
+    d.a.answer_bytes(.Source, yobu.base.Reply { ok: false, error: .Some("This plugin changed. Look again.") }, std.bytes.Bytes.new())?
+    assert is_as("${d.a.sources[d.a.source_of(first)].failed} ${d.row()}", "true ")
+    d.pass(0.1)?
+    assert is_as(d.from(), "cccccccccccc")
+    for c in ["f", "o", "x"] {
+        d.letter(c)?
+        d.say(some(["12", "11"]))?
+        // At once, and nobody was asked again.
+        assert is_as(d.from(), "cc") && d.a.talk.lists.len() == 1
+    }
+    let says = ["${t.says}${match t.state { .Known => "", .Waits => " waits", .Failed => " failed" }}" for t in d.a.tabs]
+    assert says.contains("0 waits") && says.contains("0 failed") && says[0] == "2"
+    // It comes after all.
+    d.hand_over(BASKET)?
+    assert d.a.shown.len() > 2 && d.row().starts_with("12 11") && !d.a.tabs.any(|t| t.state == .Waits)
+    // Whoever comes here again asks for the one that failed once more.
+    d.a.go_source(1)?
+    d.say(dozen())?
+    assert d.a.talk.lists.is_empty()
+    d.a.go_all()?
+    assert d.a.talk.lists.len() == 1 && d.a.talk.lists[0].0 == first
+}
+
+/// The numbers, and what each tab brings. Nobody is asked for that, and the row only narrows.
+fn tabs_narrow(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    assert is_as(names(d.a.tabs), "All Signs Clipboard Emoji Apps") && [t.mark.clone() for t in d.a.tabs] == ["all", "", "clipboard", "emoji", "apps"]
+    assert d.a.tabs.all(|t| t.says == "")
+    let was = d.in_bar()
+    d.letter("f")?
+    d.clips(some(["12", "11", "10"]), 1000)?
+    assert [t.says.clone() for t in d.a.tabs] == ["999+", "3", "999+", "5", "2"] || [t.says.clone() for t in d.a.tabs] == ["999+", "4", "999+", "5", "2"]
+    let _ = d.rest()?
+    let _ = d.done()
+    for (tab, want) in [(1u64, "s"), (2, "c"), (3, "e"), (4, "a")] {
+        d.a.choose_tab(tab)
+        assert d.a.shown.len() > 0 && d.from().replace(want, "") == "" && !d.a.talk.asking
+        // A split second later nobody has read them.
+        d.frame()?
+        assert d.key(YES.clone())? == ""
+        let _ = d.rest()?
+    }
+    // Ctrl+Tab goes on to the first, Alt and A too, and the field keeps its words.
+    d.press(Key { sym: TAB, ctrl: true })?
+    assert d.a.tab == 0
+    d.press(Key { sym: TAB, ctrl: true, shift: true })?
+    assert d.a.tab == 4
+    d.press(Key { sym: 0x61, alt: true })?
+    assert d.a.tab == 0 && d.a.query.text == "f"
+    // A tab that has nothing stays, and nothing of the bar has moved.
+    d.letter("q")?
+    d.clips([], 0)?
+    assert [t.says.clone() for t in d.a.tabs] == ["0", "0", "0", "0", "0"]
+    let now = d.in_bar()
+    assert now.len() == was.len()
+    for i in 0..was.len() { assert same_box(was[i], now[i]) }
+}
+/// Alt and A comes from everywhere and brings the words along. With one source there is no such place.
+fn alt_and_a(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, false)?
+    d.a.hide()
+    d.pass(0.05)?
+    d.a.show("made-up", std.sys.Clock.now())?
+    // The shelf opens at the clipboard, as ever.
+    assert d.a.at_clips() && d.a.icons == [0, 1, 2, 3]
+    if d.a.talk.asking { d.say(dozen())? }
+    if d.a.talk.asking { d.say(dozen())? }
+    let _ = d.rest()?
+    d.letter("f")?
+    d.press(Key { sym: ALT_L })?
+    d.press(Key { sym: 0x61, alt: true, text: "a" })?
+    d.a.take(.Release { key: Key { sym: ALT_L, alt: true } })?
+    assert d.a.at_all() && d.a.query.text == "f"
+    // Alt alone and `:` are nothing special here.
+    if d.a.talk.asking { d.say([])? }
+    if d.a.talk.asking { d.say(some(["12"]))? }
+    d.alt()?
+    assert d.a.tab == 0 && d.a.at_all()
+    d.a.query.set("")
+    d.a.asked_other()
+    d.letter(":")?
+    assert d.a.at_all() && d.a.query.text == ":"
+    // By its name, and the second time it closes. A name that was there goes to the only one that is left.
+    d.a.obey(yobu.base.Event { event: "toggle", source: yobu.base.SEARCH_ALL })?
+    assert !d.a.open
+    d.pass(0.4)?
+    d.a.obey(yobu.base.Event { event: "toggle", source: yobu.base.SEARCH_ALL })?
+    d.size()?
+    assert d.a.at_all()
+    d.offer(switched_on(1), [])?
+    assert d.a.at_clips() && d.a.takes == [0]
+    d.press(Key { sym: 0x61, alt: true })?
+    assert d.a.at_clips()
+    d.a.obey(yobu.base.Event { event: "toggle", source: yobu.base.SEARCH_ALL })?
+    assert !d.a.open
+}
+
+/// What each key does with each kind of card, and only that.
+fn deeds_go_by_the_card(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    d.letter("f")?
+    let clips = some(["12", "11", "10"])
+    clips[1].kind = "url"
+    clips[1].preview = "https://sample.invalid/a"
+    clips[1].actions = [yobu.base.Action { destructive: false, icon: "", id: "open", label: "Open" }]
+    d.say(clips.clone())?
+    let _ = d.rest()?
+    d.pass(0.3)?
+    let row = d.row()
+    assert is_as(d.from()[..8].clone(), "sceascea")
+    d.a.type_on(false)
+    let (entry, app, link) = (0u64, 3u64, d.a.place_of("11"))
+    // An entry is pasted by each of them, and that is all that can be done with it.
+    d.a.pick(entry, true)
+    for (k, want) in [(YES.clone(), "8:"), (Key { sym: RETURN, ctrl: true }, "8:"), (digit_key(1), "8:"), (Key { sym: 0x63, ctrl: true }, "8:")] { assert d.key(k.clone())?.starts_with(want) }
+    for k in [Key { sym: DELETE }, Key { sym: 0x73, ctrl: true }, Key { sym: 0x68, ctrl: true }, Key { sym: 0x6b, ctrl: true }] { assert d.key(k.clone())? == "" }
+    assert d.a.talk.undo.is_empty() && d.row() == row && d.a.look.peek == "" && d.a.acts.id == ""
+    // A clip can do what it can at the clipboard.
+    d.a.pick(link, true)
+    let _ = d.rest()?
+    d.pass(0.3)?
+    assert d.key(YES.clone())? == "paste 11" && d.key(Key { sym: 0x63, ctrl: true })? == "copy 11" && d.key(Key { sym: 0x73, ctrl: true })? == "favorite 11"
+    assert d.key(digit_key(link.to_u32() + 1))? == "paste 11"
+    // An application goes to its window, starts once more, and offers what else it can. A number starts nothing.
+    d.a.pick(app, true)
+    let _ = d.rest()?
+    d.pass(0.3)?
+    let name = d.a.items[d.a.shown[app]].title.clone()
+    let window = name == "Foxtail"
+    let id = if window { "foxtail" } else { "harbour" }
+    for k in [digit_key(4), Key { sym: 0x63, ctrl: true }, Key { sym: DELETE }, Key { sym: 0x73, ctrl: true }, Key { sym: 0x68, ctrl: true }, Key { sym: RETURN, again: true }] { assert d.key(k.clone())? == "" }
+    assert d.row() == row && d.a.launch.id == ""
+    assert d.key(YES.clone())? == "${if window { "go w1" } else { "start" }} $id of ${if window { "Browse the web" } else { "Write letters" }}"
+    // It has not started: its card says so.
+    assert d.a.launch.said == yobu.base.APP_FAILED && d.a.launch.id == d.a.id_at(app)
+    d.apps("", "one", fleet())?
+    let _ = d.rest()?
+    assert d.key(Key { sym: RETURN, ctrl: true })?.starts_with("start $id of ")
+    d.apps("", "one", fleet())?
+    let _ = d.rest()?
+    let _ = d.key(Key { sym: 0x6b, ctrl: true })?
+    assert d.a.acts.id == d.a.id_at(app)
+    let _ = d.rest()?
+    assert d.key(YES.clone())?.starts_with("do:new-")
+    d.apps("", "one", fleet())?
+    let _ = d.rest()?
+    // Deleted, it stays away while it can still come back, and the numbers know.
+    d.a.pick(link, true)
+    let _ = d.rest()?
+    let _ = d.key(Key { sym: DELETE })?
+    assert !d.row().contains(" 11 ") && d.a.talk.undo.len() == 1 && d.a.count_of(0) == 2
+    let _ = d.rest()?
+    d.a.obey(yobu.base.Event { event: "changed" })?
+    d.say(clips)?
+    assert !d.row().contains(" 11 ") && d.a.count_of(0) == 2
+    let _ = d.key(Key { sym: 0x7a, ctrl: true })?
+    assert d.row().contains(" 11 ") && d.a.count_of(0) == 3
+    // A covered one is covered here as there.
+    let _ = d.rest()?
+    assert !d.reads(SECRET)
+}
+/// "Start" that has become "Go to window" is another card, although it is the same application: for a split second a key only
+/// chooses it, and after that it does what the card says now.
+fn a_window_opens(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    d.letter("h")?
+    d.letter("a")?
+    d.letter("r")?
+    d.say([])?
+    d.say([])?
+    let _ = d.rest()?
+    d.pass(0.3)?
+    let i = (try [d.a.items[n].title.clone() for n in d.a.shown].index_of("Harbour")).ok() ?? 99
+    d.a.pick(i, true)
+    let _ = d.rest()?
+    let now = fleet()
+    now[1].windows = 1
+    now[1].window = "w7"
+    now[1].digest = "open now"
+    d.a.ask_list(d.a.source_of(9), "one")
+    d.apps("", "one", now)?
+    // Before the frame and right after it.
+    assert d.key(YES.clone())? == ""
+    d.frame()?
+    d.frame()?
+    assert d.key(YES.clone())? == "" && d.key(Key { sym: RETURN, ctrl: true })? == ""
+    let _ = d.rest()?
+    d.pass(0.25)?
+    assert d.key(YES.clone())? == "go w7 harbour open now"
+}
+/// It starts, and the shelf goes. With another list its card is another one, and what was said of it stands there.
+fn it_starts(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    d.letter("f")?
+    d.say(some(["12", "11"]))?
+    let _ = d.rest()?
+    d.pass(0.3)?
+    d.a.pick(3, true)
+    let id = d.a.id_at(3)
+    let _ = d.rest()?
+    d.press(YES.clone())?
+    assert d.a.starts(id)
+    d.heard()?
+    d.started(yobu.base.APP_CHANGED)?
+    // Everything stands elsewhere in the new list.
+    let list = "imbat\tImbat\tweather\t-\nharbour\tHarbour\tfox letters\tWork\nother\tOther\tnothing\t-\nfoxtail\tFoxtail\twebsites\tInternet\n"
+    let was = fleet()
+    let app = d.a.launch.app.clone()
+    d.apps(list, "two", [was[2].clone(), was[1].clone(), was[2].clone(), was[0].clone()])?
+    let _ = d.rest()?
+    assert d.a.launch.said == yobu.base.APP_CHANGED && d.a.launch.id == if app == "foxtail" { "e:9:1:3" } else { "e:9:1:1" } && d.a.id_at(d.a.sel) == d.a.launch.id
+    d.pass(0.3)?
+    d.press(YES.clone())?
+    d.heard()?
+    d.started("")?
+    assert !d.a.open
+}
+
+/// What stands on the cards of the last frame: the id, where, and what Enter on it says to the daemon.
+struct OnCard { id: str, at: f64, says: str, anew: str = "", deed: str = "" }
+fn OnCard.does(x: OnCard) -> str { if x.deed == "" { x.says.clone() } else { x.deed.clone() } }
+fn Desk.stood(d: Desk) -> Vec<OnCard> {
+    let out: Vec<OnCard> = []
+    for (id, at) in d.seen() {
+        for x in d.a.items {
+            if x.id != id { continue }
+            if x.kind != APP { out.push(OnCard { id: id.clone(), at, says: if is_entry(x) { "${id.split(":")[1]}:${x.preview}" } else { "paste $id" } }); continue }
+            // What was drawn, not what is known by now.
+            let .Some(i) = d.a.slot_of(id) else { continue }
+            let .Some(c) = d.a.slots[i].app else { continue }
+            let .Some((from, line)) = d.a.line_of(id) else { continue }
+            let .Some(l) = d.a.sources[from].list else { continue }
+            let what = "${l.text(line)} ${c.digest}"
+            out.push(OnCard { id: id.clone(), at, says: if c.windows == 1 { "go ${c.window} $what" } else { "start $what" }, anew: "start $what", deed: if c.windows == 1 { "go ${c.window} ${l.text(line)}" } else { "start ${l.text(line)}" } })
+        }
+    }
+    out
+}
+fn Desk.place(d: Desk, x: OnCard) -> u64 { (x.at / d.a.spot.pitch()).round().to_u64() }
+fn a_calm(d: Desk, i: u64) -> u64 { if i < d.a.calm.since.len() { d.a.calm.since[i] } else { 7 } }
+fn next(mut seed: u64, many: u64) -> u64 { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % many }
+
+/// What is on the cards now, and since when each place that is to see has the card, and the deed, that it has. One that has just come
+/// in sight was there all the time. Frames may have come since the last look, so a new one may be there since then: `last`.
+fn Desk.watch(d: Desk, mut shown: Vec<OnCard>, mut since: Vec<(u64, str, u64)>, mut last: u64) needs { std.sys.Clock } {
+    let before = std.mem.replace(mut shown, d.stood())
+    since.retain(|t| shown.any(|x| d.place(x) == t.0 && x.does() == t.1))
+    for x in shown {
+        if since.any(|t| t.0 == d.place(x) && t.1 == x.does()) { continue }
+        since.push((d.place(x), x.does(), if before.any(|o| d.place(o) == d.place(x)) { last } else { 0 }))
+    }
+    last = std.sys.Clock.now()
+}
+
+fn Desk.settle(mut d: Desk, mut shown: Vec<OnCard>, mut since: Vec<(u64, str, u64)>, mut last: u64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    for n in 0..200 { if n > 0 && d.a.still() { return }; d.frame()?; d.watch(mut shown, mut since, mut last) }
+}
+
+/// Whatever comes in, in whatever order: a key does what stood on the card, or nothing; and as long as the words are the same no
+/// card that was to see goes to another place, unless one before it is gone. What else an application offers counts as well.
+fn whatever_comes(dir: str, start: u64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    // Nothing is drawn between the frames: what a card has is what was to see.
+    d.hasty = true
+    let seed = start * 7919
+    let (did, started, moved, held): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let edition: u64 = 0
+    // What the compositor has shown: the last frame but one, for it has not said yet that the last one is there.
+    let shown = d.stood()
+    let since: Vec<(u64, str, u64)> = []
+    for x in shown { since.push((d.place(x), x.does(), 0)) }
+    let last = std.sys.Clock.now()
+    for step in 0..STEPS {
+        let was = d.stood()
+        let calm = true
+        let apps = d.a.source_of(9)
+        let event = next(mut seed, 16)
+        match event {
+            0 | 1 => { d.a.query.set(["", "f", "fo", "a", "fr", "p", "ha"][next(mut seed, 7)]); d.a.asked_other(); calm = false }
+            2 | 3 => if d.a.talk.asking { if d.a.got.until is .Some(_) { calm = false }; let one = "${12 - next(mut seed, 6)}"; let two = "${3 - next(mut seed, 3)}"; d.say(some([one, "5", two]))? }
+            4 => d.a.obey(yobu.base.Event { event: "changed" })?
+            // Another list with the same number, whose lines stand elsewhere.
+            5 => if d.a.talk.lists.is_empty() { d.a.ask_list(3, "x"); d.hand_over(["fox one\tfa\nfox two\tfb\n", "fox two\tfb\nfox one\tfa\nfox three\tfr\n", BASKET][next(mut seed, 3)])?; calm = false }
+            6 => if d.a.talk.lists.is_empty() { d.a.ask_list(2, "d7"); d.data("", [], next(mut seed, 6).to_u32())?; calm = false }
+            7 => { d.a.type_on(false); d.a.pick(next(mut seed, 6), true) }
+            8 => { d.a.type_on(false); let _ = d.key(Key { sym: DELETE })?; calm = false }
+            // Windows open and close.
+            9 | 10 | 11 => if d.a.talk.lists.is_empty() {
+                let now = fleet()
+                for x in mut now { x.windows = next(mut seed, 3).to_u32(); x.window = if x.windows == 1 { "w${next(mut seed, 2)}" } else { "" }; x.digest = "$step" }
+                d.a.ask_list(apps, d.a.sources[apps].digest.clone())
+                d.apps("", d.a.sources[apps].digest.clone(), now)?
+            }
+            // Another list of applications.
+            12 => if d.a.talk.lists.is_empty() {
+                edition += 1
+                d.a.ask_list(apps, d.a.sources[apps].digest.clone())
+                let now = fleet()
+                if edition % 2 == 1 { d.apps("harbour\tHarbour\tfox letters\tWork\nfoxtail\tFoxtail\twebsites\tInternet\n", "ed$edition", [now[1].clone(), now[0].clone()])? } else { d.apps(FLEET, "ed$edition", now)? }
+                calm = false
+            }
+            13 => { d.a.choose_tab(next(mut seed, d.a.tabs.len())); calm = false }
+            _ => {}
+        }
+        // Before the next frame: what is done is what stood there.
+        let n = next(mut seed, 9)
+        let click = n > 4
+        let sight = "${std.text.join(["${x.0}:${x.1}" for x in d.a.seen().cards], " ")} many ${d.a.seen().many} past ${d.a.seen().past} event $event"
+        let ctrl = next(mut seed, 4) == 0
+        let offers = false
+        if click { n -= 4 }
+        let what = if n == 0 {
+            if next(mut seed, 4) == 0 { let _ = d.key(Key { sym: 0x6b, ctrl: true })?; d.settle(mut shown, mut since, mut last)?; offers = d.a.acts.id != "" }
+            d.key(Key { sym: RETURN, ctrl })?
+        } else if click {
+            let (x, y) = d.a.spot.card(d.a.start(n - 1) - d.a.seen().scroll)
+            d.tap((x + 150.0, y + 150.0))?
+            d.leads_to()?
+        } else { d.key(digit_key(n.to_u32()))? }
+
+        if d.a.acts.id != "" { d.a.close_acts() }
+        if what != "" {
+            did += 1
+            let app = what.starts_with("go ") || what.starts_with("start ") || what.starts_with("do:")
+            if app { started += 1; assert click || n == 0 }
+            let there = false
+            // Where a deleted one has faded, the next one counts already, which is on its way there.
+            let bare = n > 0
+            if n > 0 { for x in shown { if (x.at - d.a.start(n - 1)).abs() <= d.a.spot.pitch() / 2.0 { bare = false } } }
+            for x in shown {
+                let says = if app && ctrl && !click { x.anew.clone() } else { x.says.clone() }
+                if what.starts_with("do:") { if offers && what.ends_with(x.anew[std.num.min(6, x.anew.len())..]) && x.anew != "" { there = true }; continue }
+                if says == what && (n == 0 || bare || (x.at - d.a.start(n - 1)).abs() <= d.a.spot.pitch() / 2.0) { there = true }
+            }
+            if !there { std.sys.Stdio.eprintln("run $start, step $step: key $n (click $click, ctrl $ctrl) did $what; there stood ${std.text.join(["${x.id}=${x.says}@${x.at}" for x in shown], " | ")}; row ${d.row()}; sight $sight; calm ${(std.sys.Clock.now() - a_calm(d, std.num.max(n, 1) - 1)) / 1000000} ms at ${a_calm(d, std.num.max(n, 1) - 1)}") }
+            assert there
+            // Not a card, or a deed, that has been there for less than a quarter of a second.
+            if !click && !offers { for (at, deed, t) in since { if (what == deed || what.starts_with("$deed ")) && t > 0 && std.sys.Clock.now() - t < HOLD - 20000000 { held += 1; std.sys.Stdio.eprintln("run $start, step $step: too soon, $what at $at after ${(std.sys.Clock.now() - t) / 1000000} ms, key $n; calm ${(std.sys.Clock.now() - a_calm(d, at)) / 1000000} ms") } } }
+        }
+        if d.a.full.open { d.a.close_full() }
+        // The second frame shows the first.
+        for _ in 0..2 { d.frame()?; d.watch(mut shown, mut since, mut last) }
+        if calm && d.a.still() {
+            for x in was { for y in d.stood() { if x.id == y.id && (x.at - y.at).abs() > 0.5 { moved += 1; std.sys.Stdio.eprintln("run $start, step $step: ${x.id} went from ${x.at} to ${y.at}") } } }
+        }
+        if next(mut seed, 3) == 0 { d.settle(mut shown, mut since, mut last)? }
+
+        // The list is asked for again after a start that failed.
+        while d.a.talk.lists.len() > 0 { if d.a.talk.lists[0].0 == 9 { d.apps("", d.a.sources[d.a.source_of(9)].digest.clone(), d.a.sources[d.a.source_of(9)].apps.clone())? } else { d.data("", [], 0)? } }
+        d.watch(mut shown, mut since, mut last)
+        // What the compositor has shown is the last frame but one: it has not said yet that the last one is there.
+        d.frame()?
+    }
+    if did <= STEPS / 12 || started == 0 { std.sys.Stdio.eprintln("run $start: $did keys did something, $started of them for an application") }
+    assert did > STEPS / 12 && started > 0 && moved == 0 && held == 0
+}
+const STEPS: u64 = 250
+
+fn in_the_place(which: u64) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which {
+            0 => once_and_in_turns(dir)?
+            1 => the_persons_order(dir)?
+            2 => what_was_used(dir)?
+            3 => late_ones_stand_behind(dir)?
+            4 => a_list_comes_last(dir)?
+            5 => nobody_is_held_up_twice(dir)?
+            6 => tabs_narrow(dir)?
+            7 => alt_and_a(dir)?
+            8 => deeds_go_by_the_card(dir)?
+            9 => a_window_opens(dir)?
+            10 => it_starts(dir)?
+            n => whatever_comes(dir, n)?
+        }
+    }
+}
+test "the row that searches all is filled once, one card from each in turn" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(0)? }
+}
+test "the turns there are in the person's order" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(1)? }
+}
+test "with nothing typed it has the newest clips and what was used most" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(2)? }
+}
+test "what comes late to it stands behind all that was drawn" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(3)? }
+}
+test "a list that is read late or anew moves no card there" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(4)? }
+}
+test "one that fails or hangs holds up nobody twice" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(5)? }
+}
+test "a tab there only narrows the row, and says how many it has" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(6)? }
+}
+test "Alt and A goes there from everywhere" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(7)? }
+}
+test "what a key does there goes by the card" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(8)? }
+}
+test "a window that opens is another card for a moment" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(9)? }
+}
+test "an application starts there, and says it when it has not" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(10)? }
+}
+test "whatever comes, a key there does what stood on the card 1" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(11)? }
+}
+test "whatever comes, a key there does what stood on the card 2" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(12)? }
+}
+test "whatever comes, a key there does what stood on the card 3" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(13)? }
+}
+test "whatever comes, a key there does what stood on the card 4" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(14)? }
+}
+test "whatever comes, a key there does what stood on the card 5" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(15)? }
+}
+test "whatever comes, a key there does what stood on the card 6" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(16)? }
+}
+test "whatever comes, a key there does what stood on the card 7" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(17)? }
+}
+test "whatever comes, a key there does what stood on the card 8" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(18)? }
+}
+test "whatever comes, a key there does what stood on the card 9" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(19)? }
+}
+test "whatever comes, a key there does what stood on the card 10" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(20)? }
+}
+test "whatever comes, a key there does what stood on the card 11" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(21)? }
+}
+test "whatever comes, a key there does what stood on the card 12" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_the_place(22)? }
+}

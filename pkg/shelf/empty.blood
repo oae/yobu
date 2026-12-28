@@ -73,6 +73,10 @@ struct Says {
     ways: Vec<str> = []
     /// It says why something is off.
     why: bool = false
+    /// Enter does nothing: only a click takes a button.
+    still: bool = false
+    /// Something has failed.
+    bad: bool = false
 }
 
 fn first_of(word: str) -> str { if word == "" { "" } else { word[..std.text.decode_char(word, 0).len].clone() } }
@@ -174,10 +178,10 @@ fn paused_now() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
 /// Finds out what to say, once the answer to what was asked last is there. Until then everything stays as it is.
 fn App.look_empty(mut a: App) needs { Sys } fails { std.os.Errno } {
     let away = a.talk.ask_at is .Some(_)
-    if !a.filled || a.talk.asking || away && a.warning == "" { return }
+    if !a.filled || (if a.at_all() { a.got.until is .Some(_) } else { a.talk.asking || away && a.warning == "" }) { return }
     // Every answer sets the time anew, and so does every minute.
     if a.empty.looked != a.look.now { a.empty.looked = a.look.now; a.empty.paused = paused_now() }
-    let new = if a.sources.is_empty() { says_of_none() } else if a.at_apps() { a.says_of_apps() } else if !a.asks_history() { says_of_list(a.query.text.trim(), a.group() == "") } else { says(a.kind(), a.query.text.trim(), Mood { away, paused: a.empty.paused, unsaved: a.unsaved }) }
+    let new = if a.sources.is_empty() { says_of_none() } else if a.at_all() { a.says_there() } else if a.at_apps() { a.says_of_apps() } else if !a.asks_history() { says_of_list(a.query.text.trim(), a.group() == "") } else { says(a.kind(), a.query.text.trim(), Mood { away, paused: a.empty.paused, unsaved: a.unsaved }) }
     // The clips of one kind stand beside the entries of a list there, and all of those are meant.
     if a.at_list() && a.asks_history() { for w in mut new.ways { if w == ALL_CLIPS { w = ALL_OF_IT.clone() } } }
     if new.hint == FEWER {
@@ -219,7 +223,7 @@ fn App.draw_empty(mut a: App, now: Says, old: Option<Says>) needs { Sys } fails 
     let most = std.num.min(free.w - 40.0, WIDEST)
     let same = if was is .Some(w) { w.hint == now.hint && w.key == now.key && w.why == now.why } else { false }
     if !same { a.draw_how(now, most)? }
-    same = if was is .Some(w) { w.title == now.title && w.word == now.word && w.why == now.why } else { false }
+    same = if was is .Some(w) { w.title == now.title && w.word == now.word && w.why == now.why && w.bad == now.bad } else { false }
     if !same { a.draw_what(now, most)? }
     same = if was is .Some(w) { w.ways == now.ways } else { false }
     if !same { a.draw_ways()? }
@@ -378,6 +382,7 @@ const SAID_AIR: f64 = 28.0
 
 /// The title on one line. The word is laid out by itself: whatever is in it, the words around it stay in their places.
 fn App.draw_what(mut a: App, now: Says, most: f64) needs { Sys } fails { std.os.Errno } {
+    if now.bad { a.draw_failure(now.title, most)?; return }
     let c = a.says_in(now)
     let t = SAID.in_color(c.text)
     let parts: Vec<Text> = [lay(a.s.fonts, if now.word == "" { now.title } else { "${now.title}“" }, t, [])]
@@ -463,7 +468,7 @@ fn App.draw_ways(mut a: App) needs { Sys } fails { std.os.Errno } {
     let key = lay(a.s.fonts, "Enter", KEYS.in_color(t.muted), [])
     let x: f64 = 0.0
     for i in 0..names.len() {
-        let w = even(16.0 + names[i].w + if i == 0 { 10.0 + key.w + 16.0 + 7.0 } else { 16.0 })
+        let w = even(16.0 + names[i].w + if i == 0 && !now.still { 10.0 + key.w + 16.0 + 7.0 } else { 16.0 })
         a.empty.spots.push(rect(x, 0.0, w, WAY_H))
         x += w + 10.0
     }
@@ -475,7 +480,7 @@ fn App.draw_ways(mut a: App) needs { Sys } fails { std.os.Errno } {
         k.pen.fill(r, round(18.0), if on { t.raised } else { t.card })
         k.pen.outline(r, 18.0, if i == 0 { alpha(t.accent, 0.53) } else { t.line }, 1.0)
         k.pen.show(names[i], r.x + 16.0, (WAY_H - names[i].h) / 2.0)
-        if i == 0 { k.pen.key(key, r.x + 26.0 + names[i].w, WAY_H / 2.0, if on { t.hover } else { t.raised }) }
+        if i == 0 && !now.still { k.pen.key(key, r.x + 26.0 + names[i].w, WAY_H / 2.0, if on { t.hover } else { t.raised }) }
         names[i].drop()
     }
     key.drop()
@@ -502,7 +507,8 @@ fn App.go_way(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
     // An Enter still held down is not for the card that comes.
     a.s.repeat_at = .None
     if now.ways[i] == PLUGINS { a.open_plugins()?; return }
-    if now.ways[i] == ALL_CLIPS || now.ways[i] == ALL_OF_IT { a.choose_tab(0); return }
+    if now.ways[i] == CHOOSE { a.choose_sources()?; return }
+    if now.ways[i] == SHOW_ALL || now.ways[i] == ALL_CLIPS || now.ways[i] == ALL_OF_IT { a.choose_tab(0); return }
     a.query.set("")
     a.asked_other()
 }

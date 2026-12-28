@@ -214,7 +214,7 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
         .Deed(_) => if i != AWAY { a.pick(i, false); a.deed(i, deed)? }
         .Offer(_, n) => if i != AWAY { a.pick(i, false); a.press_offer(i, n)? }
         .Tab(i) => a.choose_tab(i)
-        .Settings => a.open_prefs()?
+        .Settings => if a.at_all() { a.choose_sources()? } else { a.open_prefs()? }
         .Close => if a.hears() { a.hide() }
         .Page(n) => a.press_page(n)?
         .Way(i) => a.go_way(i)?
@@ -248,7 +248,7 @@ fn App.use_card(mut a: App, id: str, ctrl: bool) needs { Sys } fails { std.os.Er
 fn App.use_number(mut a: App, index: u64) needs { Sys } fails { std.os.Errno } {
     let id = a.numbered(index)
     // A digit is easily pressed for a card that has just changed places: none starts a program.
-    if a.card_kind(id) == .App { return }
+    if a.card_kind(id) == .App || a.only_selects(id, false) { return }
     let i = a.place_of(id)
     if a.item_at(i) is .Some(at) && is_foreign(a.items[at]) && id != a.chosen_seen() && id != a.card_whole(index) { a.pick(i, true); return }
     a.use_card(id, false)?
@@ -302,6 +302,7 @@ pub fn App.choose_tab(mut a: App, tab: u64) needs { Sys } {
     a.glow_to(false)
     // Words that show may lie on it.
     if a.note_show.to > 0.0 { a.draw_note() ?? () }
+    if a.at_all() { a.narrow(); return }
     a.talk.many = PAGE
     if !clips && !a.asks_history() { a.fill_list(.Tab); return }
     // No clip stands under a tab of a list, and no entry under one of clips. Else what is here shows at once; the daemon knows
@@ -352,6 +353,7 @@ pub fn App.deed(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
             p.action = if on { "favorite" } else { "unfavorite" }
             if !a.send("action", p, .Act) { return }
             a.items[at].favorite = on
+            for x in mut a.got.clips { if x.id == a.items[at].id { x.favorite = on } }
             a.stale.bar = true
             if a.slot_at(index) is .Some(s) { a.pin_on(s, on)? }
             a.dirty = true
@@ -409,10 +411,12 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     }
     if k.sym == ALT_L || k.sym == ALT_R { return }
     if k.alt && !k.ctrl && !k.logo && k.sym == 0x30 { if !k.again { a.open_chooser() }; return }
+    if is_alt_a(k) && a.source_of(yobu.base.ALL_OF_THEM) != AWAY { if !k.again { a.go_all()? }; return }
     let digit = if k.sym >= 0x31 && k.sym <= 0x39 { (k.sym - 0x30).to_u64() } else { 0 }
     if k.alt && !k.ctrl && !k.logo && digit != 0 { if !k.again { a.go_number(digit.to_i64())? }; return }
     if k.ctrl && !k.alt && !k.logo {
         if k.sym == 0x66 { a.type_on(true); return }
+        if k.sym == 0x2c && a.at_all() { if !k.again { a.choose_sources()? }; return }
         if a.press_undo(k) { return }
         // Of the text in the field only what is picked there.
         if k.sym == 0x63 && !(a.typing && a.query.at != a.query.from) { if !k.again { a.deed(a.place_of(a.chosen_seen()), "copy")? }; return }
@@ -430,10 +434,10 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         if k.sym == 0x6b { let id = a.chosen_seen(); if a.card_kind(id) == .App { if !k.again { a.open_acts(id)? }; return } }
     }
     if k.sym == RETURN || k.sym == ENTER {
-        if n == 0 && a.filled && !a.talk.asking && a.seen().many == 0 { a.go_way(0)?; return }
+        if n == 0 && a.filled && (!a.talk.asking || a.at_all()) && a.seen().many == 0 { if a.empty.says is .Some(s) && s.still { return }; a.go_way(0)?; return }
         let id = a.chosen_seen()
         // The one that started the last one may still be down.
-        if k.again && a.card_kind(id) == .App { return }
+        if k.again && a.card_kind(id) == .App || a.only_selects(id, k.again) { return }
         a.use_card(id, k.ctrl)?
         return
     }
@@ -443,7 +447,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         LEFT | UP => { if a.sel > 0 { a.pick(a.sel - 1, true) } else { a.type_on(true) }; return }
         HOME => { a.pick(0, true); return }
         END => {
-            a.more_entries(a.hits.len())
+            a.more_entries(if a.at_all() { MOST } else { a.hits.len() })
             a.pick(std.num.max(a.shown.len(), 1) - 1, true)
             return
         }
@@ -466,6 +470,8 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     a.asked_other()
 }
 
+/// Alt and A goes to "Search all".
+fn is_alt_a(k: Key) -> bool { k.alt && !k.ctrl && !k.logo && (k.sym == 0x61 || k.sym == 0x41) }
 /// Ctrl+Z brings back what was deleted last, as long as that can be.
 fn App.press_undo(mut a: App, k: Key) -> bool needs { Sys } {
     if k.sym != 0x7a || !k.ctrl || k.alt || k.logo || a.talk.undo.is_empty() || !a.asks_history() { return false }

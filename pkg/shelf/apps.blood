@@ -313,8 +313,10 @@ fn App.draw_app(mut a: App, i: u64, item: yobu.base.Item, mut n: Node) -> bool n
     let p = k.pen
     p.fill(rect(0.0, 0.0, w, h), round(ROUND), t.card)
 
+    let own: Option<Strip> = if offers { .None } else { a.head_there(item, false, if low && !busy { words } else { "" }) }
     // The first line, from its end: room for what Enter does, how many windows it has, and its group.
     let end = w - 16.0
+    if own is .Some(s) { p.origin(mut a.look, t); a.rest_there(p, s) } else {
     if c.windows > 0 { end -= p.status(t, c.windows, end, 23.0) + 9.0 }
     if !offers { let l = p.lay(deed_name(c.deed()), TOLD_OF, []); end -= (37.0 + l.w).ceil() + 9.0; l.drop() }
     let label = Type { px: 14.0, weight: 600, color: t.text }
@@ -329,6 +331,7 @@ fn App.draw_app(mut a: App, i: u64, item: yobu.base.Item, mut n: Node) -> bool n
             p.show(name, x, 23.0 - name.h / 2.0)
             name.drop()
         }
+    }
     }
     if c.own > 0 && c.own < 3 {
         let (mark, about) = ORIGINS[c.own.to_u64()]
@@ -460,7 +463,7 @@ fn App.app_strip(a: App, item: yobu.base.Item, chosen: bool) -> Strip needs { Sy
     let l = lay(a.s.fonts, does, TOLD_OF.in_color(ink), [])
     let chip = (if mark == "" { 17.0 } else { 37.0 } + l.w).ceil()
     let dot = if windows > 0 { WINDOW_DOT } else { 0.0 }
-    Strip { age, does: l, w: (SOFT + dot + age.w + 9.0).ceil() + chip, chip, t, mark, ground, dot }
+    a.with_rest(Strip { age, does: l, w: (SOFT + dot + age.w + 9.0).ceil() + chip, chip, t, mark, ground, dot }, does, t.soft)
 }
 /// Whether the application `id` is on its way.
 fn App.starts(a: App, id: str) -> bool { a.launch.busy && a.launch.id == id }
@@ -501,6 +504,7 @@ fn App.draw_pointed(mut a: App, item: yobu.base.Item, index: u64) needs { Sys } 
         a.draw_more(mut n, item.id, false, a.hand.at == .Acts(index))?
         a.parts.bar = n
     }
+    if a.at_all() { a.draw_does(item)?; return }
     a.hinted = true
     let s = a.app_strip(item, false)
     let k = a.s.sketch(s.w, KEY, a.scale)?
@@ -743,7 +747,9 @@ fn App.leave_launch(mut a: App) {
 }
 /// The list is another one: the card that said why nothing has started has another line there, or none.
 fn App.say_again(mut a: App) needs { Sys } {
-    if a.launch.said == "" || a.launch.id != "" || !a.at_apps() { return }
+    if a.launch.said == "" || a.launch.id != "" { return }
+    if a.at_all() { a.say_there(); return }
+    if !a.at_apps() { return }
     if a.sources[a.src].list is .Some(l) {
         for n in 0..a.hits.len() {
             if l.text(a.hits[n]) != a.launch.app { continue }
@@ -758,12 +764,31 @@ fn App.say_again(mut a: App) needs { Sys } {
     a.tell(why) ?? ()
 }
 
+/// The same where it stands among others: as far down the row as it takes.
+fn App.say_there(mut a: App) needs { Sys } {
+    let id = ""
+    for (plugin, hits) in a.got.lists.clone() {
+        let i = a.source_of(plugin)
+        if i == AWAY || !is_apps(a.sources[i].card) { continue }
+        if a.sources[i].list is .Some(l) { for line in hits { if l.text(line) == a.launch.app { id = entry_id(a.sources[i].card, line) } } }
+    }
+    while id != "" && a.place_of(id) == AWAY && !a.got.done { a.more_of_all(PAGE) }
+    let at = a.place_of(id)
+    if at != AWAY { a.launch.id = id; a.pick(at, true); a.scroll.jump(a.scroll.to); return }
+    let why = std.mem.take(mut a.launch.said)
+    a.tell(why) ?? ()
+}
+
 fn App.at_apps(a: App) -> bool { a.src < a.sources.len() && is_apps(a.sources[a.src].card) }
-/// The applications of the chosen source are asked for each time somebody comes to them: their files change, and windows open and
-/// close. When it can `wait`, the list that is here shows with the answer and not before, so no card changes where it is seen.
+/// The applications are asked for each time somebody comes to them: their files change, and windows open and close. When it can
+/// `wait`, the list that is here shows with the answer and not before, so no card changes where it is seen.
 fn App.ask_apps(mut a: App, wait: bool) needs { Sys } {
-    if !a.at_apps() || a.sources[a.src].digest == "" { return }
-    let i = a.src
+    a.ask_apps_of(a.src, wait)
+    // Whoever comes to "Search all" gives each of them another chance.
+    if a.at_all() { for i in 0..a.sources.len() { a.answered(i, false); if a.takes.contains(a.sources[i].card.plugin) { a.ask_apps_of(i, wait) } } }
+}
+fn App.ask_apps_of(mut a: App, i: u64, wait: bool) needs { Sys } {
+    if i >= a.sources.len() || !is_apps(a.sources[i].card) || a.sources[i].digest == "" { return }
     if !a.talk.brings(a.sources[i].card) { a.ask_list(i, a.sources[i].digest.clone()) }
     a.sources[i].old = wait && a.talk.brings(a.sources[i].card)
 }
@@ -794,7 +819,7 @@ fn App.apps_came(mut a: App, i: u64, had: str, r: yobu.base.Reply, raw: std.byte
         }
     } else if i == a.src && a.open && a.sources[i].list is .None { a.tell(yobu.base.capital(r.error ?? "Request failed"))? }
     // The same ids are other applications from now on.
-    if new && a.shows_list(i) { a.clear_row(); a.await_row() }
+    if new { a.lose_list(i) }
     for n in 0..a.slots.len() {
         let id = a.slots[n].id.clone()
         if a.slots[n].app is .Some(was) && a.card_source(id) == .Some(i) && a.app_of(id) != .Some(was.clone()) {
@@ -803,11 +828,14 @@ fn App.apps_came(mut a: App, i: u64, had: str, r: yobu.base.Reply, raw: std.byte
         }
     }
     a.dirty = true
-    if a.sources[i].ready { a.list_changed(i) } else { a.make_ready(i) }
+    // Also the row that still stands from before may do something else now.
+    if a.at_all() { a.note_change() }
+    if !r.ok && a.sources[i].list is .None { a.has_failed(i) } else if a.sources[i].ready { a.list_changed(i) } else { a.make_ready(i) }
 }
 
 /// The words in the empty search field, which has `room` for them.
 fn App.field_hint(a: App, room: f64) -> str needs { Cairo, std.Unsafe } {
+    if a.at_all() { return if room < 103.0 { "Search" } else { a.field_says() } }
     if !a.at_apps() { return a.field_says() }
     for s in APP_FIELD { let l = lay(a.s.fonts, s, WORDS, []); l.drop(); if l.w <= room { return s.clone() } }
     APP_FIELD[2].clone()

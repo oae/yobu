@@ -103,7 +103,9 @@ pub fn App.send(mut a: App, method: str, move p: yobu.base.Params, want: Want) -
 
 /// The row nears its end: more of the history, if there is any.
 pub fn App.ask_more(mut a: App) needs { Sys } {
+    if a.at_all() { a.note_drawn() }
     if a.scroll.to + a.spot.reach() * 2.0 < a.most() { return }
+    if a.at_all() { a.more_of_all(PAGE); return }
     if !a.asks_history() { a.more_entries(PAGE); return }
     if !a.talk.more || a.talk.asking { return }
     a.talk.more = false
@@ -119,6 +121,8 @@ pub fn App.really_delete(mut a: App, now: u64) needs { Sys } {
         let .Ok(g) = try a.talk.undo.remove(0) else { return }
         // What a program still finds out about it would stay behind.
         for i in 0..a.talk.lookups.len() { if a.talk.lookups[i].id == g.item.id { a.late_link(i) } }
+        // It cannot come back any more, so nothing else may bring it.
+        for n in 0..a.got.clips.len() { if a.got.clips[n].id == g.item.id { let _ = try a.got.clips.remove(n); a.got.total -= std.num.min(a.got.total, 1); break } }
         if a.send("action", yobu.base.Params { id: .Some(g.item.id.clone()), action: "delete" }, .Act) || a.unsaved { continue }
         a.talk.late.push(g.item.id)
         a.talk.late_at = .Some(std.sys.Clock.now() + SECOND / 5)
@@ -195,12 +199,13 @@ fn App.look_back(mut a: App) needs { Sys } {
 }
 
 /// Asks for the items that match the search text, now or when the answer on its way is in. Those of a list are here.
-pub fn App.ask(mut a: App) needs { Sys } {
+pub fn App.ask(mut a: App) needs { Sys } { if a.at_all() { a.ask_all() } else if a.asks_history() { a.ask_history() } else { a.talk.ask_at = .None; a.fill_list(.Refresh) } }
+/// Asks the daemon for clips.
+fn App.ask_history(mut a: App) needs { Sys } {
     a.talk.ask_at = .None
-    if !a.asks_history() { a.fill_list(.Refresh); return }
     if a.talk.asking && a.talk.daemon.open() { a.talk.stale = true; return }
     a.talk.stale = false
-    if a.send("query", yobu.base.Params { query: a.query.text.clone(), kind: a.kind(), limit: .Some(a.talk.many) }, .Query) { a.talk.asking = true } else { a.ask_later() }
+    if a.send("query", yobu.base.Params { query: a.query.text.clone(), kind: a.kind(), limit: .Some(a.talk.many), count: if a.at_all() { .Some(true) } else { .None } }, .Query) { a.talk.asking = true } else { a.ask_later() }
 }
 fn App.ask_later(mut a: App) needs { Sys } {
     a.talk.asking = false
@@ -296,7 +301,7 @@ fn App.obey(mut a: App, e: yobu.base.Event) needs { Sys } fails { std.os.Errno }
         "show" => { let _ = a.step_in(); a.show(e.monitor, now)?; a.go_named(e.source)? }
         "toggle" => {
             // With another source by name it goes there, and the next time it closes.
-            let there = e.source == "" || a.src < a.sources.len() && a.sources[a.src].card.name == e.source
+            let there = e.source == "" || a.src < a.sources.len() && a.sources[a.src].card.name == e.source || e.source == yobu.base.SEARCH_ALL && a.source_named(e.source) is .None
             if !a.step_in() && a.open && !a.unasked && there { a.hide() } else { a.show(e.monitor, now)?; a.go_named(e.source)? }
         }
         "hide" => a.hide()
@@ -315,10 +320,11 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
         .Query => {
             a.talk.asking = false
             if !a.open || !a.asks_history() { a.talk.stale = false; return }
-            if a.talk.stale { a.ask(); return }
-            if !r.ok { a.ask_later(); return }
-            let q = std.json.decode<yobu.base.QueryResponse>(r.data) catch { std.json.Bad { .. } => { a.ask_later(); return } }
+            if a.talk.stale { a.ask_history(); return }
+            if !r.ok { a.ask_later(); a.has_failed(a.source_of(0)); return }
+            let q = std.json.decode<yobu.base.QueryResponse>(r.data) catch { std.json.Bad { .. } => { a.ask_later(); a.has_failed(a.source_of(0)); return } }
             a.talk.tries = 0
+            if a.at_all() { a.clips_came(q); return }
             let how = a.talk.change(!a.filled, .Refresh)
             a.filled = true
             a.look.now = wall()
