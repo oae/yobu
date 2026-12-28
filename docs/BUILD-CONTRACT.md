@@ -135,7 +135,7 @@ asked for before that.
 
 What a key or a click on the shelf means is in `sight.blood`: Ctrl+1 to 9, Enter and the mouse button mean the card that
 stood at that place in the last frame the compositor had drawn when they went down, not the one there in the newest list.
-A number with Ctrl counts only for a card that stood there whole (`card_whole`), with the panel in its place. Where the
+Where no card was drawn yet a click means nothing. A number with Ctrl counts only for a card that stood there whole (`card_whole`), with the panel in its place. Where the
 chosen card is out of sight, Enter takes the newest list, because nobody has seen that place. A card is no card where its buttons are, whether
 they show yet or not, nor for the second click of two on what has come to that place after the first, whether that was on a
 card or on a button of the empty shelf. A button of the mouse that is let go after the shelf has closed was no click: the
