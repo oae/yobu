@@ -382,9 +382,9 @@ def pasting(shelf, note, image, secret):
                 said = json.dumps({"address": "0xa1", "class": front[0], "title": "made up"})
             if what == "j/clients":
                 said = json.dumps(windows)
-            if what.startswith("dispatch"):
+            if "dispatch" in what:
                 said = "ok"
-                steps.append(what.split("dsp.")[1])
+                steps.append([x.split("dsp.")[1] for x in what.split(";")])
             if "dsp.focus" in what:
                 focused[0] = time.monotonic()
             if "send_shortcut" in what:
@@ -406,7 +406,8 @@ def pasting(shelf, note, image, secret):
 
     ok("a covered clip is pasted like any other", into("some.app", secret) == ("CTRL", "code:60", True), pressed)
 
-    # Hyprland puts the pointer into the middle of the window with the keyboard, and the keyboard goes to what lies under the pointer.
+    # Hyprland puts the pointer into the middle of the window with the keyboard, and the keyboard goes to what lies under the pointer when
+    # the shelf lets go of it. That may be at any time, so the window gets it again in the same request that moves the pointer away.
     emoji = next(x for x in shelf.ask("sources")["sources"] if x["name"] == "yobu/app.yobu.emoji")
     for floating in (True, False):
         windows[:] = [{"address": a, "at": at, "size": size, "workspace": {"id": 1, "name": "1"}, "floating": f} for a, at, size, f in
@@ -415,9 +416,9 @@ def pasting(shelf, note, image, secret):
             cli("show")
             steps.clear()
             paste()
-            moved = [x for x in steps if x.startswith("cursor.move")]
-            ok(f"{what}: the pointer goes where nothing lies over the window" if floating else f"{what}: it stays when nothing does", len(steps) == 2 + floating and
-               steps[0].startswith("focus") and moved == ["cursor.move({ x = 1425, y = 500 })"] * floating and steps[-1].startswith("send_shortcut"), steps)
+            focus = 'focus({ window = "address:0xa1" })'
+            ok(f"{what}: the window gets the keyboard and the pointer goes where nothing lies over it, at once" if floating else f"{what}: it stays when nothing does",
+               steps[:-1] == [[focus]] + [[focus, "cursor.move({ x = 1425, y = 500 })"]] * floating and steps[-1][0].startswith("send_shortcut"), steps)
     windows.clear()
 
     def meanwhile(text, *how, item=note):
