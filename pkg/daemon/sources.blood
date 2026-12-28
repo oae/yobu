@@ -34,7 +34,8 @@ struct Ours { id: str = "", folder: str, face: Face, digest: str, files: Vec<yob
 
 /// Its plugin.json. It is read here only when all of its files are those that this Yobu was built for.
 @derive(std.Json)
-struct OurCard { yobu: u32, id: str, name: str, by: str, version: str, about: str, icon: str = "", list: str = "" }
+struct OurCard { yobu: u32, door: u32 = 0, id: str, name: str, by: str, version: str, about: str, icon: str = "", list: str = "", apps: bool = false }
+fn OurCard.ability(c: OurCard) -> str { if c.list != "" { yobu.base.ability_id(.List) } else if c.apps { yobu.base.ability_id(.Apps) } else { "" } }
 
 fn load_ours() -> Vec<Ours> needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.os.FdAtSys } {
     let all: Vec<Ours> = []
@@ -45,8 +46,8 @@ fn load_ours() -> Vec<Ours> needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.
             let files = read_files(ours_dir(folder), false)?
             if digest_of_all(files) == digest {
                 let c = std.json.decode_bytes<OurCard>(bytes_in(files, "plugin.json").view_of()) catch { std.json.Bad { .. } => fail fault(NO_FOLDER) }
-                one.id = c.id
-                one.face = Face { name: c.name, by: c.by, version: c.version, about: c.about, icon: c.icon, ability: if c.list == "" { "" } else { yobu.base.ability_id(.List) } }
+                one.id = c.id.clone()
+                one.face = Face { ability: c.ability(), name: c.name, by: c.by, version: c.version, about: c.about, icon: c.icon }
                 one.files = lines_of(files)
                 one.flaw = ""
             }
@@ -91,7 +92,8 @@ fn App.known(mut a: App) needs { Sys } fails { yobu.base.Fault } {
     if !news.is_empty() {
         // What an older Yobu was told holds for them. As long as nobody can read it, they wait.
         match try { yobu.base.had_plugins_off(yobu.base.config_text()?)? } {
-            .Ok(off) => { for id in news { let _ = a.store.come(id, !off, "")? } }
+            // One with code is off until the person has seen what it can do.
+            .Ok(off) => { for o in a.shown.ours { if yobu.base.one_of(news, o.id) { let _ = a.store.come(o.id, !off && o.face.ability == yobu.base.ability_id(.List), "")? } } }
             .Err(_) => read = false
         }
         rows = a.store.plugins()?
@@ -115,6 +117,12 @@ fn App.face(a: App, p: yobu.store.Plugin) -> Option<Face> {
     (try std.json.decode<Face>(p.card)).ok()
 }
 fn App.digest_now(a: App, p: yobu.store.Plugin) -> str { if a.ours(p) is .Some(o) { o.digest } else { p.digest.clone() } }
+/// Whether it comes with Yobu and has code, and the person has not said yes to what that can do, or a newer Yobu says it otherwise.
+fn App.unseen(a: App, p: yobu.store.Plugin) -> bool {
+    let .Some(o) = a.ours(p) else { return false }
+    let .Some(ability) = usable_ability(o.face.ability) else { return false }
+    has_code(ability) && p.allowed != .Some(std.text.join(says(ability), "\n"))
+}
 fn name_of(p: yobu.store.Plugin) -> str { "${p.origin}/${p.id}" }
 
 /// The install that the shelf means, if it is still what the shelf has seen.
@@ -123,11 +131,11 @@ fn App.install(mut a: App, p: yobu.base.Params) -> yobu.store.Plugin needs { Sys
     for one in a.shown.plugins { if p.plugin is .Some(n) && n == one.plugin && p.turn is .Some(t) && t == one.turn { return one.clone() } }
     fail fault(CHANGED_PLUGIN)
 }
-/// The same, if it is a list that is switched on.
-fn App.list_meant(mut a: App, p: yobu.base.Params) -> yobu.store.Plugin needs { Sys } fails { yobu.base.Fault } {
+/// The same, if it is switched on and can do that.
+fn App.source_meant(mut a: App, p: yobu.base.Params, ability: yobu.base.Ability) -> yobu.store.Plugin needs { Sys } fails { yobu.base.Fault } {
     let one = a.install(p)?
-    let is_list = a.face(one) is .Some(f) && f.ability == yobu.base.ability_id(.List)
-    if !one.enabled || !is_list { fail fault("This plugin has no list to choose from.") }
+    let fits = a.face(one) is .Some(f) && f.ability == yobu.base.ability_id(ability)
+    if !one.enabled || a.unseen(one) || !fits { fail fault("This plugin cannot do that.") }
     one
 }
 
@@ -139,11 +147,11 @@ fn App.sources(mut a: App) -> str needs { Sys } fails { yobu.base.Fault } {
     let out = yobu.base.Sources { sources: [], tools: [], looks: [], news: [] }
     if clips { out.sources.push(yobu.base.SourceCard { plugin: 0, turn: 0, name: "clips", title: "Clipboard", by: "Yobu", icon: "", number: 1, ability: "", digest: "" }) }
     for p in a.shown.plugins {
-        if !p.enabled { continue }
+        if !p.enabled || a.unseen(p) { continue }
         let .Some(f) = a.face(p) else { continue }
         let .Some(ability) = usable_ability(f.ability) else { continue }
         match ability {
-            .List => out.sources.push(yobu.base.SourceCard {
+            .List | .Apps => out.sources.push(yobu.base.SourceCard {
                 plugin: p.plugin, turn: p.turn, name: name_of(p), title: f.name.clone(), by: f.by.clone(), icon: f.icon.clone(), number: p.number, ability: f.ability.clone(), digest: a.digest_now(p)
             })
             // They are for clips, and there are none while the clipboard is off.
@@ -153,15 +161,16 @@ fn App.sources(mut a: App) -> str needs { Sys } fails { yobu.base.Fault } {
             }
         }
         // A tool is told of when its buttons are on the cards.
-        if !p.told && ability == .List { out.news.push(yobu.base.News { plugin: p.plugin, turn: p.turn, title: f.name.clone() }) }
+        if !p.told && is_source(ability) { out.news.push(yobu.base.News { plugin: p.plugin, turn: p.turn, title: f.name.clone() }) }
     }
     out.sources.sort_by_key(|s| s.number)
     std.json.encode(out)
 }
 
 /// `yobu.base.SourceData` and the bytes of the list.
-fn App.source_data(mut a: App, p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } {
-    let one = a.list_meant(p)?
+fn App.source_data(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } {
+    if (try a.source_meant(p, .Apps)) is .Ok(apps) { return a.apps_read(i, apps, p.digest)? }
+    let one = a.source_meant(p, .List)?
     let list: Vec<u8> = if p.digest == a.digest_now(one) { [] } else { a.list_of(one)? }
     let uses = [yobu.base.EntryUse { entry: yobu.base.hex(u.0), times: u.1 } for u in a.store.uses(one.plugin)?]
     let tone = a.tone_of(one)?
@@ -187,7 +196,7 @@ fn App.list_of(a: App, p: yobu.store.Plugin) -> Vec<u8> needs { Sys } fails { yo
 /// Copies or pastes an entry, which `App.give` makes the clipboard, and counts it. `digest` names the entry when `value` is one
 /// of its skin tones.
 fn App.entry(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } {
-    let one = a.list_meant(p)?
+    let one = a.source_meant(p, .List)?
     let value = p.value ?? ""
     if value == "" || value.len() > ENTRY || p.action != "copy" && p.action != "paste" { fail fault("invalid request") }
     let key = std.hash.blake3(std.bytes.of_str(value))[0..16].to_vec()
@@ -228,7 +237,7 @@ fn App.source_called(mut a: App, name: str) -> str needs { Sys } fails { yobu.ba
     let one = meant[0].clone()
     let whole = name_of(one)
     let .Some(f) = a.face(one) else { fail fault("$whole cannot be opened: it is no source.") }
-    if f.ability != yobu.base.ability_id(.List) { fail fault("${f.name} cannot be opened: it is no source.") }
-    if !one.enabled { fail fault("${f.name} is switched off.") }
+    if usable_ability(f.ability) is .Some(x) && is_source(x) {} else { fail fault("${f.name} cannot be opened: it is no source.") }
+    if !one.enabled || a.unseen(one) { fail fault("${f.name} is switched off.") }
     whole
 }

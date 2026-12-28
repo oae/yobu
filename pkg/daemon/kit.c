@@ -1,4 +1,4 @@
-// The files of kit/, inside the program: `yobu plugin new` and `yobu plugin build` need nothing else of Yobu.
+// The files of kit/ and what the kit has of plugins/apps, inside the program: `yobu plugin new` and `yobu plugin build` need nothing else of Yobu.
 #include <stddef.h>
 
 #define FILE_OF(name) static const char name[] = {
@@ -38,12 +38,19 @@ FILE_OF(look_door)
 FILE_OF(look_package)
 #embed "../../kit/look/package.blood"
 };
+FILE_OF(apps_door)
+#embed "../../plugins/apps/door.blood"
+};
+FILE_OF(apps_package)
+#embed "../../plugins/apps/package.blood"
+};
 
 const char *kit_file(int i, size_t *len) {
 	static const struct { const char *at; size_t len; } all[] = {
 #define ONE(name) {name, sizeof name}
 		ONE(clang), ONE(image), ONE(tool_json), ONE(tool_main), ONE(tool_tests), ONE(tool_door), ONE(tool_package),
 		ONE(look_json), ONE(look_main), ONE(look_tests), ONE(look_door), ONE(look_package),
+		ONE(apps_door), ONE(apps_package),
 	};
 	*len = all[i].len;
 	return all[i].at;

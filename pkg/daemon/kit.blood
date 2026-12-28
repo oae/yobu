@@ -5,7 +5,7 @@
 namespace yobu.daemon
 
 pub extern service Kit {
-    /// The files of kit/, in the order of kit.c.
+    /// The files of the kit, in the order of kit.c.
     priv fn file(i: i32, mut len: u64) -> std.ffi.Ptr<u8> = "kit_file"
 }
 
@@ -15,6 +15,8 @@ const CLANG_FILE: i32 = 0
 const IMAGE_FILE: i32 = 1
 const TOOL_FILES: i32 = 2
 const LOOK_FILES: i32 = 7
+/// What kind of plugin it is, which is also what its package is called, and its door.blood. package.blood comes after that.
+fn kit_of(card: Card) -> (str, i32) { if card.apps { ("apps", 12) } else if card.actions.is_empty() { ("look", LOOK_FILES + 3) } else { ("tool", TOOL_FILES + 3) } }
 
 fn kit_text(i: i32) -> str needs { Kit, std.Unsafe } {
     let n: u64 = 0
@@ -75,8 +77,10 @@ fn sources_of(dir: str, package: str) -> Vec<(str, str)> needs { std.sys.Fs } fa
 
 /// door.blood with what plugin.json says. What of it gets here is a name of a function or out of lists of Yobu's.
 fn door_of(card: Card) -> str needs { Kit, std.Unsafe } {
-    let look = card.actions.is_empty()
-    let text = kit_text((if look { LOOK_FILES } else { TOOL_FILES }) + 3)
+    let (kind, at) = kit_of(card)
+    let text = kit_text(at)
+    if kind == "apps" { return text }
+    let look = kind == "look"
     let new = ""
     for a in card.actions { new.push("        \"${a.id}\" => try ${a.id}(text)\n") }
     if look {
@@ -225,8 +229,8 @@ fn build_plugin(dir: str, out: str) needs { Sys, Kit } fails { yobu.base.Fault }
     let json = std.sys.Fs.read_regular_bounded_nofollow("$dir/plugin.json", PLUG_JSON) catch { _ => fail fault("$dir has no plugin.json, or one that is longer than 4 KB.") }
     let card = read_card(json.view_of())?
     if card.list != "" { fail fault("This plugin is a list. Nothing in it has to be built.") }
-    let name = if card.actions.is_empty() { "look" } else { "tool" }
-    let package = kit_text((if card.actions.is_empty() { LOOK_FILES } else { TOOL_FILES }) + 4)
+    let (name, door) = kit_of(card)
+    let package = kit_text(door + 1)
     let sources = sources_of(dir, package)?
     if !tool("/", "blood", ["--version"], [])?.starts_with("blood 0.0.22 ") { fail fault("A plugin is built with Blood 0.0.22, no other version.") }
 

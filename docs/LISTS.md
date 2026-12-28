@@ -40,7 +40,7 @@ left out at the end of the line:
 | text | what you get, exactly | `→` |
 | names | the first is shown; others behind `\|` are only searched | `right arrow\|sağ ok\|->` |
 | words | more words that find it, separated by spaces | `next east` |
-| group | the tab it stands under; empty means the one of the line above | `Arrows` |
+| group | the tab it stands under; empty means the one of the line above, `-` means none | `Arrows` |
 | skin tones | only for an emoji: itself in the 5 tones from light to dark, separated by one space | |
 
 In the text, and nowhere else, `\n` is a line break, `\t` a tab and `\\` a backslash. There are no comments, no quotes

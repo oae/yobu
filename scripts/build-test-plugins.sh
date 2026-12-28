@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Builds what the tests of the daemon, of pkg/looks and scripts/e2e.sh run into build/test-plugins: the plugins of kit/ and
-# scripts/e2e/odd with `yobu plugin build`, as their authors do, and hostile ones that Yobu's kit would refuse.
+# Builds what the tests of the daemon, of pkg/looks and scripts/e2e.sh run into build/test-plugins: the plugins of kit/,
+# scripts/e2e/odd and scripts/e2e/nosy with `yobu plugin build`, as their authors do, and hostile ones that Yobu's kit would refuse.
 # Needs build/yobu and build/yobu-plug, blood, clang and lld.
 set -euo pipefail
 
 cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
 command -v blood >/dev/null || export PATH="$HOME/.blood/bin:$PATH"
 out=build/test-plugins
-for plugin in kit/tool kit/look scripts/e2e/odd; do build/yobu plugin build "$plugin" --to "$out/${plugin##*/}"; done
+for plugin in kit/tool kit/look scripts/e2e/odd scripts/e2e/nosy; do build/yobu plugin build "$plugin" --to "$out/${plugin##*/}"; done
 
 # A new plugin is the sample, and in another folder the same bytes come out of it.
 work=$(mktemp -d)

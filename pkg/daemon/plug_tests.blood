@@ -278,6 +278,41 @@ test "a plugin: the real program, with an image" {
     }
 }
 
+/// The plugin for applications that comes with Yobu.
+const APPS: str = "build/plugins/apps"
+fn sorting(data: [u8]) -> Ask needs { std.sys.Fs } fails { yobu.base.Fault, std.sys.IoError } {
+    let image = "$APPS/${own_image()}"
+    Ask.apps(image, yobu.base.hex(std.hash.blake3(std.sys.Fs.read(image)?)), data)?
+}
+
+test "a plugin: only one that was asked for applications may answer with them, and with nothing else" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
+        std.sys.Process.ignore_sigpipe()
+        let (asked, _) = apps_question(four())
+        let .Apps(b) = went(REAL, sorting(asked.view_of())?, 5 * SECOND)?.reply else { return assert false }
+        let (heads, placed) = apps_answer(b, 4) ?? return assert false
+        assert placed.map(|p| "${p.0} ${if p.1 == 0 { "" } else { heads[p.1 - 1].clone() }}") == ["0 Internet", "1 Games", "2 ", "3 Sound"]
+        let .Apps(b) = went(REAL, sorting([0, 0, 0, 0])?, 5 * SECOND)?.reply else { return assert false }
+        assert b == [0, 0, 0, 0]
+        // A question that no Yobu asks ends it.
+        assert went(REAL, sorting([1, 0, 0, 0, 255, 255, 255, 255])?, 5 * SECOND)?.reply == failed(ENDED)
+
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let head = "$READS printf"
+        let ask = Ask.apps("/dev/null", ANY, b"abcd")?
+        for (script, reply) in [
+            ("'\\005\\000\\000\\000E\\000\\000\\000\\000'", Reply.Apps([0, 0, 0, 0])), ("'\\002\\000\\000\\000Ta'", failed(BROKEN)), ("'\\001\\000\\000\\000N'", failed(BROKEN)), ("'\\001\\000\\000\\000F'", failed("The plugin failed."))
+            ("'\\002\\200\\000\\000E'; exec /usr/bin/sleep 9", failed(BROKEN)), ("'\\005\\000\\000\\000E\\000\\000\\000\\000x'", failed(BROKEN)), ("'\\005\\000\\000\\000E\\000'", failed(ENDED))
+        ] {
+            assert lies(dir.path(), "$head $script".replace("15 >/dev/null", "16 >/dev/null"), ask.clone(), 400 * MS)?.reply == reply
+        }
+        // Nor may a text tool or the reader of a plugin.json answer so.
+        assert lies(dir.path(), "$head '\\005\\000\\000\\000E\\000\\000\\000\\000'", small()?, 400 * MS)?.reply == failed(BROKEN)
+        assert lies(dir.path(), "$head '\\005\\000\\000\\000E\\000\\000\\000\\000'", Ask.card(b"made up one")?, 400 * MS)?.reply == failed(BROKEN)
+    }
+}
+
 test "a plugin: only the file that was allowed is run" {
     provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
         std.sys.Process.ignore_sigpipe()
@@ -450,6 +485,8 @@ test "sealed plugins: the least plugin there is says its text, and what the doct
 test "a plugin: what is never sent" {
     let long: Vec<u8> = Vec.filled(PLUG_JSON + 1, ' ')
     for name in ["", "a b", "a\0b", "1a", "a.b", "a".repeat(41)] { assert (try Ask.run("/dev/null", ANY, name, "a")) is .Err(_) }
+    let much: Vec<u8> = Vec.filled(yobu.base.PLUG_TEXT + 1, 0)
+    assert (try Ask.apps("/dev/null", ANY, much)) is .Err(_) && (try Ask.apps("", ANY, [])) is .Err(_) && (try Ask.apps("image", "ab", [])) is .Err(_)
     assert (try Ask.run("", ANY, "run", "a")) is .Err(_) && (try Ask.run("image", "ab", "run", "a")) is .Err(_)
     assert (try Ask.run("/dev/null", ANY, "run", "a".repeat(yobu.base.PLUG_TEXT + 1))) is .Err(_) && (try Ask.card(long)) is .Err(_)
 }

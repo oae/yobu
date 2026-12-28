@@ -16,8 +16,8 @@ interface and code rules.
    and only then runs its first instruction. It has no files, no network and no environment. For an action it is a new
    process each time, which gets the text through a pipe and answers through another; for the looks of cards it is one
    that stays while the shelf is open, and the cards go through shared memory. It does not outlive whoever started it.
-   No clip gets there yet. The daemon and `yobu plugin build` start it to have a `plugin.json` read, and `yobu doctor` to see
-   whether the wall can be raised.
+   No clip gets there yet. The daemon starts it to have applications put in order, the daemon and `yobu plugin build` to have a
+   `plugin.json` read, and `yobu doctor` to see whether the wall can be raised.
 
 ## Provider contract
 
@@ -26,13 +26,16 @@ actions. `provider` is `clipboard`, or the name of the plugin that an entry come
 
 ## Sources and plugins
 
-A **source** fills the row of cards. The clipboard is the first one and part of Yobu; a plugin can be another, as a list. Plugins
-that bring tools, a text in and a text out, are still to come. Sources of all kinds use the same tabs, cards, keys and search
+A **source** fills the row of cards. The clipboard is the first one and part of Yobu; a plugin can be another, as a list or by putting
+the applications of this computer in order. Plugins that bring tools, a text in and a text out, are still to come. Sources of all kinds use the same tabs, cards, keys and search
 field. The shelf searches a list itself; the daemon hands it over once and counts what was used. Entries of a list never enter
 the history.
 
-What comes with Yobu is a plugin like any other, with the same `plugin.json` and the same wall. The one difference is that nobody has
-to allow it: its digest is built into `yobu`. Everything else lies in `~/.config/yobu/plugins` and is off until somebody has looked
+**Applications** are read, counted and started by the daemon; the plugin only says in which order they stand and under which headings.
+The daemon asks the person's systemd for a service for each start, so nothing that was started belongs to Yobu.
+
+What comes with Yobu is a plugin like any other, with the same `plugin.json` and the same wall. Its digest is built into `yobu`, so a
+list needs no yes; one with code does. Everything else lies in `~/.config/yobu/plugins` and is off until somebody has looked
 at it in Settings and allowed those very files. The daemon keeps a row for each in the encrypted history file, and the list with
 it; copies of images lie in `~/.local/share/yobu/plugins`, in a folder that is called after the plugin's digest.
 

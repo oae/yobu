@@ -2,7 +2,7 @@
 import base64, ctypes, http.server, json, os, signal, socket, ssl, statistics, subprocess, sys, threading, time
 # The parts in files of their own: each has `test(t)`, where `t` is this file. Without the name of the folder Python does not look here.
 sys.path.insert(0, "/tmp/e2e")
-import allow, made, sources, systemd
+import allow, apps, made, sources, systemd
 
 BIN, HOME, RUN = "/tmp/bin", "/tmp/home", "/tmp/run"
 YOBU, DB = BIN + "/yobu", HOME + "/.local/share/yobu/yobu.db"
@@ -141,7 +141,8 @@ def start_daemon(**more):
         libc.prctl(41, 1, 0, 0, 0)  # MemoryTHP=disable
         # systemd does not do this, but a program that starts the daemon by hand may.
         signal.signal(signal.SIGCHLD, signal.SIG_IGN)
-    env = dict(os.environ, MALLOC_TRIM_THRESHOLD_="131072", BLOOD_THREADS="2", HYPRLAND_INSTANCE_SIGNATURE="made-up", **more)
+    # The applications of this computer are nobody's business here.
+    env = {**os.environ, "MALLOC_TRIM_THRESHOLD_": "131072", "BLOOD_THREADS": "2", "HYPRLAND_INSTANCE_SIGNATURE": "made-up", "XDG_DATA_DIRS": "/tmp/nothing", **more}
     p = subprocess.Popen([YOBU, "daemon"], stderr=open("/tmp/daemon.log", "a"), env=env, preexec_fn=like_the_unit)
     until("the daemon answers", lambda: cli("status")[0] == 0)
     ignored = int(open(f"/proc/{p.pid}/status").read().split("SigIgn:")[1].split()[0], 16)
@@ -882,7 +883,7 @@ def test():
     ok("what the desktop wants is no error when the daemon went meanwhile", late == (0, "", ""), late)
 
     long_texts(code)
-    for part in (sources, systemd, allow, made):
+    for part in (sources, systemd, allow, apps, made):
         part.test(sys.modules["__main__"])
     unreadable_history()
     damaged_history()
@@ -1193,7 +1194,8 @@ def old_history():
 
 
 def measure():
-    daemon = start_daemon()
+    apps.world(sys.modules["__main__"])
+    daemon = apps.daemon_of(sys.modules["__main__"])
     start_keyring()
     shelf = Shelf()
     for i in range(1000):
@@ -1239,10 +1241,13 @@ def measure():
         return "  ".join(f"{k} {int(rollup[k + ':']) / 1024:.1f} MiB" for k in ["Rss", "Pss", "Private_Dirty"])
     def switches():
         return sum(int(l.split()[1]) for l in open(f"/proc/{daemon.pid}/status") if "ctxt" in l)
-    from_ = switches()
-    time.sleep(20)
-    print(f"wake-ups in 20 s of doing nothing: {switches() - from_}")
+    def idle():
+        from_ = switches()
+        time.sleep(20)
+        return switches() - from_
+    print(f"wake-ups in 20 s of doing nothing: {idle()}")
     print("memory with 1000 clips:", facts())
+    apps.measure(sys.modules["__main__"], shelf, facts, idle)
     stop(daemon)
 
 

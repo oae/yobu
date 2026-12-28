@@ -124,7 +124,7 @@ fn digest_bytes(text: str) -> Vec<u8> fails { yobu.base.Fault } {
 }
 
 /// The row of one that comes with Yobu, made when it is not there; what the person has chosen about it stays. `allowed` is ""
-/// for one that needs no word on it, which is a list and so a source.
+/// for a source: a list needs no word on it, and of any other nobody has said yes yet.
 pub fn Store.come(mut s: Store, id: str, enabled: bool, allowed: str) -> i64 needs { Sqlite } fails { yobu.base.Fault } {
     s.db.whole<i64>() {
         // Nobody was asked, so there is nothing to tell.
@@ -139,6 +139,18 @@ pub fn Store.come(mut s: Store, id: str, enabled: bool, allowed: str) -> i64 nee
         let _ = row.step()?
         row.int_at(0)
     }?
+}
+
+/// The person says yes to what one that comes with Yobu can do, and it is on. Its files are Yobu's, so there is nothing to keep. Answers
+/// its new turn.
+pub fn Store.say_yes(mut s: Store, plugin: i64, says: str, now: i64) -> i64 needs { Sqlite } fails { yobu.base.Fault } {
+    let st = s.db.with("UPDATE plugins SET allowed=?3,allowed_at=?2,enabled=1,turn=turn+1,told=0,failed=0,failed_at=0 WHERE plugin=?1 AND origin='yobu' RETURNING turn", [plugin, now])?
+    defer Stmt.close(move st)
+    st.text(3, says)
+    if !st.step()? { fail yobu.base.Fault { why: "there is no such plugin" } }
+    let turn = st.int_at(0)
+    let _ = st.step()?
+    turn
 }
 
 /// Whoever switches it on gives it another chance: its failures are forgotten. One that is switched off keeps them, because

@@ -73,7 +73,7 @@ fn count_one(mut out: [u8], at: u64) fails { BadManifest } {
 }
 
 /// The answer has these texts first, `icon` empty when there is none. Then comes a byte that says what the plugin can do,
-/// one of three, and what that has of its own.
+/// one of four, and what that has of its own.
 const TEXTS: [str; 6] = ["id", "name", "by", "version", "about", "icon"]
 const ALWAYS: u32 = 0b1111111
 const HAS_ICON: u32 = 0b100000
@@ -81,8 +81,9 @@ const HAS_DOOR: u32 = 0b10000000
 const HAS_LIST: u32 = 0b100000000
 const HAS_ACTIONS: u32 = 0b1000000000
 const HAS_LOOKS: u32 = 0b10000000000
+const HAS_APPS: u32 = 0b100000000000
 /// What plugins of a later Yobu can do.
-const LATER: [str; 4] = ["apps", "command", "mcp", "secret"]
+const LATER: [str; 3] = ["command", "mcp", "secret"]
 
 /// Whether it was written for a Yobu that knows more than this one. Of such a file nothing else is looked at.
 fn is_newer(whole: std.json.Cursor) -> bool fails { BadManifest, std.json.Bad } {
@@ -99,10 +100,11 @@ fn read_manifest(json: [u8], mut out: [u8]) -> u64 fails { BadManifest, std.json
     end.skip_value()?
     if !end.at_end() { fail BadManifest {} }
     if is_newer(whole)? { return NEWER }
-    let seen = keys_of(whole, ["id", "name", "by", "version", "about", "icon", "yobu", "door", "list", "actions", "looks"])?
+    let seen = keys_of(whole, ["id", "name", "by", "version", "about", "icon", "yobu", "door", "list", "actions", "looks", "apps"])?
     let does = seen | HAS_ICON
     // One plugin can do one thing. Code says which door it was made for.
-    if does != ALWAYS | HAS_LIST && does != ALWAYS | HAS_DOOR | HAS_ACTIONS && does != ALWAYS | HAS_DOOR | HAS_LOOKS { fail BadManifest {} }
+    let code = ALWAYS | HAS_DOOR
+    if does != ALWAYS | HAS_LIST && does != code | HAS_ACTIONS && does != code | HAS_LOOKS && does != code | HAS_APPS { fail BadManifest {} }
     if seen & HAS_DOOR != 0 && whole.field("door")?.as_u64()? != 1 { fail BadManifest {} }
     let o = Out {}
     for t in TEXTS {
@@ -111,6 +113,8 @@ fn read_manifest(json: [u8], mut out: [u8]) -> u64 fails { BadManifest, std.json
     if seen & HAS_LIST != 0 { put(mut o, mut out, 1)?; put_text(mut o, mut out, whole.field("list")?.as_str_raw()?)? }
     if seen & HAS_ACTIONS != 0 { put(mut o, mut out, 2)?; put_actions(mut o, mut out, whole.field("actions")?)? }
     if seen & HAS_LOOKS != 0 { put(mut o, mut out, 3)?; put_looks(mut o, mut out, whole.field("looks")?)? }
+    // It is there or not: there is nothing to say about it.
+    if seen & HAS_APPS != 0 { if !whole.field("apps")?.as_bool()? { fail BadManifest {} }; put(mut o, mut out, 4)? }
     o.at
 }
 

@@ -1,0 +1,554 @@
+/// The applications of this computer, as the files say that the desktops share (freedesktop's Desktop Entry Specification).
+/// They are read anew each time their source is opened: nothing is watched, and nothing is kept.
+///
+/// Anybody can have written such a file, so none of them can break the list, and no line of one is ever for a shell.
+namespace yobu.daemon
+
+/// All files together, and one of them.
+const APP_FILES: u64 = 5000
+const APP_BYTES: u64 = 16777216
+const APP_FILE: u64 = 262144
+/// What `%c`, `%k` and `%i` may add to one line: a file has room for many thousands of them.
+const LINE_ROOM: u64 = 1048576
+/// What a card and the list have of a name and of the other words.
+const NAME_BYTES: u64 = 200
+const WORDS_BYTES: u64 = 800
+const ACTS: u64 = 16
+
+/// Something else that an application offers, such as a new window.
+struct Act { id: str, name: str, exec: str = "" }
+/// One application. `name` and `exec` stand here as they do in the file; what is shown is `shown`, `words` and `card`.
+struct Desk {
+    id: str, path: str, name: str = "", shown: str = "", words: str = "", kinds: str = "", class: str = ""
+    exec: str = "", tried: str = "", dir: str = "", terminal: bool = false, term_arg: Option<str> = .None
+    acts: Vec<Act> = [], card: yobu.base.AppCard
+}
+
+/// Where things are here, and in which language: `ways` are the endings of a key in brackets, the best first.
+struct Here { dirs: Vec<str>, path: Vec<str>, ways: Vec<Vec<u8>>, desktops: Vec<str>, terminal: str = "" }
+
+fn here() -> Here needs { std.sys.Env } {
+    let home = var("XDG_DATA_HOME", "${var("HOME", "/nonexistent")}/.local/share")
+    Here {
+        dirs: rooted("$home:${var("XDG_DATA_DIRS", "/usr/local/share:/usr/share")}"), path: rooted(var("PATH", "/usr/local/bin:/usr/bin"))
+        ways: ways_of(var("LC_ALL", var("LC_MESSAGES", var("LANG", "")))), desktops: var("XDG_CURRENT_DESKTOP", "").split(":"), terminal: var("TERMINAL", "")
+    }
+}
+fn var(name: str, else_it: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(name) ?? else_it.clone() }
+/// The folders of such a list, each once. One that does not begin at the root is none.
+fn rooted(list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in list.split(":") { if d.starts_with("/") && !yobu.base.one_of(out, d) { out.push(d.clone()) } }
+    out
+}
+/// `tr_TR.UTF-8@x`: tr_TR@x, tr_TR, tr@x, tr.
+fn ways_of(set: str) -> Vec<Vec<u8>> {
+    let (main, turn) = halves(set, "@")
+    let (lang, land) = halves(halves(main, ".").0, "_")
+    if lang == "" || lang == "C" || lang == "POSIX" { return [] }
+    let out: Vec<str> = []
+    if land != "" && turn != "" { out.push("${lang}_$land@$turn") }
+    if land != "" { out.push("${lang}_$land") }
+    if turn != "" { out.push("$lang@$turn") }
+    out.push(lang)
+    [std.bytes.of_str(w) for w in out]
+}
+fn halves(s: str, sign: str) -> (str, str) {
+    let at = s.find(sign) catch { std.NotFound { .. } => return (s.clone(), "") }
+    (s[0..at].clone(), s[at + 1..].clone())
+}
+
+/// A value with its escapes taken out. `\;` stays, for `list_of`.
+fn plain(raw: [u8]) -> str {
+    let i = std.bytes.find_byte(raw, 0, raw.len(), '\\')
+    if i == raw.len() { return std.text.from_utf8_lossy(raw) }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    out.push_bytes(raw[0..i])
+    while i < raw.len() {
+        let c = raw[i]
+        i += 1
+        if c != '\\' || i == raw.len() { out.push_byte(c); continue }
+        match raw[i] {
+            's' => out.push_byte(' ')
+            'n' => out.push_byte('\n')
+            't' => out.push_byte('\t')
+            'r' => out.push_byte('\r')
+            '\\' => out.push_byte('\\')
+            _ => { out.push_byte('\\'); out.push_byte(raw[i]) }
+        }
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+fn list_of(s: str) -> Vec<str> { [p.replace("\u{1}", ";").trim() for p in s.replace("\\;", "\u{1}").split(";") if p.trim() != ""] }
+
+/// `s` as one line in which every character can be seen, of at most `most` bytes. `|` stands between two names of a list.
+fn in_line(s: str, most: u64) -> str {
+    let out = ""
+    let gap = false
+    for c in s.chars() {
+        let k: u32 = c
+        if k == ' ' || k == '|' || yobu.base.unseen(k) { gap = out != ""; continue }
+        let one = std.text.from_scalar(c)
+        if out.len() + one.len() + (if gap { 1 } else { 0 }) > most { break }
+        if gap { out.push(" ") }
+        gap = false
+        out.push(one)
+    }
+    out
+}
+fn all_plain(s: str) -> bool { yobu.base.next_unseen(s, 0) is .None && !s.contains("\n") && !s.contains("\t") }
+/// Whether a list takes `s` as a name: one without a letter or digit makes it refuse all of its lines.
+fn can_name(s: str) -> bool { (try yobu.base.List.read(std.bytes.of_str("x\t$s"))) is .Ok(_) }
+
+/// A text of the file in the best language so far, and the number of its way, 100 without one and 0 before there is any.
+@derive(std.Default)
+struct Said { text: str, way: u64 }
+fn Said.hear(mut s: Said, way: u64, raw: [u8]) { if s.way == 0 || way < s.way { s = Said { text: plain(raw), way } } }
+/// The number of the way that a key ends with: 0 when nobody asked for that language.
+fn way_of(ways: Vec<Vec<u8>>, at: [u8]) -> u64 {
+    for i in 0..ways.len() { if ways[i].view_of() == at { return i + 1 } }
+    0
+}
+
+/// One such file. None when it is not to be shown, or says nothing that can be started.
+fn desk_of(id: str, path: str, b: [u8], h: Here) -> Option<Desk> {
+    // No text has a zero byte, and no text for the bus may.
+    if std.bytes.find_byte(b, 0, b.len(), 0) < b.len() { return .None }
+    let d = Desk { id: id.clone(), path: path.clone(), card: yobu.base.AppCard { note: "", icon: "", digest: "", own: 0, windows: 0, window: "", acts: [] } }
+    let (name, generic, words, note) = (Said.default(), Said.default(), Said.default(), Said.default())
+    let titles: Vec<Said> = []
+    let offered: Vec<str> = []
+    let typed = false
+    // 0 before everything, 1 the application itself, 2 the last of `acts`, 3 anything else.
+    let inside: u64 = 0
+    let at: u64 = 0
+    while at < b.len() {
+        let from = at
+        let to = std.bytes.find_byte(b, from, b.len(), '\n')
+        at = to + 1
+        while to > from && (b[to - 1] == ' ' || b[to - 1] == '\t' || b[to - 1] == '\r') { to -= 1 }
+        if from == to || b[from] == '#' { continue }
+        if b[from] == '[' {
+            let head = std.text.from_utf8_lossy(b[from..to])
+            // A group that comes twice counts the first time.
+            if head == "[Desktop Entry]" { inside = if inside == 0 { 1 } else { 3 } }
+            else if inside != 0 && head.starts_with("[Desktop Action ") && head.ends_with("]") {
+                let act = head[16..head.len() - 1].clone()
+                inside = if d.acts.len() < 4 * ACTS && !d.acts.any(|x| x.id == act) { 2 } else { 3 }
+                if inside == 2 { d.acts.push(Act { id: act, name: "" }); titles.push(Said.default()) }
+            } else { inside = 3 }
+            continue
+        }
+        if inside != 1 && inside != 2 { continue }
+        let eq = std.bytes.find_byte(b, from, to, '=')
+        if eq == to { continue }
+        let end = eq
+        while end > from && b[end - 1] == ' ' { end -= 1 }
+        let start = eq + 1
+        while start < to && b[start] == ' ' { start += 1 }
+        let value = b[start..to]
+        let way: u64 = 100
+        let bracket = std.bytes.find_byte(b, from, end, '[')
+        if bracket < end {
+            way = if b[end - 1] == ']' { way_of(h.ways, b[bracket + 1..end - 1]) } else { 0 }
+            if way == 0 { continue }
+            end = bracket
+        }
+        let key = b[from..end]
+        if inside == 2 {
+            let n = titles.len() - 1
+            if key == b"Name" { titles[n].hear(way, value) }
+            else if key == b"Exec" && way == 100 { d.acts[n].exec = plain(value) }
+            continue
+        }
+        if key == b"Name" { name.hear(way, value) }
+        else if key == b"GenericName" { generic.hear(way, value) }
+        else if key == b"Keywords" { words.hear(way, value) }
+        else if key == b"Comment" { note.hear(way, value) }
+        else if way != 100 { continue }
+        else if key == b"Type" { if value != b"Application" { return .None }; typed = true }
+        else if key == b"Hidden" || key == b"NoDisplay" { if value == b"true" { return .None } }
+        else if key == b"Exec" { d.exec = plain(value) }
+        else if key == b"TryExec" { d.tried = plain(value) }
+        else if key == b"Path" { d.dir = plain(value) }
+        else if key == b"Terminal" { d.terminal = value == b"true" }
+        else if key == b"TerminalArgExec" || key == b"X-TerminalArgExec" { d.term_arg = .Some(plain(value)) }
+        else if key == b"Icon" { d.card.icon = plain(value) }
+        else if key == b"Categories" { d.kinds = in_line(plain(value), WORDS_BYTES) }
+        else if key == b"StartupWMClass" { d.class = plain(value) }
+        else if key == b"Actions" { offered = list_of(plain(value)) }
+        else if key == b"OnlyShowIn" { let l = list_of(plain(value)); if !h.desktops.any(|x| yobu.base.one_of(l, x)) { return .None } }
+        else if key == b"NotShowIn" { let l = list_of(plain(value)); if h.desktops.any(|x| yobu.base.one_of(l, x)) { return .None } }
+    }
+    if !typed || name.text == "" || d.exec == "" { return .None }
+    d.name = name.text
+    d.shown = in_line(d.name, NAME_BYTES)
+    if !can_name(d.shown) { d.shown = in_line(id, NAME_BYTES) }
+    d.words = in_line("${generic.text} ${words.text.replace(";", " ")}", WORDS_BYTES)
+    d.card.note = in_line(if note.text != "" { note.text } else { generic.text }, NAME_BYTES)
+    if d.card.icon.len() > 1000 || !all_plain(d.card.icon) { d.card.icon = "" }
+    for i in 0..titles.len() { d.acts[i].name = in_line(titles[i].text, NAME_BYTES) }
+    let kept: Vec<Act> = []
+    for act in offered {
+        if act.len() > NAME_BYTES || !all_plain(act) || kept.any(|x| x.id == act) { continue }
+        if d.acts.find(|x| x.id == act) is .Some(x) { if x.name != "" && kept.len() < ACTS { kept.push(x) } }
+    }
+    d.acts = kept
+    .Some(d)
+}
+
+/// The words of a line `Exec`, by the specification: the quotes go first, then the codes are filled in, and nothing that was filled in
+/// is looked at again. None for a line that cannot be read. No shell ever sees them, and nobody puts them together again.
+fn exec_words(d: Desk, exec: str) -> Option<Vec<str>> {
+    let b = std.bytes.of_str(exec)
+    let out: Vec<str> = []
+    let room = LINE_ROOM
+    let i: u64 = 0
+    while i < b.len() {
+        if is_gap(b[i]) { i += 1; continue }
+        let word = std.bytes.Bytes.new()
+        let quoted = false
+        while i < b.len() && !is_gap(b[i]) {
+            let c = b[i]
+            i += 1
+            if c == '"' || c == '\'' {
+                quoted = true
+                loop {
+                    if i >= b.len() { return .None }
+                    let q = b[i]
+                    i += 1
+                    if q == c { break }
+                    if q == '\\' && c == '"' && i < b.len() && (b[i] == '"' || b[i] == '`' || b[i] == '$' || b[i] == '\\') { word.push_byte(b[i]); i += 1 } else { word.push_byte(q) }
+                }
+            } else if c == '\\' {
+                if i >= b.len() { return .None }
+                word.push_byte(b[i])
+                i += 1
+            } else { word.push_byte(c) }
+        }
+        if !filled(d, word.view_of(), quoted, mut room, mut out) { return .None }
+    }
+    // With a sign of equality it would be a variable for some, and it is no name of a program for all.
+    if out.is_empty() || out[0] == "" || out[0].contains("=") { return .None }
+    .Some(out)
+}
+fn is_gap(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' }
+
+/// What a code stands for. None: nobody knows it.
+fn code_of(d: Desk, code: u8) -> Option<str> {
+    match code {
+        '%' => .Some("%")
+        'c' => .Some(d.name.clone())
+        'k' => .Some(d.path.clone())
+        // Files and addresses that nobody gave, and what older files had.
+        'f' | 'F' | 'u' | 'U' | 'd' | 'D' | 'n' | 'N' | 'v' | 'm' => .Some("")
+        _ => .None
+    }
+}
+/// Adds one word with its codes filled in, two for the icon, none when it was only the place of a file. False: it cannot be read.
+fn filled(d: Desk, word: [u8], quoted: bool, mut room: u64, mut out: Vec<str>) -> bool {
+    if word == b"%i" {
+        if d.card.icon == "" { return true }
+        if d.card.icon.len() + 6 > room { return false }
+        room -= d.card.icon.len() + 6
+        out.push("--icon")
+        out.push(d.card.icon.clone())
+        return true
+    }
+    let made = std.bytes.Bytes.new()
+    let there = quoted
+    let i: u64 = 0
+    while i < word.len() {
+        if word[i] != '%' { made.push_byte(word[i]); there = true; i += 1; continue }
+        if i + 1 == word.len() { return false }
+        let .Some(more) = code_of(d, word[i + 1]) else { return false }
+        if more.len() > room { return false }
+        room -= more.len()
+        if more != "" { there = true }
+        made.push_str(more)
+        i += 2
+    }
+    if there { out.push(std.text.from_utf8_lossy(made.view_of())) }
+    true
+}
+
+/// The whole path of a program that a line begins with. None: it is not there, or may not be started.
+fn program_at(path: Vec<str>, name: str) -> Option<str> needs { std.os.Libc } {
+    if name.contains("/") { return if name.starts_with("/") && can_run(name) { .Some(name.clone()) } else { .None } }
+    if name == "" { return .None }
+    for d in path { if can_run("$d/$name") { return .Some("$d/$name") } }
+    .None
+}
+fn can_run(path: str) -> bool needs { std.os.Libc } {
+    // The folder does not count for a path from the root.
+    let d = std.os.DirFd.from_raw(-100)
+    let yes = std.os.DirFd.access_bytes(d, std.bytes.of_str(path), 1)
+    let _ = std.os.DirFd.into_raw(move d)
+    yes
+}
+
+/// A way through the folders. With `only` it looks for that id alone, by the same rules.
+struct Walk { here: Here, only: str = "", ids: Map<str, u64> = Map.new(), out: Vec<Desk> = [], files: u64 = 0, bytes: u64 = 0, buf: std.bytes.Bytes = std.bytes.Bytes.new(), later: bool = false, done: bool = false }
+
+fn walk(here: Here, only: str) -> Vec<Desk> needs { std.os.Libc, std.os.FdAtSys } {
+    let w = Walk { here: here.clone(), only: only.clone() }
+    for i in 0..here.dirs.len() {
+        w.later = i > 0
+        w.folder("${here.dirs[i]}/applications", "", 0)
+    }
+    std.mem.take(mut w.out)
+}
+fn Walk.folder(mut w: Walk, dir: str, before: str, depth: u64) needs { std.os.Libc, std.os.FdAtSys } {
+    let d = std.os.DirFd.open_dir(dir) catch { std.os.Errno { .. } => return }
+    defer std.os.DirFd.close_quiet(move d)
+    let .Some(names) = names_in(d.raw_fd(), 4 * APP_FILES) ?? .None else { return }
+    for (raw, kind) in names {
+        if w.done || w.files >= APP_FILES || w.bytes >= APP_BYTES { return }
+        let name = std.text.from_utf8(raw) catch { std.Malformed { .. } => continue }
+        if name.ends_with(".desktop") { w.file(d, raw, "$before${name[0..name.len() - 8]}", "$dir/$name"); continue }
+        // Folders, links and what the file system does not name.
+        if kind != 4 && kind != 0 && kind != 10 || depth == 3 || name.starts_with(".") { continue }
+        if w.only == "" || w.only.starts_with("$before$name-") { w.folder("$dir/$name", "$before$name-", depth + 1) }
+    }
+}
+/// The first file with an id counts, whatever it says: what stands behind it is not used. So a person can take one away.
+fn Walk.file(mut w: Walk, d: std.os.DirFd, raw: [u8], id: str, path: str) needs { std.os.Libc, std.os.FdAtSys } {
+    if w.only != "" && id != w.only { return }
+    if w.ids.lookup(id) is .Some(n) {
+        if w.later && n > 0 && w.out[n - 1].card.own == 2 { w.out[n - 1].card.own = 1 }
+        return
+    }
+    w.done = w.only != ""
+    w.ids.insert(id.clone(), 0)
+    w.files += 1
+    if !read_app(d, raw, mut w.buf) { return }
+    w.bytes += w.buf.len()
+    let .Some(one) = desk_of(id, path, w.buf.view_of(), w.here) else { return }
+    let all = std.hash.Blake3.new()
+    all.update(std.bytes.of_str(path))
+    all.update([0])
+    all.update(w.buf.view_of())
+    one.card.digest = yobu.base.hex(all.finish())
+    one.card.own = if w.later { 0 } else { 2 }
+    w.out.push(one)
+    w.ids.insert(id.clone(), w.out.len())
+}
+/// One file, opened once and read once, into `buf`. It may be a link: many are.
+fn read_app(d: std.os.DirFd, name: [u8], mut buf: std.bytes.Bytes) -> bool needs { std.os.Libc, std.os.FdAtSys } {
+    let fd = std.os.into_raw(std.os.DirFd.open_at_bytes(d, name, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC, 0) catch { std.os.Errno { .. } => return false })
+    defer yobu.wire.shut(fd)
+    let (mode, size, _) = seen_at(fd)
+    if mode & 0o170000 != 0o100000 || size > APP_FILE { return false }
+    let n: u64 = 0
+    loop {
+        // One byte more than there may be, or the end would not be seen.
+        let to = std.num.min(n + size + 1, APP_FILE + 1)
+        buf.resize(to, 0)
+        let got = std.os.FdAtSys.read(fd, mut buf.slice_mut(n, to)) ?? -1
+        if got < 0 { return false }
+        n += got.to_u64()
+        if got == 0 { buf.truncate(n); return true }
+        if n > APP_FILE { return false }
+    }
+}
+
+/// All that can be shown and started, by their ids.
+fn all_desks(h: Here) -> Vec<Desk> needs { std.os.Libc, std.os.FdAtSys } {
+    let all: Vec<Desk> = []
+    let found = walk(h, "")
+    for i in 0..found.len() {
+        let d = found[i].clone()
+        let id_fits = d.id != "" && d.id.len() <= 255 && all_plain(d.id) && d.id.trim() == d.id && can_name(d.shown)
+        if id_fits && starts(h, mut d) { all.push(d) }
+    }
+    if program_at(h.path, "xdg-terminal-exec") is .None && program_at(h.path, h.terminal) is .None && !all.any(|d| is_terminal(d)) { all.retain(|d| !d.terminal) }
+    all.sort_by_key(|d| d.id.clone())
+    all
+}
+/// Whether its line can be read and its program is there. Its actions that fall short of that go, and then all lines.
+fn starts(h: Here, mut d: Desk) -> bool needs { std.os.Libc } {
+    if d.tried != "" && program_at(h.path, d.tried) is .None { return false }
+    let .Some(words) = exec_words(d, d.exec) else { return false }
+    if program_at(h.path, words[0]) is .None { return false }
+    for x in d.acts {
+        let .Some(own) = exec_words(d, x.exec) else { continue }
+        if own[0] == words[0] || program_at(h.path, own[0]) is .Some(_) { d.card.acts.push(yobu.base.AppAct { id: x.id.clone(), title: x.name.clone() }) }
+    }
+    d.acts = []
+    d.exec = ""
+    true
+}
+fn is_terminal(d: Desk) -> bool { !d.terminal && d.kinds.split(";").any(|k| k == "TerminalEmulator") }
+
+/// The application as it is now, if it is what was drawn: `digest` is that of the card.
+fn desk_now(h: Here, id: str, digest: str) -> Option<Desk> needs { std.os.Libc, std.os.FdAtSys } {
+    if id == "" { return .None }
+    walk(h, id).find(|d| d.id == id && d.card.digest == digest)
+}
+
+/// The windows that are open: class, first class and address of each. None of them without Hyprland.
+fn windows_in(raw: [u8]) -> Vec<(str, str, str)> fails { std.json.Bad } {
+    let out: Vec<(str, str, str)> = []
+    let list = std.json.Cursor.new(raw)
+    while list.next_elem()? is .Some(c) { out.push((c.str_or("class", "")?.lower(), c.str_or("initialClass", "")?.lower(), c.str_or("address", "")?)) }
+    out
+}
+/// The classes that the windows of an application may have.
+fn classes_of(d: Desk) -> Vec<str> { [d.id.lower(), d.class.lower()] }
+/// Counts the windows of each. A class that two applications claim says nothing about either.
+fn count_windows(mut all: Vec<Desk>, open: Vec<(str, str, str)>) {
+    let claims: Map<str, u64> = Map.new()
+    for i in 0..all.len() {
+        for c in classes_of(all[i]) { if c != "" { claims.insert(c.clone(), if (claims.lookup(c) ?? i + 1) == i + 1 { i + 1 } else { 0 }) } }
+    }
+    for w in open {
+        let n = claims.lookup(w.0) ?? claims.lookup(w.1) ?? 0
+        if n == 0 { continue }
+        all[n - 1].card.windows += 1
+        all[n - 1].card.window = if all[n - 1].card.windows == 1 && plain_address(w.2) { w.2.clone() } else { "" }
+    }
+}
+
+/// What the plugin is asked, and for how many of them: their names, words and kinds, in this order, and nothing else. It never
+/// hears of an id, a path, a window or how often something was used.
+fn apps_question(all: Vec<Desk>) -> (std.bytes.Bytes, u64) {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0)
+    let n: u64 = 0
+    for d in all {
+        if out.len() + 12 + d.shown.len() + d.words.len() + d.kinds.len() > yobu.base.PLUG_TEXT { break }
+        push_sized(mut out, d.shown)
+        push_sized(mut out, d.words)
+        push_sized(mut out, d.kinds)
+        n += 1
+    }
+    for i in 0..4u64 { out.set(i, (n >> 8 * i & 0xff).to_u8()) }
+    (out, n)
+}
+fn push_sized(mut out: std.bytes.Bytes, s: str) { out.push_u32_le(s.len().to_u32()); out.push_str(s) }
+const HEADINGS: u64 = 6
+
+/// Where the plugin puts them: its headings, and of each application the number and that of its heading, 0 for none. None when
+/// anything in its answer is not as it has to be: then all of it counts for nothing.
+fn apps_answer(b: [u8], asked: u64) -> Option<(Vec<str>, Vec<(u64, u64)>)> {
+    let at: u64 = 0
+    let many = next_u32(b, mut at)?
+    if many > HEADINGS { return .None }
+    let heads: Vec<str> = []
+    let list = ""
+    for _ in 0..many {
+        let len = next_u32(b, mut at)?
+        if len > b.len() - at { return .None }
+        let one = std.text.from_utf8_slice(b[at..at + len]) catch { std.Malformed { .. } => return .None }
+        at += len
+        list.push("x\tx\t\t$one\n")
+        heads.push(one.clone())
+    }
+    if many > 0 {
+        // The same rules as for a list of somebody: read as one, with a line for each.
+        let .Ok(l) = (try yobu.base.List.read(std.bytes.of_str(list))) else { return .None }
+        if l.groups().len() != many || groups_flaw(l) != "" { return .None }
+        for i in 0..many { if l.group(i.to_u32()) != heads[i] { return .None } }
+    }
+    let seen: Vec<bool> = [false for _ in 0..asked]
+    let out: Vec<(u64, u64)> = []
+    while at < b.len() {
+        let one = next_u32(b, mut at)?
+        let (which, head) = (one & 0xffff, one >> 16)
+        if which >= asked || seen[which] || head > many { return .None }
+        seen[which] = true
+        out.push((which, head))
+    }
+    .Some((heads, out))
+}
+fn next_u32(b: [u8], mut at: u64) -> Option<u64> {
+    if at + 4 > b.len() { return .None }
+    at += 4
+    .Some(std.bytes.load_u32_le(b, at - 4).to_u64())
+}
+
+/// The most that the cards of one answer may take, as text.
+const CARDS_BYTES: u64 = 4_000_000
+/// Behind a line with a heading, one without has this in its place.
+const NO_HEADING: str = "-"
+
+/// What the shelf gets: the list, and the card of each line. What the plugin left out stands behind the others, without a heading: it
+/// can hide nothing. One that there is no room for is left out with its card.
+struct Laid { list: std.bytes.Bytes, cards: Vec<yobu.base.AppCard>, digest: str }
+fn lay(move all: Vec<Desk>, heads: Vec<str>, placed: Vec<(u64, u64)>) -> Laid {
+    let order: Vec<(u64, u64)> = []
+    let seen: Vec<bool> = [false for _ in 0..all.len()]
+    for (which, head) in placed { if which < all.len() && head <= heads.len() { seen[which] = true; order.push((which, head)) } }
+    for i in 0..all.len() { if !seen[i] { order.push((i, 0)) } }
+    let out = Laid { list: std.bytes.Bytes.new(), cards: [], digest: "" }
+    let digests = std.hash.Blake3.new()
+    let cards: u64 = 0
+    let last: u64 = 0
+    for (which, head) in order {
+        let id = all[which].id.replace("\\", "\\\\")
+        let under = if head == last { "" } else if head == 0 { NO_HEADING } else { heads[head - 1].clone() }
+        let line = "$id\t${all[which].shown}\t${all[which].words}\t$under\n"
+        let size = std.json.encode(all[which].card).len() + 1
+        if out.list.len() + line.len() > yobu.base.LIST_BYTES || cards + size > CARDS_BYTES { continue }
+        last = head
+        cards += size
+        out.list.push_str(line)
+        digests.update(std.bytes.of_str(all[which].card.digest))
+        out.cards.push(all[which].card.clone())
+    }
+    let whole = std.hash.Blake3.new()
+    whole.update(out.list.view_of())
+    whole.update(digests.finish())
+    out.digest = yobu.base.hex(whole.finish())
+    out
+}
+
+/// The applications that were read for the shelf, while the plugin puts them in order.
+struct Reading { who: u64, plugin: i64, turn: i64, had: str, all: Vec<Desk>, asked: u64 }
+
+/// `source_data` for applications. They are read at every opening, and the plugin is asked each time: it keeps nothing.
+fn App.apps_read(mut a: App, i: u64, one: yobu.store.Plugin, had: str) -> Answer needs { Sys } fails { yobu.base.Fault } {
+    let all = all_desks(here())
+    count_windows(mut all, windows_in(hypr("j/clients").view_of()) ?? [])
+    let (question, asked) = apps_question(all)
+    let (image, digest) = a.image_of(one)?
+    let ask = Ask.apps(image, digest, question.view_of())?
+    let who = a.peers[i].number
+    a.reading.push(Reading { who, plugin: one.plugin, turn: one.turn, had: had.clone(), all, asked })
+    a.send(ask, .Apps(who))
+    .Later
+}
+
+/// The plugin has put them in order, or has not.
+fn App.apps_sorted(mut a: App, who: u64, reply: Reply) needs { Sys } {
+    let .Some(at) = a.reading.find_index(|r| r.who == who) else { return }
+    let r = a.reading.swap_remove(at) catch { std.NotFound { .. } => return }
+    // Less than a megabyte, but it is not needed again: this gives it back.
+    a.moved += 1048576
+    match try a.apps_data(move r, reply) {
+        .Ok((data, list)) => a.answer_raw(who, data, list, "")
+        .Err(f) => a.answer_later(who, "", f.why)
+    }
+}
+fn App.apps_data(mut a: App, move r: Reading, reply: Reply) -> (str, Vec<u8>) needs { Sys } fails { yobu.base.Fault } {
+    // It may have been switched off meanwhile.
+    let p = yobu.base.Params { plugin: .Some(r.plugin), turn: .Some(r.turn) }
+    let _ = a.source_meant(p, .Apps)?
+    let (why, order): (str, Option<(Vec<str>, Vec<(u64, u64)>)>) = match reply {
+        .Apps(b) => (BROKEN, apps_answer(b, r.asked))
+        .Failed(why) => (why.clone(), .None)
+        _ => (BROKEN, .None)
+    }
+    let .Some((heads, placed)) = order else {
+        // What this system lacks is no fault of the plugin.
+        if !yobu.base.one_of([NO_START, OTHER, OLD_CPU], why) { a.plugin_failed(p)? }
+        fail fault(why)
+    }
+    let laid = lay(r.all, heads, placed)
+    let list = if laid.digest == r.had { [] } else { laid.list.into_vec() }
+    // The most used comes first. The shelf only needs their places.
+    let used = a.store.uses(r.plugin)?
+    let uses = [yobu.base.EntryUse { entry: yobu.base.hex(used[i].0), times: (used.len() - i).to_u32() } for i in 0..used.len()]
+    (std.json.encode(yobu.base.SourceData { size: list.len(), uses, tone: 0, digest: laid.digest, apps: laid.cards }), list)
+}

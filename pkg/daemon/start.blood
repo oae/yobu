@@ -1,0 +1,226 @@
+/// How an application is started: as a service of its own in the systemd of the person. So it has none of the limits of the daemon,
+/// lives on without it, and gets no descriptor, no environment and no name of it. There is no second way inside of Yobu's own
+/// service: when systemd says no, nothing starts.
+namespace yobu.daemon
+
+/// systemd has this long to say how it went.
+const AT_START: u64 = 3
+const NO_LINK: str = "Couldn’t open this link."
+
+/// The one start that is under way: `unit` is its name, "" when there is none.
+struct Start {
+    unit: str = ""
+    /// Who waits for it, and what he hears when it worked and when it did not.
+    who: u64 = 0
+    data: str = ""
+    why: str = ""
+    /// The call, and who has taken it on.
+    serial: u32 = 0
+    systemd: str = ""
+    /// The plugin and the entry whose uses it is one of.
+    counts: Option<(i64, [u8; 16])> = .None
+}
+
+/// What is to run: a whole path and words, never a line. `id` is for the name of the unit.
+struct Program { id: str, title: str, path: str, words: Vec<str>, dir: str = "", token: str = "" }
+
+/// As systemd wants such a name: `app-ID@RANDOM.service`, whatever is no letter, digit or one of `_ : .` written as `\x2d`.
+fn unit_name(id: str, random: str) -> str {
+    let out = "app-"
+    let bytes = std.bytes.of_str(id)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        // A name has room for 255.
+        if out.len() > 200 { break }
+        if b < 128 && (std.text.is_ascii_alnum(b) || b == '_' || b == ':' || b == '.' && i > 0) { out.push_byte(b) } else { out.push("\\x${yobu.base.hex([b])}") }
+    }
+    "$out@$random.service"
+}
+
+fn put_strings(mut b: std.bytes.Bytes, all: Vec<str>) {
+    let list = begin_array(mut b, 4)
+    for s in all { put_str(mut b, s) }
+    end_array(mut b, list)
+}
+fn put_number_prop(mut b: std.bytes.Bytes, name: str, sig: str, v: u32) { put_prop_head(mut b, name, sig); put_number(mut b, v) }
+
+fn app_unit(unit: str, x: Program) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put_str(mut b, unit)
+    put_str(mut b, "fail")
+    let props = begin_array(mut b, 8)
+    put_text_prop(mut b, "Description", x.title)
+    put_text_prop(mut b, "Type", "exec")
+    // A program that starts another one and ends takes nothing along.
+    put_text_prop(mut b, "ExitType", "cgroup")
+    put_text_prop(mut b, "CollectMode", "inactive-or-failed")
+    // Else the @ in the name makes a slice for each application, which stays until the person logs out.
+    put_text_prop(mut b, "Slice", "app.slice")
+    put_units_prop(mut b, "PartOf", ["graphical-session.target"])
+    put_units_prop(mut b, "After", ["graphical-session.target"])
+    put_number_prop(mut b, "IgnoreSIGPIPE", "b", 0)
+    // What is started, and when, does not stand in the journal. What goes wrong does.
+    put_number_prop(mut b, "LogLevelMax", "i", 5)
+    put_number_prop(mut b, "SyslogLevel", "i", 5)
+    if x.dir.starts_with("/") { put_text_prop(mut b, "WorkingDirectory", x.dir) }
+    if x.token != "" { put_units_prop(mut b, "Environment", ["XDG_ACTIVATION_TOKEN=${x.token}", "DESKTOP_STARTUP_ID=${x.token}"]) }
+    put_prop_head(mut b, "ExecStartEx", "a(sasas)")
+    let starts = begin_array(mut b, 8)
+    put_str(mut b, x.path)
+    put_strings(mut b, x.words)
+    // Else systemd fills in $HOME and the like.
+    put_strings(mut b, ["no-env-expand"])
+    end_array(mut b, starts)
+    end_array(mut b, props)
+    // No other units.
+    let _ = begin_array(mut b, 8)
+    b
+}
+
+/// The token of the shelf, if it is one: letters, digits and signs, and not many.
+fn token_of(s: str) -> str {
+    if s.len() > 256 { return "" }
+    for b in std.bytes.of_str(s) { if b <= ' ' || b > '~' { return "" } }
+    s.clone()
+}
+
+/// What an application is counted by: that is `List.digest` of its line.
+fn use_of(id: str) -> [u8; 16] { sixteen_of(std.hash.blake3(std.bytes.of_str(id))) }
+fn sixteen_of(b: [u8; 32]) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16u64 { out[i] = b[i] }
+    out
+}
+
+fn job_rule(unit: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put_str(mut b, "type='signal',sender='${SYSTEMD.dest}',interface='${SYSTEMD.iface}',member='JobRemoved',arg2='$unit'")
+    b
+}
+
+/// Has systemd start `x`. The client `s.who` hears how it went: `s.data`, or `s.why`.
+fn App.launch(mut a: App, x: Program, move s: Start) needs { Sys } fails { yobu.base.Fault } {
+    let no = fault(s.why)
+    // One at a time: nobody means two with one key.
+    if a.starting.unit != "" || a.bus.sock < 0 { fail no }
+    s.unit = unit_name(x.id, yobu.base.hex(yobu.base.random_bytes(8) catch { _ => fail no }))
+    let sent = try {
+        // Without this systemd may say nothing of its jobs.
+        let _ = a.bus.call(SYSTEMD, "Subscribe", "", "")?
+        let _ = a.bus.call(THE_BUS, "AddMatch", "s", job_rule(s.unit).view_of())?
+        a.bus.call(SYSTEMD, "StartTransientUnit", "ssa(sv)a(sa(sv))", app_unit(s.unit, x).view_of())?
+    }
+    let .Ok(serial) = sent else { fail no }
+    s.serial = serial
+    a.starting = s
+    a.timers.set(AT_START, .Some(std.sys.Clock.now() + 3 * SECOND))
+}
+
+/// Whether `m` is what systemd says to that.
+fn App.start_heard(mut a: App, m: Msg) -> bool needs { Sys } {
+    if a.starting.unit != "" && m.reply_to == a.starting.serial && (m.kind == RETURN || m.kind == ERROR) {
+        if m.kind == ERROR { a.start_ends(false, false) } else { a.starting.systemd = m.sender.clone() }
+        return true
+    }
+    if m.kind != SIGNAL || m.member != "JobRemoved" { return false }
+    // Anybody can send such a signal: only that of who took it on counts.
+    if a.starting.systemd == "" || m.sender != a.starting.systemd { return true }
+    let r = Rd {}
+    let v = m.body.view_of()
+    let said = try {
+        let _ = get_u32(mut r, v)?
+        let _ = get_str(mut r, v)?
+        let unit = get_str(mut r, v)?
+        (unit, get_str(mut r, v)?)
+    }
+    if said is .Ok((unit, how)) { if unit == a.starting.unit { a.start_ends(how == "done", how == "done") } }
+    true
+}
+
+/// Nobody says any more how it went: the time is up, or the bus is gone. When systemd had taken it on, it runs as far as anybody knows.
+fn App.start_unheard(mut a: App) needs { Sys } { if a.starting.unit != "" { a.start_ends(a.starting.systemd != "", false) } }
+
+fn App.start_ends(mut a: App, well: bool, counted: bool) needs { Sys } {
+    let s = std.mem.replace(mut a.starting, Start {})
+    a.timers.set(AT_START, .None)
+    // systemd and the bus have nothing more to tell.
+    let _ = try {
+        let _ = a.bus.call(THE_BUS, "RemoveMatch", "s", job_rule(s.unit).view_of())?
+        let _ = a.bus.call(SYSTEMD, "Unsubscribe", "", "")?
+    }
+    if counted { if s.counts is .Some((plugin, entry)) {
+        let done = try a.tried<()> { x => try x.store.entry_used(plugin, entry, wall_seconds()) }
+        if done is .Err(f) { say(f.why) }
+    } }
+    a.answer_later(s.who, s.data, if well { "" } else { s.why })
+}
+
+/// `start`: goes to the window of an application, starts it, or does something else that it offers. `name` is its id and `digest` that
+/// of the card that was drawn: only the bytes behind that digest say what happens.
+fn App.start_app(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } {
+    let one = a.source_meant(p, .Apps)?
+    let .Some(deed) = yobu.base.app_deed(p.action, p.value ?? "") else { fail fault(yobu.base.ACTION_FAILED) }
+    let h = here()
+    let .Some(d) = desk_now(h, p.name, p.digest) else { fail fault(yobu.base.APP_CHANGED) }
+    let (exec, why) = match deed {
+        .Go(window) => {
+            let there = has_window(d, windows_in(hypr("j/clients").view_of()) ?? [], window)
+            if !there || !focus_window(window) { fail fault(yobu.base.WINDOW_GONE) }
+            clear_pointer(window)
+            return .Data("null")
+        }
+        .Start => (d.exec.clone(), yobu.base.APP_FAILED)
+        .Act(id) => (if d.acts.find(|x| x.id == id) is .Some(x) { x.exec.clone() } else { "" }, yobu.base.ACTION_FAILED)
+    }
+    let no = fault(why)
+    let .Some(words) = exec_words(d, exec) else { fail no }
+    let .Some(path) = program_at(h.path, words[0]) else { fail no }
+    if d.terminal {
+        let .Some(more) = a.in_terminal(h, one.plugin, words) else { fail no }
+        words = more
+        let .Some(its) = program_at(h.path, words[0]) else { fail no }
+        path = its
+    }
+    let x = Program { id: d.id.clone(), title: d.shown.clone(), path, words, dir: d.dir.clone(), token: token_of(p.value ?? "") }
+    a.launch(x, Start { who: a.peers[i].number, data: "null", why: why.clone(), counts: .Some((one.plugin, use_of(d.id))) })?
+    .Later
+}
+/// Whether the window at `address` is open and one of this application.
+fn has_window(d: Desk, open: Vec<(str, str, str)>, address: str) -> bool {
+    let mine = classes_of(d)
+    open.any(|w| w.2 == address && mine.any(|c| c != "" && (c == w.0 || c == w.1)))
+}
+
+/// `words` with those of a terminal before them: the program that finds the person's own, `$TERMINAL`, or an application that is one,
+/// the most started first. None when there is none.
+fn App.in_terminal(a: App, h: Here, plugin: i64, words: Vec<str>) -> Option<Vec<str>> needs { Sys } {
+    let out: Vec<str> = []
+    if program_at(h.path, "xdg-terminal-exec") is .Some(_) { out.push("xdg-terminal-exec") }
+    else if program_at(h.path, h.terminal) is .Some(_) { out = [h.terminal.clone(), "-e"] }
+    else {
+        let uses = a.store.uses(plugin) ?? []
+        let best: Option<(u64, str, str)> = .None
+        for d in all_desks(h) {
+            if !is_terminal(d) { continue }
+            let entry = use_of(d.id)
+            let place = uses.find_index(|u| u.0 == entry) ?? uses.len()
+            if best is .Some(b) && b.0 <= place { continue }
+            best = .Some((place, d.id.clone(), d.card.digest.clone()))
+        }
+        let (_, id, digest) = best?
+        let d = desk_now(h, id, digest)?
+        out = exec_words(d, d.exec)?
+        let arg = d.term_arg ?? "-e"
+        if arg != "" { out.push(arg) }
+    }
+    for w in words { out.push(w.clone()) }
+    .Some(out)
+}
+
+/// Opens a web address the way an application is started, with the program that the desktop has for that.
+fn App.start_link(mut a: App, i: u64, url: str, data: str) needs { Sys } fails { yobu.base.Fault } {
+    let no = fault(NO_LINK)
+    if !url.starts_with("https://") && !url.starts_with("http://") { fail no }
+    let .Some(path) = program_at(here().path, "xdg-open") else { fail no }
+    a.launch(Program { id: "xdg-open", title: "Link opened from Yobu", path, words: ["xdg-open", url.clone()] }, Start { who: a.peers[i].number, data: data.clone(), why: NO_LINK.clone() })?
+}

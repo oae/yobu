@@ -12,19 +12,21 @@ cairo/pango/harfbuzz/fontconfig/xkbcommon (`shelf`; pango brings harfbuzz along)
 | `yobu-shelf` | `yobu.shelf` | from open until 60 s after close | decode images, read the database |
 | `yobu-lens` | `yobu.lens` | while there is a job | touch the network |
 | `yobu-link` | `yobu.link` | one URL | anything but HTTPS metadata |
-| `yobu-plug` | `yobu.plug` | one action of a plugin, or while the shelf is open | anything but read 0, write 1, end |
+| `yobu-plug` | `yobu.plug` | one question to a plugin, or while the shelf is open | anything but read 0, write 1, end |
 
 Libraries: `yobu.base` (types, config, protocol, safe files), `yobu.wire` (Wayland wire client), `yobu.store`
 (SQLCipher), `yobu.looks` (a plugin for cards that stays awake; nothing uses it yet). Installed to `~/.local/bin/yobu` and
 `~/.local/lib/yobu/yobu-*`; a program finds its siblings next to its own `/proc/self/exe` first, then in `../lib/yobu`.
 
-Plugins that come with Yobu are in `assets/plugins/<name>/`. `scripts/build.sh` puts them into `build/plugins`, and from
-there they get installed to `plugins/<name>/` beside the siblings, so `yobu.base.sibling("plugins/emoji/items.tsv")` finds
-them in both places. `scripts/build-plugins.sh` writes the digest of each into `pkg/base/shipped.blood` (`SHIPPED`), which
-git ignores and `yobu` holds. Only `yobu` can tell a digest, so the script builds another one first, `build/stage/yobu`,
-with the list as it was, and again only when something in it changed. Nothing compiles without that file: the script comes
-before `blood check`, and `scripts/build.sh` calls it. What the tests start is in `build/test-plugins`, hostile images
-too, and is never installed.
+Plugins that come with Yobu are in `assets/plugins/<name>/` when they are lists, and in `plugins/<name>/` when they have code.
+`scripts/build-plugins.sh` puts both into `build/plugins`, those with code built by `yobu plugin build` and with the image for this
+processor alone: half the size, and half to read. From there they get installed to `plugins/<name>/` beside the siblings, so
+`yobu.base.sibling("plugins/emoji/items.tsv")` finds them in both places. The script then writes the digest of each into
+`pkg/base/shipped.blood` (`SHIPPED`), which git ignores and `yobu` holds. Only `yobu` can build a plugin and tell a digest, so the
+script builds another one first, `build/stage/yobu`, with the list as it was, and again only when something in it changed. Nothing
+compiles without that file: the script comes before `blood check`, and `scripts/build.sh` calls it. An image is the same file each
+time it is built with the same clang and lld, so building anew asks nobody again. What the tests start is in `build/test-plugins`,
+hostile images too, and is never installed.
 
 ## Control socket: `$XDG_RUNTIME_DIR/yobu/control.sock` (0600, directory 0700, peer uid checked)
 
@@ -79,7 +81,7 @@ New:
 - `plugins {}`: which plugins there are (`yobu.base.Plugins`). Everybody may ask for that.
 - What only the shelf's own connection may ask for (`OWN_ONLY` in `pkg/daemon/own.blood`, types in `pkg/base/plugin.blood`):
   `sources`, `source_data`, `entry`, `plugin_look`, `plugin_allow`, `plugin_switch`, `plugin_remove`, `plugin_told`,
-  `plugin_option`, `plugin_forget`, `plugin_failed`, `host_forget`, `run`, `run_result`, `run_end`. On any other the error is
+  `plugin_option`, `plugin_forget`, `plugin_failed`, `host_forget`, `run`, `run_result`, `run_end`, `start`. On any other the error is
   "Only Yobu's own window may do this.", before anything of the request is looked at: `dispatch` hands every method it does
   not know to `App.own_request`, whose first line refuses, so one that is added there cannot be forgotten. What they do stands under
   Plugins below.
@@ -158,6 +160,8 @@ more than a fifth; at most twice the original. The file name keeps the size aske
 Other `previewKind`s are today's (`collection`, `directory`, `text`, `none`), or `{"id":..,"error":"code"}`.
 It gets bytes from the daemon with `payload`. Cache key: clip id + created time, so a reused id never shows an old picture.
 The newest 48 pictures are kept; the daemon deletes those of a deleted clip.
+For the picture of an application the line is `{"id":"e:7:1:2","kind":"icon","w":154,"h":154,"name":"sample-paint"}`: `name` is the word in
+`AppCard.icon`, and `id` that of the card. It only comes back with the answer and is never a part of a file's name. (To come.)
 
 ## Link previews: `yobu-link`, one URL each
 
@@ -282,19 +286,115 @@ scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caele
 - `sources`: `yobu.base.Sources`: what is on, by its number, `tools` for clips, and `news`, which `plugin_told {plugin}` ends. The event
   `sources` says that it is another one now. The clipboard is `{"plugin":0,"turn":0,"name":"clips"}`.
 - `source_data {plugin, turn, digest}`: `yobu.base.SourceData`, then the bytes of the list; none when `digest` is still the plugin's.
+  For applications see below.
+- `action {"id":"12","action":"open","value":"start"}`: on this channel alone the daemon has the link opened itself, and answers without
+  its address, `{"action":"open","activated":12}`, once systemd says that it started. Without that value, and to everybody else, it gives
+  the address back as before: `yobu open` opens it in the terminal of whoever typed it.
 - `entry {plugin, turn, value, action:"copy"|"paste", digest}` makes `value` the clipboard (`App.give`) without a clip, and counts it. Counts go by
   the first 16 bytes of the BLAKE3 of the entry's text; `digest` has them when `value` is one of its skin tones.
 - `plugin_switch {plugin, turn, active}`, `plugin_remove {plugin, turn}` (never what comes with Yobu), `plugin_option {plugin, turn, "action":"tone",
   "value":"0" to "5"}`, `plugin_forget {plugin, turn}` (the counts), `plugin_failed {plugin, turn}` (three in a day switch it off),
   `host_forget {"value":"page.test"}`.
-- **What comes with Yobu** has no page to allow: `load_ours` takes it when its files have the digest in `SHIPPED`, and only then reads
-  its `plugin.json` itself. Its row is written when somebody first asks, and starts off when an older Yobu was told
-  `plugins.enabled = false`; while config.toml cannot be read it waits.
+- **What comes with Yobu**: `load_ours` takes it when its files have the digest in `SHIPPED`, and only then reads its `plugin.json`
+  itself. Its row is written when somebody first asks. A list has no page to allow, and starts off when an older Yobu was told
+  `plugins.enabled = false`; while config.toml cannot be read it waits. **One with code is off until the person has said yes**
+  (`App.unseen`): its state is `ask`, `plugin_look` and `plugin_allow` are those of every plugin, and until then it is no source and
+  answers nothing. The yes keeps the sentences and no files (`Store.say_yes`), because Yobu was built for these. A newer Yobu that says
+  the same of it goes on; one that says something else asks again.
 - **Without the wall** (`Wall`, tried with the least image there is, at most once for each reading) no `plugin.json` is read, so nothing new can
   be allowed, and `plugins` has `"sealed":false`. A list that was allowed goes on.
 - **While there is a history file that cannot be opened** plugins are those of the memory; `App.sweep` then leaves all copies where they are,
   because they may belong to that file.
 - **A new ability**: a case in `yobu.base.Ability`, what it needs in every `match` of `abilities.blood`, and its sentences in `says`.
+
+## Applications: the types
+
+They are in `pkg/base/plugin.blood`. Nothing outside of what reads and starts applications (`apps.blood` and `start.blood` of the
+daemon, `icon.blood` of the lens) may say "desktop file": an id is a text without a meaning, so that the same types do for other systems.
+
+- **The answer to `source_data`** is that of every source, with two fields more. The list is of the usual form, but the daemon writes
+  it: a line is `ID⇥name⇥other words⇥heading`, so `List.text` is the id. `uses` go by `List.digest` as everywhere; `times` is a
+  place there, 1 for the one that comes last, by how often and then by when they were started.
+- `SourceData.digest` stands for the list and the files of all applications in it. The shelf hands it back as `digest` when it
+  asks again. `SourceCard.digest` is that of the plugin and says nothing about them. A list has no `digest` here.
+- **No bytes** mean one of two things: `digest` is the one that was handed over, and the list is the same; or it is another
+  one, and there is no application at all (`SourceData.is_bare`). `List.read` takes no empty list, and who asked again would ask for ever.
+- `SourceData.apps` has an `AppCard` for each line of the list, in its order. It comes with every answer, also without a list,
+  because windows open and close, and a file of the system can come behind one of the person. So the cards are replaced each
+  time, and what a card did when it was drawn has to be kept with the drawing.
+
+| `AppCard` | |
+|---|---|
+| `note` | what it is, in one line, or "" |
+| `icon` | the word for its picture: a name or a whole path, or "". The shelf hands it to the lens (`PreviewAsk.name`) and does nothing else with it |
+| `digest` | BLAKE3 of the path, a zero byte and the bytes of the file, as 64 small letters and digits. `start` gets the drawn one back |
+| `own` | 0; 1 "changed by you": a file of the person stands before that of the system; 2 "only in your own folder" |
+| `windows` | how many are open: "Open", "2 windows". 0 also when nobody can tell |
+| `window` | what the desktop calls the window, when there is exactly one, else "" |
+| `acts` | what else it offers, in its order: `AppAct { id, title }` |
+
+- **Limits**, which the daemon keeps and the shelf may count on: `note` and each `title` are one line of 200 bytes at most with nothing
+  in it that cannot be seen; `icon` and `AppAct.id` have 1,000 and 200 bytes at most, no `title` is empty; there are 16 `acts` at most. All
+  `apps` of an answer are 4 MB at most, because the shelf hangs up on 16; one that has no room is left out with its line.
+- **What a card does is one value**, `AppDeed`: `AppCard.deed` says what Enter and a click do, with Ctrl it is `.Start`, and an entry
+  of its Actions is `.Act(id)`. The words on the card come from it, it is kept with the drawing, and the drawn one goes to the daemon.
+- **`start {plugin, turn, name, digest, action, value}`**, on the shelf's own channel alone: `name` is the id, `digest` that of the drawn
+  `AppCard`, `action` and `value` are what `AppDeed.asked` makes of the deed and `app_deed` reads again:
+
+| `AppDeed` | `action` | `value` | |
+|---|---|---|---|
+| `.Go(window)` | `go` | the window | goes there while it is still one of this application, and never starts anything instead |
+| `.Start` | `start` | the activation token or "" | starts it, whether it runs or not |
+| `.Act(id)` | `do:ID` | the same | starts this action |
+
+The data of its answer is null. It fails with `APP_CHANGED`, `APP_FAILED`, `WINDOW_GONE` or `ACTION_FAILED`, sentences for the card, or
+with what every request about a plugin can say ("This plugin changed. Look again."). After any of them the shelf asks for the source again.
+
+## Applications: what the daemon does
+
+**Reading** (`pkg/daemon/apps.blood`), at every `source_data` of a plugin with `apps`; nothing is watched, kept or read ahead. For 160
+applications the answer is there after some 4 ms, and the memory for it is given back.
+
+- **Where**: `applications` in `$XDG_DATA_HOME` and in each of `$XDG_DATA_DIRS`, and folders in it, three deep. The first file with an id
+  counts, **whatever it says**: hidden or broken, it takes the application away. A file is opened once, without waiting and through a
+  link too, looked at behind its descriptor and read from it: a plain file of at most 256 KB; 5,000 of them and 16 MB in all.
+- **Left out** is what says so (`Hidden`, `NoDisplay`, `OnlyShowIn`, `NotShowIn`, another `Type`) and what could not start: no `Exec`,
+  one that cannot be read, a program that is not there, a terminal needed and none there. An action of which that is true goes alone.
+- **What is seen** is one line without a character that cannot be seen or that turns the writing, cut at 200 bytes. A file that would
+  break the list is not in it.
+- **The windows** come from Hyprland, once here and once at `go`. A window belongs to an application when its class, or the first one
+  it had, is the id or `StartupWMClass`, in letters large or small, and no other application claims that class.
+- **The question** (`apps_question`): how many, then of each the name, the other words and the kinds, each with its length in front, all
+  u32 LE, up to 1,000,000 bytes. This one function makes it, and it gives the code nothing else: no id, path, window or count.
+- **The answer** (`apps_answer`), of the kind `E`: how many headings, at most six, each with its length; then a u32 for each application,
+  `number | heading << 16`, heading 0 for none. The headings have to be like those of a list. Anything that does not fit, or a number
+  twice, and all of it counts for nothing: "The plugin's answer is broken.", which counts as a failure of the plugin.
+- **What the code leaves out stands behind the others** (`lay`), without a heading: it can hide nothing. The heading `-` of a list means
+  that there is none from this line on.
+- `uses` has the places in the order of the store, the last one with 1, so one number says how often and when.
+
+**Starting** (`pkg/daemon/start.blood`):
+
+1. The id is looked for again by the same rules, and the digest *of the bytes read now* has to be that of the drawn card
+   (`desk_now`), else `APP_CHANGED`. All that follows uses these bytes; the file is not opened again.
+2. `exec_words` takes the line apart: the escapes of the value, the quotes, the field codes. There is no shell, and the words are never
+   put together again. A line that the specification does not allow starts nothing. `DBusActivatable` is not looked at.
+3. With `Terminal=true` there stand before them: `xdg-terminal-exec`, or `$TERMINAL -e`, or the words of an application that is a
+   terminal, the one started most. The first that is there.
+4. The program is looked for in `PATH`, and systemd gets its whole path.
+5. `StartTransientUnit` of the person's systemd, `app-ID@RANDOM.service`, with the properties in `app_unit` **and no others**. The
+   environment is that of systemd, with the activation token. So an application has none of the daemon's limits and goes on without it.
+   In the journal stand only what goes wrong and what the program itself writes. `no-env-expand` keeps systemd from filling in `$HOME`.
+6. `Subscribe` and a match for the `JobRemoved` of this unit go out before the call and are taken back after it. Only a signal of who
+   answered the call counts. `done`: it is counted, and the shelf gets its answer. Another word, no bus or a no: the sentence. **There is
+   no second way**: nothing ever starts inside of Yobu's own service. After 3 s without a word (timer slot 3) a call that was accepted
+   passes for a start and is not counted.
+7. One at a time. The shelf's next request waits for the answer; another start from elsewhere fails.
+8. `go` asks for the windows again: the drawn one has to be there and one of this application. It is not counted.
+
+`scripts/e2e/apps.py` tries all this with made-up applications and a made-up systemd, and `scripts/e2e/nosy` is a plugin that looks for
+what it must not get. After a change of the call, run `scripts/start-check.py` by hand: it asks the real systemd for the same
+properties, to start itself, and compares what it is then with what systemd starts for others.
 
 ## Lists: `yobu.base.List`
 
@@ -328,7 +428,7 @@ program lays every image, whoever made it, and it has three forms:
 | Command | For | In and out |
 |---|---|---|
 | `yobu-plug STARTER` | a `plugin.json`; reading one is a part of the program and needs no image | as `once` |
-| `yobu-plug once DIGEST STARTER` | an action, a new process each time | descriptor 0 the question, 1 the answer, 3 the image |
+| `yobu-plug once DIGEST STARTER` | an action, or applications to be put in order; a new process each time | descriptor 0 the question, 1 the answer, 3 the image |
 | `yobu-plug awake DIGEST STARTER` | looks of cards, one process while the shelf is open | 0 and 1 the bell, 3 the image, 4 and 5 shared memory: 128 KB for the question, 64 KB for the answer |
 
 `STARTER` is the number of the process that starts it.
@@ -371,13 +471,15 @@ itself. The loop calls `Run.turn` when the token given to `Run.start` is ready a
 is `Done`. A turn never waits and does two milliseconds of work at the most: an answer goes through the door
 (`door.blood`) in pieces. The daemon takes nothing apart that a plugin wrote.
 
-- Question: two lengths as u32 LE, then the name of the action and the text. For a `plugin.json` the name is empty.
+- Question: two lengths as u32 LE, then the name of the action and the text. For a `plugin.json` the name is empty, for
+  applications it is `apps`, and what follows is no text (`Ask.apps`).
 - Answer: the length of what follows as u32 LE, `T` and the text, or `F` when the plugin says that it cannot, and exit
   code 0. Of a `plugin.json` the text is its fields: id, name, by, version, about and icon, each with its length in front
   (u16 LE), the icon empty when there is none; then a byte that says what the plugin does, and that. 1, a list: its file.
   2, actions: a byte that counts them, and of each its id, its label, a byte that counts its kinds, and those. 3, looks:
-  the clips they are for, and the names, counted in the same way.
-- `N` instead of `T`: the `plugin.json` has a `yobu` or a `door` above 1, or `apps`, `command`, `mcp` or `secret`. Then
+  the clips they are for, and the names, counted in the same way. 4, applications: nothing more.
+- For applications it is `E` in place of `T`, 32 KB at most, and does not go through the door for texts: `Reply.Apps`.
+- `N` instead of `T`: the `plugin.json` has a `yobu` or a `door` above 1, or `command`, `mcp` or `secret`. Then
   nothing else of it was looked at, and the answer is "Needs a newer Yobu."
 - More than one answer, a byte too many, another exit code or two seconds: nothing of it counts.
 - Limits: text 1 MB, answer 4 MB, image 4 MB, 128 MB of memory, 4 MB of stack, one second of work, two seconds in all.
@@ -408,7 +510,8 @@ system; each other system will need its own wall first.
 
 **The kit** (`kit/`, `pkg/daemon/kit.blood`): `yobu plugin build` lets Blood translate the code, links it with
 `kit/image.c`, which says "there is none" to everything that Blood's runtime asks a system for, and packs the result.
-The files of the kit are inside `yobu`. `door.blood` is written anew from `plugin.json` each time. `kit/clang` stands
+The files of the kit are inside `yobu`. `door.blood` is written anew from `plugin.json` each time; for applications it is always the
+same, `plugins/apps/door.blood`, which with its `package.blood` is a file of the kit as well. `kit/clang` stands
 between Blood and clang and takes three things out of what Blood wrote; it says which.
 
 **The digest of a plugin** (`yobu.base.digest_of`, `yobu plugin digest DIR`) stands for all its files: `plugin.json`, and
@@ -421,7 +524,7 @@ above, which is that of one image. A folder with any other file, or a link in it
 ## Rules for the code
 
 - Toolchain is pinned to 0.0.22. Every gate uses `BLOOD_QUERY_V2_COLD=1` (stale-object bug #2519) and
-  `BLOOD_TOOLCHAIN_AUTO=0`: `blood check`, `blood lint` of `pkg` and of `kit`, `blood test`, `blood build`. The tests of the
+  `BLOOD_TOOLCHAIN_AUTO=0`: `blood check`, `blood lint` of `pkg`, `kit` and `plugins`, `blood test`, `blood build`. The tests of the
   daemon and of `yobu.looks` start the real `build/yobu-plug` with the plugins in `build/test-plugins`: `scripts/build.sh` and
   `scripts/build-test-plugins.sh` come first.
 - `main` has no `fails`: handle every failure. An uncaught failure prints its contents to the journal.
@@ -619,7 +722,10 @@ open a new one comes in at the end where there is room for it, else with the nex
   as there is time for (`App.one_by_one`, `SHARE`), the others come with the next. The light goes on to its icon meanwhile, and
   the field keeps its width (`App.settled`).
 - An entry of a list is an `Item` with the id `e:PLUGIN:TURN:LINE` (`entries.blood`): the row, the ring, scrolling and what
-  was seen know only one kind, and a key for an entry of an older list finds nothing. There are only as many as are near;
+  was seen know only one kind, and a key for an entry of an older list finds nothing. `yobu.base.EntryRef` writes that id and
+  `entry_ref` reads it, nobody else does: so a card says itself which source it is from. A list that is replaced within one turn
+  uses the lines again, so the row is cleared then, and what a key does with an application is kept with the drawing. There are
+  only as many as are near;
   `App.hits` has the numbers of all that were found.
 - The tabs of a list are All and its six largest groups (`list_tabs`), for the emoji also Copied: that one asks the history, as the
   tabs of the clipboard do (`App.asks_history`). A list has no tabs and no cards before it is `ready`: that is when its fonts

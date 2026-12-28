@@ -64,7 +64,7 @@ plugins and the unit only: enable `yobu.service` and add the shortcut and layer 
 A release archive is this repository without its sources: `install.sh` finds the programs in `build/` and does not
 build anything, the rest is as described above. The programs are for x86-64 (v3: Haswell and Zen or newer) and ARM64
 (Armv8.2), built on Ubuntu 24.04 (glibc 2.39). `yobu-plug` is static, and building it needs the C library's static
-archive (Fedora has it in `glibc-static`). The others need Cairo, Pango and libxkbcommon. OpenSSL is inside `yobu`, because
+archive (Fedora has it in `glibc-static`); building the plugins that come with Yobu needs lld. The others need Cairo, Pango and libxkbcommon. OpenSSL is inside `yobu`, because
 distributions differ in the version they have: a fix in OpenSSL therefore needs a new release of Yobu. The `.sha256` file
 beside an archive is for `sha256sum --check`.
 

@@ -1,0 +1,322 @@
+/// Applications: every one here is made up, and so is every folder.
+namespace yobu.daemon
+
+const MADE_NAME: str = "Made \"up\" %f $$HOME"
+fn made_desk() -> Desk {
+    Desk { id: "made.up", path: "/made/up.desktop", name: MADE_NAME, card: yobu.base.AppCard { note: "", icon: "made-up", digest: "", own: 0, windows: 0, window: "", acts: [] } }
+}
+/// The words of a value as it stands in the file.
+fn words_of(line: str) -> Option<Vec<str>> { exec_words(made_desk(), plain(std.bytes.of_str(line))) }
+
+test "applications: the words of a line Exec, and no shell" {
+    let n = MADE_NAME
+    let lines: Vec<(str, Vec<str>)> = [
+        ("prog", ["prog"]), ("prog %f", ["prog"]), ("prog %F a", ["prog", "a"]), ("prog %u", ["prog"]), ("prog %U", ["prog"])
+        ("prog --file=%f", ["prog", "--file="]), ("prog %i", ["prog", "--icon", "made-up"]), ("prog %c", ["prog", n.clone()]), ("prog --name=%c x", ["prog", "--name=$n", "x"])
+        ("prog %k", ["prog", "/made/up.desktop"]), ("prog 100%%", ["prog", "100%"]), ("prog %%f", ["prog", "%f"]), ("prog %d %D %n %N %v %m", ["prog"])
+        (r#"prog "a b""#, ["prog", "a b"]), (r#"prog "" b"#, ["prog", "", "b"]), (r#""/opt/made up/prog" x"#, ["/opt/made up/prog", "x"])
+        // Two rounds: \\ in the file is one \ in the value.
+        (r#"prog "a\\"b""#, ["prog", "a\"b"]), (r#"prog "\\$HOME""#, ["prog", r"$HOME"]), (r#"prog "\\`id\\`""#, ["prog", "`id`"])
+        (r#"prog "a\\\\b""#, ["prog", r"a\b"]), (r#"prog "a\\zb""#, ["prog", r"a\zb"])
+        (r"prog a\sb", ["prog", "a", "b"]), (r#"prog "a\sb""#, ["prog", "a b"]), (r#"prog "a\nb""#, ["prog", "a\nb"]), (r"prog a\nb", ["prog", "a", "b"]), (r"prog a\tb", ["prog", "a", "b"])
+        // Nothing of this means anything.
+        (r"prog $HOME ${HOME} $(id) `id`", ["prog", r"$HOME", r"${HOME}", r"$(id)", "`id`"]), ("prog a;id", ["prog", "a;id"])
+        ("prog a | id && id > /tmp/x # c", ["prog", "a", "|", "id", "&&", "id", ">", "/tmp/x", "#", "c"]), ("prog ~ *", ["prog", "~", "*"])
+        ("sh -c 'echo %c; id'", ["sh", "-c", "echo $n; id"]), (r#"sh -c "echo \\$1" x"#, ["sh", "-c", r"echo $1", "x"])
+        ("env A=b prog %U", ["env", "A=b", "prog"]), ("prog @@u %U @@", ["prog", "@@u", "@@"]), (r#"prog 'a'"b"c"#, ["prog", "abc"])
+        ("prog \u{202e}\u{200b}", ["prog", "\u{202e}\u{200b}"]), ("prog 'it is'", ["prog", "it is"]), ("a".repeat(200000), ["a".repeat(200000)])
+    ]
+    let wrong: Vec<str> = []
+    for (line, words) in lines { if words_of(line) != .Some(words.clone()) { wrong.push(line[0..std.num.min(line.len(), 60)].clone()) } }
+    for line in ["prog %x", "prog %", "prog a%zb", "prog --x%i", "prog \"a", "prog 'a", r"prog a\\", r#"prog "a\\""#, "", "   ", "\"\"", "%f", "%i", "A=b prog", "prog \"%", "prog \"a%\""] {
+        if words_of(line) is .Some(_) && line != "%i" { wrong.push(line.clone()) }
+    }
+    assert wrong == []
+    let many = words_of("prog${" x".repeat(100000)}") ?? []
+    assert many.len() == 100001 && many[100000] == "x"
+}
+
+test "applications: a small file cannot make a line that has no end" {
+    // A name and a path of any length can be put in thousands of times.
+    let d = made_desk()
+    d.name = "n".repeat(100000)
+    assert exec_words(d, "prog %c %c") is .Some(_) && exec_words(d, "prog ${"%c".repeat(80000)}") is .None
+    d.card.icon = "i".repeat(1000)
+    assert exec_words(d, "prog${" %i".repeat(80000)}") is .None && exec_words(made_desk(), "prog ${"%k".repeat(80000)}") is .None
+}
+
+fn made_here(move dirs: Vec<str>) -> Here { Here { dirs, path: ["/usr/bin", "/bin"], ways: ways_of("tr_TR.UTF-8@x"), desktops: ["Made", "Hyprland"] } }
+const HEAD: str = "[Desktop Entry]\nType=Application\n"
+
+fn ways(s: str) -> Vec<str> { [std.text.from_utf8_lossy(w) for w in ways_of(s)] }
+fn desk_from(file: str) -> Option<Desk> { desk_of("a", "/a", std.bytes.of_str(file), made_here([])) }
+fn name(file: str) -> str { if desk_from("${HEAD}Exec=true\n$file") is .Some(d) { d.shown } else { "none" } }
+fn there(file: str) -> bool { desk_from(file) is .Some(_) }
+fn acts(file: str) -> Vec<str> { if desk_from("${HEAD}Name=A\nExec=true\n$file") is .Some(d) { [("${x.id}=${x.name}") for x in d.acts] } else { ["none"] } }
+
+test "applications: names in the language of the desktop, the best one first" {
+    assert ways("tr_TR.UTF-8@x") == ["tr_TR@x", "tr_TR", "tr@x", "tr"] && ways("en_US.UTF-8") == ["en_US", "en"] && ways("de") == ["de"]
+    for none in ["", "C", "C.UTF-8", "POSIX"] { assert ways(none).is_empty() }
+    assert name("Name=Plain\nName[tr]=Bir\nName[tr_TR]=Two\nName[de]=Drei\n") == "Two" && name("Name[tr_TR@x]=X\nName=Plain\nName[tr]=Bir\n") == "X"
+    assert name("Name[de]=Drei\nName=Plain\n") == "Plain" && name("Name[tr]=Bir\n") == "Bir" && name("Name[de]=Drei\n") == "none" && name("Name[tr=x\nName=Plain\n") == "Plain"
+    let all = desk_of("a", "/a", std.bytes.of_str("${HEAD}Exec=true\nName=N\nGenericName=General\nGenericName[tr]=Genel\nKeywords=one;two;\nKeywords[tr]=bir;iki iki;\nComment=Said\nComment[tr]=Dedi\n"), made_here([])) ?? return assert false
+    assert all.words == "Genel bir iki iki" && all.card.note == "Dedi"
+    let bare = desk_of("a", "/a", std.bytes.of_str("${HEAD}Exec=true\nName=N\nGenericName=General\n"), made_here([])) ?? return assert false
+    assert bare.card.note == "General" && bare.words == "General"
+}
+
+test "applications: what is not to be shown" {
+    let full = "${HEAD}Name=A\nExec=true\n"
+    assert there(full) && there("# a line\n\n${full.replace("\n", "\r\n")}") && there("${full}OnlyShowIn=Other;Hyprland;\nNotShowIn=GNOME;\n") && there("${full}Hidden=false\nNoDisplay=false\n")
+    let wrong: Vec<str> = []
+    for more in ["Hidden=true", "NoDisplay=true", "NoDisplay = true ", "Type=Link", "OnlyShowIn=Other;", "NotShowIn=Made;", "OnlyShowIn=", "X=\0"] { if there("$full$more\n") { wrong.push(more.clone()) } }
+    for bad in ["", "[Desktop Entry]\nName=A\nExec=true\n", "Type=Application\nName=A\nExec=true\n", "${HEAD}Name=A\n", "${HEAD}Exec=true\n", "${HEAD}Name=A\nExec=\n", "[Other]\n$full[Desktop Entry]\nX=1\n"] {
+        if there(bad) { wrong.push(bad.clone()) }
+    }
+    assert wrong == []
+    // Only its own group speaks for it.
+    assert there("$full\n[Other]\nHidden=true\n") && there("$full\n[Desktop Entry]\nHidden=true\n")
+}
+
+test "applications: what else one offers" {
+    let two = "[Desktop Action new]\nName=New window\nName[tr]=Yeni\nExec=true --new\n[Desktop Action old]\nExec=true\nName=Old\n"
+    assert acts("Actions=old;new;gone;old;\n$two") == ["old=Old", "new=Yeni"] && acts(two).is_empty() && acts("Actions=new;\n[Desktop Action new]\nExec=true\n").is_empty()
+    let many = ""
+    let names = ""
+    for i in 0..40 { names.push("a$i;"); many.push("[Desktop Action a$i]\nName=$i\nExec=true\n") }
+    assert acts("Actions=$names\n$many").len() == 16
+}
+
+fn put_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+fn app_file(name: str, more: str) -> str { "${HEAD}Name=$name\nExec=true\n$more" }
+
+test "applications: the first file with an id counts, whatever it says" {
+    provide { std.sys.SystemFs, std.os.Libc, std.os.FdAtSys } {
+        let dir: str = std.os.temp_dir("/tmp", "yobu_apps")?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        let (mine, sys, last) = ("$dir/mine/applications", "$dir/sys/applications", "$dir/last/applications")
+        for (path, name) in [("$mine/only", "Only"), ("$mine/both", "Mine"), ("$sys/both", "System"), ("$last/both", "Last"), ("$sys/plain", "Plain"), ("$sys/one/two/three/deep", "Deep"), ("$sys/one/two/three/four/deeper", "Deeper"), ("$sys/.dot/x", "Dot")] {
+            put_file("$path.desktop", app_file(name, ""))?
+        }
+        // A person takes one away; a broken one takes away what is behind it.
+        put_file("$mine/taken.desktop", "[Desktop Entry]\nHidden=true\n")?
+        put_file("$sys/taken.desktop", app_file("Taken", ""))?
+        put_file("$sys/broken.desktop", "nothing")?
+        put_file("$last/broken.desktop", app_file("Behind", ""))?
+        // Two files of the person make no "changed by you".
+        put_file("$mine/two/same.desktop", app_file("First", ""))?
+        put_file("$mine/two-same.desktop", app_file("Second", ""))?
+        let h = made_here(["$dir/mine", "$dir/sys", "$dir/last", "$dir/nothing"])
+        let all = all_desks(h)
+        let got = [("${d.id}:${d.shown}:${d.card.own}") for d in all]
+        assert got.len() == 5 && got[0] == "both:Mine:1" && got[1] == "one-two-three-deep:Deep:0" && got[2] == "only:Only:2" && got[3] == "plain:Plain:0" && got[4].starts_with("two-same:") && got[4].ends_with(":2")
+        // Found again by its id alone, and only with the digest that was drawn.
+        for d in all {
+            let now = desk_now(h, d.id, d.card.digest) ?? return assert false
+            assert now.shown == d.shown && now.path == d.path && desk_now(h, d.id, "0".repeat(64)) is .None
+        }
+        for id in ["", "taken", "broken", "gone", "../sys/applications/plain", "one/two/three/deep", "one-two-three-four-deeper", ".dot-x"] { assert desk_now(h, id, all[3].card.digest) is .None }
+        // The same bytes at another place are another application.
+        put_file("$mine/plain.desktop", app_file("Plain", ""))?
+        assert desk_now(h, "plain", all[3].card.digest) is .None
+    }
+}
+
+test "applications: one bad file breaks nothing" {
+    provide { std.sys.SystemFs, std.os.Libc, std.os.FdAtSys } {
+        let dir: str = std.os.temp_dir("/tmp", "yobu_apps")?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        let at = "$dir/applications"
+        put_file("$at/good.desktop", app_file("Good", ""))?
+        put_file("$at/lines.desktop", app_file(r"Two\nlines\tand | a sign \\", "Comment=\\n\n"))?
+        put_file("$at/turned.desktop", app_file("\u{202e}Turned\u{200b}\u{2066}", "Keywords=\u{202e};a|b;\n"))?
+        put_file("$at/signs.desktop", app_file("...", ""))?
+        put_file("$at/---.desktop", app_file("...", ""))?
+        put_file("$at/long.desktop", app_file("é".repeat(5000), "Comment=${"ş".repeat(5000)}\nKeywords=${"ü".repeat(5000)}\nIcon=${"i".repeat(1001)}\n"))?
+        put_file("$at/back\\x2dslash.desktop", app_file("Back", ""))?
+        put_file("$at/ space .desktop", app_file("Space", ""))?
+        put_file("$at/tab\there.desktop", app_file("Tab", ""))?
+        put_file("$at/turn\u{202e}.desktop", app_file("Turn", ""))?
+        put_file("$at/.desktop", app_file("Nothing", ""))?
+        put_file("$at/just.desktop", "${app_file("Just", "")}#${"x".repeat(262144 - 1 - app_file("Just", "").len())}")?
+        put_file("$at/more.desktop", "${app_file("More", "")}#${"x".repeat(262144 - app_file("Just", "").len())}")?
+        std.sys.Fs.write("$at/bytes.desktop", b"[Desktop Entry]\nType=Application\nName=By\xff\xfetes\nExec=true\n")?
+        std.sys.Fs.symlink("$at/loop.desktop", "$at/loop.desktop")?
+        std.sys.Fs.symlink("/dev/zero", "$at/zero.desktop")?
+        std.sys.Fs.symlink("$at/good.desktop", "$at/linked.desktop")?
+        std.sys.Fs.make_dir_all("$at/folder.desktop")?
+        put_file("$at/gone.desktop", app_file("Gone", "").replace("true", "$dir/nothing"))?
+        put_file("$at/tried.desktop", app_file("Tried", "TryExec=yobu-made-up-nothing\n"))?
+        put_file("$at/line.desktop", app_file("Line", "").replace("true", "true \"a"))?
+        put_file("$at/act.desktop", app_file("Act", "Actions=a;b;c;\n[Desktop Action a]\nName=A\nExec=true a\n[Desktop Action b]\nName=B\nExec=true \"\n[Desktop Action c]\nName=C\nExec=$dir/nothing\n"))?
+        let all = all_desks(made_here([dir.clone()]))
+        let ids = [d.id.clone() for d in all]
+        assert ids == ["act", r"back\x2dslash", "bytes", "good", "just", "lines", "linked", "long", "signs", "turned"]
+        assert all[0].card.acts.len() == 1 && all[0].card.acts[0].id == "a" && all[7].shown.len() == 200 && all[7].card.note.len() == 200 && all[7].words.len() == 800 && all[7].card.icon == ""
+        assert all[5].shown == r"Two lines and a sign \" && all[5].card.note == "" && all[8].shown == "signs" && all[9].shown == "Turned" && all[9].words == "a b"
+        // Whatever stands in them, a list takes the result, line for line.
+        let laid = lay(all, [], [])
+        let l = yobu.base.List.read(laid.list.view_of())?
+        assert l.len() == 10 && laid.cards.len() == 10
+        for i in 0..10u64 { assert l.text(i.to_u32()) == ids[i] && l.plain(i.to_u32()) }
+    }
+}
+
+test "applications: 5,001 files, and more than there is room for" {
+    provide { std.sys.SystemFs, std.os.Libc, std.os.FdAtSys } {
+        let dir: str = std.os.temp_dir("/tmp", "yobu_apps")?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        std.sys.Fs.make_dir_all("$dir/applications")?
+        let more = "Keywords=${"word ".repeat(200)}\nComment=${"note ".repeat(50)}\n"
+        for i in 0..5001 { std.sys.write_text("$dir/applications/a$i.desktop", app_file("Name $i", more))? }
+        let all = all_desks(made_here([dir.clone()]))
+        assert all.len() == 5000
+        let (asked, n) = apps_question(all)
+        assert n < 5000 && n > 900 && asked.len() <= 1000000
+        let laid = lay(all, [], [])
+        assert laid.list.len() <= 1048576 && laid.list.len() > 1047000 && (yobu.base.List.read(laid.list.view_of())?).len() == laid.cards.len()
+    }
+}
+
+/// Without files, for what comes after the reading.
+fn four() -> Vec<Desk> {
+    let out: Vec<Desk> = []
+    for (id, name, kinds, class) in [("a", "Ada", "Network;", ""), ("b", "Bob", "Game;", "Made"), ("c", "Cem", "", "made"), ("d", "Dora", "Audio;", "d")] {
+        let d = Desk { id: id.clone(), path: "/x/$id", kinds: kinds.clone(), class: class.clone(), ..made_desk() }
+        d.shown = name.clone()
+        d.words = "word"
+        d.card.digest = id.repeat(64)
+        out.push(d)
+    }
+    out
+}
+
+test "applications: the plugin is told names, words and kinds, and nothing else" {
+    let all = four()
+    all[0].card.windows = 3
+    all[0].card.window = "0xsecret"
+    all[0].card.note = "a note"
+    let (asked, n) = apps_question(all)
+    let want = std.bytes.Bytes.new()
+    want.push_u32_le(4)
+    for d in all { push_sized(mut want, d.shown); push_sized(mut want, d.words); push_sized(mut want, d.kinds) }
+    assert n == 4 && asked.view_of() == want.view_of() && apps_question([]).0.view_of() == [0, 0, 0, 0]
+}
+
+fn said(heads: Vec<str>, placed: Vec<u32>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(heads.len().to_u32())
+    for h in heads { out.push_u32_le(h.len().to_u32()); out.push_str(h) }
+    for p in placed { out.push_u32_le(p) }
+    out.into_vec()
+}
+const H1: u32 = 65536
+
+test "applications: a bad answer is no answer" {
+    let good = said(["Games", "Sound"], [2 * H1 + 3, H1 + 1, 0])
+    let (heads, placed) = apps_answer(good, 4) ?? return assert false
+    assert heads == ["Games", "Sound"] && placed == [(3, 2), (1, 1), (0, 0)]
+    assert apps_answer(said([], []), 4) is .Some(_) && apps_answer(said(["One", "Two", "Three", "Four", "Five", "Six"], [6 * H1]), 4) is .Some(_)
+    for cut in 1..good.len() { if cut != good.len() - 4 && cut != good.len() - 8 && cut != good.len() - 12 { assert apps_answer(good[0..cut], 4) is .None } }
+    let bad: Vec<Vec<u8>> = [
+        [], said([], [4]), said([], [0, 0]), said([], [H1]), said(["Games"], [2 * H1]), said(["1a", "2a", "3a", "4a", "5a", "6a", "7a"], []), said(["Games", "Games"], [])
+        said([""], []), said(["-"], []), said(["a\tb"], []), said(["a\nb"], []), said(["a\n"], []), said(["a\u{202e}"], []), said(["All"], []), said(["Yobu"], []), said(["Favorites"], []), said(["x".repeat(1001)], [])
+        [255, 255, 255, 255], [1, 0, 0, 0, 255, 255, 255, 255], [1, 0, 0, 0, 1, 0, 0, 0, 255]
+    ]
+    let wrong: Vec<u64> = []
+    for i in 0..bad.len() { if apps_answer(bad[i], 4) is .Some(_) { wrong.push(i) } }
+    assert wrong == []
+}
+
+fn laid_out(heads: Vec<str>, placed: Vec<(u64, u64)>) -> Vec<str> {
+    let laid = lay(four(), heads, placed)
+    let .Ok(l) = (try yobu.base.List.read(laid.list.view_of())) else { return ["no list"] }
+    [("${l.text(i.to_u32())}${l.group(i.to_u32())}${laid.cards[i].digest[0..1]}") for i in 0..l.len()]
+}
+test "applications: the code cannot hide one, and the list says where each stands" {
+    assert laid_out([], []) == ["aa", "bb", "cc", "dd"]
+    // One without a heading in between, and two that were left out at the end.
+    assert laid_out(["Games", "Sound"], [(3, 2), (0, 0), (1, 1)]) == ["dSoundd", "aa", "bGamesb", "cc"]
+    let none = lay([], [], [])
+    assert none.list.is_empty() && none.cards.is_empty() && none.digest.len() == 64
+    // Another file, another order or another heading is another list; an open window is none.
+    let base = lay(four(), ["Games"], [(0, 1)]).digest
+    let all = four()
+    all[2].card.windows = 1
+    assert lay(all.clone(), ["Games"], [(0, 1)]).digest == base
+    all[2].card.digest = "e".repeat(64)
+    assert lay(all, ["Games"], [(0, 1)]).digest != base && lay(four(), ["Sound"], [(0, 1)]).digest != base && lay(four(), ["Games"], [(1, 1)]).digest != base
+}
+
+fn count(raw: str) -> Vec<str> {
+    let all = four()
+    count_windows(mut all, windows_in(std.bytes.of_str(raw)) ?? [])
+    [("${d.card.windows}${d.card.window}") for d in all]
+}
+fn win(class: str, first: str, at: str) -> str { "{\"address\":\"$at\",\"title\":\"\",\"class\":\"$class\",\"initialClass\":\"$first\"}" }
+test "applications: windows, and only of one that is meant for sure" {
+    assert count("{}") == ["0", "0", "0", "0"] && count("[]") == ["0", "0", "0", "0"] && count("[{") == ["0", "0", "0", "0"]
+    assert count("[${win("A", "x", "0x1")},${win("x", "D", "0x2")}]") == ["10x1", "0", "0", "10x2"]
+    // Two of them, one that two claim, one of nobody, and an address that is none.
+    assert count("[${win("a", "", "0x1")},${win("a", "", "0x2")},${win("made", "made", "0x3")},${win("", "", "0x4")},${win("d", "", "0x4 })")}]") == ["2", "0", "0", "1"]
+}
+
+/// What client 1 has got since the last time: the line, and the bytes behind it.
+fn App.got(mut a: App) -> str { let o = std.mem.take(mut a.peers[1].out); std.text.join([std.text.from_utf8_lossy(x) for x in o], "") }
+/// Asks for the applications and has the plugin say `reply`.
+fn App.sorted_by(mut a: App, more: str, reply: Reply) -> str needs { Sys } fails { yobu.base.Fault, std.NotFound } {
+    let first = hears(mut a, 1, "source_data", "${a.the_one()?}$more")
+    if first != "later" || a.reading.len() != 1 { return first }
+    a.apps_sorted(2, reply)
+    // Whatever else comes for it finds nobody.
+    a.apps_sorted(2, .Apps([]))
+    a.got()
+}
+
+test "applications: read and put in order at each opening, and no answer of the plugin is taken in part" {
+    provide { std.Unsafe, Real } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = at_home(dir.path())?
+        for (name, value) in [("XDG_DATA_DIRS", "${dir.path()}/system"), ("PATH", "/usr/bin")] { env = env.set(name, value)? }
+        provide { std.sys.Env.Fixed(env) } {
+            let a = an_app(dir.path())?
+            defer no_app(move a)
+            ours_ready(mut a)
+            let l = a.looks_at("yobu/app.yobu.applications")?
+            assert a.says_yes(1, l.look, l.digest).contains("turn") && a.got() != "a"
+            // None at all: no bytes, but a digest.
+            let none = std.json.decode<yobu.base.Reply>(a.sorted_by("", .Apps(said([], [])))?)?
+            let bare = std.json.decode<yobu.base.SourceData>(none.data)?
+            assert bare.is_bare("") && !bare.is_bare(bare.digest) && bare.apps.is_empty()
+
+            for (id, more) in [("one", "Comment=The first\n"), ("two", "")] { put_file("${dir.path()}/system/applications/$id.desktop", app_file("Made $id", more))? }
+            let whole = a.sorted_by("", .Apps(said(["Games"], [H1 + 1, 0])))?
+            let cut = whole.find("\n") ?? 0
+            let line = whole[0..cut].clone()
+            let list = whole[cut + 1..].clone()
+            let data = std.json.decode<yobu.base.SourceData>(std.json.decode<yobu.base.Reply>(line)?.data)?
+            assert list == "two\tMade two\t\tGames\none\tMade one\t\t-\n" && data.size == list.len() && data.apps.map(|c| c.note.clone()) == ["", "The first"] && data.uses.is_empty()
+            // The most used, and the last used of two, comes first. What it has already does not come again, but the cards do.
+            let starts: [(str, i64); 4] = [("two", 1), ("one", 2), ("two", 3), ("gone", 4)]
+            for (id, at) in starts { a.store.entry_used(FIRST, use_of(id), at)? }
+            let again = a.sorted_by(",\"digest\":\"${data.digest}\"", .Apps(said(["Games"], [H1 + 1, 0])))?
+            let now = std.json.decode<yobu.base.SourceData>(std.json.decode<yobu.base.Reply>(again)?.data)?
+            assert now.size == 0 && now.digest == data.digest && !now.is_bare(data.digest) && now.apps == data.apps
+            assert now.uses.map(|u| "${u.entry} ${u.times}") == ["${yobu.base.hex(use_of("two"))} 3", "${yobu.base.hex(use_of("gone"))} 2", "${yobu.base.hex(use_of("one"))} 1"]
+
+            // It is switched off, or another one, before its answer comes.
+            let old = a.the_one()?
+            assert hears(mut a, 1, "source_data", old) == "later" && hears(mut a, 1, "plugin_switch", "$old,\"active\":false") == "null" && a.got() != "a"
+            a.apps_sorted(2, .Apps(said([], [])))
+            assert a.got().contains(CHANGED_PLUGIN) && a.reading.is_empty() && hears(mut a, 1, "plugin_switch", "${a.the_one()?},\"active\":true") == "null" && a.got() != "a"
+            // What this system cannot do does not count against it. Three bad answers do, and then it is off.
+            for why in [NO_START, OLD_CPU, OTHER, NO_START] { assert a.sorted_by("", .Failed(why.clone()))?.contains("\"error\":\"$why\"") }
+            for reply in [Reply.Apps(said([], [2])), Reply.Failed(ENDED.clone()), Reply.Apps([])] { assert a.rows()?[0].contains("|on|") && a.got() != "a" && a.sorted_by("", reply)?.contains("\"ok\":false") }
+            assert a.rows()? == ["yobu/app.yobu.applications|Applications|off|false|Switched off: it failed three times today."]
+        }
+    }
+}
