@@ -132,7 +132,12 @@ pub fn App.fetch_for(mut a: App, into: Into) needs { Sys } fails { std.os.Errno 
 }
 
 pub fn App.at_clips(a: App) -> bool { a.src < a.sources.len() && a.sources[a.src].card.plugin == 0 }
-fn App.at_list(a: App) -> bool { a.src < a.sources.len() && a.sources[a.src].card.plugin != 0 }
+fn App.at_list(a: App) -> bool { a.src < a.sources.len() && a.sources[a.src].card.plugin > 0 }
+/// Where the shelf opens: at the first source that has cards of its own.
+fn App.home(a: App) -> u64 {
+    for i in 0..a.sources.len() { if a.sources[i].card.plugin >= 0 { return i } }
+    0
+}
 /// Whether what is shown now comes from the history: at the clipboard, or under a tab of clips at another source.
 fn App.asks_history(a: App) -> bool { a.at_clips() || a.at_list() && a.kind() != "" }
 /// The kind and the group that the chosen tab is for.
@@ -187,7 +192,7 @@ pub fn App.sources_came(mut a: App, r: yobu.base.Reply) needs { Sys } fails { st
     }
     a.news = s.news.clone()
     a.news.retain(|n| !a.told.contains(n))
-    a.src = to ?? 0
+    a.src = to ?? a.home()
     // What was counted, and the skin tone, may be others. Of a list that is on its way nobody knows which it brings.
     for i in 0..a.sources.len() { if a.sources[i].list is .Some(_) || a.talk.lists.contains((a.sources[i].card.plugin, a.sources[i].card.turn)) { a.ask_list(i, a.sources[i].card.digest.clone()) } }
     if same {} else if to is .Some(i) && (a.at_clips() || a.sources[i].list is .Some(_)) || !a.open {
@@ -201,7 +206,7 @@ pub fn App.sources_came(mut a: App, r: yobu.base.Reply) needs { Sys } fails { st
 
 /// Has the list of source `i` sent, unless it is here or on its way, and the fonts for it loaded meanwhile.
 pub fn App.want_list(mut a: App, i: u64) needs { Sys } {
-    if i >= a.sources.len() || a.sources[i].card.plugin == 0 { return }
+    if i >= a.sources.len() || a.sources[i].card.plugin <= 0 { return }
     if a.sources[i].card.name == EMOJI { let _ = a.s.fonts.await(FACE, Type {}) }
     if a.sources[i].list is .Some(_) { a.make_ready(i); return }
     if !a.talk.lists.contains((a.sources[i].card.plugin, a.sources[i].card.turn)) { a.ask_list(i, "") }
@@ -238,13 +243,9 @@ pub fn App.source_came(mut a: App, r: yobu.base.Reply, list: std.bytes.Bytes) ne
         return
     }
 }
-/// Whether the card `id` is for a line of the list of source `i`.
-fn App.is_of(a: App, id: str, i: u64) -> bool {
-    if yobu.base.entry_ref(id) is .Some(e) { e.plugin == a.sources[i].card.plugin && e.turn == a.sources[i].card.turn } else { false }
-}
-/// Whether such a card is in the row, or is still to see although the last letter has emptied it.
+/// Whether a card of source `i` is in the row, or is still to see although the last letter has emptied it.
 fn App.shows_list(a: App, i: u64) -> bool {
-    a.items.any(|x| a.is_of(x.id, i)) || a.sight.cards.any(|x| a.is_of(x.1, i)) || a.sight_was.cards.any(|x| a.is_of(x.1, i))
+    a.items.any(|x| a.card_source(x.id) == .Some(i)) || a.sight.cards.any(|x| a.card_source(x.1) == .Some(i)) || a.sight_was.cards.any(|x| a.card_source(x.1) == .Some(i))
 }
 /// Once the fonts for the list of source `i` are there: leaves out the emoji that they have no picture for, and shows it.
 fn App.make_ready(mut a: App, i: u64) needs { Sys } {
