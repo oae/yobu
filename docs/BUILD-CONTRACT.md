@@ -214,6 +214,7 @@ It keeps `url-previews/<BLAKE3 of the URL>.json` and `.bgra`; the daemon deletes
 - **A config.toml that is there and cannot be read** may say that the clipboard is off. So nothing is copied until it can
   (`App.unread`), at the start and after a broken edit alike; the clips that there are can be used, and the other settings stay
   as they were. `status`, `query` and the tray say why.
+- `[search_all]` says who takes part in "Search all" and in which order: see "Search all: the types". The daemon has no use for it.
 - The daemon looks whether the file has changed before every copy and every request that depends on it (`App.refresh`). It does
   not watch it.
 - Clips whose time is over go when a new one comes, and when the shelf was opened, once a day (`App.shelf_opens`).
@@ -408,6 +409,44 @@ applications the answer is there after some 4 ms, and the memory for it is given
 `scripts/e2e/apps.py` tries all this with made-up applications and a made-up systemd, and `scripts/e2e/nosy` is a plugin that looks for
 what it must not get. After a change of the call, run `scripts/start-check.py` by hand: it asks the real systemd for the same
 properties, to start itself, and compares what it is then with what systemd starts for others.
+
+## Search all: the types
+
+One search over all sources that are switched on, in a place of its own. The daemon has a card for the place and counts clips, and that
+is all it knows of it. Who takes part and in which order the shelf reads in config.toml. The row and the page of the settings ask the
+same functions for it, `pkg/base/search_all.blood`.
+
+- **The place is a source without cards of its own**: `search_all_card()`, the first in `sources` when two or more others are switched
+  on, whether they take part or not. With one or none it is not there. Its `plugin` is `ALL_OF_THEM` (-2), which no install ever is:
+  above 0 is an install, 0 the clipboard, and -1 is nobody (`App.here`). It has no `turn`, no `number` (its key is Alt+A) and no `ability`.
+- **A card in its row says itself which source it is from**, by its id as everywhere: a number is a clip, `e:PLUGIN:TURN:LINE` an entry or
+  an application. No id has -2 in it, `Item` has no field for this, and there is no request for it.
+- **`total`** in the answer to `query` is for the tab of the clipboard; the shelf counts the hits of lists itself. It is there only when
+  `count` asked for it. For one letter and 4,000 clips the number takes 1.2 ms, as long as a word a tenth of that: 24 clips with it are
+  some 0.8 ms slower than 100 without it. When fewer clips came than were asked for, that is the number and nothing is counted.
+
+| `[search_all]`, `Config.search_all` | Names, as `SourceCard.name` has them: where from, then the id |
+|---|---|
+| `order` | who gets the first turn, and so on. Whoever is not in it comes behind, by the number in the bar |
+| `without` | those that are switched off there |
+| `with` | those of the `locked` ones that are switched on there |
+
+A name stays the same over updates, and the same id from elsewhere is another name. One that is switched off in Plugins, or not there
+any more, keeps its place for the day it comes back. Each list has 256 names of 300 bytes at most, without control characters; when
+there would be more, `put` and `turn` leave out names without a row first. As with every setting, a file that breaks this is not
+read at all, and then nothing is copied either. So the page changes the three only through these functions:
+
+| `there` is all of `sources`, as the daemon gave it | |
+|---|---|
+| `SourceCard.searched_here(c)` | whether its hits can stand there at all: the clipboard, lists and applications, which are searched on this computer in what is here already. A new ability has to say so there; the place itself is none |
+| `SearchAll.rows(there)` | the rows of the page: everybody who can take part, in the person's order |
+| `SearchAll.has(c)` | the switch of the row, and whether it takes part |
+| `SearchAll.taking(there)` | those that take part, in the order of their turns |
+| `SearchAll.put(there, name, to)` | moves a row to the place `to` among the rows, where it is then. Beyond the last row is the last |
+| `SearchAll.turn(there, name, on)` | the switch was used |
+
+- **`SourceCard.locked`** is for a source that may have to be unlocked for each search, as a vault of passwords. It has a row like the others,
+  but its switch is off until the person turns it on there (`with`). No ability of today sets it, and the daemon never does.
 
 ## Lists: `yobu.base.List`
 

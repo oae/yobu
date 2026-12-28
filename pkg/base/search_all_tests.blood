@@ -1,0 +1,130 @@
+/// "Search all": who takes part, in which order, and what the file keeps of it.
+namespace yobu.base
+
+const EMO: str = "yobu/app.yobu.emoji"
+const APPS: str = "yobu/app.yobu.applications"
+fn one_source(name: str, number: i64) -> SourceCard {
+    let ability = if name == "clips" { "" } else if name == APPS { "apps" } else { "list" }
+    SourceCard { plugin: if name == "clips" { 0 } else { number }, turn: 1, name: name.clone(), title: "Made up", by: "Sample", icon: "", number, ability: ability.clone(), digest: "" }
+}
+/// The answer to `sources` when these are switched on: the place itself stands before them.
+fn switched_on(names: Vec<str>) -> Vec<SourceCard> {
+    let out = [search_all_card()]
+    for i in 0..names.len() { out.push(one_source(names[i], i.to_i64() + 1)) }
+    out
+}
+fn four() -> Vec<SourceCard> { switched_on(["clips", "folder/a", EMO, "folder/b"]) }
+fn in_a_row(xs: Vec<SourceCard>) -> str { std.text.join([x.name.clone() for x in xs], " ") }
+
+test "Search all: without a setting it is clipboard, emoji, applications, and the others as they stand in the bar" {
+    let s = SearchAll {}
+    assert in_a_row(s.taking(switched_on(["clips", "folder/a", APPS, "folder/b", EMO]))) == "clips $EMO $APPS folder/a folder/b"
+    assert in_a_row(s.taking(switched_on(["folder/a"]))) == "folder/a" && s.taking([]).is_empty()
+}
+test "Search all: only what is searched on this computer takes part, and the place itself is no part of it" {
+    let there = four()
+    for ability in ["actions", "later", ""] { let x = one_source("folder/x", 9); x.ability = ability.clone(); there.push(x) }
+    let s = SearchAll {}
+    assert in_a_row(s.rows(there)) == "clips $EMO folder/a folder/b" && s.taking(there) == s.rows(there)
+    // Nor does it get a place in the file.
+    s.put(there, "folder/x", 0)
+    s.put(there, SEARCH_ALL, 0)
+    s.put(there, "folder/gone", 0)
+    assert s == SearchAll {}
+    // Somebody wrote it there, or it was a list once.
+    assert in_a_row(SearchAll { order: ["folder/x", SEARCH_ALL, "clips"] }.rows(there)) == "clips folder/a $EMO folder/b"
+}
+test "Search all: the order lives on while a source is away, and a new one comes last" {
+    let s = SearchAll {}
+    s.put(four(), "folder/b", 0)
+    assert in_a_row(s.rows(four())) == "folder/b clips $EMO folder/a"
+    // b is switched off in Plugins, and somebody moves the others about.
+    let three = switched_on(["clips", "folder/a", EMO])
+    s.put(three, EMO, 0)
+    assert in_a_row(s.rows(three)) == "$EMO clips folder/a" && in_a_row(s.rows(four())) == "folder/b $EMO clips folder/a"
+    assert in_a_row(s.rows(switched_on(["folder/c", "clips", "folder/a", EMO, "folder/b"]))) == "folder/b $EMO clips folder/a folder/c"
+}
+test "Search all: every place can be reached from every other, and what is away stays where it was" {
+    let start: Vec<str> = ["gone/1", "clips", "gone/2", "folder/a", EMO, "folder/b", "gone/3"]
+    for from in 0u64..4 { for to in 0u64..5 {
+        let s = SearchAll { order: start.clone() }
+        let was = s.rows(four())
+        s.put(four(), was[from].name, to)
+        let now = s.rows(four())
+        assert now[std.num.min(to, 3)] == was[from] && s.order.len() == 7
+        // Only this one has moved.
+        now.retain(|x| x.name != was[from].name)
+        let others = [x.clone() for x in was if x.name != was[from].name]
+        assert now == others && [x.clone() for x in s.order if x.starts_with("gone/")] == ["gone/1", "gone/2", "gone/3"]
+        // Dropped where it was taken up it has not moved, not among those that nobody sees either.
+        assert (s.order == start) == (from == std.num.min(to, 3))
+    } }
+    let s = SearchAll { order: start.clone() }
+    s.put(four(), "clips", 3)
+    assert s.order == ["gone/1", "gone/2", "folder/a", EMO, "folder/b", "gone/3", "clips"]
+    s.put(four(), "clips", 1)
+    assert s.order == ["gone/1", "gone/2", "folder/a", "clips", EMO, "folder/b", "gone/3"]
+}
+test "Search all: a switch is remembered by name, once" {
+    let s = SearchAll {}
+    for _ in 0..2 { s.turn(four(), EMO, false) }
+    assert s.without == [EMO] && in_a_row(s.taking(four())) == "clips folder/a folder/b" && s.rows(four()).len() == 4
+    // Also while it is switched off in Plugins, or another one is.
+    s.turn(switched_on(["clips"]), "clips", false)
+    s.turn(switched_on(["clips"]), "folder/gone", false)
+    assert s.without == [EMO, "clips"] && in_a_row(s.taking(four())) == "folder/a folder/b"
+    s.turn(four(), EMO, true)
+    s.turn(four(), "clips", true)
+    assert s == SearchAll {}
+}
+test "Search all: one that has to be unlocked has a row, and takes part only once it is switched on there" {
+    let there = four()
+    there[2].locked = .Some(true)
+    let s = SearchAll {}
+    let shut = there[2].clone()
+    assert shut.name == "folder/a" && s.rows(there).contains(shut) && !s.has(shut) && in_a_row(s.taking(there)) == "clips $EMO folder/b"
+    s.turn(there, "folder/a", true)
+    assert s.with == ["folder/a"] && s.without.is_empty() && s.has(shut) && in_a_row(s.taking(there)) == "clips $EMO folder/a folder/b"
+    s.turn(there, "folder/a", false)
+    assert s == SearchAll {} && !s.has(shut)
+    // An answer from before it had to be unlocked says nothing for it, and a new one takes the place of the old.
+    s.turn(four(), "folder/a", false)
+    s.turn(there, "folder/a", true)
+    assert s.without.is_empty() && s.with == ["folder/a"]
+    // The daemon says nothing of it as long as there is none.
+    assert !std.json.encode(four()[1]).contains("locked") && std.json.decode<SourceCard>(std.json.encode(shut))? == shut
+}
+test "Search all: the file keeps what it does not know, and refuses what is not safe" {
+    let old = "# mine\nedge = \"top\"\n\n[search_all]\n# my order\norder = [\"folder/gone\", \"clips\"]\nlater = 3\n"
+    let c = Config.parse(old)?
+    assert in_a_row(c.search_all.rows(four())) == "clips folder/a $EMO folder/b" && c.search_all.without.is_empty() && c.search_all.with.is_empty()
+    c.search_all.put(four(), EMO, 0)
+    c.search_all.turn(four(), "folder/a", false)
+    c.search_all.with = ["folder/keys"]
+    let text = c.write_into(old, false)?
+    assert text.contains("# my order") && text.contains("later = 3") && text.contains("folder/gone") && Config.parse(text)? == c && c.write_into(text, false)? == text
+    assert in_a_row(Config.parse(text)?.search_all.taking(four())) == "$EMO clips folder/b"
+    // A file from before is as it was meant, and one without a word of it gets the table.
+    assert Config.parse("edge = \"top\"")?.search_all == SearchAll {} && Config.parse(c.write_into("", false)?)? == c
+    for key in ["order", "without", "with"] {
+        for bad in ["[\"a\\u0007\"]", "[\"\"]", "[\"${"a".repeat(301)}\"]", "3", "[3]"] { assert (try Config.parse("[search_all]\n$key = $bad\n")) is .Err(_) }
+        let many = std.text.join(["\"a\"" for _ in 0..257], ",")
+        assert (try Config.parse("[search_all]\n$key = [$many]\n")) is .Err(_) && (try Config.parse("[search_all]\n$key = [\"${"a".repeat(300)}\"]\n")) is .Ok(_)
+    }
+}
+test "Search all: never more names than the file may have, and those without a row go first" {
+    let c = Config {}
+    c.search_all = SearchAll { order: ["gone/$i" for i in 0u64..256], without: ["gone/$i" for i in 0u64..256] }
+    c.validate()?
+    c.search_all.put(four(), "clips", 0)
+    c.search_all.turn(four(), EMO, false)
+    c.validate()?
+    let s = c.search_all
+    assert s.order.len() == 256 && s.without.len() == 256 && s.order.contains("gone/0") && s.without.contains("gone/0") && !s.has(four()[3])
+    assert in_a_row(s.rows(four())) == "clips folder/a $EMO folder/b"
+    // More sources than names: still a file that can be saved.
+    let all = switched_on(["folder/$i" for i in 0u64..300])
+    c.search_all.put(all, "folder/299", 0)
+    c.validate()?
+    assert c.search_all.rows(all).len() == 300 && c.search_all.rows(all)[0].name == "folder/299"
+}

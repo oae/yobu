@@ -1,0 +1,94 @@
+/// "Search all", the place that searches every source at once: who takes part, and in which order.
+///
+/// The daemon only says that there is such a place (`search_all_card`). Who takes part the shelf reads in config.toml, so the row and
+/// the page of the settings ask the same functions.
+namespace yobu.base
+
+/// Its name, as `yobu show` takes it.
+pub const SEARCH_ALL: str = "everything"
+/// What its card has where another one has the number of its plugin.
+pub const ALL_OF_THEM: i64 = -2
+/// So many names, and so many bytes in each, are safe in the file.
+const NAMES_MOST: u64 = 256
+const NAME_BYTES: u64 = 300
+
+/// Its card, the first in the answer to `sources` when two or more others are there. It has no number, for its key is Alt+A.
+pub fn search_all_card() -> SourceCard {
+    SourceCard { plugin: ALL_OF_THEM, turn: 0, name: SEARCH_ALL.clone(), title: "Search all", by: "Yobu", icon: "", number: 0, ability: "", digest: "" }
+}
+
+/// `[search_all]` of config.toml. Its names are those of `SourceCard.name`. One that is not switched on now, or not there any more,
+/// keeps its place for the day it comes back.
+@derive(std.Json, Eq, Show, std.Default)
+pub struct SearchAll {
+    /// Who gets the first turn, and so on. Whoever is not in it comes behind.
+    pub order: Vec<str> = ["clips", "yobu/app.yobu.emoji", "yobu/app.yobu.applications"]
+    /// Those that are switched off there.
+    pub without: Vec<str> = []
+    /// Those of the `locked` ones that are switched on there.
+    pub with: Vec<str> = []
+}
+
+/// Whether its hits can stand there at all: it is searched on this computer, in what is here already. A new ability says so here.
+pub fn SourceCard.searched_here(c: SourceCard) -> bool {
+    let .Some(a) = ability_of(c.ability) else { return c.plugin == 0 }
+    match a { .List | .Apps => true, .Actions => false }
+}
+/// Whether it takes part, if it is `searched_here`: the switch of its row.
+pub fn SearchAll.has(s: SearchAll, c: SourceCard) -> bool { if c.locked == .Some(true) { s.with.contains(c.name) } else { !s.without.contains(c.name) } }
+
+/// The rows of the page: whoever can take part of those that are `there`, as `Sources` has them, in the person's order.
+pub fn SearchAll.rows(s: SearchAll, there: Vec<SourceCard>) -> Vec<SourceCard> {
+    let out: Vec<SourceCard> = []
+    for name in s.names(there) { for c in there { if c.name == name && c.searched_here() { out.push(c.clone()) } } }
+    out
+}
+/// Those of them that take part, in the order of their turns.
+pub fn SearchAll.taking(s: SearchAll, there: Vec<SourceCard>) -> Vec<SourceCard> { [c.clone() for c in s.rows(there) if s.has(c)] }
+
+/// Every name in order: what the file has, and behind it what that does not know.
+fn SearchAll.names(s: SearchAll, there: Vec<SourceCard>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in s.order { if !out.contains(x) { out.push(x.clone()) } }
+    for c in there { if c.searched_here() && !out.contains(c.name) { out.push(c.name.clone()) } }
+    out
+}
+
+/// Moves the row of `name` to the place `to` among the rows. A name without a row stays behind the one it stood behind.
+pub fn SearchAll.put(mut s: SearchAll, there: Vec<SourceCard>, name: str, to: u64) {
+    let rows = [c.name.clone() for c in s.rows(there)]
+    if !rows.contains(name) || rows[std.num.min(to, rows.len() - 1)] == name { return }
+    rows.retain(|x| x != name)
+    let all = s.names(there)
+    all.retain(|x| x != name)
+    let at = all.len()
+    if to < rows.len() { for i in 0..all.len() { if all[i] == rows[to] { at = i } } }
+    all.insert(at, name.clone()) ?? ()
+    fit_names(mut all, there)
+    s.order = all
+}
+/// The switch of its row.
+pub fn SearchAll.turn(mut s: SearchAll, there: Vec<SourceCard>, name: str, on: bool) {
+    for c in there {
+        if c.name != name { continue }
+        let locked = c.locked == .Some(true)
+        s.with.retain(|x| x != name)
+        s.without.retain(|x| x != name)
+        if locked && on { s.with.push(name.clone()); fit_names(mut s.with, there) }
+        if !locked && !on { s.without.push(name.clone()); fit_names(mut s.without, there) }
+    }
+}
+/// Leaves no more names than the file may have. The last ones without a row go first.
+fn fit_names(mut all: Vec<str>, there: Vec<SourceCard>) {
+    let i = all.len()
+    while all.len() > NAMES_MOST && i > 0 { i -= 1; if !there.any(|c| c.name == all[i]) { let _ = try all.remove(i) } }
+    all.truncate(NAMES_MOST)
+}
+
+fn SearchAll.safe(s: SearchAll) -> bool {
+    for names in [s.order.clone(), s.without.clone(), s.with.clone()] {
+        if names.len() > NAMES_MOST { return false }
+        for x in names { if !within(x.len(), 1, NAME_BYTES) || has_control(x) { return false } }
+    }
+    true
+}
