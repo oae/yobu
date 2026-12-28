@@ -661,6 +661,15 @@ Its faint layers are drawn on a `Pen.fine_plate`, which is rounded to 8 bits onc
   takes them away before the first frame of the cover, and `step_veil` lets them come when it has gone. A shown secret that
   the tab, the search or another program takes away is covered first (`turn_cards`) and goes as that. A file marked as one
   has no cover, but what is in it is gone at once too.
+- **What shows changes only with a frame.** Each surface takes its own commit at once, and one that comes between two frames is a
+  frame with one part new and the others old. So a node that is drawn again while it shows is committed when it is placed
+  (`Stage.finish`, `Stage.place`), and one that is dropped goes with the next frame (`Stage.drop_node`). `Desk.heed` looks at that
+  in every test of the shelf.
+- Cards that come at the same time begin together, when the last of them is drawn (`App.begin`): they are drawn one by one, and
+  would come in like that. When all of them are drawn in the first 40 ms of an opening they are there at once, and so is a
+  picture that comes in that time or before its card has begun. A later one fades in.
+- What a first visit to a list has to wait for begins before it: the list is asked for when the button goes down (`App.want_list`),
+  and the fonts, which take about 45 ms, are loaded from the moment the panel with all sources opens.
 - The shelf comes and goes as a whole: nothing on it is faint on the way, and nothing shines through it. A sheet over the
   row (the one about a picture, the full view) goes along; `forget` takes it away, or `show` when the shelf is called back.
 - First goes what leaves, then the others move up (`App.move_up`), then comes what is new, when no other card is where it

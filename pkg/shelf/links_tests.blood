@@ -140,6 +140,28 @@ fn daemon_again(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.o
     }
 }
 
+/// A picture that comes while the shelf has only begun to open is there with the next frame. A later one fades in.
+fn early_picture(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let full = with_picture(dir)
+    let d = Desk.open(dir)?
+    d.a.cfg.providers.url_preview.network = true
+    for later in [false, true] {
+        d.a.hide()
+        d.pass(0.3)?
+        d.a.show("made-up", std.sys.Clock.now())?
+        d.size()?
+        d.a.talk.seen.insert("10", Seen { created: 0 })
+        d.say(linked())?
+        for _ in 0..8 { d.step(true)? }
+        d.pass(if later { 0.3 } else { 0.01 })?
+        let i = d.a.slot_of("10") ?? 99
+        assert !d.a.slots[i].whole && !d.a.slots[i].covered && d.a.part_of(i) == 1.0
+        d.a.settle_preview("10", .Ready, yobu.base.Preview {}, .Some(full.clone()))
+        d.pass(0.02)?
+        assert d.a.slots[i].pictured && d.a.slots[i].covered == later && d.a.slots[i].over_show.still() != later
+    }
+}
+
 /// A slow picture holds up nobody else's words.
 fn the_fourth(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.open(dir)?
@@ -236,7 +258,7 @@ fn a_secret_link(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.
     } } }
 }
 
-enum Turn { Two, Copied, Deleted, Daemon, Fourth, Allowed, Forbidden, Secret }
+enum Turn { Two, Copied, Deleted, Daemon, Early, Fourth, Allowed, Forbidden, Secret }
 fn on_the_way(which: Turn) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
     defer t.close_quiet()
@@ -248,6 +270,7 @@ fn on_the_way(which: Turn) needs { Sys } fails { std.sys.IoError, std.os.Errno, 
             .Copied => copied_again(dir)?
             .Deleted => deleted_meanwhile(dir)?
             .Daemon => daemon_again(dir)?
+            .Early => early_picture(dir)?
             .Fourth => the_fourth(dir)?
             .Allowed => allowed_now(dir)?
             .Forbidden => not_allowed_now(dir)?
@@ -266,6 +289,9 @@ test "nothing looks up a link that is deleted for good" {
 }
 test "a card with a picture keeps it until there is another" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_way(.Daemon)? }
+}
+test "a picture that comes with the shelf does not come in after it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_way(.Early)? }
 }
 test "a slow picture holds up no other link" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_way(.Fourth)? }

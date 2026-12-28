@@ -14,6 +14,12 @@ struct Desk {
     read: Vec<str> = []
     /// The compositor asks for the next frame before the shelf gets to draw a card.
     hasty: bool = false
+    /// The surface that a fading is for, and how much of each surface shows with its next commit, and now.
+    fades: Map<u32, u32> = Map.new()
+    coming: Map<u32, u32> = Map.new()
+    there: Map<u32, u32> = Map.new()
+    /// The windows: a commit of one is a frame.
+    wins: Map<u32, bool> = Map.new()
     /// The last that the shelf said of the keyboard: whether it may have it.
     keys: bool = false
     /// Where the input method was told that the caret is.
@@ -99,7 +105,8 @@ fn Desk.frame(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.
     for x in d.a.slots { if d.words_on(x.over) || d.words_on(x.card) { d.read.push(x.id.clone()) } }
     if !d.hasty { d.step(true)?; d.look() }
 }
-/// Takes what the shelf said to the two off the line.
+/// Takes what the shelf said to the two off the line. After a frame, what shows may only change with the next one: the
+/// compositor would show a part of it alone, or a hole.
 fn Desk.heed(mut d: Desk) needs { std.os.Libc, Posix } {
     let part: [u8; 65536] = [0; 65536]
     let said: Vec<u8> = []
@@ -112,8 +119,23 @@ fn Desk.heed(mut d: Desk) needs { std.os.Libc, Posix } {
     }
     let role = if d.a.s.sheet(d.a.root) is .Some(w) { w.role } else { 0 }
     let at: u64 = 0
-    while at + 12 <= said.len() {
+    let torn: u32 = 0
+    while at + 8 <= said.len() {
         let size = said[at + 6].to_u64() + said[at + 7].to_u64() * 256
+        let on = word_at(said, at)
+        match (said[at + 4], size) {
+            // A fading, how strong it is, a part that joins a window, and one whose drawing is taken off.
+            (1, 16) => if on == 1 { d.fades.insert(word_at(said, at + 8), word_at(said, at + 12)) }
+            (1, 12) => if d.fades.lookup(on) is .Some(x) { d.coming.insert(x, word_at(said, at + 8)) }
+            (1, 20) => if on == 0 { d.there.insert(word_at(said, at + 12), 0); d.wins.insert(word_at(said, at + 16), true) } else if word_at(said, at + 8) == 0 { d.coming.insert(on, 0) }
+            // A commit, and the end of a surface.
+            (6, 8) => if d.wins.contains(on) { torn = 0 } else {
+                if (d.there.lookup(on) ?? 0) != 0 { torn = on }
+                d.there.insert(on, d.coming.lookup(on) ?? 0)
+            }
+            (0, 8) => if d.wins.contains(on) { torn = 0 } else if d.there.remove(on) is .Some(n) { if n != 0 { torn = on } }
+            _ => {}
+        }
         // The size of a part. The compositor ends the connection over one that is nothing.
         if said[at + 4] == 2 && size == 16 { for of in [8u64, 12] { assert said[at + of] != 0 || said[at + of + 1] != 0 } }
         // The object, the request, and what it says.
@@ -121,7 +143,10 @@ fn Desk.heed(mut d: Desk) needs { std.os.Libc, Posix } {
         if d.a.s.ime != 0 && said[at].to_u32() + said[at + 1].to_u32() * 256 == d.a.s.ime && said[at + 4] == 6 && size == 24 { d.caret_x = said[at + 8].to_i32() + said[at + 9].to_i32() * 256; d.caret_y = said[at + 12].to_i32() + said[at + 13].to_i32() * 256 }
         at += std.num.max(size, 8)
     }
+    assert torn == 0
 }
+/// A number of 32 bits in what was said.
+fn word_at(said: Vec<u8>, at: u64) -> u32 { said[at].to_u32() + (said[at + 1].to_u32() << 8) + (said[at + 2].to_u32() << 16) + (said[at + 3].to_u32() << 24) }
 fn Desk.step(mut d: Desk, waiting: bool) needs { Sys } fails { std.os.Errno } {
     // The compositor has drawn the last one.
     if !waiting { d.a.take(.Frame { root: d.a.root })? }
@@ -555,17 +580,35 @@ fn as_a_whole(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.
     let p = d.a.parts
     let up = [d.a.panel.surface, p.lip.surface, d.a.slots[0].card.surface, d.a.veil.node.surface, d.a.ring.node.surface, p.made.surface, d.a.ring_was.key.surface, d.a.pin.node.surface, p.bar.surface, p.banner.surface, p.menu.surface, p.note.surface, p.report.surface, p.full.surface]
     for i in 1..up.len() { assert up[i - 1] < up[i] }
-    // It brings the cards that are drawn in its first frames.
-    d.a.hide()
-    d.pass(0.3)?
-    d.a.show("made-up", std.sys.Clock.now())?
-    d.size()?
-    d.say(dozen())?
-    for _ in 0..2 { d.frame()? }
-    assert d.a.reveal.at > 0.3 && d.a.reveal.at < 0.6
-    let there: u64 = 0
-    for x in d.a.slots { if x.drawn { there += 1; assert x.part() == 1.0 } }
-    assert there >= 2
+    // It brings its cards when all of them are drawn in its first frames. Else they fade in, none before another.
+    for soon in [true, false] {
+        d.a.hide()
+        d.pass(0.3)?
+        d.a.show("made-up", std.sys.Clock.now())?
+        d.size()?
+        d.say(dozen())?
+        assert d.together(soon)? == soon
+    }
+    // So do those of a list that comes only when it is wanted.
+    d.offer(switched_on(2), [])?
+    d.a.go_source(1)?
+    d.frame()?
+    d.hand_over(LIST)?
+    assert !d.together(false)?
+}
+/// The cards to see are there alike in every frame until they rest; `soon`: all are drawn before the next one. Whether they
+/// were there at once.
+fn Desk.together(mut d: Desk, soon: bool) -> bool needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let first: f64 = 0.0
+    for _ in 0..40 {
+        if soon { for _ in 0..8 { d.step(true)? } }
+        d.frame()?
+        let there = [d.a.part_of(i) for i in 0..d.a.slots.len() if d.a.slots[i].id != "" && d.a.in_sight(d.a.along(i), d.a.scroll.at)]
+        for x in there { assert x == there[0] }
+        if first == 0.0 && there.len() > 0 { first = there[0] }
+    }
+    assert first > 0.0 && d.a.still()
+    first == 1.0
 }
 
 /// The pill of the chosen tab glides to the next one, and goes out and comes in on one further away.
