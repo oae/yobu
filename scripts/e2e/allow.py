@@ -97,7 +97,7 @@ def strangers(t, daemon):
     t.ok("yobu show says no more than a name", t.cli("show", LIST) == (1, "", "yobu: There is no source with this name."), t.cli("show", LIST))
     for words in (["plugin", "allow", LIST], ["plugin", "on", LIST], ["plugin", "add", MINE + "/words", "--allow"], ["plugin_allow"], ["show", LIST, "--allow"]):
         t.ok("no command allows anything", t.cli(*words)[0] != 0, words)
-    t.ok("nothing of all this has allowed it", rows(plain)["Words"]["state"] == "new" and [s["name"] for s in shelf.ask("sources")["sources"]] == ["clips", "yobu/app.yobu.emoji"], rows(plain))
+    t.ok("nothing of all this has allowed it", rows(plain)["Words"]["state"] == "new" and [s["name"] for s in shelf.ask("sources")["sources"]] == ["everything", "clips", "yobu/app.yobu.emoji"], rows(plain))
     for method in OWN:
         got = shelf.reply(method, **dict(whole, look=0, name=""))
         shelf.f.read((got.get("data") or {}).get("size", 0))
@@ -107,7 +107,7 @@ def strangers(t, daemon):
     page, lines = look(shelf, LIST)
     t.ok("the shelf gets all there is to see", lines == b"marmalade\torange\n" and page["flaw"] == "" and page["from"] == "~/.config/yobu/plugins/words" and page["says"] == ["It is a list. Nothing in it runs. Yobu pastes the text you choose."], page)
     one = allow(shelf, page)
-    t.ok("and the person's yes counts", rows(plain)["Words"]["state"] == "on" and [s["name"] for s in shelf.ask("sources")["sources"]][2] == LIST, one)
+    t.ok("and the person's yes counts", rows(plain)["Words"]["state"] == "on" and [s["name"] for s in shelf.ask("sources")["sources"]][3] == LIST, one)
     t.ok("yobu show opens it now", t.cli("show", "dev.sample.words")[0] == 0)
     got = shelf.line()
     while got.get("event") != "show" or "source" not in got:
@@ -298,7 +298,7 @@ def again_and_again(t, daemon):
     used = data_of(shelf, one)[0]
     t.ok("and is counted by its digest alone", used["uses"] == [{"entry": image.digest(b"marmalade")[:32], "times": 1}], used)
     shelf.ask("plugin_switch", plugin=one["plugin"], turn=one["turn"], active=False)
-    t.ok("switched off there is no source", [s["name"] for s in shelf.ask("sources")["sources"]] == ["clips", "yobu/app.yobu.emoji"] and t.cli("show", LIST)[2] == "yobu: Words is switched off.", t.cli("show", LIST))
+    t.ok("switched off there is no source", [s["name"] for s in shelf.ask("sources")["sources"]] == ["everything", "clips", "yobu/app.yobu.emoji"] and t.cli("show", LIST)[2] == "yobu: Words is switched off.", t.cli("show", LIST))
     late = [("entry", dict(value="marmalade", action="paste")), ("source_data", {}), ("plugin_switch", dict(active=True)), ("plugin_remove", {}), ("plugin_option", dict(action="tone", value="1")), ("plugin_forget", {})]
     for method, params in late:
         t.ok(f"{method} from before it was switched off is refused", shelf.refused(method, plugin=one["plugin"], turn=one["turn"], **params) == CHANGED)
@@ -328,7 +328,7 @@ def again_and_again(t, daemon):
     emoji = rows(shelf)["Emoji"]
     got, body = data_of(shelf, emoji)
     t.ok("Emoji is on, and its list is the one of this Yobu", emoji["state"] == "on" and body == open(t.BIN + "/plugins/emoji/items.tsv", "rb").read(), got)
-    t.ok("which is handed over once", data_of(shelf, emoji, digest=shelf.ask("sources")["sources"][1]["digest"])[1] == b"")
+    t.ok("which is handed over once", data_of(shelf, emoji, digest=shelf.ask("sources")["sources"][2]["digest"])[1] == b"")
     t.ok("it cannot be removed", "not removed" in shelf.refused("plugin_remove", plugin=emoji["plugin"], turn=emoji["turn"]))
     shelf.close()
     return ended
@@ -428,7 +428,7 @@ def no_wall(t, daemon):
     daemon = t.start_daemon()
     shelf.open()
     r = rows(shelf).get("emoji", {})
-    t.ok("nor taken at a start", (r.get("state"), r.get("why")) == ("broken", "Its files are not the ones that came with this Yobu.") and [s["name"] for s in shelf.ask("sources")["sources"]] == ["clips", LIST], r)
+    t.ok("nor taken at a start", (r.get("state"), r.get("why")) == ("broken", "Its files are not the ones that came with this Yobu.") and [s["name"] for s in shelf.ask("sources")["sources"]] == ["everything", "clips", LIST], r)
     shelf.close()
     t.stop(daemon)
     t.YOBU = whole

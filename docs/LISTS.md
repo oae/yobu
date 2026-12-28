@@ -88,7 +88,7 @@ of its lines. There Enter goes on by a screen and pastes once the end was to see
 Every entry has a card: the text in the middle, its group above and its first name below. The six largest groups have a tab each, in
 the order of the file, with at most 24 letters of their name; all entries are under All. Few groups with short names are best,
 and none may be called like a tab or a source of Yobu's own, in whatever letters: "All", "Copied", "Favorites", "Clipboard",
-"Clipboard History", or have the word "Yobu" in it.
+"Clipboard History", "Search all", or have the word "Yobu" in it.
 
 ## Searching
 

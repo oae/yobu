@@ -78,7 +78,8 @@ New:
   the answer comes when systemd took the job. The event is kept (`Own.told`) until the shelf's next line: if the hang-up comes
   first, the shelf was on its way out, and another one is started with the same event, once. A `toggle` during that time is a
   `show`, because nobody has seen anything yet that could be closed.
-  `show {"value":"emoji"}` names a source; the event then has its whole name as `source`.
+  `show {"value":"emoji"}` names a source; the event then has its whole name as `source`. `everything` is "Search all". It is never
+  refused: where there is one source alone the shelf has no such place, and opens at that one.
 - `plugins {}`: which plugins there are (`yobu.base.Plugins`). Everybody may ask for that.
 - What only the shelf's own connection may ask for (`OWN_ONLY` in `pkg/daemon/own.blood`, types in `pkg/base/plugin.blood`):
   `sources`, `source_data`, `entry`, `plugin_look`, `plugin_allow`, `plugin_switch`, `plugin_remove`, `plugin_told`,
@@ -298,7 +299,8 @@ scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caele
   `allowed_dir()/DIGEST` (`lay_out`: written beside, synced, read back, renamed), then the row is written in one step. When either
   fails the old install goes on as it was.
 - `sources`: `yobu.base.Sources`: what is on, by its number, `tools` for clips, and `news`, which `plugin_told {plugin}` ends. The event
-  `sources` says that it is another one now. The clipboard is `{"plugin":0,"turn":0,"name":"clips"}`.
+  `sources` says that it is another one now. The clipboard is `{"plugin":0,"turn":0,"name":"clips"}`. Before two or more of them stands
+  "Search all", `{"plugin":-2,"turn":0,"name":"everything","number":0}`.
 - `source_data {plugin, turn, digest}`: `yobu.base.SourceData`, then the bytes of the list; none when `digest` is still the plugin's.
   For applications see below.
 - `action {"id":"12","action":"open","value":"start"}`: on this channel alone the daemon has the link opened itself, and answers without
