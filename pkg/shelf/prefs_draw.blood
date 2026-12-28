@@ -50,7 +50,8 @@ fn Prefs.spot(p: Prefs, i: u64) -> (Rect, Rect, f64) {
         return (rect(((p.w - w) / 2.0).round(), ((p.h - p.ask_h) / 2.0).round() + (1.0 - p.ask_show.at) * 12.0, w, p.ask_h), ALL, p.ask_show.at)
     }
     if i >= LINES {
-        return (rect(v.x, v.y + p.lines[i - LINES].y - p.roll.way.at + (1.0 - p.turn.at) * 10.0, v.w, p.lines[i - LINES].h), v, p.turn.at * p.shade(i))
+        let (off, k) = p.strays(i)
+        return (rect(v.x, v.y + p.lines[i - LINES].y + off - p.roll.way.at + (1.0 - p.turn.at) * 10.0, v.w, p.lines[i - LINES].h), v, p.turn.at * p.shade(i) * k)
     }
     if i >= NAV && i < CLOSE {
         let n = p.nav_place(i - NAV)
@@ -67,6 +68,7 @@ fn Prefs.spot(p: Prefs, i: u64) -> (Rect, Rect, f64) {
         RESET => (rect(EDGE, p.h - 16.0 - NAV_H, NAV_W, NAV_H), ALL, if p.room_for(NAV_H) { 1.0 } else { 0.0 })
         // It comes in softly, and goes at once.
         VERDICT => (rect(v.x, v.y + v.h, v.w, p.verdict_h()), ALL, if p.verdict_h() > 0.0 { p.turn.at } else { 0.0 })
+        LIFTED => p.lifted_spot()
         BARE => (rect(EDGE, BODY, NAV_W, NAV_STEP * 6.0), ALL, if p.found.contains(true) { 0.0 } else { p.pieces[i].on.at })
         _ => {
             let all = std.num.max(p.page_h(), 1.0)
@@ -175,6 +177,7 @@ fn App.draw_piece(mut a: App, i: u64, r: Rect) needs { Sys } fails { std.os.Errn
                 p.beside("Restore defaults", all, 16.0, NAME.in_color(t.soft))
                 cells.push(all)
             }
+            LIFTED => if a.prefs.order.lifted is .Some(n) { let _ = a.draw_rank(p, LINES + RANKS + n, a.prefs.lines[RANKS + n].clone(), r, a.page_colors(), true) }
             BARE => a.draw_bare(p, r, a.prefs.pieces[i].on.at)
             _ => p.fill(all, round(2.0), alpha(t.muted, 0.5))
         }
@@ -300,7 +303,7 @@ fn App.draw_line(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys }
     let line = a.prefs.lines[i - LINES].clone()
     let says = a.prefs.pieces[i].says.clone()
     let words = rect(IN, 1.0, r.w - IN * 2.0, r.h - 1.0)
-    let own = line.kind == .Entry || line.kind == .Gate || line.kind == .Group || line.kind == .Words || line.kind == .Own || line.kind == .Chips || line.kind == .Part || line.kind == .Picks
+    let own = line.kind == .Entry || line.kind == .Gate || line.kind == .Group || line.kind == .Words || line.kind == .Own || line.kind == .Chips || line.kind == .Part || line.kind == .Picks || line.kind == .Rank
     if own { return a.draw_plugin_line(p, i, line, r) }
     if line.kind != .Heading && line.kind != .Edges && line.kind != .Deeds && line.kind != .Tiles { p.fill(rect(IN, 0.0, words.w, 1.0), round(0.0), alpha(t.line, 0.5)) }
     match line.kind {
@@ -308,7 +311,10 @@ fn App.draw_line(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys }
             let c = a.page_colors()
             let page = PAGES[a.prefs.built ?? 0]
             let _ = p.text(page.title, IN, 0.0, Type { px: 22.0, weight: 600, color: c.text, width: words.w })
-            let _ = p.text(page.about, IN, 34.0, ABOUT.in_color(c.muted).within(words.w, 4))
+            let about = ABOUT.in_color(c.muted).within(words.w, 4)
+            if line.key == "all" && a.prefs.w < NARROW { about.px = 14.0 }
+            let _ = p.text(if line.about == "" { page.about.clone() } else { line.about.clone() }, IN, 34.0, about)
+            if line.unit != "" { let _ = p.keycap(line.unit, r.w - IN, 3.0, 24.0, c) }
             []
         }
         .Edges => a.draw_edges(p, i, words)
@@ -559,7 +565,7 @@ fn question(ask: Ask, name: str) -> (str, str, str) {
         .Network => ("Look links up on the network?", "Yobu will ask the sites of the links you copy for their title and picture, over HTTPS and at public addresses only. Nothing else you copy leaves this computer.", "Allow")
         .Pictures => ("Ask FxTwitter for the pictures?", "X gives programs only the words of a post. Yobu will ask FxTwitter for the picture, a free service that is not part of X. It learns which post you copied, and your internet address.", "Allow")
         .Less => ("Keep less of the history?", "Items beyond the new limits are deleted now and cannot be brought back. Favorites and collections stay.", "Delete older items")
-        .Defaults => ("Restore all defaults?", "Every setting goes back to how Yobu came, the ignored applications too. Items beyond the default limits are deleted: more than 30 days old, 1000 items or 256 MiB. Favorites, collections and plugins stay, and so does what is switched on or off among the plugins.", "Restore defaults")
+        .Defaults => ("Restore all defaults?", "Every setting goes back to how Yobu came, the ignored applications and the order in Search all too. Items beyond the default limits are deleted: more than 30 days old, 1000 items or 256 MiB. Favorites, collections and plugins stay, and so does what is switched on or off among the plugins.", "Restore defaults")
     }
 }
 fn App.question_now(a: App) -> (str, str, str) { question(a.prefs.ask, if a.prefs.ask == .Remove { a.one_folder() } else { a.prefs.gallery.taken.clone() }) }

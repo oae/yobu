@@ -7,16 +7,18 @@ const TITLE: u64 = 0
 const PANEL: u64 = 1
 const GLOW: u64 = 2
 const NAV: u64 = 3
-const CLOSE: u64 = 11
-const SEARCH: u64 = 12
-const BANNER: u64 = 13
-const RESET: u64 = 14
-const THUMB: u64 = 15
+const CLOSE: u64 = 12
+const SEARCH: u64 = 13
+const BANNER: u64 = 14
+const RESET: u64 = 15
+const THUMB: u64 = 16
 /// In the place of the pages when the search shows none.
-const BARE: u64 = 16
+const BARE: u64 = 17
 /// Below the page of a plugin that can be allowed: the buttons.
-const VERDICT: u64 = 17
-const LINES: u64 = 18
+const VERDICT: u64 = 18
+/// The row of the page Search all that is being moved.
+const LIFTED: u64 = 19
+const LINES: u64 = 20
 
 /// One drawing in the window, and the cells of it that can be clicked.
 struct Piece {
@@ -131,6 +133,7 @@ pub struct Prefs {
     pub gallery: Gallery = Gallery {}
     pub plugins: Installed = Installed {}
     pub one: Viewed = Viewed {}
+    priv order: Order = Order {}
     /// What stands below "More" shows.
     priv more: bool = false
     /// How the page Plugins was left for one of its rows: how far it was moved, the row, and whether by the keyboard.
@@ -397,6 +400,7 @@ fn App.tend_prefs(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     if past(a.prefs.gallery.copied_until, now) { a.prefs.gallery.copied_until = .None; a.prefs.gallery.copied = ""; a.prefs.dirty = true }
     if past(a.prefs.gallery.dropped_until(), now) { a.really_drop() }
     if past(a.prefs.plugins.look_at, now) { a.look_into_folder(now) }
+    a.mind_order()
     // A daemon that went away answers nothing any more.
     if a.prefs.gallery.text != "" && !a.prefs.asking && !a.talk.wants.contains(.Added) { a.prefs.gallery.text = ""; a.blame(NO_DAEMON) }
     let lost = a.prefs.loading && !a.talk.wants.contains(.Settings) || a.prefs.saving && !a.talk.wants.contains(.Save) || a.prefs.busy && !a.talk.wants.contains(.Count)
@@ -421,6 +425,7 @@ pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno }
             a.prefs.dirty = true
         }
         .Focus { root, on } => if root == own {
+            if !on { a.let_go(false)? }
             if on { a.back_from_elsewhere(); a.wait_again() }
             if on && a.apart { a.apart = false; if a.root != 0 { a.s.release_grab(); a.s.listen(a.root, false) } }
             if a.prefs.typing == NOWHERE { return }
@@ -433,8 +438,8 @@ pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno }
         .Press { key } => if a.s.focus == own { a.press_prefs(key)? }
         .Commit { text } => if a.s.focus == own && !a.deaf { a.type_prefs(text)? }
         .Preedit { text } => if a.s.focus == own && a.prefs.typing != NOWHERE && !a.deaf { a.prefs.field.half = text.clone(); a.blink() }
-        .Move { root, x, y } => if root == own { a.point_prefs(x, y) }
-        .Leave { root } => if root == own { a.point_prefs(-1.0, -1.0) }
+        .Move { root, x, y } => if root == own { a.point_prefs(x, y); a.drag()? }
+        .Leave { root } => if root == own { a.point_prefs(-1.0, -1.0); a.drag()? }
         .Down { root, button, x, y } => if root == own && button == LEFT_BUTTON { a.point_prefs(x, y); a.down_prefs()? }
         .Up { root, button, x, y } => if root == own && button == LEFT_BUTTON {
             // A number has counted while its button was down.
@@ -443,6 +448,7 @@ pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno }
             a.prefs.hold_at = .None
             a.prefs.choosing = false
             a.point_prefs(x, y)
+            a.let_go(true)?
             if down == a.prefs.at && down != NOWHERE { a.click(down)? }
         }
         .Wheel { root, x: _, y, steps } => if root == own && !a.prefs.asking {
@@ -459,6 +465,7 @@ pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno }
 }
 
 fn App.press_prefs(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
+    if a.press_order(k)? { return }
     if k.sym == ESCAPE {
         // Back to the row that led here comes before the words that led to the row.
         let led = a.prefs.left is .Some(_) && a.prefs.typing.piece != SEARCH
@@ -467,6 +474,7 @@ fn App.press_prefs(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     }
     if k.alt || k.logo || a.press_theme(k)? { return }
     if k.sym == TAB || k.sym == BACK_TAB { a.next_stop(k.shift || k.sym == BACK_TAB)?; return }
+    if k.ctrl && k.sym == 0x66 && !a.prefs.asking { a.focus_on(Place { piece: SEARCH })?; return }
     let ok = k.sym == RETURN || k.sym == ENTER
     let on = a.prefs.focus
     // Only a new press of the Enter key allows a plugin, once the line around the button was there to see.
@@ -511,7 +519,7 @@ fn App.press_prefs(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         }
         return
     }
-    if step != 0 && a.prefs.kind(on.piece) == .Entry {
+    if step != 0 && a.prefs.kind(on.piece).is_row() {
         // Above the first row is the field.
         if !a.next_row(on, step)? && step < 0 { a.prefs.roll.way.to = 0.0; a.focus_on(Place { piece: SEARCH })? }
         return
@@ -599,8 +607,9 @@ fn advice_for(words: str) -> str {
 /// The page that the words lead to: the first that has them. A row of Yobu's own on the page Plugins has a page of its own,
 /// which is meant then.
 fn App.best_page(a: App) -> Option<u64> {
-    for i in 0..PAGES.len() { if a.prefs.found[i] && (i != PLUGINS_PAGE || page_has(i, a.prefs.query) || a.has_row(true)) { return .Some(i) } }
-    if a.prefs.found[PLUGINS_PAGE] { .Some(PLUGINS_PAGE) } else { .None }
+    for i in 0..PAGES.len() { if a.prefs.found[i] && (i != PLUGINS_PAGE || a.has_row(true) || page_has(i, a.prefs.query)) && (i != ORDER_PAGE || page_has(i, a.prefs.query)) { return .Some(i) } }
+    for i in [PLUGINS_PAGE, ORDER_PAGE] { if a.prefs.found[i] { return .Some(i) } }
+    .None
 }
 fn App.find(mut a: App, words: str) needs { Sys } {
     let other = words != a.prefs.query
@@ -611,10 +620,11 @@ fn App.find(mut a: App, words: str) needs { Sys } {
     let none = a.prefs.plugins.sought.is_empty()
     // They are found by what stands on them.
     if !none { a.fit_rows() }
-    a.prefs.found = if none { usual_pages() } else { [page_has(i, words) && a.has_page(i) || i == PLUGINS_PAGE && a.has_row(false) for i in 0..PAGES.len()] }
+    a.prefs.found = if none { usual_pages() } else { [page_has(i, words) && a.has_page(i) || i == PLUGINS_PAGE && a.has_row(false) || i == ORDER_PAGE && a.has_rank() for i in 0..PAGES.len()] }
     if !a.prefs.found.contains(true) { a.prefs.advice = advice_for(words.trim()) }
     a.prefs.pieces[SEARCH].stale = true
     a.prefs.pieces[BARE].stale = true
+    if a.prefs.built == .Some(ORDER_PAGE) { a.stale_rows() }
     a.prefs.dirty = true
 }
 /// Takes the words out of the search field. The caret stays where it is.
@@ -692,7 +702,7 @@ fn App.stops(a: App) -> Vec<Place> {
         match a.prefs.kind(piece) {
             .Switch | .Apps | .Add | .Deed | .More => all.push(Place { piece })
             // The row itself comes before its switch.
-            .Entry | .Gate => for cell in [1u64, 0] { if a.leads(piece, cell) { all.push(Place { piece, cell }) } }
+            .Entry | .Gate | .Rank => for cell in [1u64, 0] { if a.leads(piece, cell) { all.push(Place { piece, cell }) } }
             .Tiles => for x in a.tile_stops(piece) { all.push(x) }
             .Number => all.push(Place { piece, cell: 1 })
             .Picks => all.push(Place { piece, cell: a.picked() })
@@ -741,6 +751,8 @@ fn usual_pages() -> Vec<bool> { [i < LISTED for i in 0..PAGES.len()] }
 /// The page in the list that is lit: the one that shows, or the one it opened from.
 fn Prefs.home(p: Prefs) -> u64 { if p.page < PAGES.len() && (p.page < LISTED || p.found[p.page]) { p.page } else { PLUGINS_PAGE } }
 fn Prefs.has_cell(p: Prefs, piece: u64, cell: u64) -> bool { cell < p.pieces[piece].cells.len() && p.pieces[piece].cells[cell].w > 0.0 }
+/// Whether the arrows go from one to the next.
+fn Kind.is_row(k: Kind) -> bool { k == .Entry || k == .Rank }
 fn Kind.is_choice(k: Kind) -> bool { k == .Edges || k == .Choice || k == .Picks }
 /// What kind of line a piece is; `Heading`, which does nothing, for the ones that are none.
 fn Prefs.kind(p: Prefs, piece: u64) -> Kind { if piece >= LINES && piece - LINES < p.lines.len() { p.lines[piece - LINES].kind } else { .Heading } }
@@ -787,7 +799,7 @@ fn App.under_nothing(mut a: App) {
 /// Lights the cell under the pointer: it moved, or what is under it did.
 fn App.light_up(mut a: App) {
     let at = a.prefs.under()
-    if at == a.prefs.at || a.prefs.choosing { return }
+    if at == a.prefs.at || a.prefs.choosing || a.prefs.order.held() { return }
     a.prefs.at = at
     let lit = at == NOWHERE
     for x in mut a.prefs.lights {
@@ -796,7 +808,7 @@ fn App.light_up(mut a: App) {
     }
     if !lit { a.prefs.lights.push(Light { at, show: Spring { to: 1.0, pull: FADE, near: 0.004 } }) }
     a.prefs.dirty = true
-    a.s.point_with(if at == NOWHERE { 1 } else if a.prefs.is_field(at) { 9 } else { 4 })
+    a.s.point_with(if at == NOWHERE { 1 } else if a.prefs.is_field(at) { 9 } else if a.prefs.kind(at.piece) == .Rank && at.cell == 1 && a.prefs.order.moves() { 16 } else { 4 })
 }
 fn Prefs.lit(p: Prefs, piece: u64, cell: u64) -> f64 {
     for x in p.lights { if x.at.piece == piece && x.at.cell == cell { return x.show.at } }
@@ -822,7 +834,11 @@ fn App.down_prefs(mut a: App) needs { Sys } fails { std.os.Errno } {
         a.prefs.hold_at = .Some(now + A_MOMENT)
         return
     }
-    if at == NOWHERE || !a.prefs.is_field(at) { a.leave_field()?; return }
+    if at == NOWHERE || !a.prefs.is_field(at) {
+        a.leave_field()?
+        if at.cell == 1 && a.prefs.rank(at.piece) is .Some(n) { a.hold(n) }
+        return
+    }
     if at != a.prefs.typing {
         a.enter_field(at)?
         if a.prefs.kind(at.piece) == .Number { return }
@@ -864,6 +880,7 @@ fn App.click_line(mut a: App, i: u64, cell: u64) needs { Sys } fails { std.os.Er
         }
         .More => { a.prefs.more = !a.prefs.more; a.words_changed(); return }
         .Deed => { a.do_deed(line)?; return }
+        .Rank => { if cell == 0 { a.turn_rank(line)? } else { a.focus_on(Place { piece: LINES + i, cell })? }; return }
         .Number => {
             let n = line.number(mut a.prefs.conf)
             if cell == 1 { return }
@@ -976,6 +993,7 @@ fn App.build_page(mut a: App, now: u64) needs { Sys } {
     a.prefs.asking = false
     a.really_drop()
     a.prefs.gallery = Gallery {}
+    a.prefs.order = Order {}
     if page == THEMES { let _ = a.prefs.gallery.look() }
     if page == ONE_PAGE { a.cut_list() }
     // On the way back from the page of a row every row is where it was.
@@ -1011,6 +1029,7 @@ fn App.says(mut a: App, piece: u64) -> str {
         .Switch => "${flag(mut a.prefs.conf, line.key, .None)}"
         .Gate | .Entry => if a.turned(line) is .Some(on) { "$on" } else { "-" }
         .Picks => PICKS[a.picked()].1.clone()
+        .Rank => "${a.ranks(line)}"
         .More => "${a.prefs.more}"
         .Number => "${line.number(mut a.prefs.conf)} ${line.unit}".trim()
         .Edges | .Choice => {
@@ -1054,10 +1073,11 @@ fn App.catch_up(mut a: App) {
 fn Prefs.still(p: Prefs) -> bool {
     for x in p.pieces { if !x.on.still() { return false } }
     for x in p.lights { if !x.show.still() { return false } }
-    p.roll.still() && p.glide.still() && p.turn.still() && p.ask_show.still()
+    p.roll.still() && p.glide.still() && p.turn.still() && p.ask_show.still() && p.order.still() && !p.rolls()
 }
-fn App.move_prefs(mut a: App, dt: f64) {
+fn App.move_prefs(mut a: App, dt: f64) needs { Sys } {
     a.prefs.roll.step(dt, a.prefs.most())
+    a.move_order(dt)
     a.prefs.glide.step(dt)
     a.prefs.turn.step(dt)
     a.prefs.ask_show.step(dt)

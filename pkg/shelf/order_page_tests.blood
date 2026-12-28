@@ -1,0 +1,355 @@
+/// The page "Search all" of the settings: its rows, how one is moved with the pointer and with keys, and what the file has then.
+namespace yobu.shelf
+
+const APPS_NAME: str = "yobu/app.yobu.applications"
+fn on_now(name: str, title: str, ability: str, number: i64) -> yobu.base.SourceCard {
+    yobu.base.SourceCard { plugin: if name == "clips" { 0 } else { number }, turn: 1, name: name.clone(), title: title.clone(), by: "Sample", icon: "", number, ability: ability.clone(), digest: "" }
+}
+/// The clipboard, emoji, applications and two lists, as the bar has them, with the place itself before them.
+fn five() -> Vec<yobu.base.SourceCard> {
+    [yobu.base.search_all_card(), on_now("clips", "Clipboard", "", 1), on_now(EMOJI, "Emoji", "list", 2), on_now("folder/dev.sample.signs", "Signs", "list", 3), on_now(APPS_NAME, "Applications", "apps", 4), on_now("folder/dev.sample.gulls", "Gulls", "list", 5)]
+}
+/// The window at the page, with these switched on.
+fn at_order(dir: str, cards: Vec<yobu.base.SourceCard>, w: f64, h: f64) -> Office needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, w, h)?
+    o.cards = cards.clone()
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.a.open_order()?
+    o.rest()?
+    o.said = []
+    o
+}
+/// The titles of the rows from the top down; one that is switched off in brackets.
+fn Office.ranks(mut o: Office) -> str {
+    let out: Vec<str> = []
+    for i in LINES..LINES + o.a.prefs.lines.len() { if o.a.prefs.kind(i) == .Rank { let name = o.a.prefs.lines[i - LINES].label.clone(); out.push(if o.a.says(i) == "true" { name } else { "($name)" }) } }
+    std.text.join(out, " ")
+}
+/// Where a row shows in the window, from its top.
+fn Office.rank_y(o: Office, key: str) -> f64 { let (r, _, _) = o.a.prefs.spot(o.line(key)); r.y }
+fn Office.move_to(mut o: Office, x: f64, y: f64) needs { Sys } fails { std.os.Errno } { o.a.take_prefs(.Move { root: o.a.prefs.root, x, y })? }
+/// Takes a row by its dots and holds it `by` pixels further down.
+fn Office.take_row(mut o: Office, key: str, by: f64) -> (f64, f64) needs { Sys } fails { std.os.Errno } {
+    let y = o.rank_y(key) + 30.0
+    o.move_to(260.0, y)?
+    o.down(260.0, y)?
+    o.move_to(260.0, y + by)?
+    (260.0, y + by)
+}
+/// Nothing is held, nothing moves, and nothing lies above the rows.
+fn Office.calm(o: Office) -> bool { let (_, _, k) = o.a.prefs.lifted_spot(); o.a.prefs.order.pull is .None && o.a.prefs.order.lifted is .None && o.a.prefs.still() && k == 0.0 }
+
+fn the_rows_are_who_takes_part(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = at_order(dir, five(), 900.0, 680.0)?
+    assert o.a.prefs.page == ORDER_PAGE && o.ranks() == "Clipboard Emoji Applications Signs Gulls"
+    assert o.words().contains("Alt+A") && o.words().contains("One result from each source, in this order. Then the next from each.") && o.words().contains("Search order")
+    // Where the design has them: the first at 208, each 60 tall, and the switch ends 12 before the page does.
+    let (r, _, _) = o.a.prefs.spot(o.line("clips"))
+    assert r.x == 232.0 && r.y == 208.0 && r.h == 60.0 && r.w == 656.0 && o.rank_y(EMOJI) == 268.0
+    let cell = o.a.prefs.pieces[o.line("clips")].cells[0]
+    assert r.x + cell.x + 8.0 + 48.0 == 876.0 && cell.w == 64.0 && cell.h == 44.0
+    // One that is not searched here has no row, and one that needs unlocking is there with its switch off, and says why.
+    let more = five()
+    more.push(on_now("folder/dev.sample.tool", "Tool", "actions", 6))
+    let vault = on_now("folder/dev.sample.vault", "Vault", "list", 7)
+    vault.locked = .Some(true)
+    more.push(vault)
+    o.cards = more
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    assert o.ranks() == "Clipboard Emoji Applications Signs Gulls (Vault)" && o.words().contains("Vault|Needs unlocking")
+    assert o.asked("settings_update").is_empty()
+    o.turn("folder/dev.sample.vault")?
+    assert o.ranks() == "Clipboard Emoji Applications Signs Gulls Vault" && o.conf.search_all.with == ["folder/dev.sample.vault"] && o.conf.search_all.without.is_empty()
+    o.turn("folder/dev.sample.vault")?
+    assert o.ranks().ends_with("(Vault)") && o.conf.search_all == yobu.base.SearchAll {}
+    // With one source there is no such place, so no key for it either, and nothing to put in order.
+    o.cards = [on_now("clips", "Clipboard", "", 1)]
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    assert o.ranks() == "Clipboard" && !o.words().contains("Alt+A") && o.words().contains(ONE_ON)
+    let _ = o.take_row("clips", 40.0)?
+    assert o.a.prefs.order.pull is .None
+    o.up(260.0, 278.0)?
+    o.cards = [on_now("folder/dev.sample.tool", "Tool", "actions", 6)]
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    assert o.ranks() == "" && o.words().contains(NONE_ON) && !o.words().contains("Search order")
+}
+
+fn a_row_goes_where_it_is_dropped(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = at_order(dir, five(), 900.0, 680.0)?
+    o.a.s.shape = 5000
+    o.a.s.hover = o.a.prefs.root
+    // Less than 5 pixels are a click: the row gets the keyboard, and nothing else happens.
+    let (x, y) = o.take_row(APPS_NAME, 4.0)?
+    assert !o.a.prefs.order.held() && o.a.s.cursor == 16
+    o.up(x, y)?
+    o.rest()?
+    assert o.a.prefs.focus == Place { piece: o.line(APPS_NAME), cell: 1 } && o.calm() && o.asked("settings_update").is_empty()
+    // It goes with the pointer, and its place changes where its middle passes the end of the half of another one.
+    let (x, y) = o.take_row(APPS_NAME, -5.0)?
+    assert o.a.prefs.order.held() && o.a.s.cursor == 17
+    let from = y + 5.0
+    for (to, place) in [(from - 29.0, 2u64), (from - 31.0, 1), (from - 60.0, 1), (from - 91.0, 0), (from - 400.0, 0), (from + 31.0, 3), (from + 900.0, 4), (from - 115.0, 0)] {
+        o.move_to(x, to)?
+        o.frame()?
+        let (r, _, k) = o.a.prefs.lifted_spot()
+        let .Some(p) = o.a.prefs.order.pull else { return assert false }
+        assert p.to == place && k == 1.0 && r.y == std.num.clamp(to - 30.0, 208.0, 208.0 + 60.0 * 4.0)
+        // The others stay, and of its own place only a shadow is left. It is drawn above them.
+        let (_, _, own) = o.a.prefs.spot(LINES + RANKS + 2)
+        assert o.ranks() == "Clipboard Emoji Applications Signs Gulls" && own == 0.26 && o.a.prefs.pieces[LIFTED].node.surface > o.a.prefs.pieces[LINES + RANKS + 4].node.surface
+    }
+    o.pass(1.0)?
+    // Nothing is saved before it is dropped.
+    assert o.asked("settings_update").is_empty() && o.conf.search_all == yobu.base.SearchAll {}
+    o.up(x, from - 115.0)?
+    assert o.ranks() == "Applications Clipboard Emoji Signs Gulls" && !o.a.prefs.order.held()
+    // Nothing jumps on the way: each goes from where it was to its place within 0.1 s.
+    let was = [o.rank_y(k) for k in [APPS_NAME, "clips", EMOJI, "folder/dev.sample.signs"]]
+    assert was[0] == from - 145.0 && was[1] == 208.0 && was[2] == 268.0 && was[3] == 388.0
+    for _ in 0..12 {
+        o.frame()?
+        let now = [o.rank_y(k) for k in [APPS_NAME, "clips", EMOJI, "folder/dev.sample.signs"]]
+        for i in 0..4 { assert (now[i] - was[i]).abs() < 20.0 && now[i] <= 388.0 }
+        assert now[0] <= was[0] && now[1] >= was[1] && now[2] >= was[2] && now[3] == was[3]
+        was = now
+    }
+    assert was == [208.0, 268.0, 328.0, 388.0]
+    o.rest()?
+    // It has the keyboard, and the file has the order, once, also of the ones that have no row.
+    assert o.calm() && o.a.prefs.focus == Place { piece: o.line(APPS_NAME), cell: 1 }
+    let sent = o.asked("settings_update")
+    assert sent.len() == 1 && o.conf.search_all.order == [APPS_NAME, "clips", EMOJI, "folder/dev.sample.signs", "folder/dev.sample.gulls"] && o.conf.search_all.without.is_empty()
+    // Down again, to the end.
+    let (x, y) = o.take_row(APPS_NAME, 700.0)?
+    o.up(x, y)?
+    o.rest()?
+    assert o.ranks() == "Clipboard Emoji Signs Gulls Applications" && o.conf.search_all.order[4] == APPS_NAME
+    // A press on the switch never moves a row.
+    let (sx, sy) = o.middle(Place { piece: o.line("clips") })
+    o.down(sx, sy)?
+    o.move_to(sx, sy + 80.0)?
+    assert o.a.prefs.order.pull is .None
+    o.up(sx, sy + 80.0)?
+    o.rest()?
+    assert o.ranks() == "Clipboard Emoji Signs Gulls Applications"
+}
+
+/// Everything that takes a row out of the hand puts it back, and nothing is saved.
+fn a_row_goes_back(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = at_order(dir, five(), 900.0, 680.0)?
+    for how in ["escape", "leaves", "focus", "gone", "comes", "file", "page", "back"] {
+        let root = o.a.prefs.root
+        let (x, y) = o.take_row(EMOJI, 130.0)?
+        o.frame()?
+        assert o.a.prefs.order.held()
+        // No other key means anything meanwhile.
+        for sym in [DOWN, TAB, RETURN, 0x20, HOME] { o.press(Key { sym })? }
+        o.press(Key { sym: UP, alt: true })?
+        assert o.a.prefs.order.held() && o.a.prefs.focus == NOWHERE && o.ranks() == (if how == "comes" { "Clipboard Emoji Applications Signs" } else { "Clipboard Emoji Applications Signs Gulls" })
+        match how {
+            "escape" => o.press(Key { sym: ESCAPE })?
+            "leaves" => o.a.take_prefs(.Leave { root })?
+            "focus" => o.a.take_prefs(.Focus { root, on: false })?
+            "gone" | "comes" => {
+                if how == "gone" { let _ = o.cards.remove(5) ?? o.cards[0].clone() } else { o.cards = five() }
+                o.a.obey(yobu.base.Event { event: "sources" })?
+                o.serve()?
+                o.frame()?
+            }
+            "file" => { let c = o.conf.clone(); c.search_all.order = [EMOJI, "clips"]; o.conf = c.clone(); o.a.look_again(c); o.serve()?; o.frame()? }
+            "page" => o.a.turn_by_list(0)?
+            _ => o.move_to(x, y - 130.0)?
+        }
+        if how == "page" { o.frame()? }
+        if how != "back" { assert !o.a.prefs.order.held() }
+        o.up(x, if how == "back" { y - 130.0 } else { y })?
+        o.rest()?
+        assert o.a.prefs.root != 0 && o.asked("settings_update").is_empty()
+        if how == "page" { assert o.a.prefs.page == 0; o.a.open_order()?; o.rest()? }
+        assert o.calm()
+        if how == "gone" { assert o.ranks() == "Clipboard Emoji Applications Signs" } else if how == "file" {
+            assert o.ranks().starts_with("Emoji Clipboard")
+            o.conf.search_all = yobu.base.SearchAll {}
+            o.a.look_again(o.conf)
+            o.rest()?
+        } else { assert o.ranks() == "Clipboard Emoji Applications Signs Gulls" }
+    }
+    // The window may be closed with a row in the hand.
+    let _ = o.take_row(EMOJI, 130.0)?
+    o.a.close_prefs()?
+    assert o.a.prefs.root == 0 && o.a.prefs.order.pull is .None
+}
+
+fn a_row_goes_by_keys(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = at_order(dir, five(), 900.0, 680.0)?
+    // Down leads from the field to the first row, and the arrows from one to the next, on the same half of it.
+    o.press(Key { sym: 0x66, ctrl: true })?
+    assert o.a.prefs.typing.piece == SEARCH
+    o.press(Key { sym: DOWN })?
+    let first = LINES + RANKS
+    assert o.a.prefs.focus == Place { piece: first, cell: 1 }
+    for (sym, n, cell) in [(DOWN, 1u64, 1u64), (RIGHT, 1, 0), (RIGHT, 1, 0), (DOWN, 2, 0), (END, 4, 0), (DOWN, 4, 0), (LEFT, 4, 1), (LEFT, 4, 1), (HOME, 0, 1), (TAB, 0, 0), (TAB, 1, 1), (BACK_TAB, 0, 0)] {
+        o.press(Key { sym })?
+        assert o.a.prefs.focus == Place { piece: first + n, cell }
+    }
+    assert o.asked("settings_update").is_empty() && o.ranks() == "Clipboard Emoji Applications Signs Gulls"
+    // With Alt the row goes along, and stays what the keyboard is on. It stops at the ends.
+    o.press(Key { sym: HOME })?
+    for (sym, order, n) in [
+        (DOWN, "Emoji Clipboard Applications Signs Gulls", 1u64), (DOWN, "Emoji Applications Clipboard Signs Gulls", 2), (END, "Emoji Applications Signs Gulls Clipboard", 4), (DOWN, "Emoji Applications Signs Gulls Clipboard", 4)
+        (UP, "Emoji Applications Signs Clipboard Gulls", 3), (HOME, "Clipboard Emoji Applications Signs Gulls", 0), (UP, "Clipboard Emoji Applications Signs Gulls", 0), (DOWN, "Emoji Clipboard Applications Signs Gulls", 1)
+    ] {
+        o.press(Key { sym, alt: true })?
+        assert o.ranks() == order && o.a.prefs.focus == Place { piece: first + n, cell: 0 } && o.a.prefs.lines[RANKS + n].key == "clips"
+        // Another one before the last has come to rest goes on from there, and none jumps.
+        let was = o.rank_y("clips")
+        o.frame()?
+        assert (o.rank_y("clips") - was).abs() < 60.0
+    }
+    o.rest()?
+    assert o.calm() && o.asked("settings_update").len() == 1 && o.conf.search_all.order[0] == EMOJI
+    // Space and Enter turn the switch from both halves, and a key that is held down does so once.
+    for (sym, cell) in [(0x20u32, 1u64), (RETURN, 0)] {
+        o.a.focus_on(Place { piece: first, cell })?
+        for again in [false, true] { o.press(Key { sym, again })? }
+        assert o.ranks() == (if cell == 1 { "(Emoji) Clipboard Applications Signs Gulls" } else { "Emoji Clipboard Applications Signs Gulls" }) && o.a.prefs.focus == Place { piece: first, cell }
+        o.rest()?
+        assert o.conf.search_all.without.contains(EMOJI) == (cell == 1)
+    }
+    // One that is switched off keeps its row and its place, and can be moved.
+    o.press(Key { sym: 0x20 })?
+    o.press(Key { sym: END, alt: true })?
+    o.rest()?
+    assert o.ranks() == "Clipboard Applications Signs Gulls (Emoji)" && o.conf.search_all.without == [EMOJI]
+    // "Restore defaults" sets both back, after its question.
+    o.click(Place { piece: RESET })?
+    o.rest()?
+    let (title, text, _) = o.a.question_now()
+    assert title == "Restore all defaults?" && text.contains("the order in Search all")
+    o.click(Place { piece: LINES + o.a.prefs.lines.len() + 1, cell: 1 })?
+    o.rest()?
+    assert o.ranks() == "Clipboard Emoji Applications Signs Gulls" && o.conf.search_all == yobu.base.SearchAll {}
+    // Above the first row is the field, and Escape closes the window from here.
+    o.a.focus_on(Place { piece: first, cell: 1 })?
+    o.press(Key { sym: UP })?
+    assert o.a.prefs.typing.piece == SEARCH
+    o.press(Key { sym: ESCAPE })?
+    assert o.a.prefs.root == 0
+}
+
+/// Of many rows, those out of sight can be reached with one in the hand and with the keys.
+fn a_long_list_rolls(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let cards = five()
+    for n in 0..20u64 { cards.push(on_now("folder/dev.sample.n$n", "List $n", "list", n.to_i64() + 6)) }
+    let o = at_order(dir, cards, 760.0, 608.0)?
+    let (x, _) = o.take_row("clips", 40.0)?
+    o.move_to(x, 600.0)?
+    o.pass(4.0)?
+    assert o.a.prefs.roll.way.at == o.a.prefs.most() && o.a.prefs.still()
+    let (r, within, _) = o.a.prefs.lifted_spot()
+    assert r.y + r.h <= within.y + within.h
+    o.up(x, 600.0)?
+    o.rest()?
+    assert o.ranks().ends_with(" Clipboard") && o.in_view("clips") && o.conf.search_all.order[24] == "clips"
+    o.move_to(x, 300.0)?
+    o.press(Key { sym: HOME, alt: true })?
+    o.rest()?
+    assert o.ranks().starts_with("Clipboard Emoji") && o.in_view("clips") && o.calm()
+}
+
+fn the_search_finds_the_page(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = at_order(dir, five(), 900.0, 420.0)?
+    // By its words, and by the names of its rows. Those that have a page of their own lead there.
+    for (words, page) in [("result order", ORDER_PAGE), ("everything", ORDER_PAGE), ("gulls", ORDER_PAGE), ("GÜLLS", ORDER_PAGE), ("clipboard", CLIPS_PAGE), ("emoji", PLUGINS_PAGE), ("plugins", PLUGINS_PAGE)] {
+        o.a.empty_words()
+        o.a.turn_by_list(0)?
+        o.rest()?
+        o.type_in(words)?
+        if o.a.prefs.page != page { note("$words led to ${o.a.prefs.page}") }
+        assert o.a.prefs.page == page && o.a.prefs.found[ORDER_PAGE]
+    }
+    // The row that was found is in view, and Tab goes on to it.
+    o.type_in("gulls")?
+    assert o.a.prefs.page == PLUGINS_PAGE || o.a.prefs.page == ORDER_PAGE
+    o.a.turn_to(ORDER_PAGE)?
+    o.rest()?
+   
+    assert o.in_view("folder/dev.sample.gulls") && o.a.prefs.roll.way.at > 0.0
+    o.a.next_stop(false)?
+    assert o.a.prefs.focus == Place { piece: o.line("folder/dev.sample.gulls"), cell: 1 }
+}
+
+/// Whatever is done, the page shows what the settings say, the file gets it, and in the end nothing moves.
+fn order_in_any_order(dir: str, seed: u64, turns: u64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = at_order(dir, five(), 900.0, 680.0)?
+    let r = Dice { n: seed * 7919 + 12345 }
+    for turn in 0..turns {
+        let what = r.roll(12)
+        note("$seed, turn $turn: $what")
+        // A key may have led to another page.
+        if o.a.prefs.page != ORDER_PAGE { o.a.open_order()?; o.rest()? }
+        let rows = o.a.prefs.order.names.len()
+        match what {
+            0 | 1 | 2 => if rows > 0 { let key = o.a.prefs.order.names[r.roll(rows)].clone(); let _ = o.take_row(key, r.roll(500).to_f64() - 250.0)? }
+            3 | 4 => o.move_to(260.0, r.roll(680).to_f64())?
+            5 | 6 => { let (x, y) = (o.a.prefs.x, o.a.prefs.y); o.up(x, y)? }
+            7 | 8 => { let all: [u32; 9] = [UP, DOWN, HOME, END, UP, DOWN, LEFT, RIGHT, 0x20]; o.press(Key { sym: all[r.roll(9)], alt: r.roll(2) == 0 })? }
+            9 => if rows > 0 { let n = r.roll(rows); o.a.focus_on(Place { piece: LINES + RANKS + n, cell: r.roll(2) })? }
+            10 => { let cards = five(); for _ in 0..r.roll(4) { let _ = cards.remove(1 + r.roll(cards.len() - 1)) ?? cards[0].clone() }; o.cards = cards; o.a.obey(yobu.base.Event { event: "sources" })? }
+            _ => if o.a.prefs.conf == o.a.prefs.saved && !o.a.prefs.loading && !o.a.prefs.saving { let c = o.a.prefs.conf.clone(); c.search_all.put(o.a.prefs.order.there, "clips", r.roll(5)); o.conf = c.clone(); o.a.look_again(c) }
+        }
+        for _ in 0..r.roll(4) { o.frame()?; o.serve()? }
+        if r.roll(4) != 0 { continue }
+        let (x, y) = (o.a.prefs.x, o.a.prefs.y)
+        o.up(x, y)?
+        o.pass(1.2)?
+        if o.a.prefs.page != ORDER_PAGE { continue }
+        let all = [c.name.clone() for c in o.a.prefs.conf.search_all.rows(o.cards)]
+        assert o.calm() && [x.key.clone() for x in o.a.prefs.lines if x.kind == .Rank] == all && o.conf.search_all == o.a.prefs.conf.search_all
+        for i in 0..all.len() { assert o.rank_y(all[i]) == 208.0 + 60.0 * i.to_f64() - o.a.prefs.roll.way.at }
+    }
+}
+
+@derive(Copy)
+enum Moving { Rows, Drop, Back, Keys, Long, Finds, Any(u64) }
+fn on_the_page(which: Moving) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which {
+            .Rows => the_rows_are_who_takes_part(dir)?
+            .Drop => a_row_goes_where_it_is_dropped(dir)?
+            .Back => a_row_goes_back(dir)?
+            .Keys => a_row_goes_by_keys(dir)?
+            .Long => a_long_list_rolls(dir)?
+            .Finds => the_search_finds_the_page(dir)?
+            .Any(seed) => order_in_any_order(dir, seed, 60)?
+        }
+    }
+}
+test "the page Search all has a row for whoever can take part, in the order of the file" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_page(.Rows)? }
+}
+test "a row of the page Search all goes with the pointer and stays where it is dropped" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_page(.Drop)? }
+}
+test "a row that is taken out of the hand goes back, and nothing is saved" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_page(.Back)? }
+}
+test "a row of the page Search all is moved and switched with keys, and Restore defaults sets both back" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_page(.Keys)? }
+}
+test "a long page Search all rolls while a row is held at its end" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_page(.Long)? }
+}
+test "the search of the settings finds the page Search all by its words and by its rows" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { on_the_page(.Finds)? }
+}
+test "the page Search all, the settings and the file agree whatever is done" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { for seed in 0u64..4 { on_the_page(.Any(seed))? } }
+}
