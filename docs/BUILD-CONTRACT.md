@@ -405,6 +405,9 @@ applications the answer is there after some 4 ms, and the memory for it is given
    passes for a start and is not counted.
 7. One at a time. The shelf's next request waits for the answer; another start from elsewhere fails.
 8. `go` asks for the windows again: the drawn one has to be there and one of this application. It is not counted.
+9. When a layer goes, Hyprland gives the keyboard to the window below the pointer, also when a new one that floats has just come. So a
+   quarter of a second after a start (timer slot 12, `parse_missed`) the daemon looks once: a new floating window of this application on
+   the same workspace gets the keyboard if one from before the start has it.
 
 `scripts/e2e/apps.py` tries all this with made-up applications and a made-up systemd, and `scripts/e2e/nosy` is a plugin that looks for
 what it must not get. After a change of the call, run `scripts/start-check.py` by hand: it asks the real systemd for the same

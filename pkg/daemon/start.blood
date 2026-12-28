@@ -5,6 +5,8 @@ namespace yobu.daemon
 
 /// systemd has this long to say how it went.
 const AT_START: u64 = 3
+/// By then the shelf has left the screen.
+const AT_LATE: u64 = 12
 const NO_LINK: str = "Couldn’t open this link."
 
 /// The one start that is under way: `unit` is its name, "" when there is none.
@@ -19,6 +21,9 @@ struct Start {
     systemd: str = ""
     /// The plugin and the entry whose uses it is one of.
     counts: Option<(i64, [u8; 16])> = .None
+    /// The windows that were open before, and the classes that those of the application may have.
+    open: Vec<str> = []
+    classes: Vec<str> = []
 }
 
 /// What is to run: a whole path and words, never a line. `id` is for the name of the unit.
@@ -153,6 +158,40 @@ fn App.start_ends(mut a: App, well: bool, counted: bool) needs { Sys } {
         if done is .Err(f) { say(f.why) }
     } }
     a.answer_later(s.who, s.data, if well { "" } else { s.why })
+    if well && !s.classes.is_empty() {
+        a.started = s
+        a.timers.set(AT_LATE, .Some(std.sys.Clock.now() + 250 * MS))
+    }
+}
+
+/// A window that floats and opens while the shelf still leaves does not keep the keyboard: when a layer goes, Hyprland gives it to the
+/// window below the pointer. Then it is given to the new one again.
+fn App.look_after(mut a: App) needs { Sys } {
+    let s = std.mem.replace(mut a.started, Start {})
+    if s.classes.is_empty() { return }
+    if (parse_missed(hypr("j/clients").view_of(), s.open, s.classes) catch { _ => return }) is .Some(address) {
+        if focus_window(address) { clear_pointer(address) }
+    }
+}
+/// The window that should have the keyboard and does not: a new one that floats, of one of these classes, beside one from before that has
+/// it. When any other has it, the person or the application wanted that.
+fn parse_missed(raw: [u8], open: Vec<str>, classes: Vec<str>) -> Option<str> fails { std.json.Bad } {
+    let has = ""
+    let fresh: Vec<(str, str)> = []
+    let list = std.json.Cursor.new(raw)
+    while list.next_elem()? is .Some(c) {
+        let address = c.str_or("address", "")?
+        let old = open.contains(address)
+        if c.i64_or("focusHistoryID", 9999)? == 0 {
+            if !old { return .None }
+            has = place_of(c)?
+        }
+        let (now, first) = (c.str_or("class", "")?.lower(), c.str_or("initialClass", "")?.lower())
+        if !old && c.bool_or("floating", false)? && classes.any(|x| x != "" && (x == now || x == first)) { fresh.push((address, place_of(c)?)) }
+    }
+    if has == "" { return .None }
+    for w in fresh { if w.1 == has { return .Some(w.0.clone()) } }
+    .None
 }
 
 /// `start`: goes to the window of an application, starts it, or does something else that it offers. `name` is its id and `digest` that
@@ -181,8 +220,9 @@ fn App.start_app(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys 
         let .Some(its) = program_at(h.path, words[0]) else { fail no }
         path = its
     }
+    let open = [w.2.clone() for w in windows_in(hypr("j/clients").view_of()) ?? []]
     let x = Program { id: d.id.clone(), title: d.shown.clone(), path, words, dir: d.dir.clone(), token: token_of(p.value ?? "") }
-    a.launch(x, Start { who: a.peers[i].number, data: "null", why: why.clone(), counts: .Some((one.plugin, use_of(d.id))) })?
+    a.launch(x, Start { who: a.peers[i].number, data: "null", why: why.clone(), counts: .Some((one.plugin, use_of(d.id))), open, classes: classes_of(d) })?
     .Later
 }
 /// Whether the window at `address` is open and one of this application.
