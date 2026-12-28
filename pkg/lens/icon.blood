@@ -12,8 +12,12 @@ const ICON_MOST: u32 = 512
 const PARTS_MOST: u64 = 4000
 const THEMES_MOST: u64 = 24
 
-/// The folders to look in for pictures of `want` pixels, the best first. They are looked for once in the life of this program.
-struct Icons { want: u32 = 0, spots: Vec<str> = [] }
+/// The folders to look in for pictures of `want` pixels, the best first. They are looked for once in the life of this program. Where
+/// themes and settings lie is read from the environment before there is a second thread, which must not do that.
+struct Icons { bases: Vec<str>, config: str, want: u32 = 0, spots: Vec<str> = [] }
+fn Icons.open() -> Icons needs { std.sys.Env } {
+    Icons { bases: icon_bases(), config: std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${std.sys.Env.var_non_empty("HOME") ?? "/nonexistent"}/.config" }
+}
 
 /// The folders that hold themes, those of the person first.
 fn icon_bases() -> Vec<str> needs { std.sys.Env } {
@@ -37,8 +41,7 @@ fn setting(text: str, group: str, key: str) -> str {
     ""
 }
 /// The themes that the person has chosen, wherever that is written down.
-fn chosen_themes() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${std.sys.Env.var_non_empty("HOME") ?? "/nonexistent"}/.config"
+fn chosen_themes(config: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     for (file, group, key) in [("qt6ct/qt6ct.conf", "[Appearance]", "icon_theme"), ("gtk-3.0/settings.ini", "[Settings]", "gtk-icon-theme-name")
         ("gtk-4.0/settings.ini", "[Settings]", "gtk-icon-theme-name"), ("kdeglobals", "[Icons]", "Theme")] {
@@ -103,12 +106,12 @@ fn index_of(text: str) -> (Vec<Part>, Vec<str>) {
 }
 
 /// Looks for the folders, unless they are known for this size.
-fn Icons.look(mut a: Icons, want: u32) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+fn Icons.look(mut a: Icons, want: u32) needs { std.sys.Fs, std.os.Libc } {
     if a.want == want { return }
     a.want = want
     a.spots = []
-    let bases = icon_bases()
-    let names = chosen_themes()
+    let bases = a.bases.clone()
+    let names = chosen_themes(a.config)
     let done: Vec<str> = []
     let i: u64 = 0
     while i <= names.len() && i < THEMES_MOST {
@@ -237,10 +240,10 @@ fn Icons.draw(a: Icons, name: str, px: u32) -> image.Image needs { std.sys.Fs, s
 }
 
 fn icon_card(ask: yobu.base.PreviewAsk, icons: std.sync.Mutex<Icons>, dir: str) -> yobu.base.Preview
-    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc } fails { Failed }
+    needs { std.sys.Fs, std.sys.Random, std.os.Libc } fails { Failed }
 {
     if ask.w == 0 || ask.w != ask.h || ask.w > ICON_MOST || ask.name.len() > 4096 { fail Failed { code: "invalid_request" } }
-    let here = icons.with { mut a => a.look(ask.w); Icons { want: a.want, spots: a.spots.clone() } }
+    let here = icons.with { mut a => a.look(ask.w); a.clone() }
     let got = here.draw(ask.name, ask.w)?
     let px = move got.pixels
     premultiply(mut px)
