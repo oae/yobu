@@ -571,8 +571,11 @@ open a new one comes in at the end where there is room for it, else with the nex
 
 - With one source the mark of Yobu stands before the field, with two to six their icons do. When there are more, the first five
   have one and "…" has the place of the sixth; on a narrow screen it comes sooner. On a side edge the icons, or that mark, have a line of their own above the field,
-  with settings and close, and there is room for two lines of tabs, so that no card moves when the source changes. Everything in
-  the bar is `BAR` high.
+  with settings and close, and the field ends where the cards do. Everything in the bar is `BAR` high.
+- On a side edge the shown source has the lines that its tabs fill, four to a line (`App.spot_for`). Its cards come in with them: with
+  another source the lines may be more or fewer, but while one stays nothing moves (`App.tabs_seen`). A tab that has no room in the
+  lines that are there comes with the next opening, and Favorites that Alt asks for take the place of the last one. All sources have
+  cards of one size, also on a low screen: that of two lines.
 - "…" and Alt+0 open the panel with all sources (`chooser.blood`). It lies over the row, inside of the body of the shelf, and
   moves as the sheet about a picture does; the row steps back, and on a side edge the field and the tabs, which it covers, go.
   A warning with a line of its own is not covered: the panel stands below it (`App.chooser_box`).
@@ -588,7 +591,8 @@ open a new one comes in at the end where there is room for it, else with the nex
 - A source without an icon that is chosen, there or with its key, takes the fifth place (`App.guest`) until another one needs
   it or the shelf opens anew. The four before it never move.
 - The words that show for a moment ("Deleted Ctrl+Z" and all others) stand in the bar (`App.beside`): after the tabs, and on a
-  side edge after the icons or at the end of the field. `measure_tabs` keeps what those about a deletion need, with 14 px on
+  side edge after the icons or, without room there for one line, over the end of the field (`App.note_over`): what is typed ends
+  before them then. `measure_tabs` keeps what those about a deletion need, with 14 px on
   each side, from the first frame on: a field that is a little shorter, then shorter names of the tabs. Nothing moves for them.
   On a narrow screen the marks of the tabs stand closer together for it, and `icons_fit` leaves some icons to "…", three places at
   least, so that eight tabs have 32 px each. Only below some 900 px do the words lie on the last marks.

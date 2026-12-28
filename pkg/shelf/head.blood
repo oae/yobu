@@ -199,11 +199,10 @@ fn App.tabs_wide(a: App) -> f64 { let n = a.tab_at.len(); if n == 0 { 0.0 } else
 
 /// What stands before the search field, with its gap: the mark of Yobu, or an icon for each source there is to choose from.
 fn App.lead(a: App) -> f64 { if a.spot.side { 0.0 } else if a.icons.is_empty() { LEAD_IN } else { a.places().to_f64() * TAB_LINE + 4.0 } }
-/// The search field. It never moves and never changes its size.
+/// The search field. It never moves and never changes its size. On a side edge it ends where the cards do.
 fn App.field_at(a: App) -> Rect {
     let h = a.spot.head
-    let wide = if !a.spot.side { a.field_w } else if a.has_line() { h.w } else { h.w - a.undo_w - APART }
-    rect(h.x + a.lead(), a.spot.field_y, wide, BAR)
+    rect(h.x + a.lead(), a.spot.field_y, if a.spot.side { h.w } else { a.field_w }, BAR)
 }
 fn App.tabs_at(a: App) -> (f64, f64) {
     if a.spot.side { return (a.spot.tabs.x, a.spot.tabs.y) }
@@ -243,6 +242,8 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
         end += l.w + 12.0
         count = .Some(l)
     }
+    // What is typed ends before words that lie over the field.
+    if a.note_over() && a.note_until is .Some(_) { end = std.num.max(end, a.parts.note.w + APART) }
     a.caret_at = p.search_field(mut a.look.icons, t, mut a.query, rect(lead, 0.0, wide, BAR), a.field_says(), a.typing, end)
     if count is .Some(l) { p.show(l, w - 16.0 - l.w, 22.0 - l.h / 2.0); l.drop() }
     let n = a.parts.search
@@ -574,15 +575,15 @@ const UNDO: str = "Ctrl+Z"
 /// What is free on each side of the words in the bar.
 const APART: f64 = 14.0
 /// Where the room for words in the bar is: between the tabs and the buttons. On a side edge it is beside the icons, and where those
-/// take that the field leaves it.
+/// take that it is over the end of the field.
 fn App.beside(a: App) -> Rect {
     let h = a.spot.head
-    if a.spot.side && !a.has_line() { return rect(h.x + h.w - a.undo_w, a.spot.field_y, a.undo_w, BAR) }
+    if a.note_over() { return rect(h.x + h.w - a.parts.note.w, a.spot.field_y, a.parts.note.w, BAR) }
     let x = APART + if a.spot.side { h.x + a.icons_wide() } else { a.tabs_at().0 + a.tabs_wide() }
     rect(x, h.y, a.buttons_at().0 - APART - x, BAR)
 }
-/// Whether the words about a deletion have room beside the icons of a side edge.
-fn App.has_line(a: App) -> bool { a.spot.head.w - TOOLS - a.icons_wide() >= a.undo_w + APART * 2.0 }
+/// On a side edge the words that show, or those about a deletion, have no room beside the icons on one line.
+fn App.note_over(a: App) -> bool { a.spot.side && a.spot.head.w - TOOLS - a.icons_wide() < std.num.max(a.note_w, a.undo_w) + APART * 2.0 }
 fn App.draw_banner(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.warning == "" { return }
     let n = a.parts.banner
@@ -600,6 +601,7 @@ pub fn App.tell_key(mut a: App, words: str, key: str) needs { Sys } fails { std.
     if a.note_show.at == 0.0 { a.note_from = 4.0 }
     a.note_show.to = 1.0
     a.note_show.time = 0.1
+    if a.spot.side { a.stale.search = true }
     if a.ready { a.draw_note()? }
     a.dirty = true
 }
@@ -615,13 +617,15 @@ pub fn App.end_note(mut a: App) {
     if a.note_show.at == 1.0 { a.note_from = 0.0 }
     a.note_show.to = 0.0
     a.note_show.time = 0.08
+    if a.spot.side { a.stale.search = true }
     a.dirty = true
 }
 /// Words too long for their place take two lines of it. What is longer still lies over the end of the tabs, never over a card or
 /// a warning.
 fn App.draw_note(mut a: App) needs { Sys } fails { std.os.Errno } {
+    a.note_w = wide_as(a.s.fonts, a.note, a.note_key) - if a.note_key == "" { 28.0 } else { 0.0 }
     let after = a.after_banner()
-    let most = std.num.clamp(a.beside().w - after, a.undo_w, NOTE_MOST)
+    let most = if a.note_over() { NOTE_MOST } else { std.num.clamp(a.beside().w - after, a.undo_w, NOTE_MOST) }
     while after == 0.0 && most < NOTE_MOST {
         let l = lay(a.s.fonts, a.note, SAYS.within(most - 32.0, 3), [])
         l.drop()

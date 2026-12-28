@@ -277,18 +277,27 @@ fn App.set_tabs(mut a: App) {
     let kind = a.kind()
     let group = a.group()
     a.tabs = a.usual_tabs(kind, group)
+    // Not more than the lines that are seen have room for, and never without the chosen one.
+    if a.spot.side && a.tabs_seen() {
+        let most = a.spot.rows * 4
+        for i in most..a.tabs.len() { if a.tabs[i].kind == kind && a.tabs[i].group == group { a.tabs[most - 1] = a.tabs[i].clone() } }
+        a.tabs.truncate(most)
+    }
     a.tab = 0
     for i in 0..a.tabs.len() { if a.tabs[i].kind == kind && a.tabs[i].group == group { a.tab = i } }
 }
+/// Whether the tabs that are there now have been to see: then nothing moves for another one.
+fn App.tabs_seen(a: App) -> bool { !a.settling && !a.tab_at.is_empty() }
 /// There may be other tabs now. Nothing jumps away under the pointer: once the shelf shows its tabs, a new one comes in at the
 /// end if it has room there, else with the next opening, and one that is empty goes with that. Those of a list come in when it is here.
 fn App.renew_tabs(mut a: App) needs { Sys } {
     let was = a.tabs.clone()
     if a.settling || was.is_empty() { a.set_tabs() } else {
-        // Marks alone, and the tabs of a side edge, always have it.
+        // Marks alone always have it. On a side edge the lines that are there have to do.
         let free = if a.spot.side || a.pack == 3 { 9999.0 } else { a.beside().w - a.undo_w }
         for t in a.usual_tabs("", "") {
             if has_tab(a.tabs, t) { continue }
+            if a.spot.side && a.tabs.len() >= a.spot.rows * 4 { break }
             a.tabs.push(t.clone())
             if free < 9999.0 { free -= a.tab_wide(a.tabs.len() - 1) + 4.0 }
             if free < 0.0 { a.tabs.truncate(a.tabs.len() - 1); break }
@@ -312,15 +321,20 @@ fn App.has_kinds(mut a: App, has: Vec<str>) needs { Sys } {
 fn App.ask_kinds(mut a: App) needs { Sys } {
     if a.has_copied() && !a.asks_history() { let _ = a.send("query", yobu.base.Params { kind: "emoji", limit: .Some(1) }, .Kinds) }
 }
-/// Goes to the tab for clips of one kind, which comes in at the end when there was none.
+/// Goes to the tab for clips of one kind, which comes in at the end when there was none. On a side edge it takes the place of the last
+/// one where the lines are full: the cards stay where they are.
 pub fn App.choose_kind(mut a: App, kind: str) needs { Sys } {
     for i in 0..a.tabs.len() { if a.tabs[i].kind == kind { a.choose_tab(i); return } }
+    if a.spot.side && a.tabs_seen() && a.tabs.len() >= a.spot.rows * 4 {
+        a.tabs.truncate(a.tabs.len() - 1)
+        if a.tab >= a.tabs.len() { a.tab = 0 }
+    }
     for (id, name, short, mark) in CLIPS { if id == kind { a.tabs.push(Tab { name: name.clone(), short: short.clone(), mark: mark.clone(), kind: kind.clone() }) } }
     a.arrange()
     a.choose_tab(a.tabs.len() - 1)
 }
 
-/// The icons or the tabs are others: everything in the bar gets its place again. On a side edge that can move the cards.
+/// The icons or the tabs are others: everything in the bar gets its place again.
 fn App.arrange(mut a: App) needs { Sys } {
     let icons = a.icons_now()
     let same = icons.len() == a.icons.len()
@@ -329,21 +343,26 @@ fn App.arrange(mut a: App) needs { Sys } {
     a.icons = icons
     if !a.ready { return }
     let light = a.src_glow
-    if !a.has_lines() { a.redraw() ?? (); return }
-    a.lay_bar(a.settled())
+    if a.take_lines() { a.lay_bar(a.settled()) } else { a.redraw() ?? () }
     // The light goes on to the icon that it was sent to.
     if same { a.src_glow = light; a.light_to(false) }
 }
 /// The bar has been seen, and what is in it keeps its size. At the opening that is so from the first part of the way on.
 fn App.settled(a: App) -> bool { !a.settling || a.reveal.still() }
-/// Whether the bar has the lines that it needs now, above and below the search field.
-fn App.has_lines(a: App) -> bool { let new = a.spot_for(a.spot.w, a.spot.h); new.icons == a.spot.icons && new.rows == a.spot.rows }
+/// Gives the bar the lines that it needs now. False: for that the whole window has to be drawn anew.
+fn App.take_lines(mut a: App) -> bool {
+    let new = a.spot_for(a.spot.w, a.spot.h)
+    if new.icons != a.spot.icons || new.card_h != a.spot.card_h { return false }
+    a.spot = new
+    true
+}
 /// Where the window has everything when it is so large.
 fn App.spot_for(a: App, w: f64, h: f64) -> Spot {
-    let tabs = (a.tabs.len() + 3) / 4
-    // With icons there can be a source with more tabs than this one has, and a list brings some when it comes: the cards stay
-    // where they are.
-    Spot.new(a.spot.edge, w, h, a.warning != "", !a.icons.is_empty(), if a.icons.is_empty() && !a.at_list() { tabs } else { std.num.max(tabs, 2) })
+    // On a side edge the shown source has the lines that its tabs fill. Its cards come in with them, and from then on they stay where they
+    // are. Before a list is here nobody knows how many it brings.
+    let rows = (a.tabs.len() + 3) / 4
+    if !a.spot.side { rows = 1 } else if a.tabs.is_empty() && a.at_list() { rows = a.spot.rows } else if a.tabs_seen() { rows = std.num.max(rows, a.spot.rows) }
+    Spot.new(a.spot.edge, w, h, a.warning != "", !a.icons.is_empty(), rows)
 }
 /// `keep`: the search field stays as wide as it is.
 fn App.lay_bar(mut a: App, keep: bool) needs { Sys } {
@@ -413,15 +432,15 @@ fn App.enter_source(mut a: App, src: u64, words: str) needs { Sys } fails { std.
     a.src = src
     a.tabs = []
     a.tab = 0
+    a.settling = true
     a.set_tabs()
     a.query.set(words)
-    a.settling = true
     a.pack = 0
     a.await_row()
     a.tabs_fade_in()
     // The one that is chosen now may have no icon yet, and takes the last place then: they all stand where they did.
     let icons = a.icons_now()
-    if a.ready && icons.len() == a.icons.len() && a.has_lines() {
+    if a.ready && icons.len() == a.icons.len() && a.take_lines() {
         let glow = a.src_glow
         glow.new = true
         a.icons = icons
