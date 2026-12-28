@@ -1,0 +1,137 @@
+/// "Search all" and what goes on beside it: the settings, a deleted clip that comes back, an application list that comes first.
+namespace yobu.shelf
+
+fn Desk.numbers(d: Desk) -> str { std.text.join([t.says.clone() for t in d.a.tabs], " ") }
+fn trio() -> Vec<yobu.base.Item> { some(["12", "11", "10"]) }
+fn wide_desk(dir: str) -> Desk needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    d.a.s.screens[0].w = 5120.0
+    d.a.s.screens[0].h = 2160.0
+    d.letter("f")?
+    d
+}
+const COMMA: Key = Key { sym: 0x2c, ctrl: true }
+
+/// The settings open and close beside the row: each tab still has its cards, and what is copied meanwhile takes none away.
+fn settings_beside(dir: str, closed: bool) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = wide_desk(dir)?
+    d.say(trio())?
+    let _ = d.rest()?
+    let before = d.numbers()
+    // What was to see keeps its place. The others may be in another order behind it.
+    let seen = d.a.got.drawn
+    let row = [d.a.id_at(i) for i in 0..seen]
+    assert seen > 4
+    if closed { d.a.open_prefs()?; d.a.close_prefs()? } else { d.press(COMMA.clone())? }
+    assert d.a.open && d.a.at_all() && (d.a.prefs.root == 0) == closed
+    d.a.obey(yobu.base.Event { event: "changed" })?
+    while d.a.talk.asking { d.say(trio())? }
+    let _ = d.rest()?
+    assert is_as(d.numbers(), before)
+    assert is_as(std.text.join([d.a.id_at(i) for i in 0..seen], " "), std.text.join(row, " "))
+    d.a.choose_tab(3)
+    let _ = d.rest()?
+    assert is_as(d.from(), "eeeee")
+    assert is_as(d.numbers(), before)
+}
+/// They open while the answer to a letter is on its way: the row that comes has cards of everybody.
+fn settings_at_once(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = wide_desk(dir)?
+    d.press(COMMA.clone())?
+    while d.a.talk.asking { d.say(trio())? }
+    d.pass(0.2)?
+    let from = d.from()
+    if !from.contains("e") || !from.contains("c") { std.sys.Stdio.eprintln("there is $from") }
+    assert from.contains("e") && from.contains("c")
+}
+/// Whoever comes there can press Enter at once, whether the clips answer first or the applications.
+fn the_first_row(dir: str, apps_first: bool) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    d.a.go_source(1)?
+    while d.a.talk.asking { d.say(dozen())? }
+    let _ = d.rest()?
+    d.a.go_all()?
+    if apps_first { d.apps("", "one", fleet())? }
+    while d.a.talk.asking { d.say(dozen())? }
+    if !apps_first { d.apps("", "one", fleet())? }
+    for _ in 0..3 { d.frame()? }
+    let _ = d.done()
+    assert is_as(d.key(YES.clone())?, "paste 12")
+}
+/// Under the tab of another source a clip that is brought back has no place: only the numbers say it.
+fn undone_elsewhere(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    d.letter("f")?
+    d.say(trio())?
+    let _ = d.rest()?
+    d.pass(0.3)?
+    let before = d.numbers()
+    d.a.type_on(false)
+    d.a.pick(d.a.place_of("11"), true)
+    let _ = d.rest()?
+    let _ = d.key(Key { sym: DELETE })?
+    assert d.a.talk.undo.len() == 1
+    d.a.choose_tab(3)
+    let _ = d.rest()?
+    assert is_as(d.from(), "eeeee")
+    assert d.numbers() != before
+    let _ = d.key(Key { sym: 0x7a, ctrl: true })?
+    let _ = d.rest()?
+    assert d.a.talk.undo.is_empty()
+    assert is_as(d.from(), "eeeee")
+    assert is_as(d.numbers(), before)
+    d.a.choose_tab(0)
+    let _ = d.rest()?
+    assert d.a.place_of("11") != AWAY
+}
+/// What the pointer brings ends with a whole pixel, on a screen of any size.
+fn sharp_hint(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    d.on_screen("bottom", 5120.0, 2160.0, 1.6)?
+    while d.a.talk.asking { d.say(dozen())? }
+    d.a.go_all()?
+    d.apps("", "one", fleet())?
+    d.letter("f")?
+    while d.a.talk.asking { d.say(trio())? }
+    let _ = d.rest()?
+    let seen: u64 = 0
+    for i in 0..d.a.shown.len() {
+        if !d.a.in_sight(d.a.start(i), d.a.scroll.at) { continue }
+        seen += 1
+        let x = d.a.items[d.a.shown[i]].clone()
+        d.a.draw_does(x)?
+        let wide = d.a.parts.hint.w * d.a.scale
+        assert (wide - wide.round()).abs() < 0.01
+    }
+    assert seen > 2
+}
+
+fn beside(which: u64) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which {
+            0 => settings_beside(dir, false)?
+            1 => settings_beside(dir, true)?
+            2 => settings_at_once(dir)?
+            3 => the_first_row(dir, true)?
+            4 => the_first_row(dir, false)?
+            5 => undone_elsewhere(dir)?
+            _ => sharp_hint(dir)?
+        }
+    }
+}
+test "the settings beside the row that searches all take nothing from it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { beside(0)?; beside(1)?; beside(2)? }
+}
+test "the first row that searches all takes a key at once" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { beside(3)?; beside(4)? }
+}
+test "a clip that is brought back does not stand among others' cards" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { beside(5)? }
+}
+test "what the pointer brings there is sharp" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { beside(6)? }
+}

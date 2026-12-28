@@ -863,6 +863,7 @@ no list and asks nobody by itself. Every question about a card there ("whose is 
 - A deleted clip stays in `Found.clips` and is left out (`App.is_gone`) as long as Undo can bring it back.
 - A tab takes its cards out of what is known and asks nobody. Seven sources have a tab, five on a side edge, fewer when there is no room for
   them; the cards of the others stand under All. The width of a tab does not depend on its number.
+- The settings open and close beside the row: `leave_here` forgets what was found (`App.got`), `leave_field_here` keeps it.
 - `App.takes` is who takes part, from `SearchAll.taking`. When others do, the row begins anew.
 
 **What a key does there** is what the card said, as with `Meant`, and one thing more: `Calm` knows since when each of the first cards, with
@@ -872,6 +873,8 @@ A click means the drawn card, as everywhere, and Actions run by `Meant`.
 - A card that was at this place before with the same deed counts at once, and so does the row that is there when somebody comes. "Start" that
   becomes "Go to window" is another card.
 - A key that is held down since the last card does nothing with the next one. A card that is gone is for no key at all.
+- Delete is not held back: several in a row are common, and Ctrl+Z brings each of them back. Under the tab of another source Ctrl+Z puts no
+  clip among the cards there, only the numbers change.
 - `App.only_selects` is the one place that decides this. Outside of Search all it never says yes, so the clipboard's own keys are as they were.
 
 **Tests**: `search_all_tests.blood` presses keys at random, with clips, entries and applications whose windows come and go and answers that come late or
