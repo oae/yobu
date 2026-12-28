@@ -55,9 +55,10 @@ for plugin in plugins/*; do
     cp -r "$made" build/plugins/
 done
 
+# The lists first: in this order they get their places in a new history, and an older one has them already.
 set --
-for plugin in build/plugins/*/; do
-    digest=$("$stage" plugin digest "$plugin")
-    set -- "$@" "$(basename "$plugin")" "$digest"
+for plugin in assets/plugins/* plugins/*; do
+    digest=$("$stage" plugin digest "build/plugins/${plugin##*/}")
+    set -- "$@" "${plugin##*/}" "$digest"
 done
 write "$@"
