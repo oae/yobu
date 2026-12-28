@@ -309,14 +309,20 @@ fn read_before_it_is_pasted(dir: str) needs { Sys, std.sys.Clock.TestControl } f
     long.push("the end")
     let text = long.replace("\\n", "\n")
     let d = Desk.with_signs(dir, "→\tarrow\n$long\tall of them\none  two\tgap\n${"word-".repeat(30)}end\tone long word\n")?
-    // The card of what stands on it can be pasted at once, also by its number; the others cannot.
+    // The card of what stands on it can be pasted at once, also by its number. That of another one only chooses its card, and the next
+    // one does what Enter does.
     d.press(Key { sym: ENTER })?
     d.press(Key { sym: 0x31, ctrl: true })?
     assert d.entry_said() == "8 1 paste →;8 1 paste →;" && !d.a.full.open
     for n in [2u32, 3, 4] {
         assert d.a.card_whole(n.to_u64() - 1) == ""
         d.press(Key { sym: 0x30 + n, ctrl: true })?
-        assert d.entry_said() == "" && !d.a.full.open
+        assert d.entry_said() == "" && !d.a.full.open && d.a.sel == n.to_u64() - 1
+        let _ = d.rest()?
+        d.press(Key { sym: 0x30 + n, ctrl: true })?
+        assert d.entry_said() == "" && d.a.full.open
+        d.press(Key { sym: ESCAPE })?
+        let _ = d.rest()?
     }
     for how in ["enter", "ctrl", "copy", "click"] {
         d.a.pick(1, true)
@@ -458,12 +464,24 @@ fn seen_before_it_is_pasted(dir: str) needs { Sys, std.sys.Clock.TestControl } f
     let _ = d.rest()?
     d.press(Key { sym: ENTER })?
     assert d.entry_said() == "8 1 paste sign0;"
+    // A number chooses a card that was not whole, also one that nobody has seen, and the next key pastes it. One held down does not.
+    for n in [6u32, 9] {
+        assert d.a.card_whole(n.to_u64() - 1) == ""
+        d.press(Key { sym: 0x30 + n, ctrl: true })?
+        let _ = d.rest()?
+        d.press(Key { sym: 0x30 + n, ctrl: true, again: true })?
+        assert d.entry_said() == "" && !d.a.full.open && d.a.sel == n.to_u64() - 1 && d.a.card_whole(d.a.sel) == d.a.id_at(d.a.sel)
+        d.press(if n == 6 { Key { sym: 0x36, ctrl: true } } else { Key { sym: ENTER } })?
+        assert d.entry_said() == "8 1 paste ${d.a.items[n.to_u64() - 1].preview};"
+    }
     d.a.go_source(1)?
     let _ = d.rest()?
     d.a.pull(d.a.spot.pitch() / 2.0)
     let _ = d.rest()?
-    d.press(Key { sym: ENTER })?
-    assert d.entry_said() == "7 1 paste 🦊;" && !d.a.full.open
+    for k in [Key { sym: 0x31, ctrl: true }, Key { sym: ENTER }] {
+        d.press(k.clone())?
+        assert d.entry_said() == "7 1 paste 🦊;" && !d.a.full.open
+    }
     let own = switched_on(3)
     own[2].name = "yobu/made-up"
     own[2].turn = 2

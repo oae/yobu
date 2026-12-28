@@ -139,12 +139,14 @@ What a key or a click on the shelf means is in `sight.blood`: Ctrl+1 to 9, Enter
 stood at that place in the last frame the compositor had drawn when they went down, not the one there in the newest
 list. Where no card was drawn yet a click means nothing. A card chosen with the arrows counts for Enter at once, before
 the line around it is to see, unless that frame still shows another row, or another card at its place and not this one:
-then Enter means nothing until the card is there (`Sight.lets`). One that Ctrl+Z brings back counts at once too. A
-number with Ctrl counts only for a card that stood there whole (`card_whole`), with the panel in its place. Where the
-chosen card is out of sight, Enter takes the newest list, because nobody has seen that place. A card is no card where
-its buttons are, whether they show yet or not, nor for the second click of two on what has come to that place after the
-first, whether that was on a card or on a button of the empty shelf. A button of the mouse that is let go after the
-shelf has closed was no click: the compositor does that by itself.
+then Enter means nothing until the card is there (`Sight.lets`). One that Ctrl+Z brings back counts at once too. Where
+the chosen card is out of sight, Enter takes the newest list, because nobody has seen that place, and so does a number
+with Ctrl for a place where no card was drawn (`numbered`). An entry of somebody else's list has to have stood there
+whole for a number (`card_whole`), with the panel in its place: where it did not, the key chooses it and brings it into
+view (`use_number`), and the next one pastes it. A card is no card where its buttons are, whether they show yet or not,
+nor for the second click of two on what has come to that place after the first, whether that was on a card or on a
+button of the empty shelf. A button of the mouse that is let go after the shelf has closed was no click: the compositor
+does that by itself.
 
 ## Previews: `yobu-lens preview`, started by the shelf
 
