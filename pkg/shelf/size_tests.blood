@@ -1,0 +1,47 @@
+namespace yobu.shelf
+
+test "the shelf is as deep as the screen allows, and as it was chosen" {
+    let auto = yobu.base.SizeConfig {}
+    // The screen, and how deep it is by itself along the bottom and at a side.
+    for (w, h, across, side) in [(1366.0f64, 768.0f64, 272.0f64, 304.0f64), (1920.0, 1080.0, 304.0, 344.0), (2560.0, 1440.0, 392.0, 396.0), (4096.0, 1728.0, 392.0, 396.0), (5120.0, 2160.0, 392.0, 396.0), (500.0, 300.0, 260.0, 300.0)] {
+        for edge in [Edge.Top, Edge.Bottom] { assert depth_of(auto, edge, w, h) == across }
+        for edge in [Edge.Left, Edge.Right] { assert depth_of(auto, edge, w, h) == side }
+        for edge in [Edge.Bottom, Edge.Right] {
+            let d = depths(edge, w, h)
+            assert d.least <= d.own && d.own <= d.most
+            for n in [100u64, 1000] { assert depth_of(yobu.base.SizeConfig { across: n, side: n }, edge, w, h) == (if n == 100 { d.least } else { d.most }) }
+        }
+    }
+    // Each kind of edge has its own, and it goes in steps.
+    let chosen = yobu.base.SizeConfig { across: 350, side: 0 }
+    assert depth_of(chosen, .Top, 2560.0, 1440.0) == 352.0 && depth_of(chosen, .Left, 2560.0, 1440.0) == 396.0
+}
+test "a card of every size holds what stands on it" {
+    let looked: u64 = 0
+    for edge in [Edge.Bottom, Edge.Right] { for (w, h) in [(1366.0f64, 768.0f64), (1920.0, 1080.0), (4096.0, 1728.0)] {
+        let d = depths(edge, w, h)
+        let deep = d.least
+        while deep <= d.most {
+            let s = Spot.new(edge, if s_side(edge) { deep + SPARE } else { w }, if s_side(edge) { h } else { deep + SPARE }, false, true, 1)
+            assert s.card_h >= 180.0 && s.card_w >= 260.0
+            assert s.list.y + s.list.h <= s.body.y + s.body.h && s.list.x + s.list.w <= s.body.x + s.body.w
+            for kind in ["image", "url", "file"] {
+                let x = clip("text", false)
+                x.kind = kind.clone()
+                if picture_box(x, s.card_w, s.card_h) is .Some(r) { assert r.h >= 72.0 && r.y + r.h <= s.card_h - FOOT }
+            }
+            // The picture and both lines of the name of an application stand below the first line and above the last, or above what
+            // is said about its origin.
+            let m = measure(s.card_h)
+            for noted in [false, true] {
+                let l = stand(s.card_w, s.card_h, m.lines.to_f64() * m.line, false, noted, false)
+                assert l.pic.y >= HEAD - 6.0 && l.name >= HEAD - 6.0
+                assert l.name + m.lines.to_f64() * m.line <= if noted { s.card_h - m.note - m.note_h / 2.0 + 6.0 } else { s.card_h - FOOT }
+            }
+            deep += SIZE_STEP
+            looked += 1
+        }
+    } }
+    assert looked > 100
+}
+fn s_side(edge: Edge) -> bool { edge is .Left | .Right }

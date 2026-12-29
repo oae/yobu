@@ -800,7 +800,12 @@ open a new one comes in at the end where there is room for it, else with the nex
 - With one source the mark of Yobu stands before the field, with two to six their icons do. When there are more, the first five
   have one and "…" has the place of the sixth; on a narrow screen it comes sooner. On a side edge the icons, or that mark, have a line of their own above the field,
   with settings and close, and the field ends where the cards do. Everything in the bar is `BAR` high.
-- On a side edge the shown source has the lines that its tabs fill, four to a line (`App.spot_for`). Its cards come in with them: with
+- How deep the shelf is goes by the screen (`depths` in `spot.blood`): 28 % of its height along the top or bottom, 272 to 392, and 18 % of
+  its width at a side, 304 to 396. `[size]` in `config.toml` has what was chosen instead, `across` and `side`, in steps of 4 and never more
+  than half of the screen. Cards follow it: below 290 high their words are smaller and a picture stands without its measures
+  (`Type.fit`, `is_small`), below 320 wide the ends of their lines say less (`is_slim`). Whatever is new on a card has to fit at every
+  size: `size_tests.blood`.
+- On a side edge the shown source has the lines that its tabs fill, four to a line or three where it is narrow (`App.spot_for`). Its cards come in with them: with
   another source the lines may be more or fewer, but while one stays nothing moves (`App.tabs_seen`). A tab that has no room in the
   lines that are there comes with the next opening, and Favorites that Alt asks for take the place of the last one. All sources have
   cards of one size, also on a low screen: that of two lines.

@@ -169,8 +169,11 @@ fn secret(item: yobu.base.Item) -> bool { item.sensitive && item.kind != "file" 
 fn picture_file(item: yobu.base.Item) -> bool { let p = item.preview.trim(); item.kind == "file" && !item.sensitive && !p.contains("\n") && pictured(p) }
 /// Where a card's picture goes, if its kind has one; what the picture is stands below it.
 pub fn picture_box(item: yobu.base.Item, w: f64, h: f64) -> Option<Rect> {
-    let under: f64 = if item.kind == "image" { 40.0 } else if item.kind == "url" { 110.0 } else if item.kind == "file" && !item.preview.trim().contains("\n") { 66.0 } else { return .None }
-    .Some(rect(10.0, HEAD, w - 20.0, h - HEAD - FOOT - under))
+    let low = is_small(h)
+    let under: f64 = if item.kind == "image" { if low { 10.0 } else { 40.0 } } else if item.kind == "url" { if h < 340.0 { 66.0 } else { 110.0 } } else if item.kind == "file" && !item.preview.trim().contains("\n") { if low { 40.0 } else { 66.0 } } else { return .None }
+    let r = rect(10.0, HEAD, w - 20.0, h - HEAD - FOOT - under)
+    // A strip of a picture says nothing.
+    if item.kind != "image" && r.h < 72.0 { .None } else { .Some(r) }
 }
 
 /// The mark and the word for what an item is.
@@ -263,10 +266,14 @@ fn size_text(item: yobu.base.Item, extra: Option<view Extra>, folder: bool) -> s
 }
 fn size_of_picture(x: yobu.base.Preview) -> str { if x.width is .Some(w) { "$w × ${x.height ?? 0}" } else { "" } }
 
+/// Whether a card is so low that its words are smaller, and that it leaves out what is known without it.
+fn is_small(h: f64) -> bool { h < 290.0 }
 const LEAD: Type = Type { px: 22.0, weight: 600, leading: 0.94 }
 const PLAIN: Type = Type { px: 17.0, leading: 1.08 }
 const CODE: Type = Type { px: 14.0, mono: true, leading: 1.14 }
 const SMALL: Type = Type { px: 13.0, weight: 500 }
+/// A text of a card in the size that is right for one with a middle of `room`.
+fn Type.fit(t: Type, room: f64) -> Type { let n = t; if is_small(room + HEAD + FOOT + 22.0) { n.px = if t.px >= 20.0 { 19.0 } else { t.px - if t.mono { 1.0 } else { 2.0 } } }; n }
 fn Type.in_color(t: Type, color: u32) -> Type { let n = t; n.color = color; n }
 /// At most `lines` lines of `width`.
 fn Type.within(t: Type, width: f64, lines: i32) -> Type { let n = t; n.width = width; n.lines = lines; n }
@@ -337,11 +344,13 @@ fn Pen.prose(p: Pen, look: Look, s: str, box: Rect) needs { Cairo, std.Unsafe } 
     let t = look.theme
     let all = s.trim()
     // Its first line may stand alone, larger than the rest.
-    let from = p.begins(look.words, all, rect(box.x, box.y, box.w, box.h - 20.0), PLAIN)
+    let plain = PLAIN.fit(box.h)
+    let small = plain.px < PLAIN.px
+    let from = p.begins(look.words, all, rect(box.x, box.y, box.w, box.h - 20.0), plain)
     let text = from_there(all, from, false)
     if from == 0 && brief(text) {
-        let l = p.lay(text, Type { px: 27.0, weight: 500, color: t.text, width: box.w, tall: 220.0, leading: 0.95 }, look.marks(text).view_of())
-        let fits = l.h < 114.0
+        let l = p.lay(text, Type { px: if small { 22.0 } else { 27.0 }, weight: 500, color: t.text, width: box.w, tall: 220.0, leading: 0.95 }, look.marks(text).view_of())
+        let fits = l.h < if small { std.num.min(box.h, 92.0) } else { 114.0 }
         if fits { p.show(l, box.x, box.y + (box.h - l.h) / 2.0) }
         l.drop()
         if fits { return }
@@ -352,27 +361,31 @@ fn Pen.prose(p: Pen, look: Look, s: str, box: Rect) needs { Cairo, std.Unsafe } 
     // Not the first of a list: `-`, `*`, or the start of a bullet.
     if from == 0 && cut > 0 && cut <= 90 && first != 45 && first != 42 && !text.starts_with("•") {
         let head = text[0..cut].trim().clone()
-        let l = p.lay(head, LEAD.in_color(t.text).within(box.w, 4), look.marks(head).view_of())
-        let fits = l.h < 62.0
+        let l = p.lay(head, LEAD.fit(box.h).in_color(t.text).within(box.w, 4), look.marks(head).view_of())
+        let fits = l.h < if small { 54.0 } else { 62.0 }
         if fits { p.show(l, box.x, y - 2.0); y += l.h + 8.0; text = text[cut..text.len()].trim().clone() }
         l.drop()
     }
-    p.flow(text, rect(box.x, y, box.w, box.y + box.h - y), PLAIN.in_color(t.text), look.marks(text).view_of(), t.card)
+    p.flow(text, rect(box.x, y, box.w, box.y + box.h - y), plain.in_color(t.text), look.marks(text).view_of(), t.card)
 }
 /// A large mark with a line or two below it, in the middle of the card.
 fn Pen.centred(p: Pen, mut look: Look, w: f64, h: f64, glyph: str, color: u32, words: str, small: str, dots: bool) needs { Cairo, std.Unsafe } {
     let t = look.theme
-    let a = LEAD.in_color(t.text).within(w - 48.0, 3)
+    let room = h - HEAD - FOOT
+    let low = is_small(h)
+    let side: f64 = if low { 30.0 } else { 42.0 }
+    let a = LEAD.fit(room - 22.0).in_color(t.text).within(w - 48.0, if low { 2 } else { 3 })
     a.align = .Centre
     a.anywhere = true
     let l = p.lay(words, a, look.marks(words).view_of())
-    let b = SMALL.in_color(t.muted).within(w - 48.0, 3)
+    let b = SMALL.in_color(t.muted).within(w - 48.0, if low { 1 } else { 3 })
     b.align = .Centre
     let k = p.lay(small, b, [])
     let under = if dots { 18.0 } else if small == "" { 0.0 } else { k.h + 8.0 }
-    let y = HEAD + (h - HEAD - FOOT - 42.0 - 12.0 - l.h - under) / 2.0
-    p.mark(mut look.icons, glyph, rect((w - 42.0) / 2.0, y, 42.0, 42.0), color)
-    y += 54.0
+    let gap: f64 = if low { 6.0 } else { 12.0 }
+    let y = HEAD + (room - side - gap - l.h - under) / 2.0
+    p.mark(mut look.icons, glyph, rect((w - side) / 2.0, y, side, side), color)
+    y += side + gap
     p.show(l, 24.0, y)
     y += l.h + 8.0
     // Always as many dots: not even the length is told.
@@ -415,16 +428,17 @@ fn Pen.body(p: Pen, mut look: Look, item: yobu.base.Item, w: f64, h: f64, extra:
             p.label(item.title.trim().clone(), r, Type { px: 26.0, weight: 600, mono: true, color: yobu.base.ink_on(ground), width: r.w - 20.0 })
         }
         "emoji" => {
-            let l = p.lay(item.preview.trim().replace("\n", " "), Type { px: 76.0, color: t.text, width: w - 24.0, lines: 2, align: .Centre }, [])
+            let l = p.lay(item.preview.trim().replace("\n", " "), Type { px: if is_small(h) { 60.0 } else { 76.0 }, color: t.text, width: w - 24.0, lines: if is_small(h) { 1 } else { 2 }, align: .Centre }, [])
             p.show_emoji(l, 12.0, HEAD + (h - HEAD - FOOT - l.h) / 2.0)
             l.drop()
         }
         "code" => {
-            let words = from_there(item.preview, p.begins(look.words, item.preview, box, CODE), true)
+            let code = CODE.fit(box.h)
+            let words = from_there(item.preview, p.begins(look.words, item.preview, box, code), true)
             let tints = highlight(words, language, t)
             // Later ones win: the words searched for show over the colours of the code.
             for x in look.marks(words) { tints.push(x) }
-            p.flow(words, box, CODE.in_color(t.text), tints.view_of(), t.card)
+            p.flow(words, box, code.in_color(t.text), tints.view_of(), t.card)
         }
         _ => p.prose(look, item.preview, box)
     }
@@ -465,7 +479,7 @@ fn Pen.shown_picture(p: Pen, mut look: Look, item: yobu.base.Item, r: Rect, extr
 fn Pen.picture_part(p: Pen, mut look: Look, item: yobu.base.Item, w: f64, h: f64, extra: Option<view Extra>) needs { Cairo, std.Unsafe } {
     let r = picture_box(item, w, h) ?? rect(0.0, 0.0, 0.0, 0.0)
     p.shown_picture(mut look, item, r, extra)
-    let dims = if extra is .Some(x) { size_of_picture(x.preview) } else { "" }
+    let dims = if extra is .Some(x) && !is_small(h) { size_of_picture(x.preview) } else { "" }
     if dims != "" { let _ = p.text(dims, 18.0, r.y + r.h + 10.0, Type { px: 14.0, color: look.theme.soft }) }
 }
 
@@ -482,8 +496,7 @@ fn Pen.link_part(p: Pen, mut look: Look, item: yobu.base.Item, box: Rect, w: f64
         if got.link is .Some(page) {
             if page.title != "" { title = page.title.clone() }
             about = page.description.clone()
-            if got.picture is .Some(b) {
-                let r = picture_box(item, w, h) ?? box
+            if got.picture is .Some(b) && picture_box(item, w, h) is .Some(r) {
                 p.fill(r, round(14.0), t.raised)
                 p.picture(b, r, 14.0, .Fill)
                 y = r.y + r.h + 8.0
@@ -502,9 +515,9 @@ fn Pen.link_part(p: Pen, mut look: Look, item: yobu.base.Item, box: Rect, w: f64
     let site = p.lay(host, Type { px: if pictured { 13.0 } else { 14.0 }, weight: 600, color: if pictured { t.muted } else { t.accent_text }, width: box.x + box.w - x }, look.marks(host).view_of())
     p.show(site, x, y + 10.0 - site.h / 2.0)
     site.drop()
-    y += if pictured { 21.0 } else { 30.0 }
-    let style = if pictured { Type { px: 19.0, weight: 600, leading: 0.93 } } else { LEAD }
-    let head = p.lay(title, style.in_color(t.text).within(box.w, if pictured { 1 } else { 3 }), look.marks(title).view_of())
+    y += if pictured { 21.0 } else if is_small(h) { 26.0 } else { 30.0 }
+    let style = if pictured { Type { px: if h < 340.0 { 17.0 } else { 19.0 }, weight: 600, leading: 0.93 } } else { LEAD.fit(box.h) }
+    let head = p.lay(title, style.in_color(t.text).within(box.w, if pictured { 1 } else if is_small(h) { 2 } else { 3 }), look.marks(title).view_of())
     p.show(head, box.x, y)
     y += head.h + if pictured { 1.0 } else { 9.0 }
     head.drop()
@@ -553,6 +566,7 @@ fn Pen.file_part(p: Pen, mut look: Look, item: yobu.base.Item, box: Rect, w: f64
         let l = p.lay(name, Type { px: 19.0, weight: 600, color: t.text, width: box.w, middle: true, leading: 0.93 }, look.marks(name).view_of())
         p.show(l, box.x, r.y + r.h + 8.0)
         l.drop()
+        if is_small(h) { return }
         let dims = if extra is .Some(x) { size_of_picture(x.preview) } else { "" }
         let _ = p.text(if dims == "" { place } else { dims }, box.x, r.y + r.h + 34.0, Type { px: 14.0, color: t.soft, width: box.w, middle: true })
         return

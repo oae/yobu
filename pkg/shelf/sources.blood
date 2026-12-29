@@ -105,6 +105,8 @@ fn icons_fit(bar: f64, words: f64) -> u64 {
     let left = bar - TOOLS - 24.0 - words - APART * 2.0 - LEAST - 284.0
     std.num.clamp((left / TAB_LINE).floor(), 3.0, ICONS_MOST.to_f64()).to_u64()
 }
+/// The same on a side edge, where only settings and close stand beside them.
+fn icons_beside(bar: f64) -> u64 { std.num.clamp(((bar - TOOLS) / TAB_LINE).floor(), 3.0, ICONS_MOST.to_f64()).to_u64() }
 /// Which of `n` sources have an icon where there are `most` places. Beside "…" the last one is for a `guest`, if that has no
 /// place of its own.
 fn with_icon(n: u64, guest: u64, most: u64) -> Vec<u64> {
@@ -346,7 +348,7 @@ fn App.set_tabs(mut a: App) {
     if a.at_all() { for t in mut a.tabs { for o in old { if o.same(t) { t.says = o.says.clone(); t.state = o.state } } } }
     // Not more than the lines that are seen have room for, and never without the chosen one.
     if a.spot.side && a.tabs_seen() && !a.at_all() {
-        let most = a.spot.rows * 4
+        let most = a.spot.rows * a.spot.each
         for i in most..a.tabs.len() { if a.tabs[i].same(was) { a.tabs[most - 1] = a.tabs[i].clone() } }
         a.tabs.truncate(most)
     }
@@ -367,7 +369,7 @@ fn App.renew_tabs(mut a: App) needs { Sys } {
         let free = if a.spot.side || a.pack == 3 { 9999.0 } else { a.beside().w - a.undo_w }
         for t in a.usual_tabs("", "") {
             if has_tab(a.tabs, t) { continue }
-            if a.spot.side && a.tabs.len() >= a.spot.rows * 4 { break }
+            if a.spot.side && a.tabs.len() >= a.spot.rows * a.spot.each { break }
             a.tabs.push(t.clone())
             if free < 9999.0 { free -= a.tab_wide(a.tabs.len() - 1) + 4.0 }
             if free < 0.0 { a.tabs.truncate(a.tabs.len() - 1); break }
@@ -395,7 +397,7 @@ fn App.ask_kinds(mut a: App) needs { Sys } {
 /// one where the lines are full: the cards stay where they are.
 pub fn App.choose_kind(mut a: App, kind: str) needs { Sys } {
     for i in 0..a.tabs.len() { if a.tabs[i].kind == kind { a.choose_tab(i); return } }
-    if a.spot.side && a.tabs_seen() && a.tabs.len() >= a.spot.rows * 4 {
+    if a.spot.side && a.tabs_seen() && a.tabs.len() >= a.spot.rows * a.spot.each {
         a.tabs.truncate(a.tabs.len() - 1)
         if a.tab >= a.tabs.len() { a.tab = 0 }
     }
@@ -430,7 +432,8 @@ fn App.take_lines(mut a: App) -> bool {
 fn App.spot_for(a: App, w: f64, h: f64) -> Spot {
     // On a side edge the shown source has the lines that its tabs fill. Its cards come in with them, and from then on they stay where they
     // are. Before a list is here nobody knows how many it brings.
-    let rows = (a.tabs.len() + 3) / 4
+    let each = tabs_beside(w - SPARE - 40.0)
+    let rows = (a.tabs.len() + each - 1) / each
     if !a.spot.side { rows = 1 } else if a.at_all() { rows = 2 } else if a.tabs.is_empty() && a.at_list() { rows = a.spot.rows } else if a.tabs_seen() { rows = std.num.max(rows, a.spot.rows) }
     Spot.new(a.spot.edge, w, h, a.warning != "", !a.icons.is_empty(), rows)
 }
@@ -456,7 +459,7 @@ fn App.light_to(mut a: App, now: bool) {
 /// The sources with an icon now. The chosen one always has one: it stays there after another one was chosen, until a third needs
 /// the place or the shelf opens anew.
 fn App.icons_now(mut a: App) -> Vec<u64> {
-    let most = if a.spot.side { ICONS_MOST } else { icons_fit(a.spot.head.w, a.undo_w) }
+    let most = if a.spot.side { icons_beside(a.spot.head.w) } else { icons_fit(a.spot.head.w, a.undo_w) }
     let icons = with_icon(a.sources.len(), a.source_of(a.guest), most)
     if a.src >= a.sources.len() || icons.is_empty() || icons.contains(a.src) { return icons }
     a.guest = a.sources[a.src].card.plugin

@@ -1,8 +1,29 @@
 /// Where everything is in the shelf's window, for each edge and size.
 namespace yobu.shelf
 
-/// The panel's extent away from the screen edge.
-pub const DEEP: f64 = 460.0
+/// How far the panel may reach away from the screen edge, on a screen of this size: from `least` to `most`, and `own` when nobody chose.
+@derive(Copy)
+pub struct Depths { pub least: f64, pub most: f64, pub own: f64 }
+/// Sizes go in steps of so many pixels.
+pub const SIZE_STEP: f64 = 4.0
+fn by_step(x: f64) -> f64 { (x / SIZE_STEP).round() * SIZE_STEP }
+/// Along the top or bottom edge a card is never lower than `LOWEST`; at a side it has room for words beside its buttons.
+pub fn depths(edge: Edge, w: f64, h: f64) -> Depths {
+    let across = edge is .Top | .Bottom
+    let screen = if across { h } else { w }
+    let half = (screen / 2.0 / SIZE_STEP).floor() * SIZE_STEP
+    let (least, most, own): (f64, f64, f64) = if across { (272.0, 460.0, std.num.clamp(by_step(h * 0.28), 272.0, 392.0)) } else { (300.0, 512.0, std.num.clamp(by_step(w * 0.18), 304.0, 396.0)) }
+    // On a small screen it takes more than half before it is too low to be used.
+    least = std.num.max(std.num.min(least, screen - 40.0), 200.0)
+    most = std.num.max(std.num.min(most, half), least)
+    Depths { least, most, own: std.num.clamp(own, least, most) }
+}
+/// How deep it is with these settings.
+pub fn depth_of(size: yobu.base.SizeConfig, edge: Edge, w: f64, h: f64) -> f64 {
+    let d = depths(edge, w, h)
+    let chosen = if edge is .Top | .Bottom { size.across } else { size.side }
+    if chosen == 0 { d.own } else { std.num.clamp(by_step(chosen.to_f64()), d.least, d.most) }
+}
 /// Room above the panel for the spring to pass its mark, and drawing below it so that no gap opens.
 pub const SPARE: f64 = 8.0
 const SHOULDER: f64 = 30.0
@@ -26,6 +47,8 @@ pub struct Spot {
     /// The tabs, and on how many lines they stand.
     pub tabs: Rect
     pub rows: u64
+    /// How many of them stand beside each other on a side edge.
+    pub each: u64
     pub banner: Rect
     /// A warning stands on this line of its own, not beside the tabs.
     pub lined: bool
@@ -44,6 +67,8 @@ pub const BAR: f64 = 44.0
 const LINE: f64 = 52.0
 const TAB_LINE: f64 = 48.0
 
+/// How many tabs stand beside each other on a side edge where the panel has `w` for them.
+fn tabs_beside(w: f64) -> u64 { if w < 340.0 { 3 } else { 4 } }
 /// What so many lines of tabs take on a side edge, with the gap below them.
 fn tabs_tall(rows: u64) -> f64 { if rows == 0 { 0.0 } else { rows.to_f64() * TAB_LINE + 10.0 } }
 /// `icons`: there are sources to choose from. `rows`: how many lines of tabs there are on a side edge.
@@ -68,13 +93,16 @@ pub fn Spot.new(edge: Edge, w: f64, h: f64, banner: bool, icons: bool, rows: u64
     let lined = side || w < 2200.0
     if banner && lined { y += BAR + 14.0 }
     let list = rect(c.x - CLEAR, y - CLEAR, c.w + CLEAR * 2.0, std.num.max(c.y + c.h - y, 60.0) + CLEAR * 2.0)
-    let card_w = (if side { c.w } else { std.num.min(338.0, c.w) }).round()
-    // On a low screen a source with one line of tabs has no higher cards than one with two.
-    let less = if side && icons { std.num.max(tabs_tall(2) - tabs_tall(rows), 0.0) } else { 0.0 }
-    let card_h = std.num.min(std.num.max(list.h - CLEAR * 2.0 - less, 60.0), if side { 422.0 } else { 368.0 }).round()
-    Spot { edge, side, w, h, body, head: rect(c.x, c.y, c.w, BAR), field_y, icons, tabs, rows, banner: bar, lined, list, card_w, card_h, travel: deep + SPARE }
+    let card_w = (if side { c.w } else { std.num.min(std.num.clamp(deep - 14.0, 264.0, 338.0), c.w) }).round()
+    // On a low screen a source with one line of tabs has no higher cards than one with all of them.
+    let each = tabs_beside(c.w)
+    let less = if side && icons { std.num.max(tabs_tall((8 + each - 1) / each) - tabs_tall(rows), 0.0) } else { 0.0 }
+    let card_h = std.num.min(std.num.max(list.h - CLEAR * 2.0 - less, 60.0), if side { std.num.clamp(deep - 112.0, 212.0, 422.0) } else { 368.0 }).round()
+    Spot { edge, side, w, h, body, head: rect(c.x, c.y, c.w, BAR), field_y, icons, tabs, rows, each, banner: bar, lined, list, card_w, card_h, travel: deep + SPARE }
 }
 
+/// Whether a card so wide has no room for every word at the ends of its lines.
+pub fn is_slim(w: f64) -> bool { w < 320.0 }
 /// From one card to the next.
 pub fn Spot.pitch(s: Spot) -> f64 { (if s.side { s.card_h } else { s.card_w }) + GAP }
 /// How much of the list shows.

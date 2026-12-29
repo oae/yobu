@@ -142,11 +142,12 @@ fn measure(h: f64) -> Measure {
     if h >= 368.0 { Measure { pic: 96.0, beside: 0.0, px: 24.0, line: 30.0, lines: 2, air: 16.0, gap: 8.0, note: 73.0, note_h: 28.0, said_h: 32.0, end: 54.0, title: 61.0, top: 102.0, low: 58.0, noted: 96.0 } }
     else if h >= 310.0 { Measure { pic: 72.0, beside: 0.0, px: 22.0, line: 27.0, lines: 2, air: 10.0, gap: 6.0, note: 66.0, note_h: 28.0, said_h: 32.0, end: 54.0, title: 50.0, top: 86.0, low: 52.0, noted: 94.0 } }
     else if h >= 240.0 { Measure { pic: 56.0, beside: 84.0, px: 20.0, line: 26.0, lines: 2, air: 0.0, gap: 8.0, note: 73.0, note_h: 28.0, said_h: 32.0, end: 54.0, title: 46.0, top: 80.0, low: 50.0, noted: 94.0 } }
+    else if h >= 204.0 { Measure { pic: 44.0, beside: 72.0, px: 18.0, line: 23.0, lines: 2, air: 0.0, gap: 4.0, note: 61.0, note_h: 24.0, said_h: 28.0, end: 48.0, title: 0.0, top: 46.0, low: 50.0, noted: 84.0 } }
     else { Measure { pic: 22.0, beside: 48.0, px: 18.0, line: 22.0, lines: 1, air: 0.0, gap: 4.0, note: 61.0, note_h: 24.0, said_h: 28.0, end: 48.0, title: 0.0, top: 46.0, low: 50.0, noted: 84.0 } }
 }
 /// A card that is lower has no room for all that has to be read before Enter.
 const LOWEST: f64 = 180.0
-const NO_ROOM: str = "Use the top or bottom edge for more room."
+const NO_ROOM: str = "Make the shelf larger in the settings for more room."
 /// Where the things on a card stand. `again`: the middle of the button that starts it once more, 0 when that is in the lower line.
 @derive(Copy)
 struct Layout { pic: Rect, name: f64, again: f64, said: f64 }
@@ -178,7 +179,8 @@ fn row_rect(w: f64, h: f64, at: u64, more: bool) -> Rect { rect(12.0, measure(h)
 
 /// What Enter does, on the card and while it happens.
 fn deed_name(d: yobu.base.AppDeed) -> str { if d is .Go(_) { "Go to window" } else { "Start" } }
-fn status_of(windows: u32) -> str { if windows == 0 { "" } else if windows == 1 { "Open" } else { "$windows windows" } }
+/// On a `slim` card only the dot, or how many: that one of them opens is what Enter does.
+fn status_of(windows: u32, slim: bool) -> str { if slim { return if windows < 2 { "" } else { "$windows" } }; if windows == 0 { "" } else if windows == 1 { "Open" } else { "$windows windows" } }
 const ORIGINS: [(str, str); 3] = [("", ""), ("pen", "changed by you"), ("house", "only in your own folder")]
 
 const BUTTON: Type = Type { px: 13.0, weight: 550 }
@@ -223,8 +225,9 @@ fn Pen.app_button(p: Pen, mut icons: Icons, t: yobu.base.Colors, bits: Vec<Bit>,
     }
 }
 /// The button for what else an application offers: at rest, below the pointer, on the chosen card.
-fn more_bits(chosen: bool, pointed: bool) -> Vec<Bit> {
-    if chosen { [.Words("Actions"), .Key("Ctrl+K")] } else if pointed { [.Words("Actions"), .Mark("more", 18.0)] } else { [.Mark("more", 18.0)] }
+/// A `slim` card has room for the key alone beside the button that starts it again.
+fn more_bits(chosen: bool, pointed: bool, slim: bool) -> Vec<Bit> {
+    if chosen && slim { [.Key("Ctrl+K")] } else if chosen { [.Words("Actions"), .Key("Ctrl+K")] } else if pointed { [.Words("Actions"), .Mark("more", 18.0)] } else { [.Mark("more", 18.0)] }
 }
 fn again_bits() -> Vec<Bit> { [.Key("Ctrl+Enter"), .Words("Start again")] }
 const AGAIN_AIR: f64 = 10.0
@@ -330,7 +333,7 @@ fn App.draw_app(mut a: App, i: u64, item: yobu.base.Item, mut n: Node) -> bool n
     // The first line, from its end: room for what Enter does, how many windows it has, and its group.
     let end = w - 16.0
     if own is .Some(s) { p.origin(mut a.look, t); a.rest_there(p, s) } else {
-    if c.windows > 0 { end -= p.status(t, c.windows, end, 23.0) + 9.0 }
+    if c.windows > 0 { end -= p.status(t, c.windows, end, 23.0, is_slim(w)) + 9.0 }
     if !offers { let l = p.lay(deed_name(c.deed()), TOLD_OF, []); end -= (37.0 + l.w).ceil() + 9.0; l.drop() }
     let label = Type { px: 14.0, weight: 600, color: t.text }
     if low && !busy && words != "" { p.keyword(t, words, typed, 16.0, 23.0, end - 16.0) } else {
@@ -390,7 +393,7 @@ fn App.draw_app(mut a: App, i: u64, item: yobu.base.Item, mut n: Node) -> bool n
             p.show(l, 16.0, foot - l.h / 2.0)
             l.drop()
         }
-        if !c.acts.is_empty() && !busy { p.app_button(mut a.look.icons, t, more_bits(false, false), w - 7.0 - DEED, foot, DEED, MORE_AIR, false, t.soft) }
+        if !c.acts.is_empty() && !busy { p.app_button(mut a.look.icons, t, more_bits(false, false, false), w - 7.0 - DEED, foot, DEED, MORE_AIR, false, t.soft) }
     }
     p.fill(rect(2.0, h - FOOT, w - 4.0, 1.0), round(0.0), edge)
     p.outline(rect(0.0, 0.0, w, h), ROUND, edge, 1.0)
@@ -407,8 +410,8 @@ fn App.draw_app(mut a: App, i: u64, item: yobu.base.Item, mut n: Node) -> bool n
     extra is .Some(_)
 }
 /// How many windows an application has, up to `end`. Answers how wide that is.
-fn Pen.status(p: Pen, t: yobu.base.Colors, windows: u32, end: f64, mid: f64) -> f64 needs { Cairo, std.Unsafe } {
-    let l = p.lay(status_of(windows), SMALL.in_color(t.soft), [])
+fn Pen.status(p: Pen, t: yobu.base.Colors, windows: u32, end: f64, mid: f64, slim: bool) -> f64 needs { Cairo, std.Unsafe } {
+    let l = p.lay(status_of(windows, slim), SMALL.in_color(t.soft), [])
     p.show(l, end - l.w, mid - l.h / 2.0)
     p.fill(rect(end - l.w - WINDOW_DOT, mid - 3.0, 6.0, 6.0), round(3.0), t.accent_text)
     l.drop()
@@ -474,7 +477,7 @@ fn App.app_strip(a: App, item: yobu.base.Item, chosen: bool) -> Strip needs { Sy
     let windows: u32 = if c is .Some(x) { x.windows } else { 0 }
     let does = if busy { if a.launch.going { "Switching…" } else { "Starting…" } } else if c is .Some(x) { deed_name(x.deed()) } else { "" }
     let (mark, ground, ink) = if busy { ("clock", t.raised, t.text) } else if chosen { ("enter", t.accent, t.on_accent) } else { ("", t.changed(), t.accent_text) }
-    let age = lay(a.s.fonts, status_of(windows), SMALL.in_color(t.soft), [])
+    let age = lay(a.s.fonts, status_of(windows, is_slim(a.spot.card_w)), SMALL.in_color(t.soft), [])
     let l = lay(a.s.fonts, does, TOLD_OF.in_color(ink), [])
     let chip = (if mark == "" { 17.0 } else { 37.0 } + l.w).ceil()
     let dot = if windows > 0 { WINDOW_DOT } else { 0.0 }
@@ -489,25 +492,25 @@ fn App.ring_shows(a: App, id: str) -> (bool, bool) {
     (a.acts.id == id, !acts)
 }
 /// The button for what else it offers, as it lies over the end of the lower line.
-fn Pen.more(p: Pen, mut icons: Icons, t: yobu.base.Colors, chosen: bool, wide: f64, on: bool) needs { Cairo, std.Unsafe } {
+fn Pen.more(p: Pen, mut icons: Icons, t: yobu.base.Colors, chosen: bool, slim: bool, wide: f64, on: bool) needs { Cairo, std.Unsafe } {
     p.cover(SOFT + wide, DEED, t.card)
-    p.app_button(mut icons, t, more_bits(chosen, true), SOFT, DEED / 2.0 - 0.5, wide, MORE_AIR, on, t.soft)
+    p.app_button(mut icons, t, more_bits(chosen, true, slim), SOFT, DEED / 2.0 - 0.5, wide, MORE_AIR, on, t.soft)
 }
 /// While that application starts there is none, only the ground: what the card had below it is not to be seen on its way out.
 fn App.draw_more(mut a: App, mut n: Node, id: str, chosen: bool, on: bool) needs { Sys } fails { std.os.Errno } {
-    let wide = bits_wide(a.s.fonts, more_bits(chosen, true), MORE_AIR)
+    let wide = bits_wide(a.s.fonts, more_bits(chosen, true, is_slim(a.spot.card_w)), MORE_AIR)
     let k = a.s.sketch(SOFT + wide, DEED, a.scale)?
     let t = a.look.theme.telling(.Change)
-    if a.starts(id) { k.pen.cover(SOFT + wide, DEED, t.card) } else { k.pen.more(mut a.look.icons, t, chosen, wide, on) }
+    if a.starts(id) { k.pen.cover(SOFT + wide, DEED, t.card) } else { k.pen.more(mut a.look.icons, t, chosen, is_slim(a.spot.card_w), wide, on) }
     a.s.finish(k, mut n, SOFT + wide, DEED)
 }
 /// The same on the card itself.
 fn App.mark_more(mut a: App, p: Pen, item: yobu.base.Item) needs { Sys } {
     if a.ring_shows(item.id).1 || a.starts(item.id) { return }
-    let wide = bits_wide(p.fonts, more_bits(true, true), MORE_AIR)
+    let wide = bits_wide(p.fonts, more_bits(true, true, is_slim(a.spot.card_w)), MORE_AIR)
     p.save()
     p.move_by(a.spot.card_w - 7.0 - wide - SOFT, a.spot.card_h - FOOT + 4.0)
-    p.more(mut a.look.icons, a.look.theme.telling(.Change), true, wide, false)
+    p.more(mut a.look.icons, a.look.theme.telling(.Change), true, is_slim(a.spot.card_w), wide, false)
     p.restore()
 }
 /// What lies on the card of an application below the pointer: the same as on the chosen one, but without the keys.
