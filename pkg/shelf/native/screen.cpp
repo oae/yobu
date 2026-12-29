@@ -630,7 +630,10 @@ static int place_of(Keys *s, u32 key) { for (int i = 0; i < 8; i++) if (s->code[
 u32 xkb_state_key_get_one_sym(Keys *s, u32 key) { int i = place_of(s, key); return i < 0 ? 0 : s->sym[i]; }
 u32 yobu_key_plain(Keys *s, u32 key) {
     int i = place_of(s, key); u32 vk = i < 0 ? 0 : s->vk[i]; if (vk >= 'A' && vk <= 'Z') return vk + 32;
-    return (vk >= '0' && vk <= '9') || vk == VK_SPACE ? vk : name_of(vk, false);
+    if ((vk >= '0' && vk <= '9') || vk == VK_SPACE) return vk;
+    // A key of signs: what it writes with nothing held, also when it waits for a letter to put it on.
+    u32 name = name_of(vk, false), sign = vk >= VK_OEM_1 && vk <= VK_OEM_102 ? MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) & 0x7fff : 0;
+    return !name && sign > ' ' && sign < 0x7f ? sign : name;
 }
 int xkb_state_key_get_utf8(Keys *s, u32 key, char *to, size_t) {
     int i = place_of(s, key); u32 c = i < 0 ? 0 : s->letter[i]; if (!c) return 0;

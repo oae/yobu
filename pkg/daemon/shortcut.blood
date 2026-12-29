@@ -31,21 +31,18 @@ fn Bound.keys(b: Bound) -> Option<yobu.base.Keys> {
     k.held = b.held & (yobu.base.HELD_SHIFT | yobu.base.HELD_CTRL | yobu.base.HELD_ALT | yobu.base.HELD_SUPER)
     .Some(k)
 }
-/// Hyprland's words for them. `Keys` has only names that it knows, and nothing that would end the string.
-fn lua_keys(k: yobu.base.Keys) -> str { k.name().replace("Page", "Page_").replace("+", " + ") }
-
 /// What Hyprland is told, so that these are the keys of Yobu. The old ones go by what `hl.bind` gave for them, because `hl.unbind`
 /// takes everybody's with the same keys. `old`: for lines of an older Yobu, which kept nothing.
 fn rebind(k: yobu.base.Keys, old: Option<yobu.base.Keys>) -> str {
-    let forget = if old is .Some(o) { " else hl.unbind(\"${lua_keys(o)}\")" } else { "" }
-    "eval local new = hl.bind(\"${lua_keys(k)}\", hl.dsp.global(\"yobu:toggle\"), { description = \"$BOUND_AS\" }) if not new then error(\"not bound\") end if yobu_bound then yobu_bound:remove()$forget end yobu_bound = new"
+    let forget = if old is .Some(o) { " else hl.unbind(\"${o.x_name()}\")" } else { "" }
+    "eval local new = hl.bind(\"${k.x_name()}\", hl.dsp.global(\"yobu:toggle\"), { description = \"$BOUND_AS\" }) if not new then error(\"not bound\") end if yobu_bound then yobu_bound:remove()$forget end yobu_bound = new"
 }
 fn accepted_path() -> str needs { std.sys.Env } { "${yobu.base.state_dir()}/shortcut" }
 /// For the next time that Hyprland starts or reads its file. The usual keys need no word.
 fn accept(want: str, k: yobu.base.Keys) needs { Sys } {
     let path = accepted_path()
     if want == "" { std.sys.Fs.remove(path) ?? (); return }
-    keep_accepted(path, "${lua_keys(k)}\n") catch { yobu.base.Fault { why } => say("warning: the shortcut is gone when Hyprland reads its settings again: $why") }
+    keep_accepted(path, "${k.x_name()}\n") catch { yobu.base.Fault { why } => say("warning: the shortcut is gone when Hyprland reads its settings again: $why") }
 }
 fn keep_accepted(path: str, line: str) needs { Sys } fails { yobu.base.Fault } {
     yobu.base.secure_dir(yobu.base.state_dir())?
@@ -105,9 +102,10 @@ fn take_keys(want: str) -> str needs { Sys } {
     ""
 }
 
-/// Windows' own number of a key.
+/// Windows' own number of a key. That of a sign depends on the keyboard: `desk.cpp` finds it, for numbers from 0x100 on.
 fn windows_key(sym: u32) -> u32 {
     if sym >= 0x61 && sym <= 0x7a { return sym - 32 }
+    if yobu.base.is_sign(sym) { return 0x100 + sym }
     if sym >= 0xffbe && sym < 0xffbe + 24 { return sym - 0xffbe + 0x70 }
     match sym { 0xff63 => 0x2d, 0xffff => 0x2e, 0xff50 => 0x24, 0xff57 => 0x23, 0xff55 => 0x21, 0xff56 => 0x22, 0xff51 => 0x25, 0xff52 => 0x26, 0xff53 => 0x27, 0xff54 => 0x28, _ => sym }
 }

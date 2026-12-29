@@ -362,6 +362,8 @@ def shortcut(shelf):
     ok("others are taken", choose("Ctrl+Alt+PageUp")["keys"] == "Ctrl+Alt+PageUp" and ours() == [(12, "Page_Up")], (told, there))
     ok("and stand in the file", 'shortcut = "Ctrl+Alt+PageUp"' in open(CONFIG).read())
     ok("and in the one that Hyprland reads", open(accepted).read() == "Ctrl + Alt + Page_Up\n", open(accepted).read())
+    ok("a sign goes by its name", choose("Super+`")["keys"] == "Super+`" and ours() == [(64, "grave")] and open(accepted).read() == "Super + grave\n", there)
+    choose("Ctrl+Alt+PageUp")
     why = choose("Super+B", shelf.refused)
     ok("those of something else are not", why == "Super+B is taken by something else in Hyprland. Choose other keys." and ours() == [(12, "Page_Up")], why)
     n = len(told)

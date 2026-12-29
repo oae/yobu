@@ -398,6 +398,7 @@ static Chosen chosen_now() { AcquireSRWLockShared(&note_lock); Chosen c = chosen
 static void take_keys() { UnregisterHotKey(watcher, 1); Chosen c = chosen_now(); if (c.vk) RegisterHotKey(watcher, 1, c.mods | MOD_NOREPEAT, c.vk); }
 /// 0 when Windows or another program has them. `held` as in `keys.blood`.
 extern "C" int yobu_desk_keys(u32 held_keys, u32 vk, const char *name, u64 n) {
+    if (vk > 0xff) { SHORT at = VkKeyScanW((wchar_t)(vk - 0x100)); if (at == -1) return 0; vk = at & 0xff; }
     Chosen c = {}; c.vk = vk; c.mods = (held_keys & 1 ? MOD_SHIFT : 0) | (held_keys & 4 ? MOD_CONTROL : 0) | (held_keys & 8 ? MOD_ALT : 0) | (held_keys & 64 ? MOD_WIN : 0);
     wchar_t *w = wide(name, (int)n); wcsncpy_s(c.name, w, _TRUNCATE); free(w);
     Chosen old = chosen_now(); if (old.vk == c.vk && old.mods == c.mods) return 1;

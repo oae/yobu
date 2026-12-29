@@ -15,6 +15,13 @@ const KEY_NAMES: [(str, u32); 11] = [
     ("Space", 0x20), ("Insert", 0xff63), ("Delete", 0xffff), ("Home", 0xff50), ("End", 0xff57), ("PageUp", 0xff55), ("PageDown", 0xff56)
     ("Left", 0xff51), ("Up", 0xff52), ("Right", 0xff53), ("Down", 0xff54)
 ]
+/// The signs that have a key of their own on some keyboard, with X11's names. Their numbers are those of the letters. `+` is none of them,
+/// because it stands between keys.
+const KEY_SIGNS: [(str, str, u32); 15] = [
+    ("`", "grave", 0x60), ("-", "minus", 0x2d), ("=", "equal", 0x3d), ("[", "bracketleft", 0x5b), ("]", "bracketright", 0x5d), ("\\", "backslash", 0x5c)
+    (";", "semicolon", 0x3b), ("'", "apostrophe", 0x27), (",", "comma", 0x2c), (".", "period", 0x2e), ("/", "slash", 0x2f)
+    ("<", "less", 0x3c), ("\"", "quotedbl", 0x22), ("#", "numbersign", 0x23), ("*", "asterisk", 0x2a)
+]
 const F1: u32 = 0xffbe
 
 /// What the keys are when nobody chose others.
@@ -30,12 +37,14 @@ fn name_of_sym(sym: u32) -> str {
     }
     if sym >= F1 && sym < F1 + 24 { return "F${sym - F1 + 1}" }
     for x in KEY_NAMES { if x.1 == sym { return x.0.clone() } }
+    for x in KEY_SIGNS { if x.2 == sym { return x.0.clone() } }
     ""
 }
 fn sym_of_name(name: str) -> u32 {
     let low = std.text.ascii_lower_str(name)
     if low.len() == 1 && std.text.is_ascii_alnum(low.byte(0)) { return low.byte(0).to_u32() }
     for x in KEY_NAMES { if std.text.ascii_lower_str(x.0) == low { return x.1 } }
+    for x in KEY_SIGNS { if x.0 == low || x.1 == low { return x.2 } }
     for n in 1u32..25 { if low == "f$n" { return F1 + n - 1 } }
     0
 }
@@ -58,19 +67,27 @@ pub fn Keys.of(text: str) -> Option<Keys> {
     }
     if k.sym == 0 { .None } else { .Some(k) }
 }
-pub fn Keys.name(k: Keys) -> str {
+pub fn Keys.name(k: Keys) -> str { k.named(name_of_sym(k.sym), "+") }
+/// As Hyprland's settings have it. Nothing in it would end a string there.
+pub fn Keys.x_name(k: Keys) -> str {
+    let key = name_of_sym(k.sym).replace("Page", "Page_")
+    for x in KEY_SIGNS { if x.2 == k.sym { key = x.1.clone() } }
+    k.named(key, " + ")
+}
+pub fn is_sign(sym: u32) -> bool { KEY_SIGNS.any { x => x.2 == sym } }
+fn Keys.named(k: Keys, key: str, between: str) -> str {
     let out: Vec<str> = []
     if k.held & HELD_SUPER != 0 { out.push(super_name()) }
     if k.held & HELD_CTRL != 0 { out.push("Ctrl") }
     if k.held & HELD_ALT != 0 { out.push("Alt") }
     if k.held & HELD_SHIFT != 0 { out.push("Shift") }
-    out.push(name_of_sym(k.sym))
-    std.text.join(out, "+")
+    out.push(key.clone())
+    std.text.join(out, between)
 }
 
 /// Why these would be missed elsewhere, or do nothing; "" when they can call the shelf.
 pub fn Keys.fault(k: Keys) -> str {
-    if name_of_sym(k.sym) == "" { return "This key cannot be used. Take a letter, a digit, F1 to F24, Space or an arrow." }
+    if name_of_sym(k.sym) == "" { return "This key cannot be used. Take a letter, digit, sign, arrow, Space or F1 to F24." }
     let with = k.held & HELD_SUPER != 0 || k.held & HELD_CTRL != 0 || k.held & HELD_ALT != 0
     let many: u64 = 0
     for one in [HELD_SHIFT, HELD_CTRL, HELD_ALT, HELD_SUPER] { if k.held & one != 0 { many += 1 } }
