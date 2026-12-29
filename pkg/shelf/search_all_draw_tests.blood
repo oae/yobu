@@ -22,16 +22,31 @@ fn Desk.all_wide(mut d: Desk, more: u64, wide: f64) needs { Sys, std.sys.Clock.T
     while d.a.talk.asking { d.say(dozen())? }
     let _ = d.rest()?
 }
-fn listed(all: [u64]) -> str { std.text.join(["$n" for n in all], " ") }
-fn widths(d: Desk) -> Vec<u64> { [r.w.to_u64() for r in d.a.tab_at] }
+/// How far what is on each tab is from what is on the next one, without the numbers.
+fn distances(d: Desk) -> Vec<f64> {
+    let b = d.a.bricks()
+    let out: Vec<f64> = []
+    let end: f64 = 0.0
+    for i in 0..d.a.tab_at.len() {
+        let x = d.a.tab_at[i].x + b.starts(d.a.tabs[i].wide, d.a.tab_at[i].w)
+        if i > 0 { out.push(x - end) }
+        end = x + b.named(d.a.tabs[i].wide)
+    }
+    out
+}
 /// Long names, short ones or marks alone, by the room; and nothing in the bar moves for what is typed, found, late or broken.
 fn the_bar_there(dir: str, narrow: bool) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.with_all(dir, true)?
     d.hasty = true
-    for (wide, more, pack, first) in [(1920.0f64, 0u64, 0u64, "98 151 115 169"), (1280.0, 0, 1, "86 119 88 86"), (1920.0, 2, 0, "98 151 115 169"), (960.0, 2, 3, "68 68 68"), (1100.0, 9, 3, "68 68 68 68")] {
+    for (wide, more, pack, apart) in [(1920.0f64, 0u64, 0u64, 76.0f64), (1280.0, 0, 1, 74.0), (1920.0, 2, 0, 76.0), (960.0, 2, 3, 66.0), (1100.0, 9, 3, 66.0)] {
         if (wide < 1200.0) != narrow { continue }
         d.all_wide(more, wide)?
-        assert d.a.at_all() && is_as("$wide $more ${d.a.pack} ${listed(widths(d)[..std.num.min(4, d.a.tab_at.len())])}", "$wide $more $pack $first")
+        assert d.a.at_all() && is_as("$wide $more ${d.a.pack}", "$wide $more $pack")
+        // Each has the same distance to the next one, and the number behind a name ends on its own tab.
+        assert d.a.tab_at.len() > 1
+        for x in distances(d) { if (x - apart).abs() >= 0.01 { std.sys.Stdio.eprintln("$wide: $x, and not $apart") }; assert (x - apart).abs() < 0.01 }
+        let b = d.a.bricks()
+        for i in 0..d.a.tab_at.len() { assert b.starts(d.a.tabs[i].wide, d.a.tab_at[i].w) + b.named(d.a.tabs[i].wide) + b.gap + b.count <= d.a.tab_at[i].w }
         assert d.a.tab_at[1].x == d.a.tab_at[0].w + 4.0 && d.a.tab_at[0].h == 44.0
         let bar = d.in_bar()
         assert bar[0].w >= LEAST && bar[0].w <= FIELD && d.after_tabs() <= d.a.buttons_at().0
@@ -74,7 +89,7 @@ fn tabs_beside_the_edge(dir: str) needs { Sys, std.sys.Clock.TestControl } fails
         for i in 0..d.a.tab_at.len() { assert same_box(d.a.tab_at[i], rect((i % 3).to_f64() * cell, (i / 3).to_f64() * 48.0, cell, 44.0)) }
         // What is on a tab ends before the next one.
         let b = d.a.bricks()
-        for t in d.a.tabs { assert t.wide + b.gap + b.count + (if b.mark > 0.0 { b.mark + b.gap } else { 0.0 }) <= cell }
+        for t in d.a.tabs { assert b.starts(t.wide, cell) + b.named(t.wide) + b.gap + b.count <= cell }
         let (x, y) = d.a.spot.card(0.0)
         let (tx, ty) = d.a.tabs_at()
         assert x == tx && y == ty + 48.0 + 44.0 + 14.0 && (auto || d.a.spot.card_w == 420.0)

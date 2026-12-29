@@ -1,34 +1,35 @@
 /// What "Search all" looks like: its tabs with their numbers, the first line of a card there, and what it says without any card.
 namespace yobu.shelf
 
-/// What a tab there is made of: its mark, the gaps, the sizes of the name and the number, the box for the number at its end. No name is
-/// wider than `most`.
+/// What a tab there is made of: its mark, the gaps, the sizes of the name and the number, the place for the number behind the name. No
+/// name is wider than `most`.
 @derive(Copy)
 struct Bricks { mark: f64, gap: f64, px: f64, small: f64, count: f64, most: f64 }
-const FULL: Bricks = Bricks { mark: 18.0, gap: 6.0, px: 14.0, small: 13.0, count: 31.0, most: 98.0 }
-const SHORT: Bricks = Bricks { mark: 0.0, gap: 5.0, px: 13.0, small: 13.0, count: 31.0, most: 75.0 }
-const MARKS: Bricks = Bricks { mark: 18.0, gap: 5.0, px: 0.0, small: 13.0, count: 31.0, most: 0.0 }
+const FULL: Bricks = Bricks { mark: 18.0, gap: 6.0, px: 14.0, small: 12.0, count: 28.0, most: 98.0 }
+const SHORT: Bricks = Bricks { mark: 0.0, gap: 5.0, px: 13.0, small: 12.0, count: 28.0, most: 75.0 }
+const MARKS: Bricks = Bricks { mark: 18.0, gap: 3.0, px: 0.0, small: 11.0, count: 26.0, most: 0.0 }
 const ASIDE_OF: Bricks = Bricks { mark: 16.0, gap: 4.0, px: 13.0, small: 12.0, count: 29.0, most: 76.0 }
 /// The same where the shelf is narrow.
 const ASIDE_SLIM: Bricks = Bricks { mark: 0.0, gap: 3.0, px: 12.0, small: 12.0, count: 25.0, most: 60.0 }
-/// How wide the tabs are that everybody has, with long and with short names.
-const TABS_KNOWN: [(str, f64, f64); 4] = [("all", 98.0, 86.0), ("clipboard", 151.0, 119.0), ("emoji", 115.0, 88.0), ("apps", 169.0, 86.0)]
-const MARK_TAB: f64 = 68.0
+const MARK_TAB: f64 = 80.0
+/// From the place for the number to the end of the tab.
+const TAB_END: f64 = 2.0
+/// How wide the mark and the name of a tab are.
+fn Bricks.named(b: Bricks, wide: f64) -> f64 { (if b.mark > 0.0 { b.mark } else { 0.0 }) + wide + if b.mark > 0.0 && wide > 0.0 { b.gap } else { 0.0 } }
+/// Where they begin on a tab that is `w` wide: in its middle, whether there is a number or not, and where the tab is narrow as much further
+/// left as the number needs.
+fn Bricks.starts(b: Bricks, wide: f64, w: f64) -> f64 { let own = b.named(wide); std.num.max(std.num.min((w - own) / 2.0, w - TAB_END - b.count - b.gap - own), 0.0) }
 
 fn App.bricks(a: App) -> Bricks { if a.spot.side { if a.spot.tabs.w < 384.0 { ASIDE_SLIM } else { ASIDE_OF } } else if a.pack == 0 { FULL } else if a.pack == 3 { MARKS } else { SHORT } }
-/// Finds out how wide the name on each tab is, and answers how wide the tab is. The number has its place from the start.
+/// Finds out how wide the name on each tab is, and answers how wide the tab is. The number has its place from the start, and there is as much
+/// room before the mark, so that what is on the tabs has the same distance everywhere.
 fn App.tab_there(mut a: App, tab: u64) -> f64 needs { Cairo, std.Unsafe } {
     let b = a.bricks()
     if b.px == 0.0 { a.tabs[tab].wide = 0.0; return MARK_TAB }
     let l = lay(a.s.fonts, a.name_there(tab), Type { px: b.px, weight: 600, color: 0 }, [])
     a.tabs[tab].wide = std.num.min(l.w.ceil(), b.most)
     l.drop()
-    let long = a.pack == 0
-    let (air, least, most): (f64, f64, f64) = if long { (73.0, 98.0, 169.0) } else { (50.0, 84.0, 119.0) }
-    let w = std.num.clamp(a.tabs[tab].wide + air, least, most)
-    for (mark, full, short) in TABS_KNOWN { if mark == a.tabs[tab].mark { w = if long { full } else { short } } }
-    // In another font it may need more.
-    std.num.max(w, a.tabs[tab].wide + b.gap + b.count + 8.0 + if b.mark > 0.0 { b.mark + b.gap + 2.0 } else { 0.0 })
+    b.named(a.tabs[tab].wide) + (b.gap + b.count + TAB_END) * 2.0
 }
 fn App.name_there(a: App, tab: u64) -> str { if a.spot.side || a.pack != 0 { a.tabs[tab].short.clone() } else { a.tabs[tab].name.clone() } }
 
@@ -82,8 +83,7 @@ fn App.draw_count_tab(mut a: App, p: Pen, tab: u64, r: Rect, ink: u32, lit: bool
         if lit { p.outline(all, BAR / 2.0, bad.danger, 2.0) }
     }
     let named = a.tabs[tab].wide > 0.0
-    let wide = b.count + if b.mark > 0.0 { b.mark + b.gap } else { 0.0 } + if named { a.tabs[tab].wide + b.gap } else { 0.0 }
-    let x = r.x + (r.w - wide) / 2.0
+    let x = r.x + b.starts(a.tabs[tab].wide, r.w)
     let mid = r.y + r.h / 2.0
     if b.mark > 0.0 {
         let at = rect(x, mid - b.mark / 2.0, b.mark, b.mark)
@@ -96,13 +96,13 @@ fn App.draw_count_tab(mut a: App, p: Pen, tab: u64, r: Rect, ink: u32, lit: bool
         l.drop()
         x += a.tabs[tab].wide + b.gap
     }
-    let sign = rect(x + (b.count - 16.0) / 2.0, mid - 8.0, 16.0, 16.0)
+    let sign = rect(x, mid - 8.0, 16.0, 16.0)
     match a.tabs[tab].state {
         .Waits => p.mark(mut a.look.icons, "clock", sign, if lit { ink } else { t.accent_text })
         .Failed => p.mark(mut a.look.icons, "warning", sign, bad.danger)
         .Known => {
             let l = p.lay(a.tabs[tab].says, Type { px: b.small, weight: 500, color: if lit { ink } else { t.muted } }, [])
-            p.show(l, x + b.count - l.w, mid - l.h / 2.0)
+            p.show(l, x, mid - l.h / 2.0)
             l.drop()
         }
     }

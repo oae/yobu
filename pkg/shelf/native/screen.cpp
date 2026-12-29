@@ -47,7 +47,7 @@ struct Buffer { u32 id; int at, w, h, stride; Surface *on; };
 /// A window of Windows, for a surface that has one.
 struct Win {
     HWND h; Surface *s; IDCompositionTarget *target; IDCompositionVisual2 *all; HMONITOR on; double scale;
-    bool docked, shown, listens, through; int want_w, want_h, anchor, margin[4], least_w, least_h, screen; u32 role, base, grab;
+    bool docked, shown, listens, through, resized; int want_w, want_h, anchor, margin[4], least_w, least_h, screen; u32 role, base, grab;
     int left, top;       // where its own first pixel lies in the window
     HWND before;         // who had the keyboard before it
     bool hover, tracked; u32 title;
@@ -231,17 +231,19 @@ static void to_front(Win *w) {
     if (!SetForegroundWindow(w->h) || GetForegroundWindow() != w->h) { INPUT none = {}; none.type = INPUT_MOUSE; SendInput(1, &none, sizeof none); SetForegroundWindow(w->h); }
     SetFocus(w->h);
 }
+static void place(Win *w) {
+    double x, y, wide, high; dock(w, &x, &y, &wide, &high); Mon *m = mon_of(w->on); double k = w->scale;
+    int l = m->x + (int)lround(x * k), t = m->y + (int)lround(y * k), r = l + (int)lround(wide * k), b = t + (int)lround(high * k);
+    // What reaches over the screen would show on the one next to it.
+    int cl = l > m->x ? l : m->x, ct = t > m->y ? t : m->y, cr = r < m->x + m->w ? r : m->x + m->w, cb = b < m->y + m->hi ? b : m->y + m->hi;
+    w->left = l - cl; w->top = t - ct; w->all->SetOffsetX((float)w->left); w->all->SetOffsetY((float)w->top);
+    SetWindowPos(w->h, HWND_TOPMOST, cl, ct, cr - cl, cb - ct, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
 static void show(Win *w) {
     if (w->shown) return;
     w->shown = true;
     if (w->docked) {
-        double x, y, wide, high; dock(w, &x, &y, &wide, &high); Mon *m = mon_of(w->on); double k = w->scale;
-        int l = m->x + (int)lround(x * k), t = m->y + (int)lround(y * k), r = l + (int)lround(wide * k), b = t + (int)lround(high * k);
-        // What reaches over the screen would show on the one next to it.
-        int cl = l > m->x ? l : m->x, ct = t > m->y ? t : m->y, cr = r < m->x + m->w ? r : m->x + m->w, cb = b < m->y + m->hi ? b : m->y + m->hi;
-        w->left = l - cl; w->top = t - ct; w->all->SetOffsetX((float)w->left); w->all->SetOffsetY((float)w->top);
-        SetWindowPos(w->h, HWND_TOPMOST, cl, ct, cr - cl, cb - ct, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        if (w->listens) to_front(w);
+        place(w); if (w->listens) to_front(w);
     } else { ShowWindow(w->h, SW_SHOW); if (w->title) tint(w); to_front(w); }
 }
 static void give_back(Win *w) {
@@ -504,8 +506,8 @@ static void heard(u32 id, u32 op, const u32 *a, u32 n) {
             Surface *s = (Surface *)o.p; Win *w = s ? s->win : nullptr;
             if (op == 7) { if (w) end_win(w); gone(id); }
             else if (!w) break;
-            else if (op == 0) { w->want_w = (int)arg(0); w->want_h = (int)arg(1); } else if (op == 1) w->anchor = (int)arg(0);
-            else if (op == 3) for (int i = 0; i < 4; i++) w->margin[i] = (int)arg(i);
+            else if (op == 0) { w->want_w = (int)arg(0); w->want_h = (int)arg(1); w->resized = w->shown; } else if (op == 1) w->anchor = (int)arg(0);
+            else if (op == 3) { for (int i = 0; i < 4; i++) w->margin[i] = (int)arg(i); w->resized = w->shown; }
             else if (op == 4) { bool was = w->listens; w->listens = arg(0) != 0; if (w->shown && w->listens && !was) to_front(w); if (was && !w->listens) { let_go_of(w); give_back(w); } }
             break; }
         case VIEWER: if (op == 1) obj(arg(0)) = { VIEW, obj(arg(1)).p }; break;
@@ -520,7 +522,7 @@ static void heard(u32 id, u32 op, const u32 *a, u32 n) {
         case SCALING: if (op == 1) obj(arg(0)) = { SCALER, obj(arg(1)).p }; break;
         case SCALER: if (op == 0) gone(id); break;
         case SHAPES: if (op == 1) obj(arg(0)) = { SHAPE, nullptr }; break;
-        case SHAPE: if (op == 1) { hand = arg(1); cursor = LoadCursorW(nullptr, hand == 4 ? IDC_HAND : hand == 9 ? IDC_IBEAM : IDC_ARROW); POINT p; HWND h; if (GetCursorPos(&p) && (h = WindowFromPoint(p)) && GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId()) SetCursor(cursor); } break;
+        case SHAPE: if (op == 1) { hand = arg(1); cursor = LoadCursorW(nullptr, hand == 4 ? IDC_HAND : hand == 9 ? IDC_IBEAM : hand == 26 ? IDC_SIZEWE : hand == 27 ? IDC_SIZENS : IDC_ARROW); POINT p; HWND h; if (GetCursorPos(&p) && (h = WindowFromPoint(p)) && GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId()) SetCursor(cursor); } break;
         case GRABS: if (op == 0) obj(arg(0)) = { GRAB, nullptr }; break;
         case GRAB:
             if (op == 0) obj(id).p = obj(arg(0)).p;
@@ -567,6 +569,9 @@ static DWORD WINAPI clock_of(void *) {
     for (;;) { WaitForSingleObject(want, INFINITE); if (!wait || wait(0, nullptr, 100) == WAIT_FAILED) if (FAILED(DwmFlush())) Sleep(16); SetEvent(tick); }
 }
 static void said() {
+    // A window that shows takes its new size right after a frame, together with what is on it: before the next one both are there.
+    bool waited = false;
+    for (Surface *s = surfaces; s; s = s->more) if (s->win && s->win->resized) { if (!waited) { waited = true; DwmFlush(); } s->win->resized = false; place(s->win); dirty = true; }
     if (dirty) { comp->Commit(); dirty = false; }
 }
 static DWORD WINAPI run(void *) {

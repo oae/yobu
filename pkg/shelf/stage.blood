@@ -60,6 +60,10 @@ pub struct Sheet {
     /// How far it reaches over the screen's right and lower end.
     priv past_x: f64 = 0.0
     priv past_y: f64 = 0.0
+    /// How thick the whole window is since it was given another size, 0 before that, and how much of that is not of the shelf.
+    priv thick: f64 = 0.0
+    priv room: f64 = 0.0
+    priv side: bool = false
     pub scale: f64 = 1.0
     /// How often the screen it is on shows a frame.
     pub hz: f64 = 60.0
@@ -380,8 +384,10 @@ fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu
 
 fn Stage.sized(mut s: Stage, root: u32, w: f64, h: f64, mut out: Vec<Input>) {
     let .Some(i) = s.sheet_at(root) else { return }
-    if w > 0.0 { s.sheets[i].w = w - s.sheets[i].past_x }
-    if h > 0.0 { s.sheets[i].h = h - s.sheets[i].past_y }
+    let was = s.sheets[i]
+    // Word about a size from before the last one says nothing any more. Along the edge every size counts.
+    if w > 0.0 && !(was.thick > 0.0 && was.side) { s.sheets[i].w = w - was.past_x }
+    if h > 0.0 && !(was.thick > 0.0 && !was.side) { s.sheets[i].h = h - was.past_y }
     out.push(.Ready { root, w: s.sheets[i].w, h: s.sheets[i].h })
 }
 
@@ -606,6 +612,31 @@ pub fn Stage.dock(mut s: Stage, screen: u32, edge: Edge, thick: f64) -> u32 {
     s.c.end()
     s.adopt(Sheet { root, role, past_x, past_y })
     root
+}
+
+/// The docked window gets another size with the next frame, together with everything that is placed for that: `deep` for the shelf, and
+/// room for one of `most`. For the lower and the right edge that room comes before the shelf, and what is placed counts from there.
+pub fn Stage.resize(mut s: Stage, root: u32, edge: Edge, deep: f64, most: f64) needs { yobu.wire.Sock, std.os.Libc, Cairo } fails { std.os.Errno } {
+    let .Some(i) = s.sheet_at(root) else { return }
+    let side = edge is .Left | .Right
+    let past = if edge is .Right | .Bottom { most } else { 0.0 }
+    let same = s.sheets[i].thick == most + past
+    s.sheets[i].thick = most + past
+    s.sheets[i].room = most - deep
+    s.sheets[i].side = side
+    if side { s.sheets[i].w = deep; s.sheets[i].past_x = past } else { s.sheets[i].h = deep; s.sheets[i].past_y = past }
+    if same { return }
+    let role = s.sheets[i].role
+    s.c.begin(role, 0)
+    s.c.u32(if side { (most + past).to_u32() } else { 0 })
+    s.c.u32(if side { 0 } else { (most + past).to_u32() })
+    s.c.end()
+    let (past_x, past_y): (f64, f64) = if side { (past, 0.0) } else { (0.0, past) }
+    s.c.begin(role, 3)
+    let margins: [f64; 4] = [0.0, -past_x, -past_y, 0.0]
+    for m in margins { s.c.i32(m.to_i32()) }
+    s.c.end()
+    s.ground(root, 0)?
 }
 
 /// An ordinary window.
@@ -920,8 +951,8 @@ pub fn Stage.ground(mut s: Stage, root: u32, color: u32) needs { yobu.wire.Sock,
     let id = s.attach(k, root)
     s.sheets[i].unseen = id
     s.c.begin(w.view, 2)
-    s.c.i32((w.w + w.past_x).to_i32())
-    s.c.i32((w.h + w.past_y).to_i32())
+    s.c.i32((w.w + w.past_x + if w.side { w.room } else { 0.0 }).to_i32())
+    s.c.i32((w.h + w.past_y + if w.side { 0.0 } else { w.room }).to_i32())
     s.c.end()
 }
 /// Puts a node behind the window's own drawing. Hyprland blurs what is behind the lowest part, and only that.

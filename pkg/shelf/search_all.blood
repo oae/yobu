@@ -18,8 +18,9 @@ pub struct Found {
     /// The clips asked for so far, the newest answer, and how many there are, up to `MOST`.
     clips: Vec<yobu.base.Item> = []
     total: u64 = 0
-    /// The lines of each list that has been searched, by the number of its plugin.
-    lists: Vec<(i64, Vec<u32>)> = []
+    /// The lines of each list that has been searched, by the number of its plugin. With nothing typed there are two of each: what was
+    /// used, for All, and its `whole` list as at its own place, for its tab.
+    lists: Vec<(i64, Vec<u32>, bool)> = []
     /// Until when the row waits for those that have not answered; none once it stands.
     pub until: Option<u64> = .None
     /// Everything that is known is in the row, and so many cards from its beginning have been to see.
@@ -80,18 +81,27 @@ fn App.ask_all(mut a: App) needs { Sys } {
     a.fill_all(false)
 }
 fn App.ask_clips(mut a: App) needs { Sys } { if a.takes_part(0) { a.ask_history() } }
-/// Looks for the words in the list of source `i`. With nothing typed only what was used stands there, what was used most first.
+/// Looks for the words in the list of source `i`. With nothing typed only what was used stands under All, what was used most first.
 /// Of threads only the titles are searched, here: the words go nowhere.
 fn App.search_in(mut a: App, i: u64) {
     let n = a.sources[i].card.plugin
     let hits: Vec<u32> = []
+    let whole: Vec<u32> = []
+    let bare = a.query.text.trim() == ""
     if a.sources[i].list is .Some(list) {
         hits = list.search(a.query.text.trim(), "", 0xffffffff)
-        if a.query.text.trim() == "" { hits.retain(|x| list.uses(x) > 0) }
-        if is_threads(a.sources[i].card) { hits = [a.sources[i].threads.lines[line.to_u64()] for line in hits] }
+        if bare {
+            if !is_threads(a.sources[i].card) || a.sources[i].threads.shows() { whole = hits.clone() }
+            hits.retain(|x| list.uses(x) > 0)
+        }
+        if is_threads(a.sources[i].card) {
+            hits = [a.sources[i].threads.lines[line.to_u64()] for line in hits]
+            whole = [a.sources[i].threads.lines[line.to_u64()] for line in whole]
+        }
     }
     a.got.lists.retain(|x| x.0 != n)
-    a.got.lists.push((n, hits))
+    a.got.lists.push((n, hits, false))
+    if bare { a.got.lists.push((n, whole, true)) }
 }
 /// The clipboard has answered.
 fn App.clips_came(mut a: App, move q: yobu.base.QueryResponse) needs { Sys } {
@@ -194,7 +204,8 @@ fn App.in_turns(a: App, move kept: Vec<yobu.base.Item>, many: u64) -> Vec<yobu.b
     let used: Map<str, bool> = Map.new()
     let there: Map<str, bool> = Map.new()
     let one = a.tab_plugin()
-    let bare = one is .None && a.query.text.trim() == ""
+    let none = a.query.text.trim() == ""
+    let bare = one is .None && none
     for x in out { have.insert(x.id.clone(), true); if bare && !is_entry(x) { there.insert(x.preview.clone(), true) } }
     // The place of each source, its lines in `Found.lists`, and how many of its hits have had their turn.
     let turns: Vec<(u64, u64, u64)> = []
@@ -202,7 +213,7 @@ fn App.in_turns(a: App, move kept: Vec<yobu.base.Item>, many: u64) -> Vec<yobu.b
         let i = a.source_of(n)
         if i == AWAY || one is .Some(p) && p != n { continue }
         let at = AWAY
-        for k in 0..a.got.lists.len() { if a.got.lists[k].0 == n { at = k } }
+        for k in 0..a.got.lists.len() { if a.got.lists[k].0 == n && a.got.lists[k].2 == (none && !bare) { at = k } }
         if n != 0 && at == AWAY { continue }
         turns.push((i, at, 0))
         if !bare || n == 0 || is_apps(a.sources[i].card) || is_threads(a.sources[i].card) { continue }
@@ -313,7 +324,7 @@ fn title_of(card: yobu.base.SourceCard) -> str { if card.name == THREADS && is_t
 const THREADS: str = "yobu/app.yobu.t3-threads"
 /// How many hits this plugin has, as far as that is known.
 fn App.count_of(a: App, plugin: i64) -> u64 {
-    if plugin != 0 { for x in a.got.lists { if x.0 == plugin { return x.1.len() } }; return 0 }
+    if plugin != 0 { for x in a.got.lists { if x.0 == plugin && !x.2 { return x.1.len() } }; return 0 }
     let gone: u64 = 0
     for x in a.got.clips { if a.is_gone(x.id) { gone += 1 } }
     a.got.total - std.num.min(gone, a.got.total)

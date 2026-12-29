@@ -546,7 +546,7 @@ fn App.press_prefs(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         let line = a.prefs.lines[a.prefs.typing.piece - LINES].clone()
         let n = line.number(mut a.prefs.conf)
         line.set_number(mut a.prefs.conf, line.next(n, step < 0))
-        a.prefs.field.set(a.says(a.prefs.typing.piece))
+        a.prefs.field.set(a.says(a.prefs.typing.piece).replace(" auto", ""))
         a.prefs.field.from = 0
         a.blink()
         a.try_on()?
@@ -648,7 +648,7 @@ fn App.enter_field(mut a: App, at: Place) needs { Sys } fails { std.os.Errno } {
     a.prefs.field = Field { many_lines: kind == .Apps }
     a.prefs.text_x = if kind == .Apps { APPS_X } else { FIND_X }
     a.prefs.text_y = APPS_Y
-    a.prefs.field.set(if at.piece == SEARCH { a.prefs.query.clone() } else { a.says(at.piece) })
+    a.prefs.field.set(if at.piece == SEARCH { a.prefs.query.clone() } else { a.says(at.piece).replace(" auto", "") })
     // All of a number is chosen, so that typing replaces it.
     if kind == .Number { a.prefs.field.from = 0 }
     a.blink()
@@ -690,7 +690,7 @@ fn App.keep_number(mut a: App) needs { Sys } fails { std.os.Errno } {
         // Where the page has other lines now, the field has gone with the old ones.
         if a.prefs.typing.piece != piece { return }
     }
-    a.prefs.field.set(a.says(piece))
+    a.prefs.field.set(a.says(piece).replace(" auto", ""))
     a.blink()
 }
 /// Everything the Tab key stops at, in its order.
@@ -705,7 +705,7 @@ fn App.stops(a: App) -> Vec<Place> {
             // The row itself comes before its switch.
             .Entry | .Gate | .Rank => for cell in [1u64, 0] { if a.leads(piece, cell) { all.push(Place { piece, cell }) } }
             .Tiles => for x in a.tile_stops(piece) { all.push(x) }
-            .Number => all.push(Place { piece, cell: 1 })
+            .Number => { if a.prefs.lines[piece - LINES].key == "size" { all.push(Place { piece, cell: 3 }) }; all.push(Place { piece, cell: 1 }) }
             .Picks => all.push(Place { piece, cell: a.picked() })
             .Edges | .Choice => all.push(Place { piece, cell: a.choices(a.prefs.lines[piece - LINES].key).index_of(a.prefs.pieces[piece].says) ?? 0 })
             .Deeds => for cell in 0..a.prefs.pieces[piece].cells.len() { if a.prefs.has_cell(piece, cell) { all.push(Place { piece, cell }) } }
@@ -887,7 +887,7 @@ fn App.click_line(mut a: App, i: u64, cell: u64) needs { Sys } fails { std.os.Er
         .Number => {
             let n = line.number(mut a.prefs.conf)
             if cell == 1 { return }
-            line.set_number(mut a.prefs.conf, line.next(n, cell == 2))
+            if cell == 3 { let _ = amount(mut a.prefs.conf, line.key, .Some(0)) } else { line.set_number(mut a.prefs.conf, line.next(n, cell == 2)) }
         }
         .Choice => {
             if line.key == "tone" { a.choose_tone(cell); return }
@@ -1038,7 +1038,7 @@ fn App.says(mut a: App, piece: u64) -> str {
         .Picks => PICKS[a.picked()].1.clone()
         .Rank => "${a.ranks(line)}"
         .More => "${a.prefs.more}"
-        .Number => "${line.number(mut a.prefs.conf)} ${line.unit}".trim()
+        .Number => "${line.number(mut a.prefs.conf)} ${line.unit}${if line.key == "size" && amount(mut a.prefs.conf, line.key, .None) == 0 { " auto" } else { "" }}".trim()
         .Edges | .Choice => {
             if line.key == "tone" { return "${if a.row_named(EMOJI) is .Some(x) { x.tone } else { 0 }}" }
             let now = word(mut a.prefs.conf, line.key, .None)

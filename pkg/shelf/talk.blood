@@ -5,6 +5,8 @@ namespace yobu.shelf
 @derive(Copy, Eq)
 pub enum Want {
     Nothing, Query, Back, Act, Details, Scan, Settings, Save, Tally, Count, Added, Removed, Offered, Mine, Kept, Status, Cleared
+    /// `settings_get` and `settings_update` after the edge of the shelf was pulled.
+    Sized, SizeKept
     /// `sources`, and `source_data` with a list behind its answer.
     Sources, Source
     /// `query`, only to know which kinds of clips there are.
@@ -24,7 +26,11 @@ pub enum Want {
 @derive(Copy, Eq)
 enum Stand { Asked, Ready, Failed }
 /// What is known of one item's preview. The picture stays in its file until a card is drawn.
-struct Seen { created: i64, stand: Stand = .Asked, preview: yobu.base.Preview = yobu.base.Preview {}, link: Option<yobu.base.UrlPreview> = .None }
+struct Seen {
+    created: i64, stand: Stand = .Asked, preview: yobu.base.Preview = yobu.base.Preview {}, link: Option<yobu.base.UrlPreview> = .None
+    /// The size of the cards its picture was made for, and the one it was last asked for.
+    made: f64 = 0.0, asked: f64 = 0.0
+}
 
 /// A program that asks a site about one link, so a slow site holds up nothing but itself.
 pub struct Lookup {
@@ -57,6 +63,8 @@ pub struct Talk {
     /// The size of the cards, in screen pixels, those previews are for.
     pub made_w: f64 = 0.0
     pub made_h: f64 = 0.0
+    /// The size for which all pictures in the row were asked for last (`Talk.card_size`).
+    pub renewed: f64 = 0.0
     pub lens: Pipe = Pipe {}
     pub lens_owes: u64 = 0
     pub lens_end: Option<u64> = .None
@@ -376,6 +384,7 @@ fn App.answer(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { 
         }
         .Settings | .Save | .Tally | .Count | .Added | .Removed | .Status | .Cleared => a.answer_prefs(want, r)?
         .Offered | .Mine | .Kept => a.answer_offer(want, r)?
+        .Sized | .SizeKept => a.answer_size(want, r)?
         .Sources => a.sources_came(r)?
         .Kinds => if r.ok { let q = std.json.decode<yobu.base.QueryResponse>(r.data) catch { std.json.Bad { .. } => return }; a.has_kinds(q.has) }
         .Plugins => a.plugins_came(r)?
@@ -406,6 +415,8 @@ fn App.complain(mut a: App, why: str) needs { Sys } fails { std.os.Errno } {
     a.tell(yobu.base.capital(why))?
 }
 
+/// The size of the cards in one number.
+fn Talk.card_size(t: Talk) -> f64 { t.made_w * 65536.0 + t.made_h }
 /// Has a preview made for the item at `at`, unless one is there or on its way.
 pub fn App.want_preview(mut a: App, at: u64) needs { Sys } {
     let kind = a.items[at].kind.clone()
@@ -429,10 +440,37 @@ pub fn App.want_preview(mut a: App, at: u64) needs { Sys } {
     }
     a.talk.seen.insert(id.clone(), Seen { created })
     if kind == "url" { if !a.talk.looking(id) { a.talk.links.push(id) }; return }
+    a.ask_picture(at)
+}
+/// Asks for the picture of the item at `at`, a copied one or that of a file, as large as its card shows it now.
+fn App.ask_picture(mut a: App, at: u64) needs { Sys } {
+    let id = a.items[at].id.clone()
+    let kind = a.items[at].kind.clone()
     let box = picture_box(a.items[at], a.spot.card_w, a.spot.card_h) ?? rect(0.0, 0.0, a.spot.card_w, a.spot.card_h)
     let w = (box.w * a.scale).round().to_u32()
     let h = (box.h * a.scale).round().to_u32()
     a.ask_lens(yobu.base.PreviewAsk { id, kind, w, h })
+}
+/// The cards have another size: their pictures are made anew, and until then the old ones show in that size. What is known of links does not
+/// depend on it.
+fn App.renew_pictures(mut a: App) needs { Sys } {
+    let owes = a.talk.lens_owes > 0
+    // Nobody waits for one in the old size.
+    if owes { a.talk.lens.close(true); a.talk.lens_owes = 0; a.talk.lens_end = .None }
+    a.thin_previews()
+    let done: Map<str, bool> = Map.new()
+    for i in 0..a.slots.len() {
+        if a.slots[i].id == "" || a.slots[i].leaving { continue }
+        let .Some(at) = a.item_at(a.slots[i].index) else { continue }
+        if a.items[at].kind == "url" { continue }
+        let key = a.seen_by(a.items[at])
+        if key == "" || done.contains(key) { continue }
+        done.insert(key.clone(), true)
+        let (there, fits) = if a.talk.seen.get_view(key) is .Some(s) { (s.stand == .Ready && s.preview.path != "", s.asked == a.talk.card_size() && !owes) } else { (false, false) }
+        if fits { continue }
+        if !there { let _ = a.talk.seen.remove(key); a.want_preview(at); continue }
+        if a.items[at].kind == APP { a.ask_icon(key) } else { a.ask_picture(at) }
+    }
 }
 /// The cards in the row keep theirs: they are drawn again when they move out and back in.
 fn App.thin_previews(mut a: App) {
@@ -440,14 +478,20 @@ fn App.thin_previews(mut a: App) {
     for s in a.slots { let id = if s.app is .Some(_) { a.icon_key(s.id) } else { s.id.clone() }; if old.remove(id) is .Some(x) { a.talk.seen.insert(id, x) } }
 }
 fn App.ask_lens(mut a: App, ask: yobu.base.PreviewAsk) needs { Sys } {
+    if a.talk.seen.remove(ask.id) is .Some(s) { s.asked = a.talk.card_size(); a.talk.seen.insert(ask.id.clone(), s) }
     if !a.talk.lens.open() { reap(); a.talk.lens = Pipe.start([yobu.base.sibling("yobu-lens"), "preview"], true); a.talk.lens_owes = 0 }
-    if !a.talk.lens.say(std.json.encode(ask)) { a.settle_preview(ask.id, .Failed, yobu.base.Preview {}, .None); return }
+    if !a.talk.lens.say(std.json.encode(ask)) {
+        // One in another size is better than none.
+        let there = if a.talk.seen.get_view(ask.id) is .Some(s) { s.stand == .Ready } else { false }
+        if !there { a.settle_preview(ask.id, .Failed, yobu.base.Preview {}, .None) }
+        return
+    }
     a.talk.lens_owes += 1
     a.talk.lens_end = .Some(std.sys.Clock.now() + 20 * SECOND)
 }
 fn App.settle_preview(mut a: App, id: str, stand: Stand, move preview: yobu.base.Preview, move link: Option<yobu.base.UrlPreview>) {
-    let created = if a.talk.seen.get_view(id) is .Some(s) { s.created } else { return }
-    a.talk.seen.insert(id.clone(), Seen { created, stand, preview, link })
+    let (created, asked) = if a.talk.seen.get_view(id) is .Some(s) { (s.created, s.asked) } else { return }
+    a.talk.seen.insert(id.clone(), Seen { created, stand, preview, link, made: asked, asked })
     // A card that shows an earlier answer fades to this one, unless that knew more.
     let more = if a.talk.seen.get_view(id) is .Some(s) { if s.link is .Some(l) { l.image_path != "" } else { true } } else { false }
     for i in 0..a.slots.len() { if (a.slots[i].id == id || id.starts_with(ICON) && a.icon_key(a.slots[i].id) == id) && stand == .Ready && (more || !a.slots[i].pictured) { a.slots[i].whole = false } }
@@ -611,7 +655,7 @@ fn App.preview_of(a: App, item: yobu.base.Item) -> Option<Extra> needs { std.sys
     if s.stand == .Asked || s.created != item.created_at { return .None }
     let picture: Option<Bitmap> = .None
     if s.link is .Some(l) { picture = picture_in(l.image_path, l.w, l.h) } else { picture = picture_in(s.preview.path, s.preview.w ?? 0, s.preview.h ?? 0) }
-    .Some(Extra { preview: s.preview.clone(), link: s.link.clone(), picture })
+    .Some(Extra { preview: s.preview.clone(), link: s.link.clone(), picture, fits: s.made == a.talk.card_size() })
 }
 /// All text that the card of an item may show.
 fn App.words_of(a: App, at: u64) -> str {

@@ -22,7 +22,7 @@ const QUICK: f64 = 95.0
 
 /// What the panel's drawing depends on.
 @derive(Copy, Eq)
-struct Ground { edge: Edge, w: i32, h: i32, scale: i32, color: u32 }
+struct Ground { edge: Edge, w: i32, h: i32, scale: i32, color: u32, pulled: bool }
 
 /// The parts of the window besides the cards.
 @derive(Copy)
@@ -104,6 +104,8 @@ pub struct App {
     /// The panel itself, and what it is drawn for. It holds nothing of the clipboard: while the shelf is closed the
     /// compositor keeps the drawing, the largest by far, and the next opening need not wait for it.
     priv panel: Node = Node {}
+    /// How large it is, and its edge while that is pulled.
+    pub size: Stretch = Stretch {}
     priv panel_of: Option<Ground> = .None
     pub stale: Stale = Stale {}
 
@@ -265,6 +267,8 @@ pub fn App.dress(mut a: App) needs { Sys } fails { std.os.Errno } {
         if a.open { a.tear_down(); a.build()? }
         return
     }
+    // It was made larger or smaller in the settings.
+    if a.open && a.ready && !a.size.on && a.deep_now() is .Some(deep) && deep != a.spot.deep() { a.take_size(deep, false)? }
     // Other programs keep files next to the colours: a notification is no reason to draw everything again.
     if same { a.ring.stale = true } else if a.ready { a.recolor = true }
     a.dirty = true
@@ -436,6 +440,9 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
         buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), menu: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
         full: a.s.node(root), tip: a.s.node(root)
     }
+    a.size.mark = a.s.node(root)
+    a.size.line = a.s.node(root)
+    a.size.tag = a.s.node(root)
     a.s.ground(root, 0)?
     a.ready = true
     a.redraw()?
@@ -457,24 +464,11 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
     // Pictures are made for one size of card, pixel for pixel.
     let made_w = (a.spot.card_w * a.scale).round()
     let made_h = (a.spot.card_h * a.scale).round()
-    if made_w != a.talk.made_w || made_h != a.talk.made_h {
-        a.talk.drop_previews()
-        a.talk.made_w = made_w
-        a.talk.made_h = made_h
-        for i in 0..a.slots.len() {
-            for at in 0..a.items.len() { if a.items[at].id == a.slots[i].id { a.want_preview(at); break } }
-        }
-    }
-    let of = Ground { edge: a.spot.edge, w: w.w.to_i32(), h: w.h.to_i32(), scale: (w.scale * 120.0).to_i32(), color: a.look.theme.panel() }
-    if a.panel_of != .Some(of) {
-        let all = a.spot.sheet()
-        let k = a.s.sketch(all.w, all.h, a.scale)?
-        k.pen.panel(a.spot, of.color)
-        let panel = a.panel
-        a.s.finish(k, mut panel, all.w, all.h)
-        a.panel = panel
-        a.panel_of = .Some(of)
-    }
+    a.talk.made_w = made_w
+    a.talk.made_h = made_h
+    // While the edge is pulled that waits for the size it ends with.
+    if !a.size.on && a.talk.renewed != a.talk.card_size() { a.talk.renewed = a.talk.card_size(); a.renew_pictures() }
+    a.draw_panel()?
     a.end_veil()
     a.look.uncover()
     // Each on the surface that shows it: the words of a covered clip may still be on the other one.
@@ -503,6 +497,7 @@ pub fn App.redraw(mut a: App) needs { Sys } fails { std.os.Errno } {
 /// Slides the shelf out. Clicks and keys go to what is behind it from this moment.
 pub fn App.hide(mut a: App) needs { Sys } {
     if !a.open { return }
+    a.leave_size() ?? ()
     a.leave_find()
     for s in mut a.sources { s.threads.live = false }
     a.wait_at = .None
@@ -558,6 +553,8 @@ fn App.drop_parts(mut a: App) needs { Cairo } {
     a.pin = Pin {}
     a.veil = Veil {}
     a.edge = Node {}
+    for n in [a.size.mark, a.size.line, a.size.tag, a.size.corners[0], a.size.corners[1]] { a.s.drop_node(n) }
+    a.size = Stretch { keep: a.size.keep }
 }
 fn App.tear_down(mut a: App) needs { Sys } {
     if a.root == 0 { return }
@@ -609,6 +606,7 @@ fn App.forget(mut a: App) needs { Sys } {
 }
 
 fn App.still(a: App) -> bool {
+    if !a.size.lit.still() || a.size.on && (a.size.corners[0].surface == 0 || a.size.by != 0.0) { return false }
     for s in [a.reveal, a.scroll, a.hot_show, a.report.show, a.tip.show] { if !s.still() { return false } }
     if !a.lip.still() || !a.note_show.still() || !a.glow.still() || !a.src_glow.still() || !a.tabs_in.still() || !a.ring.still() || !a.ring_was.still() || a.veil.id != "" || a.pin.id != "" { return false }
     for s in a.slots { if !s.still() { return false } }
@@ -657,6 +655,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     if a.frames < 3 { a.beat.rest() }
     let dt = a.beat.tick(w.asked, if first { std.sys.Clock.now() } else { now }, a.hz)
     a.reveal.step(dt)
+    a.step_size(now, dt)?
     if !a.open && a.reveal.at <= 0.0 { a.tear_down(); a.forget(); return }
     if a.reveal.at >= 0.6 { a.settling = false }
     a.roll(now, dt)
@@ -711,14 +710,14 @@ fn App.row_box(a: App, more: f64, dx: f64, dy: f64) -> Rect {
 }
 /// Puts every part where it belongs now.
 fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
-    let p = a.spot
     // It moves as a whole, and nothing shines through it on the way.
-    let (dx, dy) = p.away(a.reveal.at)
-    let all = p.sheet()
+    let (dx, dy) = a.shift()
+    let (px, py) = a.panel_at()
     let panel = a.panel
-    let _ = a.put(mut panel, all.x + dx, all.y + dy, 1.0)
+    let _ = a.put(mut panel, px + dx, py + dy, 1.0)
     a.panel = panel
     a.lay_lip(dx, dy)?
+    a.lay_size(dx, dy)?
     let row = a.row_box(0.0, dx, dy)
     let around = a.row_box(CLEAR, dx, dy)
     // The row steps back while a sheet lies over it, and the bar with it. Below the panel of all sources the bar stays as it is.

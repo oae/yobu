@@ -1,0 +1,329 @@
+/// How large the shelf is, and the edge that is pulled to change it. While it is pulled everything moves with it as on its way in, in every
+/// frame. The cards take their new size as often as that takes no more than a part of the time, all of them in the same frame.
+namespace yobu.shelf
+
+/// The strip along the inner edge that can be pulled, above everything else on the panel, and the mark on it.
+const STRIP: f64 = 14.0
+const MARK_W: f64 = 48.0
+const MARK_H: f64 = 4.0
+/// So far the pointer goes before it pulls.
+const STARTS: f64 = 3.0
+/// The cards may take one part of so many of the time while it is pulled.
+const PART: u64 = 2
+/// What the hint over it is of, among the sources.
+const EDGE_TIP: u64 = 0xfffffffffffffffe
+/// Two clicks on it within this time.
+const TWO_CLICKS: u64 = 400000000
+
+pub struct Stretch {
+    /// It is being pulled, from this depth and this place of the pointer.
+    pub on: bool = false
+    from: f64 = 0.0
+    start: f64 = 0.0
+    /// How much further it reaches than what is drawn: everything stands moved by that.
+    pub by: f64 = 0.0
+    /// The window reaches so much further into the screen than what is drawn, and where that begins with the next frame.
+    pub room: f64 = 0.0
+    /// Where the pointer is means nothing until the window with its new size has been shown.
+    blind: bool = false
+    /// From when on the cards may take another size.
+    pub next_at: u64 = 0
+    clicked_at: u64 = 0
+    /// What is to be kept in the settings: 0 goes by the screen.
+    pub keep: Option<u64> = .None
+    /// The pointer is on it.
+    pub lit: Spring = Spring {}
+    pub mark: Node = Node {}
+    pub line: Node = Node {}
+    pub tag: Node = Node {}
+    said: str = ""
+    painted: u32 = 0
+    /// While it is pulled the hollow corners stay at the edge of the screen, and the panel moves.
+    pub corners: [Node; 2] = [Node {}, Node {}]
+}
+
+/// How deep the shelf is now, as it is drawn.
+pub fn Spot.deep(s: Spot) -> f64 { (if s.side { s.w } else { s.h }) - SPARE }
+/// Whether that place is on the strip.
+fn Spot.on_strip(s: Spot, x: f64, y: f64) -> bool {
+    let b = s.body
+    match s.edge {
+        .Bottom => rect(b.x + SHOULDER, b.y, b.w - SHOULDER * 2.0, STRIP)
+        .Top => rect(b.x + SHOULDER, b.y + b.h - STRIP, b.w - SHOULDER * 2.0, STRIP)
+        .Right => rect(b.x, b.y + SHOULDER, STRIP, b.h - SHOULDER * 2.0)
+        .Left => rect(b.x + b.w - STRIP, b.y + SHOULDER, STRIP, b.h - SHOULDER * 2.0)
+    }.has(x, y)
+}
+/// How far that place is from the edge of the screen.
+fn Spot.off_edge(s: Spot, x: f64, y: f64) -> f64 { match s.edge { .Bottom => s.h - y, .Top => y, .Right => s.w - x, .Left => x } }
+/// One step into the screen.
+fn Spot.inward(s: Spot) -> (f64, f64) { match s.edge { .Bottom => (0.0, -1.0), .Top => (0.0, 1.0), .Right => (-1.0, 0.0), .Left => (1.0, 0.0) } }
+
+/// What all parts are moved by: on the way in or out, and while the edge is pulled. Where the window begins earlier than what is drawn
+/// on it, by that as well.
+pub fn App.shift(a: App) -> (f64, f64) {
+    let (x, y) = a.spot.away(a.reveal.at)
+    let (ix, iy) = a.spot.inward()
+    let (bx, by) = a.before()
+    (x + ix * a.size.by + bx, y + iy * a.size.by + by)
+}
+fn App.before(a: App) -> (f64, f64) { match a.spot.edge { .Bottom => (0.0, a.size.room), .Right => (a.size.room, 0.0), _ => (0.0, 0.0) } }
+
+fn App.limits(a: App) -> Option<Depths> {
+    for x in a.s.screens { if x.name == a.screen { return .Some(depths(a.spot.edge, x.w, x.h)) } }
+    .None
+}
+/// How deep it is by the settings, on the screen where it stands.
+fn App.deep_now(a: App) -> Option<f64> {
+    for x in a.s.screens { if x.name == a.screen { return .Some(depth_of(a.conf().size, a.spot.edge, x.w, x.h)) } }
+    .None
+}
+/// Whether the strip is there to be pulled: not while anything lies over the shelf.
+fn App.can_pull(a: App) -> bool {
+    if !a.open || !a.ready || a.unasked || a.report.open || a.full.open || a.chooser.open || a.quiz.open || a.launch.busy { return false }
+    if a.limits() is .Some(d) { d.least < d.most } else { false }
+}
+
+/// The button went down on it.
+fn App.down_size(mut a: App) {
+    a.size.from = a.spot.deep()
+    a.size.start = a.spot.off_edge(a.hand.x, a.hand.y)
+    a.size.on = false
+}
+/// The pointer moved with the button down.
+fn App.pull_size(mut a: App, x: f64, y: f64) needs { std.sys.Clock } {
+    if a.size.blind { return }
+    let gone = a.spot.off_edge(x, y) - a.size.start
+    if !a.size.on && gone.abs() <= STARTS { return }
+    let .Some(d) = a.limits() else { return }
+    if !a.size.on { a.size.on = true; a.size.blind = true; a.size.clicked_at = 0; a.tip_over(.Nothing) }
+    let deep = std.num.clamp(by_step(a.size.from + gone), d.least, d.most)
+    let by = deep - a.spot.deep()
+    a.dirty = true
+    if by == a.size.by { return }
+    a.size.by = by
+}
+/// It is let go.
+fn App.up_size(mut a: App) needs { Sys } fails { std.os.Errno } {
+    if a.size.on {
+        let deep = a.spot.deep() + a.size.by
+        let other = deep != a.size.from
+        a.end_pull(deep)?
+        if other { a.keep_size(deep.to_u64())? }
+        return
+    }
+    let now = std.sys.Clock.now()
+    if a.size.clicked_at == 0 || now - a.size.clicked_at > TWO_CLICKS { a.size.clicked_at = now; return }
+    a.size.clicked_at = 0
+    let .Some(d) = a.limits() else { return }
+    if a.spot.deep() != d.own { a.end_pull(d.own)? }
+    a.keep_size(0)?
+}
+/// Esc, or the button was lost: it is as deep as before.
+fn App.leave_size(mut a: App) needs { Sys } fails { std.os.Errno } {
+    if a.hand.down == .Size { a.hand.down = .Nothing }
+    if a.size.on { a.end_pull(a.size.from)? }
+}
+/// Everything takes the size for that depth. While it goes on the window stays as large as it may get.
+fn App.take_size(mut a: App, deep: f64, goes_on: bool) needs { Sys } fails { std.os.Errno } {
+    let .Some(d) = a.limits() else { return }
+    let most = if goes_on { d.most } else { deep }
+    let other = deep != a.spot.deep()
+    a.size.by = 0.0
+    a.size.room = most - deep
+    a.s.resize(a.root, a.spot.edge, deep + SPARE, most + SPARE)?
+    // The pointer stays where it is, and the shelf is counted from its other end.
+    let (dw, dh) = (if a.spot.side { deep - a.spot.deep() } else { 0.0 }, if a.spot.side { 0.0 } else { deep - a.spot.deep() })
+    if a.spot.edge == .Right { a.hand.x += dw }
+    if a.spot.edge == .Bottom { a.hand.y += dh }
+    if !other && goes_on { a.dirty = true; return }
+    let sel = a.sel
+    a.redraw()?
+    if a.shown.len() > 0 { a.pick(sel, true); a.ring.settle(); a.scroll.jump(a.scroll.to) }
+    // No card of the old size stands among them for a frame, and those that find a place now are simply there.
+    a.recall()
+    while a.lacks() is .Some(i) && (!a.slots[i].drawn || !a.slots[i].fresh) {
+        let new = !a.slots[i].drawn
+        a.paint(i)?
+        if new && a.slots[i].drawn { a.slots[i].late = false; a.slots[i].show.jump(1.0) }
+    }
+}
+fn App.end_pull(mut a: App, deep: f64) needs { Sys } fails { std.os.Errno } {
+    a.size.on = false
+    a.size.blind = false
+    a.take_size(deep, false)?
+    for i in 0..2 { a.s.drop_node(a.size.corners[i]); a.size.corners[i] = Node {} }
+    a.dirty = true
+}
+/// Before a frame: the window grows with the first one, so that what is pulled out of the edge has a place.
+fn App.step_size(mut a: App, now: u64, dt: f64) needs { Sys } fails { std.os.Errno } {
+    let to = if a.hand.at == .Size || a.hand.down == .Size || a.size.on { 1.0 } else { 0.0 }
+    a.size.lit.to = to
+    a.size.lit.step(dt)
+    if !a.size.on { return }
+    let .Some(d) = a.limits() else { return }
+    if a.size.corners[0].surface == 0 {
+        let by = a.size.by
+        a.take_size(a.spot.deep(), true)?
+        a.size.by = by
+        for i in 0..2 { a.size.corners[i] = a.s.node(a.root) }
+        a.draw_panel()?
+        a.draw_corners()?
+    } else if a.size.by != 0.0 && now >= a.size.next_at {
+        let from = std.sys.Clock.now()
+        a.take_size(std.num.clamp(a.spot.deep() + a.size.by, d.least, d.most), true)?
+        let took = std.sys.Clock.now() - from
+        a.size.next_at = now + took * PART
+    }
+}
+/// The window has been shown with its size.
+fn App.size_seen(mut a: App) { if a.size.corners[0].surface != 0 { a.size.blind = false } }
+
+/// The panel. While its edge is pulled it goes on below the edge of the screen, and has no hollow corners.
+fn App.draw_panel(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let s = a.spot
+    if a.size.on && a.limits() is .Some(d) { s = Spot.new(s.edge, if s.side { d.most + SPARE } else { s.w }, if s.side { s.h } else { d.most + SPARE }, false, false, 1) }
+    let of = Ground { edge: s.edge, w: s.w.to_i32(), h: s.h.to_i32(), scale: (a.scale * 120.0).to_i32(), color: a.look.theme.panel(), pulled: a.size.on }
+    if a.panel_of == .Some(of) { return }
+    let all = s.sheet()
+    let k = a.s.sketch(all.w, all.h, a.scale)?
+    k.pen.panel(s, of.color, !a.size.on)
+    let panel = a.panel
+    a.s.finish(k, mut panel, all.w, all.h)
+    a.panel = panel
+    a.panel_of = .Some(of)
+}
+/// Where that drawing stands: its inner edge is where that of the shelf is.
+fn App.panel_at(a: App) -> (f64, f64) {
+    let all = a.spot.sheet()
+    if !a.size.on { return (all.x, all.y) }
+    let .Some(d) = a.limits() else { return (all.x, all.y) }
+    match a.spot.edge { .Top => (all.x, all.y - (d.most - a.spot.deep())), .Left => (all.x - (d.most - a.spot.deep()), all.y), _ => (all.x, all.y) }
+}
+/// The hollow corners, each a drawing of its own that ends at the edge of the screen.
+fn App.draw_corners(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let r = SHOULDER
+    let c = a.look.theme.panel()
+    for i in 0..2 {
+        let k = a.s.sketch(r, r, a.scale)?
+        let first = i == 0
+        let (corner, along, away): ((f64, f64), (f64, f64), (f64, f64)) = match a.spot.edge {
+            .Bottom => ((if first { r } else { 0.0 }, r), (if first { -r } else { r }, 0.0), (0.0, -r))
+            .Top => ((if first { r } else { 0.0 }, 0.0), (if first { -r } else { r }, 0.0), (0.0, r))
+            .Right => ((r, if first { r } else { 0.0 }), (0.0, if first { -r } else { r }), (-r, 0.0))
+            .Left => ((0.0, if first { r } else { 0.0 }), (0.0, if first { -r } else { r }), (r, 0.0))
+        }
+        k.pen.shoulder(corner, along, away, c)
+        let n = a.size.corners[i]
+        a.s.finish(k, mut n, r, r)
+        a.size.corners[i] = n
+    }
+}
+
+/// The mark on the strip, and while the pointer is there a line along the edge. While it is pulled the field says how deep it is.
+fn App.lay_size(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno } {
+    if a.unasked { return }
+    let s = a.spot
+    let b = s.body
+    let t = a.look.theme
+    let lit = a.size.lit.at
+    let (w, h) = if s.side { (MARK_H, MARK_W) } else { (MARK_W, MARK_H) }
+    let mark = a.size.mark
+    // Whole parts of the way only: each is a drawing.
+    let share = (lit * 8.0).round() / 8.0
+    let color = mix(alpha(t.muted, 0.5), t.accent, share)
+    if a.size.painted != color || mark.pixels_w == 0 {
+        let k = a.s.sketch(w, h, a.scale)?
+        k.pen.fill(rect(0.0, 0.0, w, h), round(MARK_H / 2.0), color)
+        a.s.finish(k, mut mark, w, h)
+        a.size.painted = color
+    }
+    let in_edge = 5.0
+    let (x, y): (f64, f64) = match s.edge {
+        .Bottom => (b.x + (b.w - w) / 2.0, b.y + in_edge)
+        .Top => (b.x + (b.w - w) / 2.0, b.y + b.h - in_edge - h)
+        .Right => (b.x + in_edge, b.y + (b.h - h) / 2.0)
+        .Left => (b.x + b.w - in_edge - w, b.y + (b.h - h) / 2.0)
+    }
+    let over = std.num.max(std.num.max(a.report.show.at, a.full.show.at), a.chooser.show.at)
+    let shows = if a.limits() is .Some(d) && d.least < d.most { 1.0 - over } else { 0.0 }
+    let _ = a.put(mut mark, x + dx, y + dy, shows)
+    a.size.mark = mark
+
+    let line = a.size.line
+    if lit > 0.0 {
+        let long = (if s.side { b.h } else { b.w }) - 56.0
+        let (lw, lh): (f64, f64) = if s.side { (1.0, long) } else { (long, 1.0) }
+        if line.pixels_w == 0 || line.w != lw || line.h != lh {
+            let k = a.s.sketch(lw, lh, a.scale)?
+            k.pen.fill(rect(0.0, 0.0, lw, lh), round(0.0), t.accent)
+            a.s.finish(k, mut line, lw, lh)
+        }
+        let (lx, ly): (f64, f64) = match s.edge { .Bottom => (b.x + 28.0, b.y), .Top => (b.x + 28.0, b.y + b.h - 1.0), .Right => (b.x, b.y + 28.0), .Left => (b.x + b.w - 1.0, b.y + 28.0) }
+        let _ = a.put(mut line, lx + dx, ly + dy, 0.35 * lit * shows)
+    } else { a.s.bare(mut line) }
+    a.size.line = line
+
+    let tag = a.size.tag
+    if a.size.on {
+        let deep = s.deep() + a.size.by
+        let own = if a.limits() is .Some(d) { deep == d.own } else { false }
+        let says = if own { "${deep.to_u64()} px · Auto" } else { "${deep.to_u64()} px" }
+        if a.size.said != says || tag.pixels_w == 0 {
+            let l = lay(a.s.fonts, says, Type { px: 14.0, weight: 600, color: t.on_accent }, [])
+            let tw = (l.w + 28.0).ceil()
+            let k = a.s.sketch(tw, 32.0, a.scale)?
+            k.pen.fill(rect(0.0, 0.0, tw, 32.0), round(12.0), t.accent)
+            k.pen.show(l, 14.0, 16.0 - l.h / 2.0)
+            l.drop()
+            a.s.finish(k, mut tag, tw, 32.0)
+            a.size.said = says
+        }
+        let f = a.field_at()
+        let _ = a.put(mut tag, f.x + f.w - tag.w - 6.0 + dx, f.y + (f.h - 32.0) / 2.0 + dy, 1.0)
+    } else { a.s.bare(mut tag); a.size.said = "" }
+    a.size.tag = tag
+
+    // The corners stay where the edge of the screen is.
+    if a.size.on && a.size.corners[0].surface != 0 {
+        let (bx, by) = a.before()
+        let at: [(f64, f64); 2] = match s.edge {
+            .Bottom => [(b.x - SHOULDER, s.h - SHOULDER), (b.x + b.w, s.h - SHOULDER)]
+            .Top => [(b.x - SHOULDER, 0.0), (b.x + b.w, 0.0)]
+            .Right => [(s.w - SHOULDER, b.y - SHOULDER), (s.w - SHOULDER, b.y + b.h)]
+            .Left => [(0.0, b.y - SHOULDER), (0.0, b.y + b.h)]
+        }
+        for i in 0..2 { let n = a.size.corners[i]; let _ = a.put(mut n, at[i].0 + bx, at[i].1 + by, 1.0); a.size.corners[i] = n }
+    }
+}
+
+/// Keeps that depth for edges like this one in the settings, 0 for none.
+fn App.keep_size(mut a: App, deep: u64) needs { Sys } fails { std.os.Errno } {
+    a.size.keep = .Some(deep)
+    if a.draft is .Some(_) {
+        // The settings window is open, and saves by itself.
+        a.put_size(mut a.prefs.conf)
+        a.size.keep = .None
+        a.try_on()?
+        return
+    }
+    a.put_size(mut a.cfg)
+    if !a.talk.wants.contains(.Sized) && !a.talk.wants.contains(.SizeKept) { let _ = a.send("settings_get", yobu.base.Params {}, .Sized) }
+}
+fn App.put_size(a: App, mut c: yobu.base.Config) {
+    let .Some(n) = a.size.keep else { return }
+    if a.spot.side { c.size.side = n } else { c.size.across = n }
+}
+fn App.answer_size(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys } fails { std.os.Errno } {
+    if !r.ok { a.size.keep = .None; a.tell(r.error ?? "Request failed")?; return }
+    if want == .SizeKept {
+        // It was pulled again before that was saved.
+        if a.size.keep is .Some(_) { let _ = a.send("settings_get", yobu.base.Params {}, .Sized) }
+        return
+    }
+    let got = std.json.decode<Loaded>(r.data) catch { std.json.Bad { .. } => return }
+    let c = got.config.clone()
+    a.put_size(mut c)
+    a.size.keep = .None
+    if c != got.config { let _ = a.send("settings_update", yobu.base.Params { config: .Some(c), base_revision: got.revision.clone() }, .SizeKept) }
+}

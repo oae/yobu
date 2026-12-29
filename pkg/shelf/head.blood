@@ -569,20 +569,23 @@ const RESTS: u64 = 350000000
 fn App.tip_over(mut a: App, at: Spotted) needs { std.sys.Clock } {
     a.tip.show.to = 0.0
     a.tip.at = .None
-    let of: Option<u64> = match at { .Source(i) => .Some(i), .More => .Some(AWAY), _ => .None }
-    if of is .Some(i) { a.tip.of = i; a.tip.tab = .None; a.tip.at = .Some(std.sys.Clock.now() + RESTS) }
+    let of: Option<u64> = match at { .Source(i) => .Some(i), .More => .Some(AWAY), .Size => .Some(EDGE_TIP), _ => .None }
+    if of is .Some(i) && a.hand.down != .Size { a.tip.of = i; a.tip.tab = .None; a.tip.at = .Some(std.sys.Clock.now() + RESTS) }
     if at is .Tab(i) && a.tab_tip(i) != "" { a.tip.tab = .Some(i); a.tip.at = .Some(std.sys.Clock.now() + RESTS) }
 }
 /// It has rested there. The list of that source is asked for already.
 fn App.tip_comes(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.tip.at = .None
-    if !a.open || a.tip.of >= a.sources.len() && a.tip.of != AWAY { return }
+    if !a.open || a.tip.of >= a.sources.len() && a.tip.of != AWAY && a.tip.of != EDGE_TIP { return }
     let words = "All plugins"
     let key = "Alt+0"
     if a.tip.tab is .Some(i) {
         words = a.tab_tip(i)
         key = ""
         if words == "" { return }
+    } else if a.tip.of == EDGE_TIP {
+        words = "Drag to resize, double-click for Auto"
+        key = ""
     } else if a.tip.of != AWAY {
         a.want_list(a.tip.of)
         words = a.sources[a.tip.of].card.title.clone()
@@ -599,6 +602,15 @@ fn key_of(card: yobu.base.SourceCard) -> str { if card.plugin == yobu.base.ALL_O
 fn App.lay_tip(mut a: App, dx: f64, dy: f64) {
     let x = a.spot.head.x
     let n = a.parts.tip
+    if a.tip.of == EDGE_TIP && a.tip.tab is .None {
+        // Beside the mark on that edge.
+        let b = a.spot.body
+        let (mx, my) = (b.x + (b.w - n.w) / 2.0, b.y + (b.h - n.h) / 2.0)
+        let (tx, ty): (f64, f64) = match a.spot.edge { .Bottom => (mx, b.y + STRIP), .Top => (mx, b.y + b.h - STRIP - n.h), .Right => (b.x + STRIP, my), .Left => (b.x + b.w - STRIP - n.w, my) }
+        let _ = a.put(mut n, tx.round() + dx, ty.round() + dy, a.tip.show.at)
+        a.parts.tip = n
+        return
+    }
     if a.tip.tab is .Some(i) && i < a.tab_at.len() {
         let (tx, ty) = a.tabs_at()
         let end = a.spot.head.x + a.spot.head.w - n.w

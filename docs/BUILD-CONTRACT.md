@@ -805,6 +805,12 @@ open a new one comes in at the end where there is room for it, else with the nex
   than half of the screen. Cards follow it: below 290 high their words are smaller and a picture stands without its measures
   (`Type.fit`, `is_small`), below 320 wide the ends of their lines say less (`is_slim`). Whatever is new on a card has to fit at every
   size: `size_tests.blood`.
+- Its inner edge can be pulled (`size.blood`): the strip of 14 along it is `Spotted.Size`, above everything else on the panel. With the first
+  movement the window grows once to the most that is allowed, and shrinks when the button is let go (`Stage.resize`); in between only what
+  is on it changes. In every frame all parts stand moved by `Stretch.by`, and as often as that takes less than half of the time
+  (`PART`) the cards take the new size, all of them before that frame is shown. Pictures are stretched meanwhile, and asked for in the
+  new size once at the end (`App.renew_pictures`). Esc takes it back, two clicks are Auto. What came out goes into the settings as they are
+  then (`settings_get`, `settings_update`), or through the settings window when that is open.
 - On a side edge the shown source has the lines that its tabs fill, four to a line or three where it is narrow (`App.spot_for`). Its cards come in with them: with
   another source the lines may be more or fewer, but while one stays nothing moves (`App.tabs_seen`). A tab that has no room in the
   lines that are there comes with the next opening, and Favorites that Alt asks for take the place of the last one. All sources have
@@ -922,11 +928,13 @@ no list and asks nobody by itself. Every question about a card there ("whose is 
 - `Source.failed`: the tab has a mark, the row does not wait, and a letter does not ask it again. Coming to the place does.
 - `App.in_turns` puts them in order: round after round each source gives one, in the person's order; who has none is passed over. With nothing
   typed only entries stand there that were used, and a text that is a used entry and a clip as well stands there once.
+  Under its own tab a list has all of it then, in the order of its own place.
 - **No card that was drawn moves while the words stay.** `App.put_all` keeps the first `Found.drawn` places, also of cards that the row has
   left behind since, and whatever is late or new comes behind them. Only a card that is gone leaves its place to the next one.
 - A deleted clip stays in `Found.clips` and is left out (`App.is_gone`) as long as Undo can bring it back.
 - A tab takes its cards out of what is known and asks nobody. Seven sources have a tab, five on a side edge, fewer when there is no room for
-  them; the cards of the others stand under All. The width of a tab does not depend on its number.
+  them; the cards of the others stand under All. The width of a tab does not depend on its number. There is as much room
+  before its mark as behind its name, where the number comes, so that the names have the same distance with a number and without.
 - The settings open and close beside the row: `leave_here` forgets what was found (`App.got`), `leave_field_here` keeps it.
 - `App.takes` is who takes part, from `SearchAll.taking`. When others do, the row begins anew.
 

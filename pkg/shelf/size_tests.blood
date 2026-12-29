@@ -45,3 +45,131 @@ test "a card of every size holds what stands on it" {
     assert looked > 100
 }
 fn s_side(edge: Edge) -> bool { edge is .Left | .Right }
+
+/// A place so far from the edge of the screen, as the window counts it.
+fn Desk.off(d: Desk, deep: f64) -> (f64, f64) {
+    let s = d.a.spot
+    let (bx, by) = d.a.before()
+    match s.edge { .Bottom => (s.w / 2.0, s.h - deep + by), .Top => (s.w / 2.0, deep), .Right => (s.w - deep + bx, s.h / 2.0), .Left => (deep, s.h / 2.0) }
+}
+fn Desk.point(mut d: Desk, deep: f64) needs { Sys } fails { std.os.Errno } { let (x, y) = d.off(deep); d.a.take(.Move { root: d.a.root, x, y })? }
+fn Desk.hold(mut d: Desk, on: bool, deep: f64) needs { Sys } fails { std.os.Errno } {
+    let (x, y) = d.off(deep)
+    d.a.take(if on { Input.Down { root: d.a.root, button: LEFT_BUTTON, x, y } } else { .Up { root: d.a.root, button: LEFT_BUTTON, x, y } })?
+}
+/// Whether every card that shows has a drawing for the size that the cards have.
+fn Desk.all_fit(d: Desk) -> bool {
+    let n: u64 = 0
+    for s in d.a.slots {
+        if s.id == "" || s.leaving { continue }
+        let top = if s.covered { s.over } else { s.card }
+        if !s.drawn || !s.fresh || (top.w - d.a.spot.card_w).abs() > 1.0 || (top.h - d.a.spot.card_h).abs() > 1.0 { return false }
+        n += 1
+    }
+    n > 1
+}
+fn pulled(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.size = yobu.base.SizeConfig {}
+    for (edge, own) in [("bottom", 392.0f64), ("top", 392.0), ("right", 396.0), ("left", 396.0)] {
+        d.on_screen(edge, 2560.0, 1440.0, 1.0)?
+        while d.a.talk.asking { d.say(dozen())? }
+        let _ = d.rest()?
+        d.a.talk.wants.clear()
+        let now = d.a.spot.deep()
+        assert now == own
+        // Only on the strip it can be taken, and the hint about it does not come while it is held.
+        d.point(now - 60.0)?
+        assert d.a.hand.at != .Size
+        d.point(now - 4.0)?
+        assert d.a.hand.at == .Size
+        let sel = d.a.id_at(d.a.sel)
+        d.hold(true, now - 4.0)?
+        // Less than a hand shakes.
+        d.point(now - 6.0)?
+        assert !d.a.size.on
+        let sizes: Map<str, bool> = Map.new()
+        for n in 1u64..12 {
+            d.point(now - 4.0 + n.to_f64() * 5.0)?
+            d.frame()?
+            assert d.a.size.on && d.a.hand.at == .Size && d.a.tip.at is .None && d.all_fit()
+            // Its edge is where the pointer has taken it, whatever size the cards have by now.
+            let there = d.a.spot.deep() + d.a.size.by
+            if n > 2 { assert (there - (now + n.to_f64() * 5.0)).abs() <= SIZE_STEP }
+            sizes.insert("${d.a.spot.card_w} ${d.a.spot.card_h}", true)
+        }
+        // They grow along with it, not at its end.
+        assert sizes.len() > 4
+        d.hold(false, now + 50.0)?
+        let _ = d.rest()?
+        assert !d.a.size.on && d.a.size.room == 0.0 && d.all_fit() && d.a.id_at(d.a.sel) == sel
+        let after = d.a.spot.deep()
+        assert (after - now - 54.0).abs() <= SIZE_STEP && d.a.talk.wants.contains(.Sized)
+        assert (if d.a.spot.side { d.a.cfg.size.side } else { d.a.cfg.size.across }).to_f64() == after
+        // Kept in the settings as they are by now, not as they were.
+        let c = yobu.base.Config { edge: "top" }
+        d.a.answer(.Sized, yobu.base.Reply { ok: true, data: "{\"config\":${std.json.encode(c)},\"revision\":\"made-up\"}" })?
+        assert d.a.talk.wants.contains(.SizeKept) && d.a.size.keep is .None
+        // Esc takes it back, and nothing is kept.
+        d.a.talk.wants.clear()
+        d.point(after - 4.0)?
+        d.hold(true, after - 4.0)?
+        for n in 1u64..6 { d.point(after - 4.0 - n.to_f64() * 9.0)?; d.frame()? }
+        assert d.a.size.on && d.a.open
+        d.press(Key { sym: ESCAPE })?
+        let _ = d.rest()?
+        assert d.a.open && !d.a.size.on && d.a.spot.deep() == after && d.all_fit() && d.a.talk.wants.is_empty()
+        d.hold(false, after - 4.0)?
+        // No further than it may.
+        d.point(after - 4.0)?
+        d.hold(true, after - 4.0)?
+        for n in 1u64..6 { d.point(after + n.to_f64() * 200.0)?; d.frame()? }
+        let .Some(most) = d.a.limits() else { return assert false }
+        d.hold(false, 1400.0)?
+        assert d.a.spot.deep() == most.most
+        // Two clicks: it goes by the screen again. One does nothing.
+        d.pass(0.5)?
+        d.point(most.most - 4.0)?
+        d.hold(true, most.most - 4.0)?
+        d.hold(false, most.most - 4.0)?
+        assert d.a.spot.deep() == most.most
+        d.hold(true, most.most - 4.0)?
+        d.hold(false, most.most - 4.0)?
+        let _ = d.rest()?
+        assert d.a.spot.deep() == own && d.all_fit() && d.a.cfg.size == yobu.base.SizeConfig {}
+    }
+}
+/// Whether the picture of a card is there, the size of the cards it was made for, and the one it was asked for.
+fn Desk.pictured(d: Desk, id: str) -> (bool, f64, f64) { if d.a.talk.seen.get_view(id) is .Some(s) { (s.stand == .Ready, s.made, s.asked) } else { (false, 0.0, 0.0) } }
+/// A picture stays while the cards change their size, and is asked for in the new one once, at the end.
+fn pictures_stay(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.cfg.size = yobu.base.SizeConfig {}
+    d.on_screen("bottom", 2560.0, 1440.0, 1.0)?
+    let all = dozen()
+    all[1].kind = "image"
+    while d.a.talk.asking { d.say(all.clone())? }
+    let _ = d.rest()?
+    let id = all[1].id.clone()
+    d.a.settle_preview(id, .Ready, yobu.base.Preview { path: "/made-up" }, .None)
+    let size = d.a.talk.card_size()
+    assert d.pictured(id) == (true, size, size)
+    d.point(388.0)?
+    d.hold(true, 388.0)?
+    for n in 1u64..8 { d.point(388.0 + n.to_f64() * 6.0)?; d.frame()?; assert d.pictured(id) == (true, size, size) }
+    d.hold(false, 430.0)?
+    assert d.a.talk.card_size() != size && d.pictured(id) == (true, size, d.a.talk.card_size())
+}
+fn sized(which: u64) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { if which == 0 { pulled(dir)? } else { pictures_stay(dir)? } }
+}
+test "the shelf is pulled larger and smaller, and its cards go along" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { sized(0)? }
+}
+test "pictures stay while the shelf is pulled" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { sized(1)? }
+}
