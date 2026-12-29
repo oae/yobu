@@ -112,6 +112,7 @@ pub struct Prefs {
     priv tally_at: Option<u64> = .None
     /// How many clips there are, and whether they are in memory only.
     priv clips: Option<(u64, bool)> = .None
+    priv keys: Shortcut = Shortcut {}
 
     priv page: u64 = 0
     priv built: Option<u64> = .None
@@ -179,6 +180,7 @@ const NO_DAEMON: str = "Unable to connect to the Yobu daemon"
 struct Loaded {
     config: yobu.base.Config
     revision: str = ""
+    keys: str = ""
     @std.Json(rename: "visionStatus") vision: Option<yobu.base.VisionStatus> = .None
 }
 
@@ -215,6 +217,7 @@ pub fn App.open_prefs(mut a: App) needs { Sys } fails { std.os.Errno } {
 
 /// Closes the window. The shelf has the keyboard again, unless it came by itself.
 fn App.close_prefs(mut a: App) needs { Sys } fails { std.os.Errno } {
+    a.keep_keys()
     a.leave_field_here()
     a.leave_field()?
     a.really_drop()
@@ -313,6 +316,8 @@ pub fn App.answer_prefs(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys 
             a.prefs.revision = c.str_or("revision", "") ?? ""
             a.prefs.saved = a.prefs.sent.clone()
             a.cfg = a.prefs.sent.clone()
+            let there = c.str_or("keys", "-") ?? "-"
+            if there != "-" { a.heard_keys(there); a.words_changed() }
             // Something else changed since.
             if a.prefs.conf != a.prefs.saved && a.prefs.save_at == .None { a.save_prefs() }
             return
@@ -339,6 +344,7 @@ pub fn App.answer_prefs(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys 
             a.prefs.saved = got.config.clone()
             a.prefs.conf = got.config.clone()
             a.prefs.tally = got.vision.clone()
+            a.heard_keys(got.keys)
             a.keep_wanted()
             a.words_changed()
             a.prefs.dirty = true
@@ -420,7 +426,7 @@ pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno }
             a.prefs.dirty = true
         }
         .Focus { root, on } => if root == own {
-            if !on { a.let_go(false)? }
+            if !on { a.let_go(false)?; a.keep_keys() }
             if on { a.back_from_elsewhere(); a.wait_again() }
             if on && a.apart { a.apart = false; if a.root != 0 { a.s.release_grab(); a.s.listen(a.root, false) } }
             if a.prefs.typing == NOWHERE { return }
@@ -460,7 +466,7 @@ pub fn App.take_prefs(mut a: App, e: Input) needs { Sys } fails { std.os.Errno }
 }
 
 fn App.press_prefs(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
-    if a.press_order(k)? { return }
+    if a.press_keys(k)? || a.press_order(k)? { return }
     if k.sym == ESCAPE {
         // Back to the row that led here comes before the words that led to the row.
         let led = a.prefs.left is .Some(_) && a.prefs.typing.piece != SEARCH
@@ -823,6 +829,8 @@ fn App.down_prefs(mut a: App) needs { Sys } fails { std.os.Errno } {
     // The button counts only for who saw it as one that can be pressed.
     a.prefs.one.meant = at == ALLOW_AT && a.prefs.one.button == .Shown
     a.no_focus()
+    // Its own button does the same, once it is let go.
+    if a.prefs.kind(at.piece) != .Deed { a.keep_keys() }
     if a.prefs.kind(at.piece) == .Number && at.cell != 1 {
         a.leave_field()?
         a.click(at)?
@@ -961,7 +969,7 @@ fn App.cut_pieces(mut a: App, n: u64) {
 fn App.turn_to(mut a: App, page: u64) needs { Sys } fails { std.os.Errno } {
     if a.prefs.typing.piece != SEARCH { a.leave_field()? }
     let was = a.prefs.page
-    if page != was { a.leave_plugins(was) }
+    if page != was { a.leave_plugins(was); a.keep_keys() }
     a.prefs.page = page
     // It says what it searches on this page.
     a.prefs.pieces[SEARCH].stale = true

@@ -1,0 +1,59 @@
+/// The keys that call the shelf, as the settings show them and take others. The daemon has them do it.
+namespace yobu.shelf
+
+/// `there`: those that work now, "" while the daemon has not said or does not know. `waits`: the next keys are the new ones.
+struct Shortcut { there: str = "", waits: bool = false, why: str = "" }
+
+/// What its button says, and what stands below its name.
+fn Prefs.shortcut_says(p: Prefs) -> (str, str) {
+    let usual = yobu.base.usual_keys()
+    if p.keys.waits { return ("Press the keys…", if p.keys.why != "" { p.keys.why.clone() } else { "Esc keeps the old ones, Backspace brings back $usual." }) }
+    let chosen = if yobu.base.Keys.of(p.conf.shortcut) is .Some(k) { k.name() } else { "" }
+    // What changed a moment ago is not in the file yet.
+    let known = p.loaded && p.conf.shortcut == p.saved.shortcut
+    let about = "Opens and closes Yobu."
+    if chosen != "" { return (chosen.clone(), if known && p.keys.there != "" && p.keys.there != chosen { "Another program has these. ${p.keys.there} works for now." } else { about }) }
+    (if known { if p.keys.there == "" { "Choose…" } else { p.keys.there.clone() } } else { usual }, about)
+}
+
+/// The button was pressed: its next keys are the new ones, and the desktop leaves all of them to the window.
+fn App.choose_keys(mut a: App) needs { Sys } {
+    if a.prefs.keys.waits { a.keep_keys(); return }
+    if !a.prefs.loaded { return }
+    a.prefs.keys.waits = true
+    a.prefs.keys.why = ""
+    a.s.all_keys(a.prefs.root, true)
+    a.words_changed()
+}
+/// No others, after all.
+fn App.keep_keys(mut a: App) needs { Sys } {
+    if !a.prefs.keys.waits { return }
+    a.prefs.keys.waits = false
+    a.s.all_keys(a.prefs.root, false)
+    a.words_changed()
+}
+/// Whether the key was for this.
+fn App.press_keys(mut a: App, k: Key) -> bool needs { Sys } fails { std.os.Errno } {
+    if !a.prefs.keys.waits { return false }
+    let held: u32 = 0
+    for (on, one) in [(k.shift, yobu.base.HELD_SHIFT), (k.ctrl, yobu.base.HELD_CTRL), (k.alt, yobu.base.HELD_ALT), (k.logo, yobu.base.HELD_SUPER)] { if on { held = held | one } }
+    if k.sym == ESCAPE { a.keep_keys(); return true }
+    // Those that are held, and those that only change what others write.
+    if k.again || k.sym >= 0xffe1 && k.sym <= 0xffee || k.sym >= 0xfe01 && k.sym <= 0xfe13 || k.sym == 0xff7f { return true }
+    let new = ""
+    if k.sym != BACKSPACE || held != 0 {
+        let keys = yobu.base.Keys { held, sym: a.s.board.plain(k) }
+        a.prefs.keys.why = keys.fault()
+        if a.prefs.keys.why != "" { a.words_changed(); return true }
+        if keys.name() != yobu.base.usual_keys() { new = keys.name() }
+    }
+    a.keep_keys()
+    if a.prefs.conf.shortcut != new { a.prefs.conf.shortcut = new; a.try_on()? }
+    true
+}
+/// The daemon says which keys work now.
+fn App.heard_keys(mut a: App, there: str) needs { std.sys.Env } {
+    a.prefs.keys.there = there.clone()
+    // Only where the shelf was told of them at its start does it speak of them while it is empty.
+    if keys_to_open(a.empty) != "" { a.empty.keys = .Some(there.clone()) }
+}

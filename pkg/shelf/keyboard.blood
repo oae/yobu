@@ -19,6 +19,8 @@ pub shareable extern service Xkb {
     priv fn composed(c: u64, @ptr mut out: [u8], cap: u64) -> i32 = "xkb_compose_state_get_utf8"
     priv fn reset(c: u64) = "xkb_compose_state_reset"
     /// Not of xkbcommon: begins the part of this program that is the compositor on Windows (`native/screen.cpp`).
+    /// Not of xkbcommon either: the key by its name, with nothing held.
+    @target(os: "windows") priv fn bare(s: u64, key: u32) -> u32 = "yobu_key_plain"
     @target(os: "windows") fn screen() -> i32 = "yobu_screen_open"
 }
 
@@ -31,6 +33,8 @@ pub struct Key {
     pub logo: bool = false
     /// The key is held down, and this is not its first press.
     pub again: bool = false
+    /// Where it is on the keyboard.
+    pub code: u32 = 0
 }
 
 pub const ESCAPE: u32 = 0xff1b
@@ -84,6 +88,7 @@ pub fn Board.release(b: Board, code: u32) -> Option<Key> needs { Xkb } {
     let sym = Xkb.sym(b.state, code + 8)
     let k = Key {
         sym
+        code
         ctrl: Xkb.active(b.state, c"Control", 8) == 1
         alt: Xkb.active(b.state, c"Mod1", 8) == 1
         shift: Xkb.active(b.state, c"Shift", 8) == 1
@@ -92,6 +97,18 @@ pub fn Board.release(b: Board, code: u32) -> Option<Key> needs { Xkb } {
     // Ctrl+S is the same with Caps Lock on.
     if k.ctrl && sym >= 0x41 && sym <= 0x5a { k.sym = sym + 32 }
     .Some(k)
+}
+
+/// What a key writes by itself, without the others that are held and in the first layout: that is how a desktop knows the keys of
+/// a shortcut.
+pub fn Board.plain(b: Board, k: Key) -> u32 needs { Xkb } {
+    let small = if k.sym >= 0x41 && k.sym <= 0x5a { k.sym + 32 } else { k.sym }
+    if b.map == 0 { return small }
+    if std.os.target() is .Windows { return Xkb.bare(b.state, k.code + 8) }
+    let fresh = Xkb.state(b.map)
+    let sym = Xkb.sym(fresh, k.code + 8)
+    Xkb.state_drop(fresh)
+    if sym == 0 { small } else { sym }
 }
 
 /// What a pressed key means now. None while a compose sequence is still open.

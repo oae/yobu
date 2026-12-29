@@ -113,7 +113,12 @@ fn Office.reply(mut o: Office, method: str, p: yobu.base.Params) needs { Sys } f
     if o.refuse != "" && method.starts_with("plugin_") && method != "plugin_look" { let why = std.mem.take(mut o.refuse); o.refuse_it(why)?; return }
     match method {
         "settings_get" => o.say("{\"config\":${std.json.encode(o.conf)},\"revision\":\"1\",\"visionStatus\":null}", "")?
-        "settings_update" => { if p.config is .Some(c) { o.conf = c.clone() }; o.say("{\"revision\":\"2\"}", "")? }
+        "settings_update" => {
+            // Another program has all but the usual keys.
+            let keys = if p.config is .Some(c) && c.shortcut != o.conf.shortcut { ",\"keys\":\"${yobu.base.usual_keys()}\"" } else { "" }
+            if p.config is .Some(c) { o.conf = c.clone() }
+            o.say("{\"revision\":\"2\"$keys}", "")?
+        }
         "status" => o.say(std.json.encode(yobu.base.Status { bytes: 1, items: o.clips, memory_only: false, vision: yobu.base.VisionStatus { complete: 0, eligible: 0, failed: 0, queued: 0, running: 0 }, warning: .None }), "")?
         "sources" => if o.cards.is_empty() { o.say("null", "")? } else { o.say(std.json.encode(yobu.base.Sources { sources: o.cards.clone(), tools: [], looks: [], news: [] }), "")? }
         "source_data" => o.refuse_it("made up: it has none")?
@@ -358,6 +363,72 @@ fn the_search_shows_what_it_found(dir: str) needs { Sys, std.sys.Clock.TestContr
 }
 
 /// A copied text and a half-written character belong to the field they were begun in.
+fn other_keys_open_it(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    o.a.turn_to(0)?
+    o.rest()?
+    let usual = yobu.base.usual_keys()
+    let at = Place { piece: o.line("keys") }
+    let i = at.piece - LINES
+    assert at.piece != 0 && o.a.prefs.lines[i].unit == "Choose…"
+    o.a.heard_keys(usual)
+    o.a.words_changed()
+    assert o.a.prefs.lines[i].unit == usual
+    let h = Key { sym: 0x48, text: "H", shift: true, logo: true }
+    // Nothing is chosen before the button was pressed.
+    o.press(h.clone())?
+    assert o.a.prefs.conf.shortcut == ""
+    for leave in ["escape", "elsewhere", "again", "page", "focus"] {
+        o.a.focus_on(NOWHERE)?
+        o.click(at)?
+        o.frame()?
+        assert o.a.prefs.keys.waits && o.a.prefs.lines[i].unit == "Press the keys…" && o.a.prefs.lines[i].about.contains(usual)
+        match leave {
+            "escape" => o.press(Key { sym: ESCAPE, alt: true })?
+            "elsewhere" => { o.down(300.0, 640.0)?; o.up(300.0, 640.0)? }
+            "again" => o.click(at)?
+            "page" => { o.a.turn_to(THEMES)?; o.rest()?; o.a.turn_to(0)?; o.rest()? }
+            _ => o.a.take_prefs(.Focus { root: o.a.prefs.root, on: false })?
+        }
+        assert !o.a.prefs.keys.waits && o.a.prefs.lines[i].unit == usual && o.a.prefs.root != 0
+        o.press(h.clone())?
+        assert o.a.prefs.conf.shortcut == ""
+    }
+    let _ = o.asked("settings_update")
+    // By the keyboard. The Enter key that is still down, those that are only held, and keys that other programs need are none.
+    o.a.focus_on(at)?
+    o.press(Key { sym: RETURN })?
+    for k in [Key { sym: RETURN, again: true }, Key { sym: 0xffeb, logo: true }, Key { sym: 0xffe1, shift: true, logo: true }] { o.press(k.clone())?; assert o.a.prefs.keys.waits && o.a.prefs.keys.why == "" }
+    for (k, why) in [(Key { sym: 0x63, ctrl: true }, "Programs need Ctrl+C"), (Key { sym: 0x68 }, "Hold "), (Key { sym: TAB, alt: true }, "This key cannot")] {
+        o.press(k.clone())?
+        assert o.a.prefs.keys.waits && o.a.prefs.lines[i].about.starts_with(why)
+    }
+    o.press(h.clone())?
+    assert !o.a.prefs.keys.waits && o.a.prefs.lines[i].unit == o.a.prefs.conf.shortcut && o.a.prefs.conf.shortcut.ends_with("+Shift+H")
+    o.rest()?
+    let sent = o.asked("settings_update")
+    assert sent.len() == 1 && o.conf.shortcut == o.a.prefs.conf.shortcut
+    // Another program had them after all.
+    assert o.a.prefs.lines[i].about == "Another program has these. $usual works for now."
+    o.a.heard_keys(o.conf.shortcut)
+    o.a.words_changed()
+    assert o.a.prefs.lines[i].about == "Opens and closes Yobu."
+    // The usual ones again, by the key for that and by themselves.
+    for k in [Key { sym: BACKSPACE }, Key { sym: 0x56, shift: usual.contains("Shift"), alt: usual.contains("Alt"), logo: true }] {
+        o.a.prefs.conf.shortcut = "Ctrl+Alt+K"
+        o.a.focus_on(at)?
+        o.press(Key { sym: RETURN })?
+        o.press(k.clone())?
+        assert !o.a.prefs.keys.waits && o.a.prefs.conf.shortcut == ""
+        o.rest()?
+    }
+    // A window that closes meanwhile leaves the keys to the desktop.
+    o.press(Key { sym: RETURN })?
+    assert o.a.prefs.keys.waits
+    o.a.close_prefs()?
+    assert !o.a.prefs.keys.waits
+}
+
 fn late_text_for_a_field(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let o = Office.open(dir, 900.0, 680.0)?
     let root = o.a.prefs.root
@@ -578,7 +649,7 @@ fn a_list_has_its_letter(dir: str) needs { Sys, std.sys.Clock.TestControl } fail
     assert a != 0 && a == b && a != c && a != d && c != d && d == e
 }
 
-enum Scene { Watch, Late, Finds, Sharp, Keys, States, Switch, Below, Clear, More, View, Half, Letter }
+enum Scene { Watch, Late, Others, Finds, Sharp, Keys, States, Switch, Below, Clear, More, View, Half, Letter }
 fn at_home(which: Scene) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
@@ -587,6 +658,7 @@ fn at_home(which: Scene) needs { Sys } fails { std.sys.IoError, std.os.Errno, st
     provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
         match which {
             .Watch => a_link_is_not_watched(dir)?
+            .Others => other_keys_open_it(dir)?
             .Late => late_text_for_a_field(dir)?
             .Finds => the_search_shows_what_it_found(dir)?
             .Sharp => the_ends_are_sharp(dir)?
@@ -637,6 +709,9 @@ test "the page that shows is one that the search found" {
 }
 test "buttons and fields of the settings end sharply on a screen with a scale like 1.6" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.Sharp)? }
+}
+test "other keys are chosen for the shelf, and nothing else is one of them" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.Others)? }
 }
 test "what comes late for a field of the settings lands in no other one" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { at_home(.Late)? }

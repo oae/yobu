@@ -1,0 +1,23 @@
+namespace yobu.daemon
+
+fn bind_line(held: u32, key: str, description: str, dispatcher: str) -> str { "{\"modmask\":$held,\"submap\":\"\",\"key\":\"$key\",\"keycode\":0,\"description\":\"$description\",\"dispatcher\":\"$dispatcher\",\"arg\":\"6\"}" }
+fn bound_of(lines: Vec<str>) -> Vec<Bound> fails { std.json.Bad } { parse_bound(std.bytes.of_str("[${std.text.join(lines, ",")}]").view_of())? }
+
+test "the shortcut is found by its name, and the one from before that by its keys" {
+    let all = bound_of([bind_line(64, "Q", "", "HL.Dispatcher(global)"), bind_line(12, "Page_Up", "Yobu", "HL.Dispatcher(global)"), bind_line(65, "V", "", "HL.Dispatcher(global)"), bind_line(0, "XF86AudioPlay", "", "HL.Dispatcher(global)")])?
+    assert [b.ours for b in all] == [false, true, false, false]
+    assert all[3].keys() is .None
+    let old = bound_of([bind_line(64, "Q", "", "HL.Dispatcher(global)"), bind_line(65, "v", "", "HL.Dispatcher(global)")])?
+    assert [b.ours for b in old] == [false, true]
+    let other = bound_of([bind_line(65, "V", "", "HL.Dispatcher(exec_cmd)")])?
+    assert !other[0].ours
+    assert (try parse_bound(std.bytes.of_str("{}").view_of())).is_err()
+}
+test "Hyprland is told to forget the old keys and take the new ones" {
+    let all = bound_of([bind_line(65, "V", "Yobu", "HL.Dispatcher(global)"), bind_line(12, "Page_Up", "Yobu", "HL.Dispatcher(global)"), bind_line(64, "Q", "", "HL.Dispatcher(global)")])?
+    let k = yobu.base.Keys.of("Super+Alt+PageDown") ?? yobu.base.Keys {}
+    assert rebind(all, k) == "eval hl.unbind(\"Super + Shift + V\") hl.unbind(\"Ctrl + Alt + Page_Up\") hl.bind(\"Super + Alt + Page_Down\", hl.dsp.global(\"yobu:toggle\"), { description = \"Yobu\" })"
+}
+test "a key has the number that Windows gives it" {
+    for (text, n) in [("Ctrl+Alt+V", 0x56u32), ("Ctrl+Alt+0", 0x30), ("Ctrl+F1", 0x70), ("F24", 0x87), ("Alt+Space", 0x20), ("Super+PageDown", 0x22)] { assert windows_key((yobu.base.Keys.of(text) ?? yobu.base.Keys {}).sym) == n }
+}

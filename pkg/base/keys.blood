@@ -1,0 +1,90 @@
+/// The keys that call the shelf, as they stand in the settings: `Super+Shift+V`, on Windows `Win+Alt+V`.
+namespace yobu.base
+
+// The keys that are held, as Hyprland counts them.
+pub const HELD_SHIFT: u32 = 1
+pub const HELD_CTRL: u32 = 4
+pub const HELD_ALT: u32 = 8
+pub const HELD_SUPER: u32 = 64
+
+/// `sym`: the key as X11 calls it, without anything held. Letters are small ones.
+@derive(Copy, Eq, Show)
+pub struct Keys { pub held: u32 = 0, pub sym: u32 = 0 }
+
+const KEY_NAMES: [(str, u32); 11] = [
+    ("Space", 0x20), ("Insert", 0xff63), ("Delete", 0xffff), ("Home", 0xff50), ("End", 0xff57), ("PageUp", 0xff55), ("PageDown", 0xff56)
+    ("Left", 0xff51), ("Up", 0xff52), ("Right", 0xff53), ("Down", 0xff54)
+]
+const F1: u32 = 0xffbe
+
+/// What the keys are when nobody chose others.
+pub fn usual_keys() -> str { if std.os.target() is .Windows { "Win+Alt+V" } else { "Super+Shift+V" } }
+pub fn super_name() -> str { if std.os.target() is .Windows { "Win" } else { "Super" } }
+
+/// The key's name, "" for one that cannot call the shelf.
+fn name_of_sym(sym: u32) -> str {
+    if sym >= 0x61 && sym <= 0x7a || sym >= 0x30 && sym <= 0x39 {
+        let out = ""
+        out.push_byte((if sym >= 0x61 { sym - 32 } else { sym }).to_u8())
+        return out
+    }
+    if sym >= F1 && sym < F1 + 24 { return "F${sym - F1 + 1}" }
+    for x in KEY_NAMES { if x.1 == sym { return x.0.clone() } }
+    ""
+}
+fn sym_of_name(name: str) -> u32 {
+    let low = std.text.ascii_lower_str(name)
+    if low.len() == 1 && std.text.is_ascii_alnum(low.byte(0)) { return low.byte(0).to_u32() }
+    for x in KEY_NAMES { if std.text.ascii_lower_str(x.0) == low { return x.1 } }
+    for n in 1u32..25 { if low == "f$n" { return F1 + n - 1 } }
+    0
+}
+
+/// The keys that `text` names, in any order and with small or capital letters. None when it names none.
+pub fn Keys.of(text: str) -> Option<Keys> {
+    if text.len() > 40 { return .None }
+    let k = Keys {}
+    for part in text.split("+") {
+        let one: u32 = match std.text.ascii_lower_str(part.trim()) { "shift" => HELD_SHIFT, "ctrl" | "control" => HELD_CTRL, "alt" => HELD_ALT, "super" | "win" => HELD_SUPER, _ => 0 }
+        if one != 0 {
+            if k.held & one != 0 || k.sym != 0 { return .None }
+            k.held = k.held | one
+            continue
+        }
+        // One key, and it comes last.
+        if k.sym != 0 { return .None }
+        k.sym = sym_of_name(part.trim())
+        if k.sym == 0 { return .None }
+    }
+    if k.sym == 0 { .None } else { .Some(k) }
+}
+pub fn Keys.name(k: Keys) -> str {
+    let out: Vec<str> = []
+    if k.held & HELD_SUPER != 0 { out.push(super_name()) }
+    if k.held & HELD_CTRL != 0 { out.push("Ctrl") }
+    if k.held & HELD_ALT != 0 { out.push("Alt") }
+    if k.held & HELD_SHIFT != 0 { out.push("Shift") }
+    out.push(name_of_sym(k.sym))
+    std.text.join(out, "+")
+}
+
+/// Why these would be missed elsewhere, or do nothing; "" when they can call the shelf.
+pub fn Keys.fault(k: Keys) -> str {
+    if name_of_sym(k.sym) == "" { return "This key cannot be used. Take a letter, a digit, F1 to F24, Space or an arrow." }
+    let with = k.held & HELD_SUPER != 0 || k.held & HELD_CTRL != 0 || k.held & HELD_ALT != 0
+    let many: u64 = 0
+    for one in [HELD_SHIFT, HELD_CTRL, HELD_ALT, HELD_SUPER] { if k.held & one != 0 { many += 1 } }
+    // The keyboards that have these have nothing else on them.
+    if k.sym >= F1 + 12 && k.sym < F1 + 24 { return "" }
+    if !with { return "Hold Ctrl, Alt or ${super_name()} with it." }
+    let v = k.sym == 0x76 && k.held == HELD_CTRL | HELD_SHIFT
+    let closes = k.sym == F1 + 3 && k.held == HELD_ALT
+    let leaves = k.sym == 0xffff && k.held == HELD_CTRL | HELD_ALT
+    let taken = v || closes || leaves || std.os.target() is .Windows && k.sym == F1 + 11
+    let plain = k.sym != 0x20 && !(k.sym >= F1 && k.sym < F1 + 24)
+    // Ctrl+C, Alt+Left and the like mean something in nearly every program.
+    if taken || plain && k.held & HELD_SUPER == 0 && many < 2 { return "Programs need ${k.name()} themselves. Hold one more key, or take another." }
+    ""
+}
+/// Whether `text` may stand in the settings.
+fn are_keys(text: str) -> bool { text == "" || (if Keys.of(text) is .Some(k) { k.fault() == "" } else { false }) }

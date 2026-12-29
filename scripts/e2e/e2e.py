@@ -1,5 +1,5 @@
 """What scripts/e2e.sh runs inside its sandbox. Everything here is made up."""
-import base64, ctypes, http.server, json, os, signal, socket, ssl, statistics, subprocess, sys, threading, time
+import base64, ctypes, http.server, json, os, re, signal, socket, ssl, statistics, subprocess, sys, threading, time
 # The parts in files of their own: each has `test(t)`, where `t` is this file. Without the name of the folder Python does not look here.
 sys.path.insert(0, "/tmp/e2e")
 import allow, apps, everything, made, sources, systemd, threads
@@ -305,6 +305,75 @@ def hostile(daemon, shelf):
     ok("nothing is kept that may come from an excluded application", not shelf.with_word("vault"), shelf.with_word("vault"))
     for i in (odd, shot, last):
         shelf.act(i["id"], "delete")
+
+
+def shortcut(shelf):
+    """Other keys call the shelf. Hyprland is asked for them and may refuse, and the settings say what is so."""
+    path = RUN + "/hypr/made-up/.socket.sock"
+    if os.path.exists(path):
+        os.unlink(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    line = lambda held, key, name: {"modmask": held, "submap": "", "key": key, "keycode": 0, "description": name, "dispatcher": "HL.Dispatcher(global)", "arg": "6"}
+    there = [line(65, "V", "Yobu"), line(64, "B", "Browser")]
+    told, stubborn = [], []
+    hypr = socket.socket(socket.AF_UNIX)
+    hypr.bind(path)
+    hypr.listen()
+    held = {"Shift": 1, "Ctrl": 4, "Alt": 8, "Super": 64}
+
+    def answers():
+        while True:
+            try:
+                asked = hypr.accept()[0]
+            except OSError:
+                return
+            said = asked.recv(4096).decode()
+            if said == "j/binds":
+                asked.sendall(json.dumps(there).encode())
+            elif said.startswith("eval "):
+                told.append(said)
+                for keys in re.findall(r'hl\.unbind\("([^"]+)"\)', said) if not stubborn else []:
+                    *mods, key = keys.split(" + ")
+                    there[:] = [b for b in there if (b["modmask"], b["key"]) != (sum(held[m] for m in mods), key)]
+                for keys, name in re.findall(r'hl\.bind\("([^"]+)", hl\.dsp\.global\("yobu:toggle"\), \{ description = "([^"]+)" \}\)', said) if not stubborn else []:
+                    *mods, key = keys.split(" + ")
+                    there.append(line(sum(held[m] for m in mods), key, name))
+                asked.sendall(b"error: no" if stubborn else b"ok")
+            else:
+                asked.sendall(b"{}")
+            asked.close()
+    threading.Thread(target=answers, daemon=True).start()
+
+    def choose(keys, ask=None):
+        now = shelf.ask("settings_get")
+        now["config"]["shortcut"] = keys
+        return (ask or shelf.ask)("settings_update", config=now["config"], base_revision=now["revision"])
+    ours = lambda: [(b["modmask"], b["key"]) for b in there if b["description"] == "Yobu"]
+    ok("the settings say which keys open Yobu", shelf.ask("settings_get")["keys"] == "Super+Shift+V")
+    ok("others are taken", choose("Ctrl+Alt+PageUp")["keys"] == "Ctrl+Alt+PageUp" and ours() == [(12, "Page_Up")], (told, there))
+    ok("and stand in the file", 'shortcut = "Ctrl+Alt+PageUp"' in open(CONFIG).read())
+    why = choose("Super+B", shelf.refused)
+    ok("those of something else are not", why == "Super+B is taken by something else in Hyprland. Choose other keys." and ours() == [(12, "Page_Up")], why)
+    n = len(told)
+    for bad in ['V', 'Ctrl+V', 'Super+") os.execute("x', 'Super+Shift', 'Ctrl+Shift+V']:
+        choose(bad, shelf.refused)
+    ok("what is none, or programs need, never gets to Hyprland", len(told) == n, told[n:])
+    stubborn.append(1)
+    ok("nor are any that Hyprland does not take", choose("Super+F5", shelf.refused).startswith("Hyprland did not take Super+F5"))
+    stubborn.clear()
+    now = shelf.ask("settings_get")
+    ok("the old ones stay after all of that", now["config"]["shortcut"] == now["keys"] == "Ctrl+Alt+PageUp" and ours() == [(12, "Page_Up")], now["keys"])
+    now["config"]["shortcut"] = "Super+F6"
+    shelf.refused("settings_update", config=now["config"], base_revision="0" * 64)
+    ok("also when only the file cannot be written", ours() == [(12, "Page_Up")], there)
+    edit = open(CONFIG).read().replace('"Ctrl+Alt+PageUp"', '"super + f7"')
+    with open(CONFIG, "w") as f:
+        f.write(edit)
+    until("keys that are written into the file work as well", lambda: ours() == [(64, "F7")])
+    ok("the usual ones come back", choose("")["keys"] == "Super+Shift+V" and ours() == [(65, "V")] and "shortcut" not in open(CONFIG).read(), there)
+    ok("and the others were left alone", there[0]["description"] == "Browser" and len(there) == 2, there)
+    hypr.close()
+    os.unlink(path)
 
 
 def marked(shelf, note, secret):
@@ -779,6 +848,7 @@ def test():
     shelf.ask("settings_update", config=old["config"], base_revision=old["revision"])
     shelf.refused("settings_update", config=old["config"], base_revision=old["revision"])
     ok("settings are on disk", "retention_days = 9" in open(CONFIG).read())
+    shortcut(shelf)
     themes(shelf, note)
     questions = desktop(shelf)
 

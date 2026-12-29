@@ -202,6 +202,8 @@ pub fn run() -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
         .Err(f) => { say("warning: ${unreadable(f.why)}"); (yobu.base.Config {}, f.why.clone()) }
     }
     for name in ["previews", "url-previews", "file-previews"] { std.sys.Fs.remove_tree("${yobu.base.runtime_dir()}/$name") ?? () }
+    // Hyprland has the usual ones by itself, and reads the others too.
+    if std.os.target() is .Windows || config.shortcut != "" { call_with(config.shortcut) }
     let clip = clipboard() catch { _ => fail yobu.base.Fault { why: if std.os.target() is .Windows { "unable to reach the clipboard" } else { "unable to reach the Wayland compositor" } } }
     let poll = Eyes.open() catch { _ => fail yobu.base.Fault { why: "unable to watch for events" } }
     let store = yobu.store.Store.memory("starting")?
@@ -330,9 +332,17 @@ fn App.refresh(mut a: App) needs { Sys } {
         }
     }
 }
+/// The keys that the settings name, or the usual ones when those cannot be had.
+fn call_with(shortcut: str) needs { Sys } {
+    let why = take_keys(shortcut)
+    if why == "" { return }
+    say("warning: $why")
+    if std.os.target() is .Windows { let _ = take_keys("") }
+}
 /// These settings are in use from now on.
 fn App.adopt(mut a: App, move c: yobu.base.Config) needs { Sys } {
     let follow = follows_desktop(c) && !follows_desktop(a.config)
+    if c.shortcut != a.config.shortcut { call_with(c.shortcut) }
     let (clipboard, links) = (a.config.clipboard.enabled, a.config.link_previews())
     a.config = c
     if a.unread != "" { a.unread = ""; a.changed = true }

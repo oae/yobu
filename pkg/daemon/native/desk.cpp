@@ -367,8 +367,8 @@ static void lay_dib() { if (!held.n) return; HGLOBAL g = dib_of(held.b, held.n);
 
 // ---------------------------------------------------------------------------------------------------------------- the icon beside the clock
 
-static const wchar_t *keys = L""; static NOTIFYICONDATAW icon; static wchar_t note[100] = L"Yobu"; static SRWLOCK note_lock = SRWLOCK_INIT; static char door[600];
-enum { TRAY = WM_APP + 1, NOTE, APPS, SHOW = 1, SETTINGS, QUIT };
+static NOTIFYICONDATAW icon; static wchar_t note[100] = L"Yobu"; static SRWLOCK note_lock = SRWLOCK_INIT; static char door[600];
+enum { TRAY = WM_APP + 1, NOTE, APPS, KEYS, SHOW = 1, SETTINGS, QUIT };
 static void place_icon(DWORD what) { AcquireSRWLockShared(&note_lock); wcscpy_s(icon.szTip, note); ReleaseSRWLockShared(&note_lock); Shell_NotifyIconW(what, &icon); }
 /// The window that the person works in. A click on the icon makes a part of the taskbar the one in front, and a paste would go there.
 static HWND last;
@@ -389,11 +389,30 @@ static void pressed() {
     HWND now = GetForegroundWindow(); if ((!now || passing(now)) && IsWindowVisible(last) && !IsIconic(last)) SetForegroundWindow(last);
     Say(shortcut, 0).n(0).n(0).n(0);
 }
+/// The keys that call the shelf, `vk` 0 for none. The daemon chooses them, and this thread, which hears of them, takes them.
+struct Chosen { UINT mods, vk; wchar_t name[64]; };
+static Chosen chosen;
+static Chosen chosen_now() { AcquireSRWLockShared(&note_lock); Chosen c = chosen; ReleaseSRWLockShared(&note_lock); return c; }
+static void take_keys() { UnregisterHotKey(watcher, 1); Chosen c = chosen_now(); if (c.vk) RegisterHotKey(watcher, 1, c.mods | MOD_NOREPEAT, c.vk); }
+/// 0 when Windows or another program has them. `held` as in `keys.blood`.
+extern "C" int yobu_desk_keys(u32 held_keys, u32 vk, const char *name, u64 n) {
+    Chosen c = {}; c.vk = vk; c.mods = (held_keys & 1 ? MOD_SHIFT : 0) | (held_keys & 4 ? MOD_CONTROL : 0) | (held_keys & 8 ? MOD_ALT : 0) | (held_keys & 64 ? MOD_WIN : 0);
+    wchar_t *w = wide(name, (int)n); wcsncpy_s(c.name, w, _TRUNCATE); free(w);
+    Chosen old = chosen_now(); if (old.vk == c.vk && old.mods == c.mods) return 1;
+    if (!RegisterHotKey(nullptr, 2, c.mods | MOD_NOREPEAT, c.vk)) return 0;
+    UnregisterHotKey(nullptr, 2);
+    AcquireSRWLockExclusive(&note_lock); chosen = c; ReleaseSRWLockExclusive(&note_lock);
+    // The shelf says it while it is empty: nothing else tells which one it became.
+    SetEnvironmentVariableW(L"YOBU_KEYS", c.name);
+    if (watcher) PostMessageW(watcher, KEYS, 0, 0);
+    return 1;
+}
+extern "C" long long yobu_desk_keys_now(char *out, u64 room) { Chosen c = chosen_now(); Out o = {}; put(o, ""); put16(o, c.name, -1); size_t k = strlen(o.b); if (k > room) k = 0; memcpy(out, o.b, k); free(o.b); return (long long)k; }
 /// Says a word to the daemon's own door, as the command line does.
 static void ask_door(const char *line) { int e = yobu_dial(door, strlen(door)); if (e < 0) return; AllowSetForegroundWindow(ASFW_ANY); all_of(e, line, strlen(line)); char b[256]; yobu_recv(e, b, sizeof b, 0); yobu_shut(e); }
 static DWORD WINAPI ask_settings(void *) { ask_door("{\"method\":\"settings\"}\n"); return 0; }
 static void menu(HWND h) {
-    wchar_t open[40] = L"Open Yobu"; if (*keys) { wcscat_s(open, L"\t"); wcscat_s(open, keys); }
+    wchar_t open[90] = L"Open Yobu"; Chosen keys = chosen_now(); if (keys.vk) { wcscat_s(open, L"\t"); wcscat_s(open, keys.name); }
     HMENU m = CreatePopupMenu(); AppendMenuW(m, MF_STRING, SHOW, open); AppendMenuW(m, MF_STRING, SETTINGS, L"Settings"); AppendMenuW(m, MF_SEPARATOR, 0, nullptr); AppendMenuW(m, MF_STRING, QUIT, L"Quit"); SetMenuDefaultItem(m, SHOW, FALSE);
     POINT p; GetCursorPos(&p); SetForegroundWindow(h);
     int c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(m); PostMessageW(h, WM_NULL, 0, 0);
@@ -411,7 +430,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
         case APPS: SetTimer(h, APPS, 1000, nullptr); return 0;
         case WM_TIMER: if (a == APPS) { KillTimer(h, APPS); yobu_apps_look(); } return 0;
         case WM_CLIPBOARDUPDATE: tell_clipboard(); return 0;
-        case WM_HOTKEY: pressed(); return 0;
+        // While others are chosen in the settings they are only shown to those.
+        case WM_HOTKEY: { HWND f = GetForegroundWindow(); if (f && GetPropW(f, L"Yobu.keys")) PostMessageW(f, RegisterWindowMessageW(L"Yobu.keys"), 0, 0); else pressed(); return 0; }
+        case KEYS: take_keys(); return 0;
         case WM_RENDERFORMAT: if (a == CF_DIBV5) lay_dib(); return 0;
         case WM_RENDERALLFORMATS: if (held.n && open_clipboard()) { if (GetClipboardOwner() == h) lay_dib(); CloseClipboard(); } return 0;
         // Something else is on it now.
@@ -456,12 +477,7 @@ static DWORD WINAPI run(void *) {
     if (!watcher) { yobu_shut(line); return 1; }
     fronted(nullptr, 0, GetForegroundWindow(), 0, 0, 0, 0); SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, fronted, 0, 0, WINEVENT_OUTOFCONTEXT);
     AddClipboardFormatListener(watcher); yobu_apps_tell(watcher, APPS);
-    // Win+Alt+V, next to Windows' own Win+V: Win+Shift+V leads to its notifications and is never given out. When another program has
-    // it, Ctrl+Alt+V.
-    if (RegisterHotKey(watcher, 1, MOD_WIN | MOD_ALT | MOD_NOREPEAT, 'V')) keys = L"Win+Alt+V";
-    else if (RegisterHotKey(watcher, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V')) keys = L"Ctrl+Alt+V";
-    // The shelf says it while it is empty: nothing else tells which one it became.
-    SetEnvironmentVariableW(L"YOBU_KEYS", keys);
+    take_keys();
     icon.cbSize = sizeof icon; icon.hWnd = watcher; icon.uID = 1; icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP; icon.uCallbackMessage = TRAY;
     icon.hIcon = (HICON)yobu_icon(1);
     place_icon(NIM_ADD);

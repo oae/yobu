@@ -222,11 +222,22 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
             let text = yobu.base.config_text()?
             let status = std.json.encode(a.store.vision_status()?)
             let now_on_disk = std.json.encode(yobu.base.Config.parse(text)?)
-            "{\"config\":$now_on_disk,\"defaults\":${std.json.encode(yobu.base.Config {})},\"revision\":\"${yobu.base.revision_of(text)}\",\"visionStatus\":$status}"
+            "{\"config\":$now_on_disk,\"defaults\":${std.json.encode(yobu.base.Config {})},\"revision\":\"${yobu.base.revision_of(text)}\",\"visionStatus\":$status,\"keys\":${std.json.encode(keys_now())}}"
         }
         "settings_update" => {
             let .Some(config) = p.config else { fail yobu.base.Fault { why: "invalid request" } }
-            let revision = config.save(p.base_revision, a.took_plugins())?
+            // Keys that another program has are not saved. The file may still turn out to be another than thought.
+            let keys = config.shortcut != a.config.shortcut
+            if keys {
+                config.validate()?
+                let why = take_keys(config.shortcut)
+                if why != "" { fail yobu.base.Fault { why } }
+            }
+            let revision = config.save(p.base_revision, a.took_plugins()) catch { yobu.base.Fault { why } => {
+                if keys { let _ = take_keys(a.config.shortcut) }
+                fail yobu.base.Fault { why }
+            } }
+            a.config.shortcut = config.shortcut.clone()
             a.adopt(config.clone())
             a.stamp = config_stamp()
             // These are saved: a second try of everything would find other settings than it was told.
@@ -235,7 +246,7 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
                 if !x.config.vision.on() { let _ = x.store.vision_cancel(true)? }
             } }?
             a.changed = true
-            "{\"revision\":\"$revision\"}"
+            "{\"revision\":\"$revision\"${if keys { ",\"keys\":${std.json.encode(keys_now())}" } else { "" }}}"
         }
         "vision_details" => std.json.encode(a.store.vision_details(clip_id(p)?)?)
         "vision_command" => a.vision_command(p, now)?

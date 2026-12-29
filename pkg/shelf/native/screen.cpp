@@ -40,7 +40,7 @@ template <class T> static T *fresh() { T *p = (T *)calloc(1, sizeof(T)); if (!p)
 
 // ---------------------------------------------------------------------------------------------------------------- objects
 
-enum Kind { NONE, DISPLAY, REGISTRY, COMPOSITOR, SUBCOMPOSITOR, SHM, POOL, BUFFER, SURFACE, SUBSURFACE, REGION, LAYERS, LAYER, VIEWER, VIEW, FADER, FADE, SCALING, SCALER, SHAPES, SHAPE, GRABS, GRAB, SEAT, POINTER, KEYBOARD, OUTPUT, BASES, BASE, TOP, IMES, IME, DEVICES, DEVICE, SOURCE, OFFER };
+enum Kind { NONE, DISPLAY, REGISTRY, COMPOSITOR, SUBCOMPOSITOR, SHM, POOL, BUFFER, SURFACE, SUBSURFACE, REGION, LAYERS, LAYER, VIEWER, VIEW, FADER, FADE, SCALING, SCALER, SHAPES, SHAPE, GRABS, GRAB, SEAT, POINTER, KEYBOARD, OUTPUT, BASES, BASE, TOP, IMES, IME, DEVICES, DEVICE, SOURCE, OFFER, LEAVERS, LEFT };
 
 struct Surface;
 struct Buffer { u32 id; int at, w, h, stride; Surface *on; };
@@ -328,7 +328,7 @@ static void key(Win *w, UINT vk, LPARAM b, bool down) {
         if (ctrl && sym > 0xff && vk >= 'A' && vk <= 'Z') sym = vk + 32;
     }
     u32 mods = (state[VK_SHIFT] & 0x80 ? SHIFT : 0) | (ctrl ? CTRL : 0) | (alt ? ALT : 0) | ((state[VK_LWIN] | state[VK_RWIN]) & 0x80 ? LOGO : 0);
-    Say(k, 4).n(++count).n(mods).n(sym).n(letter).n(code);
+    Say(k, 4).n(++count).n(mods | (u32)vk << 8).n(sym).n(letter).n(code);
     Say(k, 3).n(++count).n(now_ms()).n(code).n(down);
 }
 static void focus(Win *w, bool on) {
@@ -396,7 +396,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
     if (m == WM_NCCREATE) SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCTW *)b)->lpCreateParams);
     Win *w = (Win *)GetWindowLongPtrW(h, GWLP_USERDATA);
     if (!w || !w->s) { if (m == WM_CLIPBOARDUPDATE) { tell_clipboard(); return 0; } return DefWindowProcW(h, m, a, b); }
-    static wchar_t half;
+    static wchar_t half; static UINT called = RegisterWindowMessageW(L"Yobu.keys");
+    // The shortcut as it is, while another one is chosen: that means the same as keeping it.
+    if (m == called) { key(w, VK_ESCAPE, 1 << 16, true); key(w, VK_ESCAPE, 1 << 16, false); return 0; }
     switch (m) {
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: ValidateRect(h, nullptr); return 0;
@@ -449,7 +451,8 @@ static void unlink(Surface *s) { if (s->in) { Win *w = win_of(s); if (w && w->al
 
 static const struct { const char *name; Kind kind; u32 version; } GLOBALS[] = {
     { "wl_compositor", COMPOSITOR, 6 }, { "wl_subcompositor", SUBCOMPOSITOR, 1 }, { "wl_shm", SHM, 1 }, { "zwlr_layer_shell_v1", LAYERS, 4 }, { "wp_viewporter", VIEWER, 1 }, { "wp_alpha_modifier_v1", FADER, 1 },
-    { "wp_fractional_scale_manager_v1", SCALING, 1 }, { "wp_cursor_shape_manager_v1", SHAPES, 1 }, { "hyprland_focus_grab_manager_v1", GRABS, 1 }, { "zwp_text_input_manager_v3", IMES, 1 }, { "wl_data_device_manager", DEVICES, 3 }, { "xdg_wm_base", BASES, 1 }, { "wl_seat", SEAT, 8 } };
+    { "wp_fractional_scale_manager_v1", SCALING, 1 }, { "wp_cursor_shape_manager_v1", SHAPES, 1 }, { "hyprland_focus_grab_manager_v1", GRABS, 1 }, { "zwp_text_input_manager_v3", IMES, 1 }, { "wl_data_device_manager", DEVICES, 3 }, { "xdg_wm_base", BASES, 1 }, { "wl_seat", SEAT, 8 },
+    { "zwp_keyboard_shortcuts_inhibit_manager_v1", LEAVERS, 1 } };
 
 static void heard(u32 id, u32 op, const u32 *a, u32 n) {
     auto arg = [&](u32 i) { return i < n ? a[i] : 0u; };
@@ -481,7 +484,7 @@ static void heard(u32 id, u32 op, const u32 *a, u32 n) {
             if (op == 0) {
                 unlink(s); if (s->win) end_win(s->win);
                 for (Surface *k = surfaces; k; k = k->more) if (k->in == s) k->in = nullptr;
-                for (u32 i = 2; i < objs_n; i++) { if ((objs[i].kind == VIEW || objs[i].kind == FADE || objs[i].kind == SCALER || objs[i].kind == SUBSURFACE || objs[i].kind == LAYER || objs[i].kind == BASE || objs[i].kind == TOP) && objs[i].p == s) objs[i].p = nullptr; if (objs[i].kind == BUFFER && ((Buffer *)objs[i].p)->on == s) ((Buffer *)objs[i].p)->on = nullptr; }
+                for (u32 i = 2; i < objs_n; i++) { if ((objs[i].kind == VIEW || objs[i].kind == FADE || objs[i].kind == SCALER || objs[i].kind == SUBSURFACE || objs[i].kind == LAYER || objs[i].kind == BASE || objs[i].kind == TOP || objs[i].kind == LEFT) && objs[i].p == s) objs[i].p = nullptr; if (objs[i].kind == BUFFER && ((Buffer *)objs[i].p)->on == s) ((Buffer *)objs[i].p)->on = nullptr; }
                 for (Surface **k = &surfaces; *k; k = &(*k)->more) if (*k == s) { *k = s->more; break; }
                 drop(s->px); drop(s->v3); drop(s->v); free(s); gone(id); dirty = true;
             } else if (op == 1) { s->attached = true; s->next = arg(0) && obj(arg(0)).kind == BUFFER ? (Buffer *)obj(arg(0)).p : nullptr; }
@@ -552,6 +555,9 @@ static void heard(u32 id, u32 op, const u32 *a, u32 n) {
         case DEVICES: if (op == 0) obj(arg(0)) = { SOURCE, nullptr }; else if (op == 1) { obj(arg(0)) = { DEVICE, nullptr }; tell_clipboard(); } break;
         case DEVICE: if (op == 1 && arg(0)) set_clipboard(arg(0)); break;
         case SOURCE: if (op == 1) gone(id); break;
+        // The daemon, which hears of the shortcut, looks for this mark (`desk.cpp`).
+        case LEAVERS: if (op == 1) { Surface *s = (Surface *)obj(arg(1)).p; obj(arg(0)) = { LEFT, s }; if (s && s->win) SetPropW(s->win->h, L"Yobu.keys", (HANDLE)1); } break;
+        case LEFT: if (op == 0) { Surface *s = (Surface *)o.p; if (s && s->win) RemovePropW(s->win->h, L"Yobu.keys"); gone(id); } break;
         default: if (id >= 0xff000000 && op == 1) { int to = take_fd(); if (to >= 0) read_clipboard(to); } break;
     }
 }
@@ -608,7 +614,7 @@ extern "C" int yobu_screen_open(void) {
 // ---------------------------------------------------------------------------------------------------------------- what the shelf asks of a key
 
 // `keyboard.blood` asks xkbcommon. Here the answer came with the key (`key`), and these functions keep it.
-struct Keys { u32 mods, code[8], sym[8], letter[8]; int at; };
+struct Keys { u32 mods, code[8], sym[8], letter[8], vk[8]; int at; };
 extern "C" {
 void *xkb_context_new(int) { static int c; return &c; }
 void *xkb_keymap_new_from_buffer(void *c, const char *, size_t, int, int) { return c; }
@@ -616,12 +622,16 @@ void xkb_keymap_unref(void *) {}
 void *xkb_state_new(void *) { return fresh<Keys>(); }
 void xkb_state_unref(void *s) { free(s); }
 int xkb_state_update_mask(Keys *s, u32 mods, u32 sym, u32 letter, u32, u32, u32 code) {
-    s->mods = mods; int i = 0; while (i < 8 && s->code[i] != code) i++;
+    s->mods = mods & 0xff; int i = 0; while (i < 8 && s->code[i] != code) i++;
     if (i == 8) { i = s->at; s->at = (s->at + 1) % 8; }
-    s->code[i] = code; s->sym[i] = sym; s->letter[i] = letter; return 0;
+    s->code[i] = code; s->sym[i] = sym; s->letter[i] = letter; s->vk[i] = mods >> 8; return 0;
 }
 static int place_of(Keys *s, u32 key) { for (int i = 0; i < 8; i++) if (s->code[i] == key - 8 && s->sym[i]) return i; return -1; }
 u32 xkb_state_key_get_one_sym(Keys *s, u32 key) { int i = place_of(s, key); return i < 0 ? 0 : s->sym[i]; }
+u32 yobu_key_plain(Keys *s, u32 key) {
+    int i = place_of(s, key); u32 vk = i < 0 ? 0 : s->vk[i]; if (vk >= 'A' && vk <= 'Z') return vk + 32;
+    return (vk >= '0' && vk <= '9') || vk == VK_SPACE ? vk : name_of(vk, false);
+}
 int xkb_state_key_get_utf8(Keys *s, u32 key, char *to, size_t) {
     int i = place_of(s, key); u32 c = i < 0 ? 0 : s->letter[i]; if (!c) return 0;
     if (c < 0x80) { to[0] = (char)c; return 1; }
