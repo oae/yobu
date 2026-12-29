@@ -7,6 +7,7 @@
 #include <commctrl.h>
 #include <tlhelp32.h>
 #include <wincred.h>
+#include <userenv.h>
 #include <stdlib.h>
 #include <wchar.h>
 
@@ -90,6 +91,7 @@ extern "C" void yobu_home_remove(void) {
     if (!RegOpenKeyExW(HKEY_CURRENT_USER, RUN, 0, KEY_SET_VALUE, &k)) { RegDeleteValueW(k, L"Yobu"); RegCloseKey(k); }
     RegDeleteKeyW(HKEY_CURRENT_USER, ENTRY);
     if (link_path(at)) DeleteFileW(at);
+    DeleteAppContainerProfile(L"Yobu.Plugin");                    // pkg/daemon/native/wall.cpp
     if (say == 1) {
         const KNOWNFOLDERID all[] = { FOLDERID_LocalAppData, FOLDERID_RoamingAppData };
         for (const KNOWNFOLDERID &id : all) { PWSTR p = nullptr; if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p))) { swprintf(at, MAX_PATH, L"%ls\\Yobu", p); take_away(at); } CoTaskMemFree(p); }

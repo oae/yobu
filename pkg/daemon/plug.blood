@@ -147,8 +147,9 @@ fn Run.is_over(r: Run) -> bool { r.pid == 0 }
 /// Starts `program` with nothing of the daemon's: no environment, no other descriptor. It opens the image itself. `poll` answers with
 /// `token` when `turn` is to be called.
 pub fn Run.start(program: str, move ask: Ask, mut poll: Eyes, token: std.sys.Token, now: u64) -> Run
-    needs { std.sys.Poll, yobu.wire.Sock, std.os.Libc, std.sys.ProcSys } fails { yobu.base.Fault }
+    needs { std.sys.Fs, std.sys.Poll, yobu.wire.Sock, std.os.Libc, std.sys.ProcSys, Win32 } fails { yobu.base.Fault }
 {
+    if std.os.target() is .Windows { return start_there(program, ask, mut poll, token, now)? }
     let no = fault(NO_START)
     let (its_in, to) = yobu.wire.pipe() catch { std.os.Errno { .. } => fail no }
     let (from, its_out) = yobu.wire.pipe() catch { std.os.Errno { .. } => { yobu.wire.shut(its_in); yobu.wire.shut(to); fail no } }
@@ -168,10 +169,36 @@ pub fn Run.start(program: str, move ask: Ask, mut poll: Eyes, token: std.sys.Tok
     r
 }
 
+/// The same on Windows, where a thread of this program makes the process and does what goes to and fro (`native/wall.cpp`). The digest is
+/// taken of the bytes that are run: they are in the memory of this program by then.
+fn start_there(program: str, ask: Ask, mut poll: Eyes, token: std.sys.Token, now: u64) -> Run needs { std.sys.Fs, std.sys.Poll, yobu.wire.Sock, std.os.Libc, Win32 } fails { yobu.base.Fault } {
+    let no = fault(NO_START)
+    let image: Vec<u8> = []
+    if !ask.reads() {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(ask.image, IMAGE + PAGE) catch { std.sys.IoError { .. } => fail no }
+        image = bytes.into_vec()
+        if yobu.base.hex(std.hash.blake3(image)) != ask.digest { fail fault(OTHER) }
+    }
+    let (from, its_out) = yobu.wire.pipe() catch { std.os.Errno { .. } => fail no }
+    let r = Run { to: -1, from, ask: ask.clone(), until: now + PLUG_TIME, nap: MS / 40 }
+    let went: Option<bool> = try {
+        yobu.wire.nonblock(from)?
+        poll.add(from, token, std.sys.Interest.of(.Readable))?
+        if std.os.target() is .Windows {
+            let name = std.bytes.of_str(program)
+            Win32.wall_run(name.view_of(), name.len(), image, image.len(), ask.bytes[8..], ask.bytes.len() - 8 - ask.text, ask.text, its_out) == 1
+        } else { false }
+    }
+    if went != .Some(true) { yobu.wire.shut(its_out); r.hang_up(mut poll); fail no }
+    // One at a time runs, and that thread knows which.
+    r.pid = 1
+    r
+}
+
 /// Closes both pipes: nothing more that comes counts, and one that has ended would wake the loop without a pause.
 fn Run.hang_up(mut r: Run, mut poll: Eyes) needs { yobu.wire.Sock, std.sys.Poll, std.os.Libc } {
-    if r.to < 0 { return }
     for fd in [r.to, r.from] {
+        if fd < 0 { continue }
         poll.drop(fd)
         yobu.wire.shut(fd)
     }
@@ -180,7 +207,6 @@ fn Run.hang_up(mut r: Run, mut poll: Eyes) needs { yobu.wire.Sock, std.sys.Poll,
 }
 
 fn spawn_plug(program: str, ask: Ask, input: i32, output: i32) -> i32 needs { yobu.wire.Sock, std.sys.ProcSys } fails { std.os.Errno } {
-    // There is no wall on Windows yet, and without one no plugin runs.
     if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
     let acts = std.sys.SpawnActions { words: [0; 12] }
     let _ = std.sys.ProcSys.actions_init(mut acts)
@@ -204,17 +230,16 @@ fn spawn_plug(program: str, ask: Ask, input: i32, output: i32) -> i32 needs { yo
 }
 
 /// Ends it at once. `turn` still has to see it go, and answers with `why`, which says something.
-pub fn Run.stop(mut r: Run, why: str) needs { std.sys.ProcSys } {
+pub fn Run.stop(mut r: Run, why: str) needs { std.sys.ProcSys, Win32 } {
     if r.bad != "" { return }
     r.bad = why.clone()
-    if std.os.target() is .Windows { return }
+    if std.os.target() is .Windows { if r.pid != 0 { Win32.wall_stop() }; return }
     // 0 would be every process of the daemon's own group.
     if r.pid != 0 { let _ = std.sys.ProcSys.kill(r.pid, 9) }
 }
 
 /// Moves what the pipes take and hold, then looks at a piece of the answer, and never waits.
-pub fn Run.turn(mut r: Run, mut poll: Eyes, now: u64) -> RunStep needs { yobu.wire.Sock, std.sys.Poll, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
-    if std.os.target() is .Windows { return .Done(.Failed(if r.bad == "" { NO_START } else { r.bad.clone() })) }
+pub fn Run.turn(mut r: Run, mut poll: Eyes, now: u64) -> RunStep needs { yobu.wire.Sock, std.sys.Poll, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, Win32 } {
     if r.pid != 0 {
         if now >= r.until { r.stop("The plugin took too long.") }
         if r.bad == "" && !r.ended {
@@ -223,7 +248,7 @@ pub fn Run.turn(mut r: Run, mut poll: Eyes, now: u64) -> RunStep needs { yobu.wi
         }
         r.hang_up(mut poll)
         let status = std.sys.SpawnStatus { value: 0 }
-        let gone = try std.sys.ProcSys.wait(r.pid, mut status, std.sys.WNOHANG)
+        let gone = r.look_after(mut status)
         // Its pipe closes some microseconds before it is gone, and a person waits for this.
         if gone is .Ok(0) { r.nap = std.num.min(2 * r.nap, MS); return .Wait(now + r.nap) }
         // One that somebody else has collected: how it ended is not known, and its number may be another's by now.
@@ -240,6 +265,16 @@ pub fn Run.turn(mut r: Run, mut poll: Eyes, now: u64) -> RunStep needs { yobu.wi
     // Nobody may ask twice.
     r.stop(ENDED)
     .Done(reply)
+}
+
+/// Whether it is gone, and how it ended: what `waitpid` says.
+fn Run.look_after(r: Run, mut status: std.sys.SpawnStatus) -> Result<i32, std.os.Errno> needs { std.sys.ProcSys, Win32 } {
+    if std.os.target() is .Windows {
+        let code = Win32.wall_end()
+        status.value = code << 8
+        return .Ok(if code < 0 { 0 } else { r.pid })
+    }
+    try std.sys.ProcSys.wait(r.pid, mut status, std.sys.WNOHANG)
 }
 
 const BROKEN: str = "The plugin's answer is broken."
@@ -264,12 +299,12 @@ fn Run.whole(r: Run) -> u64 fails { yobu.base.Fault } {
     5 + n
 }
 
-fn Run.talk(mut r: Run) needs { std.os.FdAtSys } fails { yobu.base.Fault } {
+fn Run.talk(mut r: Run) needs { yobu.wire.Sock, std.os.Libc } fails { yobu.base.Fault } {
     // One byte more than there may be, or a second answer would go unseen.
     let old = r.got.len()
     let step = std.num.min(r.whole()? + 1 - old, PIECE)
     r.got.resize(old + step, 0)
-    let came = try std.os.FdAtSys.read(r.from, mut r.got.slice_mut(old, old + step))
+    let came = try yobu.wire.read(r.from, mut r.got.slice_mut(old, old + step))
     match came {
         .Ok(n) => { r.got.truncate(old + n.to_u64()); r.ended = n == 0 }
         .Err(e) => {
@@ -288,9 +323,9 @@ fn Run.talk(mut r: Run) needs { std.os.FdAtSys } fails { yobu.base.Fault } {
         return
     }
     // Not a byte before the wall is up.
-    if r.got.len() == 0 { return }
+    if r.got.len() == 0 || r.to < 0 { return }
     while r.sent < r.ask.bytes.len() {
-        let went = try std.os.FdAtSys.write(r.to, r.ask.bytes[r.sent..])
+        let went = try yobu.wire.write(r.to, r.ask.bytes[r.sent..])
         match went {
             .Ok(n) => r.sent += n.to_u64()
             .Err(e) => {

@@ -183,6 +183,18 @@ fn pack(elf: [u8], cpu: Cpu) -> Vec<u8> fails { yobu.base.Fault } {
     out.into_vec()
 }
 
+/// How a program on x86 asks the system for something. On Windows no plugin runs that has the bytes of one in its code, wherever one may
+/// begin to read them (`native/wall.cpp`).
+const WAYS_IN: str = "syscall, sysenter, int 0x2d or int 0x2e."
+fn asks_system(image: [u8]) -> bool fails { yobu.base.Fault } {
+    let (from, to) = (PAGE + u32_of(image, 12)?, PAGE + u32_of(image, 16)?)
+    for i in from + 1..to {
+        let (a, b) = (image[i - 1], image[i])
+        if a == 0x0f && (b == 0x05 || b == 0x34) || a == 0xcd && (b == 0x2d || b == 0x2e) { return true }
+    }
+    false
+}
+
 /// Runs a tool in a folder with nothing of this environment but where to find programs. What it says is only shown when
 /// it fails.
 fn tool(dir: str, name: str, args: [str], more: [str]) -> str needs { Sys } fails { yobu.base.Fault } {
@@ -256,14 +268,23 @@ fn build_plugin(dir: str, out: str) needs { Sys, Kit } fails { yobu.base.Fault }
         let _ = tool(work, "blood", ["build", name.clone(), "--emit", "staticlib", "--target", "linux-${cpu.name}", "-o", "plugin.a"], [
             "BLOOD_QUERY_V2_COLD=1", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_LIBLLVM=0", "BLOOD_CC=$work/clang", "YOBU_CLANG=$clang"
         ])?
-        let _ = tool(work, clang, [
-            "--no-default-config", "--target=${cpu.target}", cpu.oldest.clone(), cpu.leave.clone(), "-std=gnu17", "-O2", "-fPIC", "-ffreestanding", "-fno-stack-protector"
-            "-fno-asynchronous-unwind-tables", "-fvisibility=hidden", "-Wall", "-Wextra", "-Werror", "image.c", "plugin.a", "-shared", "-nostdlib", "-fuse-ld=lld"
-            "-Wl,-Bsymbolic,--gc-sections,--build-id=none,-s,--exclude-libs,ALL,--no-eh-frame-hdr", "-Wl,-z,defs,-z,separate-loadable-segments,-z,max-page-size=$PAGE"
-            "-Wl,-e,yobu_image", "-o", "plugin.elf"
-        ], [])?
-        let elf = std.sys.Fs.read("$work/plugin.elf") catch { _ => fail fault(NO_IMAGE) }
-        made.push(("${cpu.name}.img", pack(elf, cpu)?))
+        let image: Vec<u8> = []
+        // A distance that the linker writes down can have such bytes by chance. In another order the distances are others.
+        for order in 0..16u64 {
+            let args: Vec<str> = [
+                "--no-default-config", "--target=${cpu.target}", cpu.oldest.clone(), cpu.leave.clone(), "-std=gnu17", "-O2", "-fPIC", "-ffreestanding", "-fno-stack-protector"
+                "-fno-asynchronous-unwind-tables", "-fvisibility=hidden", "-Wall", "-Wextra", "-Werror", "image.c", "plugin.a", "-shared", "-nostdlib", "-fuse-ld=lld"
+                "-Wl,-Bsymbolic,--gc-sections,--build-id=none,-s,--exclude-libs,ALL,--no-eh-frame-hdr", "-Wl,-z,defs,-z,separate-loadable-segments,-z,max-page-size=$PAGE"
+                "-Wl,-e,yobu_image", "-o", "plugin.elf"
+            ]
+            if order > 0 { args.push("-Wl,--shuffle-sections=*=$order") }
+            let _ = tool(work, clang, args, [])?
+            let elf = std.sys.Fs.read("$work/plugin.elf") catch { _ => fail fault(NO_IMAGE) }
+            image = pack(elf, cpu)?
+            if cpu.elf != 62 || !asks_system(image)? { break }
+        }
+        if cpu.elf == 62 && asks_system(image)? { std.sys.Stdio.eprintln("yobu: this plugin has bytes in its code that Yobu does not run on Windows: $WAYS_IN") }
+        made.push(("${cpu.name}.img", image))
     }
     std.sys.Fs.make_dir_all(out) catch { _ => fail fault("$out cannot be written.") }
     for (file, bytes) in made {

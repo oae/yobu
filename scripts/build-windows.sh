@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds Yobu for Windows 10 and 11 into build/windows/: its programs, and Yobu-Setup.exe, the one file that a person needs.
 # Runs on Linux as well. $LIB and $INCLUDE say where the libraries and headers of Microsoft's C++ tools and of the Windows SDK are, as
-# Visual Studio sets them. Needs clang, lld, llvm, cmake, ninja and zstd besides.
+# Visual Studio sets them. Needs clang, lld, llvm, cmake, ninja python3 and zstd besides.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,6 +14,7 @@ mkdir -p "$out"
 scripts/build-ncnn.sh windows
 blood pkg fetch
 scripts/build-plugins.sh
+scripts/build-plug-windows.sh
 for name in daemon shelf lens link; do
   file=yobu-$name; [[ $name != daemon ]] || file=yobu
   blood build "yobu.$name.main" --opt s --target windows-x64 -o "$out/$file.exe"
@@ -23,7 +24,7 @@ done
 stage="$out/files"
 rm -rf "$stage"
 mkdir -p "$stage/licenses"
-cp "$out"/yobu{,-shelf,-lens,-link}.exe "$stage/"
+cp "$out"/yobu{,-shelf,-lens,-link,-plug}.exe "$stage/"
 cp -r build/plugins "$stage/"
 cp LICENSE "$stage/licenses/YOBU.txt"
 cp THIRD_PARTY_NOTICES.md docs/licenses/* "$stage/licenses/"
