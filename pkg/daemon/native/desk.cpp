@@ -75,10 +75,11 @@ static bool put_id(Out &o, HWND h, DWORD pid) {
     return id[0];
 }
 /// `named`: its class is the name of its application, when there is one, and the program the first class.
+/// A window that only its button at the bottom shows is on no picture of the screen: that is another place.
 static void put_window(Out &o, HWND h, DWORD pid, int order, bool named = false) {
     char t[80]; put(o, "{\"class\":\""); if (!named || !put_id(o, h, pid)) put_class(o, pid);
     if (named) { put(o, "\",\"initialClass\":\""); put_class(o, pid); }
-    snprintf(t, sizeof t, "\",\"address\":\"0x%llx\",\"focusHistoryID\":%d,\"workspace\":{\"name\":\"1\"}}", (u64)(ULONG_PTR)h, order); put(o, t);
+    snprintf(t, sizeof t, "\",\"address\":\"0x%llx\",\"focusHistoryID\":%d,\"workspace\":{\"name\":\"%s\"}}", (u64)(ULONG_PTR)h, order, h && IsIconic(h) ? "bar" : "1"); put(o, t);
 }
 struct Many { Out *o; int n; };
 static BOOL CALLBACK each_window(HWND h, LPARAM p) {
