@@ -14,6 +14,8 @@
 #include <wincred.h>
 #include <wincodec.h>
 #include <dwmapi.h>
+#include <appmodel.h>
+#include <propkey.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +31,9 @@ int yobu_dial(const char *path, u64 n);
 long long yobu_send(int fd, const char *b, u64 n);
 long long yobu_recv(int fd, char *b, u64 n, int now);
 void *yobu_icon(int little);
+void yobu_apps_look(void);
 }
+void yobu_apps_tell(HWND h, UINT with);
 
 static wchar_t *wide(const char *s, int n) { int k = MultiByteToWideChar(CP_UTF8, 0, s, n, 0, 0); wchar_t *w = (wchar_t *)malloc((k + 1) * sizeof *w); if (!w) abort(); MultiByteToWideChar(CP_UTF8, 0, s, n, w, k); w[k] = 0; return w; }
 /// Text with its room, to which more is added.
@@ -60,14 +64,29 @@ static void put_class(Out &o, DWORD pid) {
     const wchar_t *n = last_of(e.path); size_t k = wcslen(n); if (k > 4 && !_wcsicmp(n + k - 4, L".exe")) k -= 4;
     for (size_t i = 0; i < k; i++) { char c = n[i] < 128 ? (char)n[i] : '_'; if (c == ' ') c = '-'; if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.' || c == '-' || c == '_') put(o, &c, 1); }
 }
-static void put_window(Out &o, HWND h, DWORD pid, int order) {
-    char t[80]; put(o, "{\"class\":\""); put_class(o, pid); snprintf(t, sizeof t, "\",\"address\":\"0x%llx\",\"focusHistoryID\":%d,\"workspace\":{\"name\":\"1\"}}", (u64)(ULONG_PTR)h, order); put(o, t);
+/// The name that the Start menu has for the application of a window, when it has one: the window says it, or the package that its program
+/// came in.
+static bool put_id(Out &o, HWND h, DWORD pid) {
+    wchar_t id[400] = L""; IPropertyStore *s = nullptr;
+    if (!SHGetPropertyStoreForWindow(h, IID_PPV_ARGS(&s))) { PROPVARIANT v = {}; if (!s->GetValue(PKEY_AppUserModel_ID, &v) && v.vt == VT_LPWSTR && wcslen(v.pwszVal) < 400) wcscpy_s(id, v.pwszVal); PropVariantClear(&v); s->Release(); }
+    if (!id[0]) { UINT32 n = 400; HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (p) { if (GetApplicationUserModelId(p, &n, id)) id[0] = 0; CloseHandle(p); } }
+    for (wchar_t *c = id; *c; c++) { if (*c < 32) return false; }
+    for (wchar_t *c = id; *c; c++) { if (*c == '"' || *c == '\\') put(o, "\\"); if (*c >= 0xd800 && *c < 0xdc00 && c[1]) { put16(o, c, 2); c++; } else put16(o, c, 1); }
+    return id[0];
+}
+/// `named`: its class is the name of its application, when there is one, and the program the first class.
+static void put_window(Out &o, HWND h, DWORD pid, int order, bool named = false) {
+    char t[80]; put(o, "{\"class\":\""); if (!named || !put_id(o, h, pid)) put_class(o, pid);
+    if (named) { put(o, "\",\"initialClass\":\""); put_class(o, pid); }
+    snprintf(t, sizeof t, "\",\"address\":\"0x%llx\",\"focusHistoryID\":%d,\"workspace\":{\"name\":\"1\"}}", (u64)(ULONG_PTR)h, order); put(o, t);
 }
 struct Many { Out *o; int n; };
 static BOOL CALLBACK each_window(HWND h, LPARAM p) {
-    Many *m = (Many *)p; if (!IsWindowVisible(h) || IsIconic(h) || !GetWindowTextLengthW(h)) return TRUE;
+    Many *m = (Many *)p; if (!IsWindowVisible(h) || !GetWindowTextLengthW(h) || h == GetShellWindow()) return TRUE;
+    // Those that the bar at the bottom shows.
+    LONG_PTR x = GetWindowLongPtrW(h, GWL_EXSTYLE); if (!(x & WS_EX_APPWINDOW) && (x & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) || GetWindow(h, GW_OWNER))) return TRUE;
     DWORD hidden = 0; DwmGetWindowAttribute(h, DWMWA_CLOAKED, &hidden, sizeof hidden); if (hidden) return TRUE;
-    if (m->n) put(*m->o, ","); put_window(*m->o, h, pid_of(h), m->n++); return m->n < 200;
+    if (m->n) put(*m->o, ","); put_window(*m->o, h, pid_of(h), m->n++, true); return m->n < 200;
 }
 static HWND watcher;
 /// What Hyprland answers to the same words. `j/copier`: the program that filled the clipboard, else the one in front.
@@ -115,6 +134,7 @@ extern "C" long long yobu_desk_name(const char *cls, u64 n, char *out, u64 room)
 /// Gives that window the keyboard. 0 when it is gone.
 extern "C" int yobu_desk_front(u64 window) {
     HWND h = (HWND)(ULONG_PTR)window; if (!IsWindow(h)) return 0;
+    if (IsIconic(h)) ShowWindowAsync(h, SW_RESTORE);
     if (GetForegroundWindow() == h) return 1;
     // The shelf gives it back as well when it leaves, whoever is first.
     if (!SetForegroundWindow(h)) { INPUT none = {}; none.type = INPUT_MOUSE; SendInput(1, &none, sizeof none); SetForegroundWindow(h); }
@@ -319,7 +339,7 @@ static void lay_dib() { if (!held.n) return; HGLOBAL g = dib_of(held.b, held.n);
 // ---------------------------------------------------------------------------------------------------------------- the icon beside the clock
 
 static const wchar_t *keys = L""; static NOTIFYICONDATAW icon; static wchar_t note[100] = L"Yobu"; static SRWLOCK note_lock = SRWLOCK_INIT; static char door[600];
-enum { TRAY = WM_APP + 1, NOTE, SHOW = 1, SETTINGS, QUIT };
+enum { TRAY = WM_APP + 1, NOTE, APPS, SHOW = 1, SETTINGS, QUIT };
 static void place_icon(DWORD what) { AcquireSRWLockShared(&note_lock); wcscpy_s(icon.szTip, note); ReleaseSRWLockShared(&note_lock); Shell_NotifyIconW(what, &icon); }
 /// Says a word to the daemon's own door, as the command line does.
 static void ask_door(const char *line) { int e = yobu_dial(door, strlen(door)); if (e < 0) return; AllowSetForegroundWindow(ASFW_ANY); all_of(e, line, strlen(line)); char b[256]; yobu_recv(e, b, sizeof b, 0); yobu_shut(e); }
@@ -338,6 +358,9 @@ extern "C" void yobu_desk_note(const char *text, u64 n) { wchar_t *w = wide(text
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
     switch (m) {
+        // Many at once when something is installed: read when it is quiet again.
+        case APPS: SetTimer(h, APPS, 1000, nullptr); return 0;
+        case WM_TIMER: if (a == APPS) { KillTimer(h, APPS); yobu_apps_look(); } return 0;
         case WM_CLIPBOARDUPDATE: tell_clipboard(); return 0;
         case WM_HOTKEY: if (shortcut) Say(shortcut, 0).n(0).n(0).n(0); return 0;
         case WM_RENDERFORMAT: if (a == CF_DIBV5) lay_dib(); return 0;
@@ -382,7 +405,7 @@ static DWORD WINAPI run(void *) {
     // A window that is never shown. One for messages only would not hear of the taskbar.
     watcher = CreateWindowExW(WS_EX_TOOLWINDOW, L"Yobu daemon", L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, me, nullptr);
     if (!watcher) { yobu_shut(line); return 1; }
-    AddClipboardFormatListener(watcher);
+    AddClipboardFormatListener(watcher); yobu_apps_tell(watcher, APPS);
     // Win+Alt+V, next to Windows' own Win+V: Win+Shift+V leads to its notifications and is never given out. When another program has
     // it, Ctrl+Alt+V.
     if (RegisterHotKey(watcher, 1, MOD_WIN | MOD_ALT | MOD_NOREPEAT, 'V')) keys = L"Win+Alt+V";

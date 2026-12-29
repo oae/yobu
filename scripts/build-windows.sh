@@ -23,9 +23,10 @@ done
 # The box: for each file its name and its content, each after its length in four bytes. zstd's window at 19 is one that Blood's reader takes.
 stage="$out/files"
 rm -rf "$stage"
-mkdir -p "$stage/licenses"
+mkdir -p "$stage/licenses" "$stage/settings"
 cp "$out"/yobu{,-shelf,-lens,-link,-plug}.exe "$stage/"
 cp -r build/plugins "$stage/"
+cp config.default.toml "$stage/settings/config.toml"
 cp LICENSE "$stage/licenses/YOBU.txt"
 cp THIRD_PARTY_NOTICES.md docs/licenses/* "$stage/licenses/"
 cp pkg/store/native/LICENSE.txt "$stage/licenses/SQLCIPHER.txt"

@@ -143,7 +143,33 @@ fn App.start_heard(mut a: App, m: Msg) -> bool needs { Sys } {
 }
 
 /// Nobody says any more how it went: the time is up, or the bus is gone. When systemd had taken it on, it runs as far as anybody knows.
-fn App.start_unheard(mut a: App) needs { Sys } { if a.starting.unit != "" { a.start_ends(a.starting.systemd != "", false) } }
+fn App.start_unheard(mut a: App) needs { Sys } {
+    if std.os.target() is .Windows && a.starting.unit == MENU { a.menu_started(); return }
+    if a.starting.unit != "" { a.start_ends(a.starting.systemd != "", false) }
+}
+
+/// The name of a start that Windows' own desktop does. It tells nobody how it went, so Yobu asks until it knows, or until the time is up:
+/// a question of Windows may stand on the screen as long as it likes.
+const MENU: str = "start menu"
+const MENU_ASKS: u32 = 100
+fn App.menu_start(mut a: App, d: Desk, move s: Start) needs { Sys } fails { yobu.base.Fault } {
+    let no = fault(s.why)
+    if a.starting.unit != "" { fail no }
+    if std.os.target() is .Windows {
+        let b = std.bytes.of_str(d.id)
+        if Win32.apps_start(b.view_of(), b.len()) != 1 { fail no }
+    }
+    s.unit = MENU.clone()
+    a.starting = s
+    a.timers.set(AT_START, .Some(std.sys.Clock.now() + 30 * MS))
+}
+fn App.menu_started(mut a: App) needs { Sys } {
+    let how: i32 = -1
+    if std.os.target() is .Windows { how = Win32.apps_begun() }
+    a.starting.serial += 1
+    if how < 0 && a.starting.serial < MENU_ASKS { a.timers.set(AT_START, .Some(std.sys.Clock.now() + 30 * MS)); return }
+    a.start_ends(how != 0, how == 1)
+}
 
 fn App.start_ends(mut a: App, well: bool, counted: bool) needs { Sys } {
     let s = std.mem.replace(mut a.starting, Start {})
@@ -210,6 +236,10 @@ fn App.start_app(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys 
         }
         .Start => (d.exec.clone(), yobu.base.APP_FAILED)
         .Act(id) => (if d.acts.find(|x| x.id == id) is .Some(x) { x.exec.clone() } else { "" }, yobu.base.ACTION_FAILED)
+    }
+    if std.os.target() is .Windows {
+        a.menu_start(d, Start { who: a.peers[i].number, data: "null", why: why.clone(), counts: .Some((one.plugin, use_of(d.id))) })?
+        return .Later
     }
     let no = fault(why)
     let .Some(words) = exec_words(d, exec) else { fail no }

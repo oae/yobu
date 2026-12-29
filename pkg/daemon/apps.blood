@@ -314,8 +314,8 @@ fn is_regular(d: std.os.DirFd, path: str) -> bool needs { yobu.wire.Sock, std.os
 /// A way through the folders. With `only` it looks for that id alone, by the same rules.
 struct Walk { here: Here, only: str = "", ids: Map<str, u64> = Map.new(), out: Vec<Desk> = [], files: u64 = 0, bytes: u64 = 0, buf: std.bytes.Bytes = std.bytes.Bytes.new(), own: bool = false, been: Set<str> = Set.new(), done: bool = false }
 
-fn walk(here: Here, only: str) -> Vec<Desk> needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys } {
-    if std.os.target() is .Windows { return [] }
+fn walk(here: Here, only: str) -> Vec<Desk> needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, Win32 } {
+    if std.os.target() is .Windows { return in_start_menu(only) }
     let w = Walk { here: here.clone(), only: only.clone() }
     for i in 0..here.dirs.len() {
         w.own = here.is_own(i)
@@ -383,16 +383,69 @@ fn read_app(d: std.os.DirFd, name: [u8], mut buf: std.bytes.Bytes) -> bool needs
     }
 }
 
+/// The applications as Windows' Start menu has them, or the one with that id. Of each the daemon gets four texts: its id, its name, what
+/// it leads to, and the words that go with that.
+fn in_start_menu(only: str) -> Vec<Desk> needs { Win32 } {
+    let raw = std.bytes.Bytes.new()
+    let room: u64 = 65536
+    loop {
+        raw.resize(room, 0)
+        let n = Win32.apps_list(mut raw.slice_mut(0, room), room).to_u64()
+        if n <= room { raw.truncate(n); break }
+        // More may have come meanwhile.
+        room = n * 2
+    }
+    start_menu(raw.view_of(), only)
+}
+fn start_menu(b: [u8], only: str) -> Vec<Desk> {
+    let out: Vec<Desk> = []
+    let at: u64 = 0
+    while at < b.len() && out.len() < APP_FILES {
+        let from = at
+        let four: Vec<str> = []
+        while four.len() < 4 {
+            let end = std.bytes.find_byte(b, at, b.len(), 0)
+            four.push(std.text.from_utf8_lossy(b[at..end]))
+            at = std.num.min(end + 1, b.len())
+        }
+        let id = four[0].clone()
+        if only != "" && id != only { continue }
+        let program = program_of(four[2])
+        let d = Desk {
+            id: id.clone(), path: four[2].clone(), name: four[1].clone(), shown: in_line(four[1], NAME_BYTES), words: in_line(program, WORDS_BYTES)
+            // A program with words behind it, such as a command line set up for something, is not the one that its windows belong to.
+            class: if id == EXPLORER { "explorer" } else if four[3] == "" { program } else { "" }
+            card: yobu.base.AppCard { note: "", icon: if id.len() <= 1000 && all_plain(id) { id } else { "" }, digest: yobu.base.hex(std.hash.blake3(b[from..at])), own: 0, windows: 0, window: "", acts: [] }
+        }
+        if !can_name(d.shown) { d.shown = in_line(d.id, NAME_BYTES) }
+        out.push(d)
+    }
+    out
+}
+const EXPLORER: str = "Microsoft.Windows.Explorer"
+/// The name of a program in a path of Windows, as `put_class` writes it. "" when it is none.
+fn program_of(path: str) -> str {
+    if path.len() < 5 || path[path.floor_char_boundary(path.len() - 4)..].lower() != ".exe" { return "" }
+    let all = path[0..path.len() - 4]
+    let from: u64 = if (try all.rfind("\\")) is .Ok(i) { i + 1 } else { 0 }
+    let out = ""
+    for c in all[from..].chars() {
+        let k: u32 = c
+        if k == ' ' { out.push("-") } else if k >= 128 { out.push("_") } else if std.text.is_ascii_alnum(k.to_u8()) || k == '.' || k == '-' || k == '_' { out.push(std.text.from_scalar(c)) }
+    }
+    out
+}
+
 /// All that can be shown and started, by their ids.
-fn all_desks(h: Here) -> Vec<Desk> needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys } {
+fn all_desks(h: Here) -> Vec<Desk> needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, Win32 } {
     let all: Vec<Desk> = []
     let found = walk(h, "")
     for i in 0..found.len() {
         let d = found[i].clone()
         let id_fits = d.id != "" && d.id.len() <= 255 && all_plain(d.id) && d.id.trim() == d.id && can_name(d.shown)
-        if id_fits && starts(h, mut d) { all.push(d) }
+        if id_fits && (std.os.target() is .Windows || starts(h, mut d)) { all.push(d) }
     }
-    if program_at(h.path, "xdg-terminal-exec") is .None && program_at(h.path, h.terminal) is .None && !all.any(|d| is_terminal(d)) { all.retain(|d| !d.terminal) }
+    if std.os.target() is .Linux && program_at(h.path, "xdg-terminal-exec") is .None && program_at(h.path, h.terminal) is .None && !all.any(|d| is_terminal(d)) { all.retain(|d| !d.terminal) }
     all.sort_by_key(|d| d.id.clone())
     all
 }
@@ -412,7 +465,7 @@ fn starts(h: Here, mut d: Desk) -> bool needs { yobu.wire.Sock, std.os.Libc } {
 fn is_terminal(d: Desk) -> bool { !d.terminal && d.kinds.split(";").any(|k| k == "TerminalEmulator") }
 
 /// The application as it is now, if it is what was drawn: `digest` is that of the card.
-fn desk_now(h: Here, id: str, digest: str) -> Option<Desk> needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys } {
+fn desk_now(h: Here, id: str, digest: str) -> Option<Desk> needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, Win32 } {
     if id == "" { return .None }
     walk(h, id).find(|d| d.id == id && d.card.digest == digest)
 }

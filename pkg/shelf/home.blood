@@ -13,13 +13,14 @@ extern service Home {
 const ANSWER_STEPS: u64 = 200
 
 /// `start`: when the person signs in. `open`: from the Start menu. `install`: these files are new here. `uninstall`: they are to go.
-fn settle(what: str) -> u8 needs { Home, yobu.wire.Sock, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn settle(what: str) -> u8 needs { Home, yobu.wire.Sock, yobu.base.Posix, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
     if std.os.target() is .Windows {
         match what {
             "start" => return if start_daemon() { 0 } else { 1 }
             "open" => return if open_shelf() { 0 } else { 1 }
             "install" => {
                 Home.stop()
+                first_settings() catch { _ => () }
                 let number = std.bytes.of_str(yobu.base.RELEASE)
                 let added = Home.add(number.view_of(), number.len()) == 1
                 return if open_shelf() && added { 0 } else { 1 }
@@ -29,6 +30,14 @@ fn settle(what: str) -> u8 needs { Home, yobu.wire.Sock, std.os.Libc, std.sys.En
         }
     }
     2
+}
+/// Somebody who never had Yobu begins with the same settings as on Linux. Without a file it has those of an early version.
+fn first_settings() needs { yobu.base.Posix, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { yobu.base.Fault, std.sys.IoError } {
+    let path = yobu.base.config_path()
+    if std.sys.Fs.exists(path)? { return }
+    let usual = std.sys.Fs.read_regular_bounded("${std.path.parent(yobu.base.sibling("yobu")) ?? ""}/settings/config.toml", 65536)?
+    yobu.base.secure_dir(yobu.base.config_dir())?
+    yobu.base.write_private(path, usual.view_of())?
 }
 fn start_daemon() -> bool needs { yobu.wire.Sock, std.sys.Fs, std.sys.Process } {
     let went = yobu.wire.start([yobu.base.sibling("yobu"), "daemon"], -1) catch { std.os.Errno { .. } => return false }

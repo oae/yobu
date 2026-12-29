@@ -172,13 +172,18 @@ static void take_picture(Surface *s, Buffer *b) {
 }
 static void configure(Win *w);
 static void show(Win *w);
-/// The bar with the title has the colour of what is under it.
-static void paint_title(Surface *s, Buffer *b) {
-    Win *w = win_of(s); if (!w || w->docked || b->h < 3 || b->w < 3 || s->x > 0 || s->y > 0) return;
-    u32 c; memcpy(&c, (u8 *)yobu_room_at() + b->at + 2 * b->stride + 8, 4);
-    if (c >> 24 != 255 || c == w->title) return;
-    w->title = c; int r = c >> 16 & 255, g = c >> 8 & 255, l = c & 255; COLORREF bar = RGB(r, g, l); BOOL dark = r * 3 + g * 6 + l < 1280;
+/// The bar with the title has the colour of what is under it. Windows forgets it when it is told before the window is there.
+static void tint(Win *w) {
+    int r = w->title >> 16 & 255, g = w->title >> 8 & 255, l = w->title & 255; COLORREF bar = RGB(r, g, l); BOOL dark = r * 3 + g * 6 + l < 1280;
     DwmSetWindowAttribute(w->h, 20 /* dark letters and buttons, or light ones */, &dark, sizeof dark); DwmSetWindowAttribute(w->h, 35 /* the bar */, &bar, sizeof bar);
+}
+static void paint_title(Surface *s, Buffer *b) {
+    // Its ground can be a single pixel, laid out over all of it.
+    Win *w = s->win; if (!w || w->docked) return;
+    int i = (b->w < b->h ? b->w : b->h) - 1; if (i > 2) i = 2;
+    u32 c; memcpy(&c, (u8 *)yobu_room_at() + b->at + i * b->stride + i * 4, 4);
+    if (c >> 24 != 255 || c == w->title) return;
+    w->title = c; if (w->shown) tint(w);
 }
 static void commit(Surface *s) {
     if (s->attached) {
@@ -236,7 +241,7 @@ static void show(Win *w) {
         w->left = l - cl; w->top = t - ct; w->all->SetOffsetX((float)w->left); w->all->SetOffsetY((float)w->top);
         SetWindowPos(w->h, HWND_TOPMOST, cl, ct, cr - cl, cb - ct, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         if (w->listens) to_front(w);
-    } else { ShowWindow(w->h, SW_SHOW); to_front(w); }
+    } else { ShowWindow(w->h, SW_SHOW); if (w->title) tint(w); to_front(w); }
 }
 static void give_back(Win *w) {
     HWND to = w->before; w->before = nullptr;

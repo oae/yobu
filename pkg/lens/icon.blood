@@ -259,17 +259,33 @@ fn Icons.draw(a: Icons, name: str, px: u32) -> image.Image needs { std.sys.Fs, s
     fail gone
 }
 
+/// Windows' own pictures (`shell.cpp`).
+shareable extern service Shell {
+    @target(os: "windows") fn app_icon(@ptr id: [u8], n: u64, @ptr mut to: [u8], side: i32) -> i32 = "lens_app_icon"
+}
+
 fn icon_card(ask: yobu.base.PreviewAsk, icons: std.sync.Mutex<Icons>, dir: str) -> yobu.base.Preview
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.os.Libc } fails { Failed }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.os.Libc, Shell } fails { Failed }
 {
     if ask.w == 0 || ask.w != ask.h || ask.w > ICON_MOST || ask.name.len() > 4096 { fail Failed { code: "invalid_request" } }
-    let here = icons.with { mut a => a.look(ask.w); a.clone() }
-    let got = here.draw(ask.name, ask.w)?
-    let px = move got.pixels
-    premultiply(mut px)
+    let (w, h) = (ask.w, ask.h)
+    let px: Vec<u8> = []
+    if std.os.target() is .Windows {
+        // There the name is that of the application itself.
+        let id = std.bytes.of_str(ask.name)
+        px = Vec.filled(w.to_u64() * w.to_u64() * 4, 0)
+        if Shell.app_icon(id.view_of(), id.len(), mut px.view_of_mut(), w.to_i32()) != 1 { fail Failed { code: "unavailable" } }
+    } else {
+        let here = icons.with { mut a => a.look(ask.w); a.clone() }
+        let got = here.draw(ask.name, ask.w)?
+        w = got.w
+        h = got.h
+        px = move got.pixels
+        premultiply(mut px)
+    }
     // Drawn anew each time: another theme has another picture for the same word.
     let path = "$dir/$ICON${yobu.base.hex(std.hash.blake3(std.bytes.of_str(ask.name)))[0..32]}-${ask.w}.bgra"
     yobu.base.write_private(path, px.view_of()) catch { _ => fail Failed { code: "unavailable" } }
     // One that is only a shape gets its colour where it is shown.
-    yobu.base.Preview { preview_kind: if ask.name.ends_with("-symbolic") { "mask" } else { "icon" }, path, w: .Some(got.w), h: .Some(got.h) }
+    yobu.base.Preview { preview_kind: if ask.name.ends_with("-symbolic") { "mask" } else { "icon" }, path, w: .Some(w), h: .Some(h) }
 }
