@@ -2,14 +2,14 @@
 # Prepares an Ubuntu 24.04 runner: build packages, and the pinned Blood toolchain checked against its SHA-256.
 set -euo pipefail
 
-VERSION=0.0.22
+VERSION=0.0.26
 case $(uname -m) in
   x86_64)
     host=linux-x86_64
-    sha256=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b ;;
+    sha256=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 ;;
   aarch64)
     host=linux-arm64
-    sha256=2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468 ;;
+    sha256=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870 ;;
   *) echo "no Blood toolchain for $(uname -m)" >&2; exit 1 ;;
 esac
 

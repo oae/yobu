@@ -9,7 +9,7 @@ network; `yobu-plug` runs the code of one plugin behind a wall.
 
 Read `docs/BUILD-CONTRACT.md` before changing code: packages, socket protocol,
 rules for the code, and the compiler bugs to write around. Blood is pre-alpha
-and pinned to 0.0.22: `workspace.blood` has the version, and
+and pinned to 0.0.26: `workspace.blood` has the version, and
 `scripts/ci-setup.sh` and `packaging/aur/PKGBUILD` have its checksums.
 Use only what Yobu needs: Blood's own `std` and `pkg/*`, no community packages.
 
@@ -125,7 +125,7 @@ rtk bash -n install.sh uninstall.sh scripts/*.sh
 rtk git diff --check
 ```
 
-Keep `BLOOD_QUERY_V2_COLD=1`: without it 0.0.22 can link stale objects. `blood`
+Keep `BLOOD_QUERY_V2_COLD=1` for these: it builds all from the source. `blood`
 is in `~/.blood/bin`. `scripts/build-plugins.sh` writes
 `pkg/base/shipped.blood`, without which nothing compiles. The tests start the
 real `build/yobu-plug` with the plugins in `build/test-plugins`, so both are

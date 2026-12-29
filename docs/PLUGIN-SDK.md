@@ -14,7 +14,7 @@ no memory of what they saw before. Yobu does the rest: it draws, checks the answ
 
 ## From nothing to a button
 
-It needs Blood 0.0.22, clang and lld, on Linux.
+It needs Blood 0.0.26, clang and lld, on Linux.
 
 ```bash
 yobu plugin new sorter          # a sample that works; `yobu plugin new sorter look` for a look of cards

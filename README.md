@@ -1,7 +1,7 @@
 # Yobu
 
 Yobu is a fast, secure clipboard shelf for Hyprland. It is written in [Blood](https://github.com/anomalyco/blood),
-a pre-alpha language, and builds with exactly version 0.0.22 of its compiler. Expect rough edges there, not in how
+a pre-alpha language, and builds with exactly version 0.0.26 of its compiler. Expect rough edges there, not in how
 your clipboard is stored: that is SQLCipher.
 
 ![The shelf at the bottom edge](assets/shelf.webp)
@@ -84,7 +84,7 @@ and a Secret Service such as `gnome-keyring`. Then:
 ./install.sh
 ```
 
-If Blood 0.0.22 is missing, the installer says how to get it. The first build also downloads and builds
+If Blood 0.0.26 is missing, the installer says how to get it. The first build also downloads and builds
 [ncnn](https://github.com/Tencent/ncnn), pinned by checksum. [Installation](docs/INSTALL.md) lists every file it
 touches, how it replaces the older Rust version, and how to remove it.
 

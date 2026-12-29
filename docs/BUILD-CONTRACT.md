@@ -644,19 +644,18 @@ above, which is that of one image. A folder with any other file, or a link in it
 
 ## Rules for the code
 
-- Toolchain is pinned to 0.0.22. Every gate uses `BLOOD_QUERY_V2_COLD=1` (stale-object bug #2519) and
+- Toolchain is pinned to 0.0.26. Every gate uses `BLOOD_QUERY_V2_COLD=1` (all from the source, nothing remembered) and
   `BLOOD_TOOLCHAIN_AUTO=0`: `blood check`, `blood lint` of `pkg`, `kit` and `plugins`, `blood test`, `blood build`. The tests of the
   daemon and of `yobu.looks` start the real `build/yobu-plug` with the plugins in `build/test-plugins`: `scripts/build.sh` and
   `scripts/build-test-plugins.sh` come first.
-- `main` has no `fails`: handle every failure. An uncaught failure prints its contents to the journal.
+- `main` has no `fails`: handle every failure. An uncaught failure prints the name of its type to the journal.
   Never put clipboard text, search text, paths, titles or keys in a failure value or a log line.
 - A trap ends the process. Bound every size and index that comes from outside; use `.get`, `std.num.clamp`,
   `wrapping_*`. `std.SecureMap` for keys from outside.
 - C keeps no Blood pointer past the call. If it must, `defer keep(v)` with `priv fn keep<T>(_v: T) {}`.
 - Compiler bugs to write around: `v[i] + f()?` skips the bounds check (#3996); `f(v, g(mut v))` sees the change (#917);
-  `x += f(mut x)` loses a write (#1215); `let p = v[i]` then writing changes a copy (#649); a block after
-  `if x is .A {}` can be skipped (#4410); `f(mut if c {a} else {b})` changes a copy (#1982); `Vec.append_copy` (#4177):
-  don't use it on views of the same vector.
+  `x += f(mut x)` loses a write (#1215); `let p = v[i]` then writing changes a copy (#649).
+- `{ NAME }` in a pattern always makes a new local, also when there is a `const NAME`: write `{ NAME: NAME }` to compare.
 - Tests use made-up data, `std.r#test.TempDir` and private sockets. Never the live clipboard, database, keyring,
   `$XDG_RUNTIME_DIR/yobu`, or the live Wayland session.
 

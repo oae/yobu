@@ -25,7 +25,7 @@ Yobu's programs include the following components:
 - **YOLOX-Nano COCO object detection model** - Copyright Megvii, Inc. and
   YOLOX contributors, licensed under Apache-2.0. See
   `docs/licenses/YOLOX-APACHE-2.0.txt`.
-- **Blood 0.0.22** runtime, standard library and `image` and `svg` packages (in
+- **Blood 0.0.26** runtime, standard library and `image` and `svg` packages (in
   every program) - Copyright (c) 2026 Anomaly, licensed under MIT; the works they
   derive from are listed in `docs/licenses/BLOOD-THIRD-PARTY.md`. See `docs/licenses/BLOOD-MIT.txt`.
 - **T3 Code's theme colours** (in `yobu` and `yobu-shelf`): how colours are worked

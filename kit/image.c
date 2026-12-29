@@ -198,6 +198,7 @@ int pthread_setspecific(unsigned key, const void *v) { of_thread[key & 63] = (vo
 int pthread_atfork(void (*a)(void), void (*b)(void), void (*c)(void)) { (void)a; (void)b; (void)c; return 0; }
 uintptr_t pthread_self(void) { return 1; }
 int sched_yield(void) { return 0; }
+int nanosleep(const void *want, void *left) { (void)want; (void)left; return 0; }          // for a lock, which is never held here
 int getpid(void) { return 1; }
 int getppid(void) { return 1; }
 int getpagesize(void) { return 16384; }
