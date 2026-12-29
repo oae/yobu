@@ -251,7 +251,14 @@ static Win *new_win(Surface *s, bool docked) {
     Win *w = fresh<Win>(); w->s = s; s->win = w; w->docked = docked; w->scale = 1;
     static ATOM kind; HINSTANCE me = GetModuleHandleW(nullptr);
     if (!kind) { WNDCLASSEXW c = { sizeof c }; c.lpfnWndProc = proc; c.hInstance = me; c.lpszClassName = L"Yobu"; c.hCursor = nullptr; c.hIcon = (HICON)yobu_icon(0); c.hIconSm = (HICON)yobu_icon(1); kind = RegisterClassExW(&c); }
-    w->h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | (docked ? WS_EX_TOPMOST | WS_EX_TOOLWINDOW : 0), L"Yobu", L"Yobu", docked ? WS_POPUP : WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr, me, w);
+    // As wide as the pages are, in the middle of the screen with the pointer. Windows would take a part of the screen, however large that is.
+    RECT r = {}; POINT p; GetCursorPos(&p); Mon *m = docked ? nullptr : mon_of(MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY));
+    if (m) {
+        r = { 0, 0, (LONG)(1060 * m->scale), (LONG)(720 * m->scale) }; AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, (UINT)lround(m->scale * 96));
+        LONG wide = r.right - r.left, high = r.bottom - r.top; if (wide > m->w * 9 / 10) wide = m->w * 9 / 10; if (high > m->hi * 9 / 10) high = m->hi * 9 / 10;
+        r.left = m->x + (m->w - wide) / 2; r.top = m->y + (m->hi - high) / 2; r.right = r.left + wide; r.bottom = r.top + high;
+    }
+    w->h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | (docked ? WS_EX_TOPMOST | WS_EX_TOOLWINDOW : 0), L"Yobu", L"Yobu", docked ? WS_POPUP : WS_OVERLAPPEDWINDOW, r.left, r.top, r.right - r.left, r.bottom - r.top, nullptr, nullptr, me, w);
     if (!w->h) return w;
     comp->CreateTargetForHwnd(w->h, TRUE, &w->target); comp->CreateVisual(&w->all);
     // Its own drawing lies among its parts, so that one of them can go below it.
