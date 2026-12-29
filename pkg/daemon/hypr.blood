@@ -4,14 +4,14 @@ namespace yobu.daemon
 
 /// `{}` when there is no Hyprland to ask, nothing when it is there and does not answer. It passes on titles as they
 /// are, so one window whose title is not UTF-8 would otherwise make the whole answer unreadable.
-fn hypr(cmd: str) -> std.bytes.Bytes needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+fn hypr(cmd: str) -> std.bytes.Bytes needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
     let got = answer_to(cmd)
     let out = std.bytes.Bytes.new()
     out.push_str(std.text.from_utf8_lossy(got.view_of()))
     out
 }
 
-fn answer_to(cmd: str) -> std.bytes.Bytes needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+fn answer_to(cmd: str) -> std.bytes.Bytes needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
     let got = std.bytes.Bytes.new()
     got.push_str("{}")
     let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return got }
@@ -56,7 +56,7 @@ fn parse_window(raw: [u8]) -> Option<Win> fails { std.json.Bad } {
 }
 
 /// Fails when Hyprland does not say: then the window may be one of an excluded application.
-pub fn active_window() -> Option<Win> needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } fails { yobu.base.Fault } {
+pub fn active_window() -> Option<Win> needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } fails { yobu.base.Fault } {
     parse_window(hypr("j/activewindow").view_of()) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "Hyprland did not say which window has the focus" } }
 }
 
@@ -81,7 +81,7 @@ fn parse_below(raw: [u8], place: str) -> Below fails { std.json.Bad } {
 }
 
 /// Fails like `active_window`, and for the same reason.
-pub fn below_tool(place: str) -> Below needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } fails { yobu.base.Fault } {
+pub fn below_tool(place: str) -> Below needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } fails { yobu.base.Fault } {
     parse_below(hypr("j/clients").view_of(), place) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "Hyprland did not say what a screenshot may show" } }
 }
 
@@ -93,7 +93,7 @@ fn parse_monitor(raw: [u8]) -> str fails { std.json.Bad } {
     ""
 }
 
-pub fn focused_monitor() -> str needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+pub fn focused_monitor() -> str needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
     parse_monitor(hypr("j/monitors").view_of()) ?? ""
 }
 
@@ -113,7 +113,7 @@ fn focus_on(address: str) -> str { "dispatch hl.dsp.focus({ window = \"address:$
 /// over its middle would have the keyboard: so it is given once more.
 fn to_front(address: str) -> str { "[[BATCH]]${focus_on(address)};dispatch hl.dsp.window.bring_to_top();${focus_on(address)}" }
 
-pub fn focus_window(address: str) -> bool needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+pub fn focus_window(address: str) -> bool needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
     plain_address(address) && said_ok(hypr(to_front(address)))
 }
 
@@ -154,7 +154,7 @@ fn parse_free(raw: [u8], address: str) -> Option<(i64, i64)> fails { std.json.Ba
 /// same time, and then Hyprland gives the keyboard to the window under the pointer: to one that floats over that middle, such as
 /// Yobu's settings. That the pointer goes away from there does not always bring it back. So one request gives it to the window again and
 /// puts the pointer where nothing lies over that: whether the shelf lets go before this or after it, the window has the keyboard then.
-pub fn clear_pointer(address: str) needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+pub fn clear_pointer(address: str) needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
     if (parse_free(hypr("j/clients").view_of(), address) ?? .None) is .Some((x, y)) { let _ = hypr("[[BATCH]]${focus_on(address)};dispatch hl.dsp.cursor.move({ x = $x, y = $y })") }
 }
 
@@ -180,7 +180,7 @@ pub fn paste_mods(class: str, picture: bool) -> str {
 
 /// Presses the key with the code `v` in that window. Asked for a V, Hyprland would look it up in the layout in use, or in
 /// the one that was when it first looked, and press it in the first layout, where that key may be a C.
-pub fn paste_into(address: str, mods: str, v: u64) -> bool needs { std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+pub fn paste_into(address: str, mods: str, v: u64) -> bool needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
     mods != "" && plain_address(address) && said_ok(hypr("dispatch hl.dsp.send_shortcut({ mods = \"$mods\", key = \"code:$v\", window = \"address:$address\" })"))
 }
 

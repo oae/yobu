@@ -2,37 +2,39 @@
 namespace yobu.shelf
 
 pub shareable extern service Posix {
-    priv fn pair(domain: i32, kind: i32, proto: i32, @ptr mut ends: [i32]) -> i32 = "socketpair"
-    priv fn recv(fd: i32, @ptr mut into: [u8], n: u64, flags: i32) -> i64 fails { std.os.Errno } = "recv"
-    priv fn acts(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_init"
-    priv fn acts_dup(@ptr mut a: [u64], fd: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2"
-    priv fn acts_null(@ptr mut a: [u64], fd: i32, path: std.ffi.CStr, flags: i32, mode: u32) -> i32 = "posix_spawn_file_actions_addopen"
-    priv fn acts_drop(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_destroy"
-    priv fn spawn(@ptr mut pid: [i32], path: std.ffi.CStr, @ptr a: [u64], attr: u64, argv: std.ffi.MutPtr<u64>, env: std.ffi.MutPtr<u64>) -> i32 = "posix_spawnp"
-    priv fn wait(pid: i32, status: u64, flags: i32) -> i32 = "waitpid"
-    priv fn block(n: u64) -> Option<std.ffi.MutPtr<u8>> = "malloc"
-    priv fn unblock(p: std.ffi.MutPtr<u8>) = "free"
-    priv fn kill(pid: i32, sig: i32) -> i32 = "kill"
-    priv fn over(fd: i32, to: i32) -> i32 = "dup2"
-    priv fn watcher(flags: i32) -> i32 = "inotify_init1"
-    priv fn watch(fd: i32, path: std.ffi.CStr, mask: u32) -> i32 = "inotify_add_watch"
-    pub fn trim(pad: u64) -> i32 = "malloc_trim"
-    priv fn thread(@ptr mut id: [u64], attr: u64, run: std.ffi.CFn<fn(u64) -> u64>, with: u64) -> i32 = "pthread_create"
-    priv fn thread_end(id: u64, @ptr mut answer: [u64]) -> i32 = "pthread_tryjoin_np"
-    @c_symbol("yobu_load_fonts") priv fn load_fonts() -> std.ffi.CFn<fn(u64) -> u64>
-    priv fn prctl(op: i32, arg: u64, a: u64, b: u64, c: u64) -> i32 = "prctl"
+    @target(os: "linux") priv fn acts(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_init"
+    @target(os: "linux") priv fn acts_dup(@ptr mut a: [u64], fd: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2"
+    @target(os: "linux") priv fn acts_null(@ptr mut a: [u64], fd: i32, path: std.ffi.CStr, flags: i32, mode: u32) -> i32 = "posix_spawn_file_actions_addopen"
+    @target(os: "linux") priv fn acts_drop(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_destroy"
+    @target(os: "linux") priv fn spawn(@ptr mut pid: [i32], path: std.ffi.CStr, @ptr a: [u64], attr: u64, argv: std.ffi.MutPtr<u64>, env: std.ffi.MutPtr<u64>) -> i32 = "posix_spawnp"
+    @target(os: "linux") priv fn wait(pid: i32, status: u64, flags: i32) -> i32 = "waitpid"
+    @target(os: "linux") priv fn block(n: u64) -> Option<std.ffi.MutPtr<u8>> = "malloc"
+    @target(os: "linux") priv fn unblock(p: std.ffi.MutPtr<u8>) = "free"
+    @target(os: "linux") priv fn kill(pid: i32, sig: i32) -> i32 = "kill"
+    @target(os: "linux") priv fn over(fd: i32, to: i32) -> i32 = "dup2"
+    @target(os: "linux") priv fn watcher(flags: i32) -> i32 = "inotify_init1"
+    @target(os: "linux") priv fn watch(fd: i32, path: std.ffi.CStr, mask: u32) -> i32 = "inotify_add_watch"
+    @target(os: "linux") priv fn give_back(pad: u64) -> i32 = "malloc_trim"
+    @target(os: "linux") priv fn thread(@ptr mut id: [u64], attr: u64, run: std.ffi.CFn<fn(u64) -> u64>, with: u64) -> i32 = "pthread_create"
+    @target(os: "linux") priv fn thread_end(id: u64, @ptr mut answer: [u64]) -> i32 = "pthread_tryjoin_np"
+    @target(os: "linux") @c_symbol("yobu_load_fonts") priv fn load_fonts() -> std.ffi.CFn<fn(u64) -> u64>
+    @target(os: "linux") priv fn prctl(op: i32, arg: u64, a: u64, b: u64, c: u64) -> i32 = "prctl"
 }
 
 /// Whether the kernel may give memory in pieces of 2 MB where nobody asked for that: a waste in a program this
 /// small. What it starts would inherit a no.
 pub fn huge_pages(ok: bool) needs { Posix } {
-    if ok { let _ = Posix.prctl(41, 0, 0, 0, 0); return }
-    // Kernels before 6.18 know only no huge pages at all.
-    if Posix.prctl(41, 1, 2, 0, 0) != 0 { let _ = Posix.prctl(41, 1, 0, 0, 0) }
+    if std.os.target() is .Linux {
+        if ok { let _ = Posix.prctl(41, 0, 0, 0, 0); return }
+        // Kernels before 6.18 know only no huge pages at all.
+        if Posix.prctl(41, 1, 2, 0, 0) != 0 { let _ = Posix.prctl(41, 1, 0, 0, 0) }
+    }
 }
+/// Gives memory that is not needed any more back to the system.
+pub fn trim() needs { Posix } { if std.os.target() is .Linux { let _ = Posix.give_back(0) } }
 
-/// `fd` is -1 when there is nobody on the other side.
-pub struct Pipe { pub fd: i32 = -1, priv pid: i32 = 0, priv inbox: std.bytes.Bytes = std.bytes.Bytes.new() }
+/// `fd` is -1 when there is nobody on the other side. `far`: the other end of a watch, where it is this program's own.
+pub struct Pipe { pub fd: i32 = -1, priv pid: i32 = 0, priv far: i32 = -1, priv inbox: std.bytes.Bytes = std.bytes.Bytes.new() }
 
 const LINE_CAP: u64 = 16777216
 
@@ -41,23 +43,26 @@ pub fn Pipe.open(p: Pipe) -> bool { p.fd >= 0 }
 /// The channel to the daemon, which it gave us as our standard input. It is moved out of the way first of all, so that nothing
 /// we start gets it. Without one, or when it is somebody else's, this is a pipe with nobody on the other side.
 fn Pipe.own() -> Pipe needs { Posix, yobu.wire.Sock, std.os.Libc } {
-    let given = std.os.from_raw(0)
-    let peer = try std.os.unix_peer(given)
-    let _ = std.os.into_raw(move given)
-    if !(peer is .Ok(p) && p.uid() == (std.os.current_euid() ?? 0xffffffff)) { return Pipe {} }
-    let fd = yobu.wire.aside(0) catch { std.os.Errno { .. } => return Pipe {} }
-    // A program that is started without words of its own to read reads nothing.
-    let nothing = std.os.open("/dev/null", std.os.O_RDONLY, 0) catch { std.os.Errno { .. } => return Pipe {} }
-    let none = std.os.into_raw(move nothing)
-    if Posix.over(none, 0) != 0 { return Pipe {} }
-    yobu.wire.shut(none)
-    Pipe { fd }
+    if std.os.target() is .Windows {
+        let fd = yobu.wire.given()
+        return if fd >= 0 && yobu.wire.is_mine(fd) { Pipe { fd } } else { Pipe {} }
+    }
+    if std.os.target() is .Linux {
+        if !yobu.wire.is_mine(0) { return Pipe {} }
+        let fd = yobu.wire.aside(0) catch { std.os.Errno { .. } => return Pipe {} }
+        // A program that is started without words of its own to read reads nothing.
+        let nothing = std.os.open("/dev/null", std.os.O_RDONLY, 0) catch { std.os.Errno { .. } => return Pipe {} }
+        let none = std.os.into_raw(move nothing)
+        if Posix.over(none, 0) != 0 { return Pipe {} }
+        yobu.wire.shut(none)
+        return Pipe { fd }
+    }
+    Pipe {}
 }
 
 /// The daemon's control socket, for everybody. The shelf needs it only when its own channel is gone.
-pub fn Pipe.dial(path: str) -> Pipe needs { std.os.Libc } {
-    let fd = std.os.unix_connect(path) catch { std.os.Errno { .. } => return Pipe {} }
-    Pipe { fd: std.os.into_raw(move fd) }
+pub fn Pipe.dial(path: str) -> Pipe needs { yobu.wire.Sock, std.os.Libc } {
+    Pipe { fd: yobu.wire.dial(path) catch { std.os.Errno { .. } => return Pipe {} } }
 }
 
 /// Two arrays of C strings in one block: `words` first, then `more`, each ended by a zero.
@@ -85,13 +90,27 @@ fn strings(move words: Vec<str>, move more: Vec<str>) -> Option<(std.ffi.MutPtr<
 }
 
 /// Starts a program. With `talk` its input and output are this pipe; otherwise it is left to itself.
-pub fn Pipe.start(words: Vec<str>, talk: bool) -> Pipe needs { Posix, std.Unsafe, std.os.Libc, std.sys.ProcSys } {
-    let ends: [i32; 2] = [-1, -1]
-    if talk && Posix.pair(1, 1 | 0o2000000, 0, mut ends) != 0 { return Pipe {} }
+pub fn Pipe.start(words: Vec<str>, talk: bool) -> Pipe needs { yobu.wire.Sock, Posix, std.Unsafe, std.os.Libc, std.sys.ProcSys } {
+    let (near, end) = if talk { yobu.wire.pair() catch { std.os.Errno { .. } => return Pipe {} } } else { (-1i32, -1i32) }
+    let pid = launch(words, end)
+    if talk { yobu.wire.shut(end) }
+    if pid <= 0 {
+        if talk { yobu.wire.shut(near) }
+        return Pipe {}
+    }
+    Pipe { fd: near, pid }
+}
+/// The number of the program that was started, 0 when it was not.
+fn launch(words: Vec<str>, end: i32) -> i32 needs { yobu.wire.Sock, Posix, std.Unsafe, std.sys.ProcSys } {
+    if std.os.target() is .Windows { return yobu.wire.start(words, end) ?? 0 }
+    if std.os.target() is .Linux { return spawn(words, end) }
+    0
+}
+fn spawn(words: Vec<str>, end: i32) -> i32 needs { Posix, std.Unsafe, std.sys.ProcSys } {
     let a: [u64; 16] = [0; 16]
     let _ = Posix.acts(mut a)
     for fd in [0i32, 1] {
-        if talk { let _ = Posix.acts_dup(mut a, ends[1], fd) } else { let _ = Posix.acts_null(mut a, fd, c"/dev/null", 2, 0) }
+        if end >= 0 { let _ = Posix.acts_dup(mut a, end, fd) } else { let _ = Posix.acts_null(mut a, fd, c"/dev/null", 2, 0) }
     }
     let pid: [i32; 1] = [0]
     let went: i32 = -1
@@ -106,33 +125,32 @@ pub fn Pipe.start(words: Vec<str>, talk: bool) -> Pipe needs { Posix, std.Unsafe
         Posix.unblock(p)
     }
     let _ = Posix.acts_drop(mut a)
-    if talk { yobu.wire.shut(ends[1]) }
-    if went != 0 {
-        if talk { yobu.wire.shut(ends[0]) }
-        return Pipe {}
-    }
-    Pipe { fd: ends[0], pid: pid[0] }
+    if went == 0 { pid[0] } else { 0 }
 }
 
 /// Hangs up. A helper sees the end of its input and leaves; one that is `late` is ended.
-pub fn Pipe.close(mut p: Pipe, late: bool) needs { Posix, std.os.Libc } {
+pub fn Pipe.close(mut p: Pipe, late: bool) needs { yobu.wire.Sock, Posix, std.os.Libc } {
     if p.fd >= 0 { yobu.wire.shut(p.fd) }
-    if late && p.pid > 0 { let _ = Posix.kill(p.pid, 15) }
+    if std.os.target() is .Linux { if late && p.pid > 0 { let _ = Posix.kill(p.pid, 15) } }
+    if std.os.target() is .Windows {
+        if p.pid > 0 { yobu.wire.leave(p.pid, late) }
+        if p.far >= 0 { yobu.wire.unwatch(p.far); yobu.wire.shut(p.far); p.far = -1 }
+    }
     p.fd = -1
     p.pid = 0
     p.inbox = std.bytes.Bytes.new()
 }
 
 /// Collects helpers that have ended.
-pub fn reap() needs { Posix } { while Posix.wait(-1, 0, 1) > 0 {} }
+pub fn reap() needs { Posix } { if std.os.target() is .Linux { while Posix.wait(-1, 0, 1) > 0 {} } }
 
 /// False when the other side is gone.
-pub fn Pipe.say(p: Pipe, line: str) -> bool needs { std.os.Libc } {
+pub fn Pipe.say(p: Pipe, line: str) -> bool needs { yobu.wire.Sock, std.os.Libc } {
     if p.fd < 0 { return false }
     let b = std.bytes.of_str("$line\n")
     let at: u64 = 0
     while at < b.len() {
-        let n = std.os.Libc.write(p.fd, b.view_range(at, b.len())) catch { std.os.Errno { .. } => return false }
+        let n = yobu.wire.write(p.fd, b.view_range(at, b.len())) catch { std.os.Errno { .. } => return false }
         if n <= 0 { return false }
         at += n.to_u64()
     }
@@ -140,9 +158,9 @@ pub fn Pipe.say(p: Pipe, line: str) -> bool needs { std.os.Libc } {
 }
 
 /// Reads what is there, and never waits for more. False when the other side is gone.
-pub fn Pipe.fill(mut p: Pipe) -> bool needs { Posix } {
+pub fn Pipe.fill(mut p: Pipe) -> bool needs { yobu.wire.Sock, Posix } {
     let part: [u8; 65536] = [0; 65536]
-    let n = Posix.recv(p.fd, mut part, 65536, 0x40) catch { std.os.Errno { code } => return code == std.os.EINTR || code == std.os.EAGAIN }
+    let n = yobu.wire.hear(p.fd, mut part) catch { std.os.Errno { code } => return code == std.os.EINTR || code == std.os.EAGAIN }
     if n <= 0 || p.inbox.len() > LINE_CAP { return false }
     p.inbox.push_bytes(part[0..n.to_u64()])
     true
@@ -169,28 +187,40 @@ pub fn Pipe.bytes(mut p: Pipe, n: u64) -> Option<std.bytes.Bytes> {
 }
 
 /// Tells when something in one of `dirs` was written, came or went.
-pub fn Pipe.watch(dirs: Vec<str>) -> Pipe needs { Posix } {
-    let fd = Posix.watcher(0o2004000)
-    if fd < 0 { return Pipe {} }
-    let p = Pipe { fd }
+pub fn Pipe.watch(dirs: Vec<str>) -> Pipe needs { yobu.wire.Sock, std.os.Libc, Posix } {
+    let p = Pipe {}
+    if std.os.target() is .Linux { p.fd = Posix.watcher(0o2004000) }
+    if std.os.target() is .Windows {
+        let (fd, far) = yobu.wire.pair() catch { std.os.Errno { .. } => return Pipe {} }
+        p.fd = fd
+        p.far = far
+    }
+    if p.fd < 0 { return Pipe {} }
     for d in dirs { p.watch_too(d) }
     p
 }
 /// Watches one more folder. One that is not there is left out, one that is watched already stays so.
-pub fn Pipe.watch_too(p: Pipe, dir: str) needs { Posix } { p.watch_for(dir, 0) }
+pub fn Pipe.watch_too(p: Pipe, dir: str) needs { yobu.wire.Sock, Posix } { p.watch_for(dir, false) }
 /// The same for a folder that has to be one itself: a link could lead to any other, where something happens all the time.
-pub fn Pipe.watch_in(p: Pipe, dir: str) needs { Posix } { p.watch_for(dir, 0x02000000 | 0x01000000) }
-fn Pipe.watch_for(p: Pipe, dir: str, how: u32) needs { Posix } {
-    provide { std.mem.Arena } {
-        // Written, moved in or out, made, deleted.
-        if (try std.ffi.CStr.from_str(dir)) is .Ok(path) { let _ = Posix.watch(p.fd, path, 0x8 | 0x80 | 0x40 | 0x100 | 0x200 | how) }
+pub fn Pipe.watch_in(p: Pipe, dir: str) needs { yobu.wire.Sock, Posix } { p.watch_for(dir, true) }
+fn Pipe.watch_for(p: Pipe, dir: str, itself: bool) needs { yobu.wire.Sock, Posix } {
+    if std.os.target() is .Windows { yobu.wire.watch(p.far, dir, itself) }
+    if std.os.target() is .Linux {
+        provide { std.mem.Arena } {
+            // Written, moved in or out, made, deleted; and IN_DONT_FOLLOW, IN_ONLYDIR.
+            let mask: u32 = 0x8 | 0x80 | 0x40 | 0x100 | 0x200 | if itself { 0x02000000 | 0x01000000 } else { 0 }
+            if (try std.ffi.CStr.from_str(dir)) is .Ok(path) { let _ = Posix.watch(p.fd, path, mask) }
+        }
     }
 }
 /// Empties a watch.
-pub fn Pipe.drain(p: Pipe) needs { std.os.Libc } {
+pub fn Pipe.drain(p: Pipe) needs { yobu.wire.Sock, std.os.Libc } {
     let part: [u8; 4096] = [0; 4096]
     loop {
-        let n = std.os.Libc.read(p.fd, mut part) catch { std.os.Errno { .. } => return }
+        // On Windows a watch is a pair of ends, and here a file that never keeps anybody waiting.
+        let n = 0i64
+        if std.os.windows() { n = yobu.wire.hear(p.fd, mut part) catch { std.os.Errno { .. } => return } }
+        else { n = yobu.wire.read(p.fd, mut part) catch { std.os.Errno { .. } => return } }
         if n <= 0 { return }
     }
 }

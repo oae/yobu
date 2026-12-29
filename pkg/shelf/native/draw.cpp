@@ -824,3 +824,23 @@ API int pango_layout_xy_to_index(Layout *l, int x, int y, int *index, int *after
     if (late) for (UINT32 k = 0; k < m.length && m.textPosition + k < (UINT32)l->wn; k++) if (l->wide[m.textPosition + k] < 0xdc00 || l->wide[m.textPosition + k] > 0xdfff) ++*after;
     return inside;
 }
+
+/// How wide `s` is in the font for emoji; 0 when that has no picture for it. Several pictures next to each other count together.
+API int yobu_emoji_wide(const char *s, u64 n) {
+    static IDWriteFontFace *face; static IDWriteTextAnalyzer *ask; static bool tried;
+    if (!tried) {
+        tried = true; IDWriteFontCollection *all = nullptr; UINT32 at; BOOL is = FALSE; sys().write->GetSystemFontCollection(&all, FALSE);
+        if (all && SUCCEEDED(all->FindFamilyName(L"Segoe UI Emoji", &at, &is)) && is) {
+            IDWriteFontFamily *f = nullptr; IDWriteFont *one = nullptr; all->GetFontFamily(at, &f);
+            if (f && SUCCEEDED(f->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &one))) one->CreateFontFace(&face);
+            drop(one); drop(f);
+        }
+        drop(all); sys().write->CreateTextAnalyzer(&ask);
+    }
+    wchar_t w[64]; int k = MultiByteToWideChar(CP_UTF8, 0, s, (int)n, w, 64); if (!face || !ask || k <= 0) return 0;
+    DWRITE_SCRIPT_ANALYSIS script = {}; UINT16 map[64], glyph[192]; DWRITE_SHAPING_TEXT_PROPERTIES tp[64]; DWRITE_SHAPING_GLYPH_PROPERTIES gp[192]; UINT32 many = 0;
+    if (FAILED(ask->GetGlyphs(w, k, face, FALSE, FALSE, &script, L"", nullptr, nullptr, nullptr, 0, 192, map, tp, glyph, gp, &many))) return 0;
+    DWRITE_GLYPH_METRICS m[192]; if (FAILED(face->GetDesignGlyphMetrics(glyph, many, m, FALSE))) return 0;
+    int wide = 0; for (UINT32 i = 0; i < many; i++) { if (!glyph[i]) return 0; if (!gp[i].isZeroWidthSpace) wide += (int)m[i].advanceWidth; }
+    return wide;
+}

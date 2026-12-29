@@ -1,0 +1,95 @@
+/// The ends that programs talk through. On Linux they are descriptors; on Windows each is a socket, since only those can be waited
+/// for together. What this file has works with both, and needs nothing else of the system than what its two halves do.
+namespace yobu.wire
+
+/// What `native/windows.c` answers: below zero it is an error.
+fn checked(n: i64) -> i64 fails { std.os.Errno } { if n < 0 { fail std.os.Errno { code: (0 - n).to_i32() } }; n }
+fn checked_end(n: i32) -> i32 fails { std.os.Errno } { if n < 0 { fail std.os.Errno { code: 0 - n } }; n }
+
+pub fn shut(fd: i32) needs { Sock, std.os.Libc } {
+    if std.os.target() is .Windows { let _ = Sock.win_shut(fd) }
+    if std.os.target() is .Linux { std.os.close(std.os.from_raw(fd)) ?? () }
+}
+/// How many bytes went.
+pub fn write(fd: i32, bytes: [u8]) -> i64 needs { Sock, std.os.Libc } fails { std.os.Errno } {
+    if std.os.target() is .Windows { return checked(Sock.win_send(fd, bytes, bytes.len()))? }
+    if std.os.target() is .Linux { return std.os.Libc.write(fd, bytes)? }
+    0
+}
+/// How many bytes came; 0 is the end. It waits for the first, unless `nonblock` said not to.
+pub fn read(fd: i32, mut into: [u8]) -> i64 needs { Sock, std.os.Libc } fails { std.os.Errno } {
+    if std.os.target() is .Windows { return checked(Sock.win_recv(fd, mut into, into.len(), 0))? }
+    if std.os.target() is .Linux { return std.os.Libc.read(fd, mut into)? }
+    0
+}
+/// The same, and never waits: `EAGAIN` when nothing is there.
+pub fn hear(fd: i32, mut into: [u8]) -> i64 needs { Sock } fails { std.os.Errno } {
+    if std.os.target() is .Windows { return checked(Sock.win_recv(fd, mut into, into.len(), 1))? }
+    if std.os.target() is .Linux { return Sock.recv(fd, mut into, into.len(), 0x40)? }
+    0
+}
+/// Waits until one of the first `n` has something, at most `ms` milliseconds; -1 is as long as it takes. An end below 0 is none.
+pub fn wait(mut fds: std.os.PollBatch, n: u64, ms: i32) needs { Sock, std.os.Libc } fails { std.os.Errno } {
+    if std.os.target() is .Windows { let _ = checked_end(Sock.win_wait(mut fds.items, n, ms))? }
+    if std.os.target() is .Linux { let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(n), ms)? }
+}
+
+/// Two ends that belong together.
+pub fn pair() -> (i32, i32) needs { Sock, std.os.Libc } fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let ends: [i32; 2] = [-1, -1]
+        let _ = checked_end(Sock.win_pair(mut ends))?
+        return (ends[0], ends[1])
+    }
+    if std.os.target() is .Linux { let (a, b) = std.os.unix_pair()?; return (std.os.into_raw(move a), std.os.into_raw(move b)) }
+    (-1, -1)
+}
+/// The end of whoever waits at `path`.
+pub fn dial(path: str) -> i32 needs { Sock, std.os.Libc } fails { std.os.Errno } {
+    if std.os.target() is .Windows { let b = std.bytes.of_str(path); return checked_end(Sock.win_dial(b.view_of(), b.len()))? }
+    if std.os.target() is .Linux { return std.os.into_raw(std.os.unix_connect(path)?) }
+    -1
+}
+/// Waits at `path` for others, at most `many` at a time.
+pub fn door(path: str, many: i32) -> i32 needs { Sock, std.os.Libc } fails { std.os.Errno } {
+    if std.os.target() is .Windows { let b = std.bytes.of_str(path); return checked_end(Sock.win_listen(b.view_of(), b.len(), many))? }
+    if std.os.target() is .Linux { return std.os.into_raw(std.os.unix_listen(path, many)?) }
+    -1
+}
+/// The end of the next one who came to a door.
+pub fn enter(at: i32) -> i32 needs { Sock, std.os.Libc } fails { std.os.Errno } {
+    if std.os.target() is .Windows { return checked_end(Sock.win_accept(at))? }
+    if std.os.target() is .Linux {
+        let own = std.os.from_raw(at)
+        let got = try std.os.unix_accept(own)
+        let _ = std.os.into_raw(move own)
+        return match got { .Ok(end) => std.os.into_raw(move end), .Err(e) => fail e }
+    }
+    -1
+}
+/// Whether the program at the other end is one of the same person.
+pub fn is_mine(fd: i32) -> bool needs { Sock, std.os.Libc } {
+    if std.os.target() is .Windows { return Sock.win_mine(fd) == 1 }
+    if std.os.target() is .Linux {
+        let own = std.os.from_raw(fd)
+        let peer = try std.os.unix_peer(own)
+        let _ = std.os.into_raw(move own)
+        return peer is .Ok(p) && p.uid() == (std.os.current_euid() ?? 0xffffffff)
+    }
+    false
+}
+
+/// The end that this program got as its standard input on Windows, where whoever started it left one there; -1 when that did not.
+pub fn given() -> i32 needs { Sock } { Sock.win_given() }
+/// Starts a program with `end` as its standard input and output, or with nothing when that is below 0. Answers what `leave` takes.
+pub fn start(words: Vec<str>, end: i32) -> i32 needs { Sock } fails { std.os.Errno } {
+    let all = ""
+    for w in words { all.push(w); all.push("\0") }
+    let b = std.bytes.of_str(all)
+    checked_end(Sock.win_start(b.view_of(), b.len(), end))?
+}
+/// Lets go of a program, and ends it first when `now`.
+pub fn leave(process: i32, now: bool) needs { Sock } { Sock.win_leave(process, if now { 1 } else { 0 }) }
+/// Says a byte on `out` when something in `dir` changed. `itself`: a link to another folder does not count as one.
+pub fn watch(out: i32, dir: str, itself: bool) needs { Sock } { let b = std.bytes.of_str(dir); Sock.win_watch(out, b.view_of(), b.len(), if itself { 1 } else { 0 }) }
+pub fn unwatch(out: i32) needs { Sock } { Sock.win_unwatch(out) }

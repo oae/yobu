@@ -290,21 +290,21 @@ fn filled(d: Desk, word: [u8], quoted: bool, mut room: u64, mut out: Vec<str>) -
 }
 
 /// The whole path of a program that a line begins with. None: it is not there, or may not be started.
-fn program_at(path: Vec<str>, name: str) -> Option<str> needs { std.os.Libc } {
+fn program_at(path: Vec<str>, name: str) -> Option<str> needs { yobu.wire.Sock, std.os.Libc } {
     if name.contains("/") { return if name.starts_with("/") && can_run(name) { .Some(name.clone()) } else { .None } }
     if name == "" { return .None }
     for d in path { if can_run("$d/$name") { return .Some("$d/$name") } }
     .None
 }
 /// A folder may be "run" too, by those who may go through it.
-fn can_run(path: str) -> bool needs { std.os.Libc } {
+fn can_run(path: str) -> bool needs { yobu.wire.Sock, std.os.Libc } {
     // The folder does not count for a path from the root.
     let d = std.os.DirFd.from_raw(-100)
     let yes = std.os.DirFd.access_bytes(d, std.bytes.of_str(path), 1) && is_regular(d, path)
     let _ = std.os.DirFd.into_raw(move d)
     yes
 }
-fn is_regular(d: std.os.DirFd, path: str) -> bool needs { std.os.Libc } {
+fn is_regular(d: std.os.DirFd, path: str) -> bool needs { yobu.wire.Sock, std.os.Libc } {
     // Only its place: some programs may be run and not read.
     let fd = std.os.into_raw(std.os.DirFd.open_at_bytes(d, std.bytes.of_str(path), 0x200000 | std.os.O_CLOEXEC, 0) catch { std.os.Errno { .. } => return false })
     defer yobu.wire.shut(fd)
@@ -314,7 +314,7 @@ fn is_regular(d: std.os.DirFd, path: str) -> bool needs { std.os.Libc } {
 /// A way through the folders. With `only` it looks for that id alone, by the same rules.
 struct Walk { here: Here, only: str = "", ids: Map<str, u64> = Map.new(), out: Vec<Desk> = [], files: u64 = 0, bytes: u64 = 0, buf: std.bytes.Bytes = std.bytes.Bytes.new(), own: bool = false, been: Set<str> = Set.new(), done: bool = false }
 
-fn walk(here: Here, only: str) -> Vec<Desk> needs { std.os.Libc, std.os.FdAtSys } {
+fn walk(here: Here, only: str) -> Vec<Desk> needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys } {
     let w = Walk { here: here.clone(), only: only.clone() }
     for i in 0..here.dirs.len() {
         w.own = here.is_own(i)
@@ -322,7 +322,7 @@ fn walk(here: Here, only: str) -> Vec<Desk> needs { std.os.Libc, std.os.FdAtSys 
     }
     std.mem.take(mut w.out)
 }
-fn Walk.folder(mut w: Walk, dir: str, before: str, depth: u64) needs { std.os.Libc, std.os.FdAtSys } {
+fn Walk.folder(mut w: Walk, dir: str, before: str, depth: u64) needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys } {
     let d = std.os.DirFd.open_dir(dir) catch { std.os.Errno { .. } => return }
     defer std.os.DirFd.close_quiet(move d)
     // Each folder counts once, whatever leads there.
@@ -342,7 +342,7 @@ fn Walk.folder(mut w: Walk, dir: str, before: str, depth: u64) needs { std.os.Li
     }
 }
 /// The first file with an id counts, whatever it says: what stands behind it is not used. So a person can take one away.
-fn Walk.file(mut w: Walk, d: std.os.DirFd, raw: [u8], id: str, path: str) needs { std.os.Libc, std.os.FdAtSys } {
+fn Walk.file(mut w: Walk, d: std.os.DirFd, raw: [u8], id: str, path: str) needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys } {
     if w.only != "" && id != w.only { return }
     if w.ids.lookup(id) is .Some(n) {
         if !w.own && n > 0 && w.out[n - 1].card.own == 2 { w.out[n - 1].card.own = 1 }
@@ -364,7 +364,7 @@ fn Walk.file(mut w: Walk, d: std.os.DirFd, raw: [u8], id: str, path: str) needs 
     w.ids.insert(id.clone(), w.out.len())
 }
 /// One file, opened once and read once, into `buf`. It may be a link: many are.
-fn read_app(d: std.os.DirFd, name: [u8], mut buf: std.bytes.Bytes) -> bool needs { std.os.Libc, std.os.FdAtSys } {
+fn read_app(d: std.os.DirFd, name: [u8], mut buf: std.bytes.Bytes) -> bool needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys } {
     let fd = std.os.into_raw(std.os.DirFd.open_at_bytes(d, name, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC, 0) catch { std.os.Errno { .. } => return false })
     defer yobu.wire.shut(fd)
     let (mode, size, _) = seen_at(fd)
@@ -383,7 +383,7 @@ fn read_app(d: std.os.DirFd, name: [u8], mut buf: std.bytes.Bytes) -> bool needs
 }
 
 /// All that can be shown and started, by their ids.
-fn all_desks(h: Here) -> Vec<Desk> needs { std.os.Libc, std.os.FdAtSys } {
+fn all_desks(h: Here) -> Vec<Desk> needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys } {
     let all: Vec<Desk> = []
     let found = walk(h, "")
     for i in 0..found.len() {
@@ -396,7 +396,7 @@ fn all_desks(h: Here) -> Vec<Desk> needs { std.os.Libc, std.os.FdAtSys } {
     all
 }
 /// Whether its line can be read and its program is there. Its actions that fall short of that go, and then all lines.
-fn starts(h: Here, mut d: Desk) -> bool needs { std.os.Libc } {
+fn starts(h: Here, mut d: Desk) -> bool needs { yobu.wire.Sock, std.os.Libc } {
     if d.tried != "" && program_at(h.path, d.tried) is .None { return false }
     let .Some(words) = exec_words(d, d.exec) else { return false }
     if program_at(h.path, words[0]) is .None { return false }
@@ -411,7 +411,7 @@ fn starts(h: Here, mut d: Desk) -> bool needs { std.os.Libc } {
 fn is_terminal(d: Desk) -> bool { !d.terminal && d.kinds.split(";").any(|k| k == "TerminalEmulator") }
 
 /// The application as it is now, if it is what was drawn: `digest` is that of the card.
-fn desk_now(h: Here, id: str, digest: str) -> Option<Desk> needs { std.os.Libc, std.os.FdAtSys } {
+fn desk_now(h: Here, id: str, digest: str) -> Option<Desk> needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys } {
     if id == "" { return .None }
     walk(h, id).find(|d| d.id == id && d.card.digest == digest)
 }

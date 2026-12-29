@@ -172,8 +172,9 @@ pub struct Stage {
     pub clips: Clips = Clips {}
 }
 
+/// `path`: where the compositor waits; empty on Windows, where a part of this program is one (`native/screen.cpp`).
 pub fn Stage.open(path: str) -> Stage needs { std.sys.Stdio, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { std.os.Errno } {
-    let s = Stage { c: yobu.wire.Conn.open(path)?, fonts: Fonts.open(), board: Board.open() }
+    let s = Stage { c: meet(path)?, fonts: Fonts.open(), board: Board.open() }
     s.registry = s.c.registry()
     s.kinds.insert(s.registry, .Registry)
     let early: Vec<Input> = []
@@ -188,6 +189,11 @@ pub fn Stage.open(path: str) -> Stage needs { std.sys.Stdio, yobu.wire.Sock, std
     s.c.end()
     s.c.fd(s.mem.fd)
     s
+}
+
+fn meet(path: str) -> yobu.wire.Conn needs { yobu.wire.Sock, std.os.Libc, Xkb } fails { std.os.Errno } {
+    if std.os.target() is .Windows { if path.is_empty() { return yobu.wire.Conn.over(yobu.wire.checked_end(Xkb.screen())?)? } }
+    yobu.wire.Conn.open(path)?
 }
 
 /// Sends, then handles everything up to the compositor's answer.
@@ -689,6 +695,7 @@ fn Stage.add_slab(mut s: Stage, len: u64) -> u64 needs { yobu.wire.Sock } fails 
     if room_for(s.slabs, len).1 + len > ROOM { s.trim() }
     let (i, at) = room_for(s.slabs, len)
     if at + len > ROOM { fail std.os.Errno { code: std.os.ENOMEM } }
+    s.mem.use(at, at + len)?
     s.slabs.insert(i, Slab { at, len }) ?? ()
     i
 }

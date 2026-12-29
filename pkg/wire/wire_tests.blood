@@ -1,16 +1,16 @@
 namespace yobu.wire
 
-fn pair() -> (Conn, Conn) needs { Sock, std.os.Libc } fails { std.os.Errno } {
+fn both() -> (Conn, Conn) needs { Sock, std.os.Libc } fails { std.os.Errno } {
     let .Some(x) = Block.open() else { fail std.os.Errno { code: 12 } }
     let .Some(y) = Block.open() else { fail std.os.Errno { code: 12 } }
-    let (a, b) = std.os.unix_pair()?
-    (Conn { sock: std.os.into_raw(move a), block: x, inbox: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() },
-     Conn { sock: std.os.into_raw(move b), block: y, inbox: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() })
+    let (a, b) = pair()?
+    (Conn { sock: a, block: x, inbox: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() },
+     Conn { sock: b, block: y, inbox: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() })
 }
 
 test "requests arrive as written, with their descriptor" {
     provide { Sock, std.Unsafe, std.os.Libc } {
-        let (a, b) = pair()?
+        let (a, b) = both()?
         let id = a.bind(2, 7, "wl_seat", 5)
         a.begin(9, 3)
         a.fixed(-1.5)
@@ -32,7 +32,7 @@ test "requests arrive as written, with their descriptor" {
 
 test "a message bigger than one block arrives whole, and freed ids come back" {
     provide { Sock, std.Unsafe, std.os.Libc } {
-        let (a, b) = pair()?
+        let (a, b) = both()?
         for i in 0..10000u32 { a.begin(5, 1); a.u32(i); a.end() }
         a.flush()?
         let seen: u32 = 0
@@ -48,7 +48,7 @@ test "a message bigger than one block arrives whole, and freed ids come back" {
 
 test "a lying length neither traps nor reads outside the message" {
     provide { Sock, std.Unsafe, std.os.Libc } {
-        let (a, b) = pair()?
+        let (a, b) = both()?
         a.begin(5, 0)
         a.u32(4000000000)
         a.end()
@@ -59,6 +59,7 @@ test "a lying length neither traps nor reads outside the message" {
     }
 }
 
+@target(os: "linux")
 test "shared memory: nobody can change its size, or seal it further" {
     provide { Sock, std.os.Libc } {
         let fd = memory(4096)?

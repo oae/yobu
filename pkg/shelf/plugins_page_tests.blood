@@ -50,12 +50,12 @@ fn look_of(name: str, title: str) -> yobu.base.PluginLook {
 
 fn Office.open(dir: str, w: f64, h: f64) -> Office needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let path = "$dir/door"
-    let door = std.os.into_raw(std.os.unix_listen(path, 4)?)
+    let door = yobu.wire.door(path, 4)?
     let s = Stage { c: yobu.wire.Conn.open(path)?, fonts: Fonts.open(), board: Board.open(), viewer: 1, fader: 1, mem: yobu.wire.Shared.open(ROOM)? }
     s.screens.push(Screen { id: 1, global: 1, name: "made-up", hz: 100.0 })
     let o = Office { a: App { s, look: Look { theme: yobu.base.Colors {}, icons: Icons.open(1.0) }, cfg: yobu.base.Config {} } }
     o.a.talk.daemon = Pipe.dial(path)
-    o.ends = [enter(door)?, enter(door)?]
+    o.ends = [yobu.wire.enter(door)?, yobu.wire.enter(door)?]
     std.sys.Clock.Test.advance(std.time.Duration { ns: 1000000000 })
     o.there.plugins = every_state()
     o.looks = [look_of("folder/dev.sample.clean", "Clean command"), look_of("folder/dev.sample.json", "JSON tools"), look_of("folder/dev.sample.sort", "Sort")]
@@ -79,7 +79,7 @@ fn Office.serve(mut o: Office) needs { Sys } fails { std.os.Errno } {
     let part: [u8; 65536] = [0; 65536]
     for i in 0..2u64 {
         loop {
-            let n = std.num.max(Posix.recv(o.ends[i], mut part, 65536, 0x40) ?? 0, 0).to_u64()
+            let n = std.num.max(yobu.wire.hear(o.ends[i], mut part) ?? 0, 0).to_u64()
             if n == 0 { break }
             if i == 1 { for k in 0..n { o.inbox.push(part[k]) } }
         }
@@ -100,14 +100,14 @@ fn Office.say(mut o: Office, data: str, bytes: str) needs { Sys } fails { std.os
     // A long one goes in pieces, as from a real daemon.
     let at: u64 = 0
     while at < b.len() {
-        let n = std.os.Libc.write(o.ends[1], b[at..std.num.min(at + 60000, b.len())])?
+        let n = yobu.wire.write(o.ends[1], b[at..std.num.min(at + 60000, b.len())])?
         at += n.to_u64()
         if at < b.len() { let _ = o.a.hear()? }
     }
 }
 fn Office.refuse_it(mut o: Office, why: str) needs { Sys } fails { std.os.Errno } {
     let line = "${std.json.encode(yobu.base.Reply { ok: false, error: .Some(why.clone()) })}\n"
-    let _ = std.os.Libc.write(o.ends[1], std.bytes.of_str(line).view_of())?
+    let _ = yobu.wire.write(o.ends[1], std.bytes.of_str(line).view_of())?
 }
 fn Office.reply(mut o: Office, method: str, p: yobu.base.Params) needs { Sys } fails { std.os.Errno } {
     if o.refuse != "" && method.starts_with("plugin_") && method != "plugin_look" { let why = std.mem.take(mut o.refuse); o.refuse_it(why)?; return }
@@ -487,9 +487,9 @@ fn a_link_is_not_watched(dir: str) needs { Sys, std.sys.Clock.TestControl } fail
     let fd = o.a.prefs.plugins.folder.fd
     let part: [u8; 4096] = [0; 4096]
     std.sys.write_text("$dir/busy/a", "made up")?
-    assert fd >= 0 && (std.os.Libc.read(fd, mut part) ?? -1) <= 0
+    assert fd >= 0 && (yobu.wire.read(fd, mut part) ?? -1) <= 0
     std.sys.write_text("$all/real/a", "made up")?
-    assert (std.os.Libc.read(fd, mut part) ?? -1) > 0
+    assert (yobu.wire.read(fd, mut part) ?? -1) > 0
 }
 
 /// Whether a line stands whole in the window.

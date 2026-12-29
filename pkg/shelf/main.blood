@@ -13,7 +13,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdi
 
 /// `own`: the channel to the daemon, on which what it started us for is waiting.
 fn run(move own: Pipe) needs { Sys } fails { std.os.Errno } {
-    let s = Stage.open(yobu.wire.display_path() ?? "")?
+    let s = Stage.open(display())?
     let cfg = yobu.base.Config.load() catch { yobu.base.Fault { .. } => yobu.base.Config {} }
     let a = App { s, look: Look { theme: yobu.base.Colors {}, icons: Icons.open(1.0) }, cfg, leave_at: .Some(std.sys.Clock.now() + LINGER) }
     a.dress()?
@@ -41,7 +41,7 @@ fn run(move own: Pipe) needs { Sys } fails { std.os.Errno } {
         let at: u64 = 1
         for fd in [a.talk.daemon.fd, a.talk.lens.fd, files.fd, a.s.clips.inflow, a.prefs.plugins.folder.fd] { fds.items[at] = std.os.PollFd { fd, events: std.os.POLLIN, revents: 0 }; at += 1 }
         for x in a.talk.lookups { fds.items[at] = std.os.PollFd { fd: x.pipe.fd, events: std.os.POLLIN, revents: 0 }; at += 1 }
-        let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(at), wait) catch { std.os.Errno { code } => { if code == std.os.EINTR { continue }; fail std.os.Errno { code } } }
+        let _ = yobu.wire.wait(mut fds, at, wait) catch { std.os.Errno { code } => { if code == std.os.EINTR { continue }; fail std.os.Errno { code } } }
         if fds.items[0].revents != 0 { a.s.pump(mut got)? }
         if fds.items[1].revents != 0 { let _ = a.hear()? }
         if fds.items[2].revents != 0 { a.hear_lens() }
@@ -56,6 +56,9 @@ fn run(move own: Pipe) needs { Sys } fails { std.os.Errno } {
         for i in 0..a.talk.lookups.len() { if fds.items[6 + i].revents != 0 { a.hear_link(i) } }
     }
 }
+
+/// Where what puts the windows on the screen waits: the compositor, or on Windows the part of this program that is one to it.
+fn display() -> str needs { Sys } { if std.os.target() is .Windows { "" } else { yobu.wire.display_path() ?? "" } }
 
 /// The folders with the files that say how the shelf looks.
 fn look_dirs() -> Vec<str> needs { std.sys.Env } {

@@ -21,6 +21,11 @@ pub struct Fonts {
 
 pub fn Fonts.open() -> Fonts needs { Cairo, std.sys.Fs, std.sys.Env } {
     let letters: [u64; 7] = [0; 7]
+    // Windows keeps the answers itself.
+    if std.os.target() is .Linux { return Fonts.open_kept(mut letters) }
+    Fonts { ctx: context(Cairo.font_map()), few: false, letters, saved: true }
+}
+fn Fonts.open_kept(mut letters: [u64; 7]) -> Fonts needs { Cairo, std.sys.Fs, std.sys.Env } {
     let kept = read_kept()
     if kept is .Some(lines) {
         // In use before Pango asks: otherwise it has every installed font looked up.
@@ -55,7 +60,7 @@ fn latin(c: u32) -> bool {
 fn Fonts.known(f: Fonts, s: str, t: Type) -> bool needs { Cairo } {
     for i in 0..STYLES.len() {
         if STYLES[i] != (t.mono, t.weight) { continue }
-        for c in s.chars() { if !latin(c) || c >= 32 && Cairo.fc_has(f.letters[i], c) == 0 { return false } }
+        if std.os.target() is .Linux { for c in s.chars() { if !latin(c) || c >= 32 && Cairo.fc_has(f.letters[i], c) == 0 { return false } } }
         return true
     }
     false
@@ -63,6 +68,7 @@ fn Fonts.known(f: Fonts, s: str, t: Type) -> bool needs { Cairo } {
 
 /// Loads every installed font and finds those for the weights cards have. That takes some 40 ms, so a thread of its
 /// own does it. It hands the map over when it ends: pango wants a map to be used by one thread at a time.
+@target(os: "linux")
 @c_fn("yobu_load_fonts")
 priv fn load_whole(_: u64) -> u64 {
     provide { Cairo, std.Unsafe } {
@@ -83,17 +89,30 @@ fn whole_map() -> u64 needs { Cairo } {
 /// Whether `s` has to wait for fonts that are not there yet. It has them loaded.
 pub fn Fonts.await(mut f: Fonts, s: str, t: Type) -> bool needs { Cairo, Posix } {
     if f.known(s, t) || f.whole() { return false }
+    if std.os.target() is .Linux { return f.load(s) }
+    false
+}
+fn Fonts.load(mut f: Fonts, _s: str) -> bool needs { Cairo, Posix } {
     if f.loader != 0 { return true }
     let id: [u64; 1] = [0]
     if Posix.thread(mut id, 0, Posix.load_fonts(), 0) != 0 { let _ = whole_map(); return false }
     f.loader = id[0]
     true
 }
-pub fn Fonts.whole(f: Fonts) -> bool needs { Cairo } { !f.few || Cairo.map_fc(Cairo.whole_map()) != 0 }
+pub fn Fonts.whole(f: Fonts) -> bool needs { Cairo } {
+    if !f.few { return true }
+    if std.os.target() is .Linux { return Cairo.map_fc(Cairo.whole_map()) != 0 }
+    true
+}
 /// True once: when the fonts are there.
 pub fn Fonts.came(mut f: Fonts) -> bool needs { Cairo, Posix } {
+    if f.loader == 0 { return false }
+    if std.os.target() is .Linux { return f.take_loaded() }
+    false
+}
+fn Fonts.take_loaded(mut f: Fonts) -> bool needs { Cairo, Posix } {
     let map: [u64; 1] = [0]
-    if f.loader == 0 || Posix.thread_end(f.loader, mut map) != 0 { return false }
+    if Posix.thread_end(f.loader, mut map) != 0 { return false }
     f.loader = 0
     Cairo.use_whole_map(map[0])
     Cairo.unref(map[0])
@@ -104,14 +123,20 @@ pub fn Fonts.came(mut f: Fonts) -> bool needs { Cairo, Posix } {
 /// and would be drawn as a box or as several pictures. Some have skin tones that are newer than they are: then only
 /// those go. The fonts have to be there (`await`). It takes 1 µs each.
 pub fn Fonts.hide_undrawn(f: Fonts, mut list: yobu.base.List) needs { Cairo, std.Unsafe } {
-    let face = lay(f, "😀", Type {}, [])
-    defer face.drop()
-    let at = Cairo.lines(face.l)
-    defer Cairo.lines_free(at)
-    let run = Cairo.line_run(at)
-    if run == 0 { return }
-    // A run begins with its PangoItem, whose font stands behind three numbers and two pointers.
-    let font = Cairo.shaper(std.ffi.Ptr.from_raw<u64>(std.ffi.Ptr.from_raw<u64>(run).read() + 32).read())
+    if std.os.target() is .Linux {
+        let face = lay(f, "😀", Type {}, [])
+        defer face.drop()
+        let at = Cairo.lines(face.l)
+        defer Cairo.lines_free(at)
+        let run = Cairo.line_run(at)
+        if run == 0 { return }
+        // A run begins with its PangoItem, whose font stands behind three numbers and two pointers.
+        hide_unknown(Cairo.shaper(std.ffi.Ptr.from_raw<u64>(std.ffi.Ptr.from_raw<u64>(run).read() + 32).read()), mut list)
+    }
+    if std.os.target() is .Windows { hide_unknown(1, mut list) }
+}
+/// `font`: what `drawn` asks.
+fn hide_unknown(font: u64, mut list: yobu.base.List) needs { Cairo, std.Unsafe } {
     if font == 0 { return }
     // Two pictures are wider than one and a half.
     let most = drawn(font, "😀") * 3 / 2
@@ -132,6 +157,11 @@ fn fits(font: u64, s: str, most: i32) -> bool needs { Cairo, std.Unsafe } {
 /// How wide `s` is in `font`; 0 when that has no picture for it. HarfBuzz is asked, not pango: that looks at the pictures too, and
 /// for a whole list this would bring all of the font into memory, 11 MB.
 fn drawn(font: u64, s: str) -> i32 needs { Cairo, std.Unsafe } {
+    if std.os.target() is .Windows { let b = std.bytes.of_str(s); return Cairo.emoji_wide(b.view_of(), b.len()) }
+    if std.os.target() is .Linux { return shaped_by(font, s) }
+    0
+}
+fn shaped_by(font: u64, s: str) -> i32 needs { Cairo, std.Unsafe } {
     let g = Cairo.letters()
     defer Cairo.letters_drop(g)
     let b = std.bytes.of_str(s)
@@ -153,6 +183,10 @@ fn drawn(font: u64, s: str) -> i32 needs { Cairo, std.Unsafe } {
 /// An empty layout for `s`, with every installed font behind it unless the kept ones are sure to do.
 fn Fonts.layout(f: Fonts, s: str, t: Type) -> u64 needs { Cairo } {
     if !f.few || f.known(s, t) { return Cairo.layout(f.ctx) }
+    if std.os.target() is .Linux { return whole_layout() }
+    Cairo.layout(f.ctx)
+}
+fn whole_layout() -> u64 needs { Cairo } {
     let ctx = context(whole_map())
     defer Cairo.unref(ctx)
     Cairo.layout(ctx)
@@ -197,6 +231,9 @@ fn answers(ctx: u64) -> Option<Vec<str>> needs { Cairo } {
 pub fn Fonts.keep(mut f: Fonts) needs { Cairo, std.sys.Fs, std.sys.Env } {
     if f.few || f.saved { return }
     f.saved = true
+    if std.os.target() is .Linux { f.write_down() }
+}
+fn Fonts.write_down(f: Fonts) needs { Cairo, std.sys.Fs, std.sys.Env } {
     let .Some(out) = answers(f.ctx) else { return }
     // They have to come out the same from the kept ones alone, and for Latin text on a desktop in another script.
     let letters: [u64; 7] = [0; 7]
