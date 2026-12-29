@@ -4,8 +4,8 @@ namespace yobu.shelf
 /// One card further takes 110 ms, 60 of them at an even pace. Longer ways go softer.
 const STEP: f64 = 100.0
 const WAY: f64 = 36.0
-/// Search results are there at once and only brighten a little.
-const DIM: f64 = 0.75
+/// What a search leaves out where nothing takes its place goes out in this time, and what comes to an empty place comes in it.
+const FOUND: f64 = 0.065
 /// A card of another tab or source comes in this time, from so many pixels below its place.
 const TURN_IN: f64 = 0.075
 const TURN_RISE: f64 = 4.0
@@ -60,8 +60,9 @@ pub struct Slot {
     pub marked: bool = false
     /// Where the star stands on it.
     pub star: f64 = 0.0
-    /// It is not in the row any more, and goes out.
+    /// It is not in the row any more, and goes out. Others wait for that, unless it `yields`.
     pub leaving: bool = false
+    pub yields: bool = false
     /// The item has letters whose fonts are still being loaded.
     pub waits: bool = false
     /// Of an application: what is drawn of it, whether that is what else it `offers`, and where the button is that lies in the card.
@@ -74,8 +75,8 @@ pub struct Slot {
 fn Slot.still(s: Slot) -> bool { s.id == "" || s.off.still() && s.show.still() && s.press.still() && s.over_show.still() }
 /// How much of the card is there.
 fn Slot.part(s: Slot) -> f64 { s.dim + (1.0 - s.dim) * ease(s.show.at) }
-/// Nothing may take its place before it has gone. What the tab or the search leaves out goes down or up out of the way.
-fn Slot.stays(s: Slot) -> bool { s.id != "" && (s.hop || s.leaving && s.rise == 0.0) }
+/// Nothing may take its place before it has gone. What the tab or the search leaves out gives way.
+fn Slot.stays(s: Slot) -> bool { s.id != "" && (s.hop || s.leaving && !s.yields) }
 fn Slot.come(mut s: Slot, dim: f64, rise: f64, time: f64) {
     s.show = Clock { at: 0.0, to: 1.0, time }
     s.dim = dim
@@ -116,6 +117,7 @@ fn Slot.free(mut s: Slot) {
     s.pictured = false
     s.marked = false
     s.leaving = false
+    s.yields = false
     s.waits = false
     s.app = .None
     s.offers = false
@@ -274,10 +276,11 @@ fn App.paint(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
     let turns = a.slots[i].turns && !new
     // Cards that come in with the panel fade in, unless all are drawn in its first 40 ms (`App.begin`).
     if !new || a.slots[i].held || a.slots[i].late {} else if a.turned && a.reveal.still() && (a.swap is .Some(_) || a.scroll.still() && a.in_sight(a.along(i), a.scroll.at)) { a.slots[i].come(0.0, TURN_RISE, TURN_IN) }
-    else if a.swap is .Some(n) { a.slots[i].come(if a.slots[i].index < n { DIM } else { 0.0 }, 6.0, 0.065) }
+    // With each letter typed the cards change where they stand. Nothing moves, and nothing grows dark.
+    else if a.swap is .Some(n) { if a.slots[i].index < n { a.slots[i].show.jump(1.0) } else { a.slots[i].come(0.0, 0.0, FOUND) } }
     else if a.scroll.still() && a.in_sight(a.along(i), a.scroll.at) {
         // While the panel itself still comes, a rise of its own would be one motion too many.
-        a.slots[i].come(0.0, if a.reveal.still() { 7.0 } else { 0.0 }, if a.reveal.still() { 0.112 } else { GONE })
+        a.slots[i].come(0.0, if a.reveal.still() && a.query.text == "" { 7.0 } else { 0.0 }, if a.reveal.still() { 0.112 } else { GONE })
         a.slots[i].late = a.reveal.still()
     }
     // Words that wait for their cover to go are drawn anew where they wait.
@@ -734,6 +737,7 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
             if a.slots[i].leaving {
                 // It is back.
                 a.slots[i].leaving = false
+                a.slots[i].yields = false
                 a.slots[i].fresh = false
                 a.slots[i].show.to = 1.0
                 if a.turned { a.slots[i].show.time = TURN_IN }
@@ -751,7 +755,8 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
             a.slots[i].off.at = std.num.clamp(a.slots[i].off.at + by, -far, far)
             a.slots[i].off.to = std.num.clamp(a.slots[i].off.to + by, -far, far)
             if how != .Refresh {
-                if a.slots[i].off.at.abs() <= 1.0 {} else if a.turned { a.slots[i].come(0.0, TURN_RISE, TURN_IN) } else { a.slots[i].come(DIM, 6.0, 0.065) }
+                if !a.turned { a.slots[i].rise = 0.0 }
+                if a.slots[i].off.at.abs() <= 1.0 && !a.slots[i].hop {} else if a.turned { a.slots[i].come(0.0, TURN_RISE, TURN_IN) } else { a.slots[i].show.jump(1.0) }
                 a.slots[i].off.jump(0.0)
                 a.slots[i].hop = false
                 a.slots[i].late = false
@@ -764,7 +769,8 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
             if out && a.along(i) < a.start(a.shown.len()) - 1.0 { a.slots[i].free(); continue }
             if a.slots[i].leaving { continue }
             a.slots[i].leaving = true
-            if a.turned { a.slots[i].go(5.0, 0.15) } else if how == .Other { a.slots[i].go(-5.0, 0.067) } else { a.slots[i].go(0.0, if quick { BRIEF } else { GONE }) }
+            a.slots[i].yields = how != .Refresh
+            if a.turned { a.slots[i].go(5.0, 0.15) } else if how == .Other { a.slots[i].go(0.0, FOUND) } else { a.slots[i].go(0.0, if quick { BRIEF } else { GONE }) }
         }
     }
     if how == .Refresh { a.part_ways(); a.move_up() }

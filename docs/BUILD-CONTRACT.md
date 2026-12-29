@@ -965,6 +965,8 @@ Its faint layers are drawn on a `Pen.fine_plate`, which is rounded to 8 bits onc
   frame with one part new and the others old. So a node that is drawn again while it shows is committed when it is placed
   (`Stage.finish`, `Stage.place`), and one that is dropped goes with the next frame (`Stage.drop_node`). `Desk.heed` looks at that
   in every test of the shelf.
+- With each letter of a search the cards change where they stand and as bright as they are, in one frame: nothing rises, fades or
+  grows dark (`App.fill` with `Change.Other`). Only at a place that had no card one fades in, and one that nothing follows fades out.
 - Cards that come at the same time begin together, when the last of them is drawn (`App.begin`): they are drawn one by one, and
   would come in like that. When all of them are drawn in the first 40 ms of an opening they are there at once, and so is a
   picture that comes in that time or before its card has begun. A later one fades in.
