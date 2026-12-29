@@ -32,9 +32,10 @@ pub enum Input {
 }
 
 @derive(Copy)
-enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, Buffer, Scale, Grab, WmBase, XdgSurface, Toplevel, Feedback, Device, Offer, Source, Heard, Token }
+enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, Buffer, Scale, Grab, WmBase, XdgSurface, Toplevel, Feedback, Device, Offer, Source, Heard, Token, Extent }
 
-pub struct Screen { pub id: u32, priv global: u32, pub name: str = "", pub hz: f64 = 60.0, pub w: f64 = 1920.0, pub h: f64 = 1080.0 }
+/// Its size is in the units of the windows, which are larger than its pixels where everything is scaled.
+pub struct Screen { pub id: u32, priv global: u32, priv extent: u32 = 0, pub name: str = "", pub hz: f64 = 60.0, pub w: f64 = 1920.0, pub h: f64 = 1080.0 }
 
 /// A piece of the memory shared with the compositor, holding one drawing. `kept` belongs to a node, `lent` is being read.
 @derive(Copy)
@@ -133,6 +134,7 @@ pub struct Stage {
     priv pointer: u32 = 0
     priv keyboard: u32 = 0
     priv ime_manager: u32 = 0
+    priv extents: u32 = 0
     priv ime: u32 = 0
     priv ime_serial: u32 = 0
     priv ime_text: str = ""
@@ -254,6 +256,7 @@ fn Stage.offer(mut s: Stage, name: u32, iface: str, version: u32) {
     else if iface == "xdg_activation_v1" { s.starts = s.c.bind(r, name, iface, 1) }
     else if iface == "zwp_text_input_manager_v3" { s.ime_manager = s.c.bind(r, name, iface, 1) }
     else if iface == "wl_data_device_manager" { s.clips.manager = s.c.bind(r, name, iface, std.num.min(version, 3)) }
+    else if iface == "zxdg_output_manager_v1" { s.extents = s.c.bind(r, name, iface, std.num.min(version, 3)) }
     else if iface == "wp_presentation" { s.times = s.c.bind(r, name, iface, 1) }
     else if iface == "xdg_wm_base" {
         s.wm = s.c.bind(r, name, iface, 1)
@@ -267,6 +270,18 @@ fn Stage.offer(mut s: Stage, name: u32, iface: str, version: u32) {
         s.screens.push(Screen { id, global: name })
     }
     s.clip_device()
+    if s.extents != 0 {
+        for i in 0..s.screens.len() {
+            if s.screens[i].extent != 0 { continue }
+            let id = s.c.id()
+            s.kinds.insert(id, .Extent)
+            s.screens[i].extent = id
+            s.c.begin(s.extents, 1)
+            s.c.u32(id)
+            s.c.u32(s.screens[i].id)
+            s.c.end()
+        }
+    }
     if s.ime_manager != 0 && s.ime == 0 && s.seat != 0 {
         s.ime = s.c.id()
         s.kinds.insert(s.ime, .Ime)
@@ -312,6 +327,7 @@ fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu
                     if s.screens[i].global != name { continue }
                     let gone = s.screens.remove(i) ?? Screen { id: 0, global: 0 }
                     s.forget(gone.id)
+                    if gone.extent != 0 { s.c.plain(gone.extent, 0); s.forget(gone.extent) }
                     out.push(.Screens)
                     break
                 }
@@ -321,12 +337,23 @@ fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu
             for i in 0..s.screens.len() {
                 if s.screens[i].id != e.obj { continue }
                 if e.op == 1 && s.c.arg(e, 0) & 1 == 1 {
-                    s.screens[i].w = s.c.arg_i32(e, 1).to_f64()
-                    s.screens[i].h = s.c.arg_i32(e, 2).to_f64()
+                    if s.screens[i].extent == 0 {
+                        s.screens[i].w = s.c.arg_i32(e, 1).to_f64()
+                        s.screens[i].h = s.c.arg_i32(e, 2).to_f64()
+                    }
                     s.screens[i].hz = std.num.max(s.c.arg_i32(e, 3).to_f64() / 1000.0, 24.0)
                 }
                 if e.op == 4 { s.screens[i].name = s.c.arg_text(e, 0) }
                 if e.op == 2 { out.push(.Screens) }
+            }
+        }
+        .Extent => if e.op == 1 {
+            let (w, h) = (s.c.arg_i32(e, 0).to_f64(), s.c.arg_i32(e, 1).to_f64())
+            for i in 0..s.screens.len() {
+                if s.screens[i].extent != e.obj || w < 1.0 || h < 1.0 || w == s.screens[i].w && h == s.screens[i].h { continue }
+                s.screens[i].w = w
+                s.screens[i].h = h
+                out.push(.Screens)
             }
         }
         .Seat => if e.op == 0 { s.devices(s.c.arg(e, 0)) }

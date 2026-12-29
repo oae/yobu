@@ -468,7 +468,7 @@ static void heard(u32 id, u32 op, const u32 *a, u32 n) {
             u32 k = 2 + (arg(1) + 3) / 4, made = arg(k + 1), name = arg(0);
             if (name >= 100) {
                 obj(made) = { OUTPUT, (void *)(size_t)name };
-                for (int i = 0; i < mons_n; i++) if (mons[i].name == name) { Say(made, 1).n(3).n(mons[i].w).n(mons[i].hi).n(mons[i].hz * 1000); Say(made, 4).t(mons[i].text); Say(made, 2); }
+                for (int i = 0; i < mons_n; i++) if (mons[i].name == name) { Say(made, 1).n(3).n((u32)(mons[i].w / mons[i].scale + .5)).n((u32)(mons[i].hi / mons[i].scale + .5)).n(mons[i].hz * 1000); Say(made, 4).t(mons[i].text); Say(made, 2); }
             } else if (name >= 1 && name <= ARRAYSIZE(GLOBALS)) { obj(made) = { GLOBALS[name - 1].kind, nullptr }; if (GLOBALS[name - 1].kind == SEAT) Say(made, 0).n(3); }
             break; }
         case COMPOSITOR:
