@@ -22,6 +22,9 @@ fn result(id: i64, revision: i64, ocr: str, labels: Vec<yobu.base.Label>) -> yob
 fn verbs(i: yobu.base.Item) -> str { std.text.join([x.id.clone() for x in i.actions], " ") }
 fn seen(label: str, confidence: f32, count: u32) -> yobu.base.Label { yobu.base.Label { label: label.clone(), confidence, count } }
 
+/// Windows has no such rights: there a file has those of the person's own folder.
+fn is_private(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.os.windows() || std.sys.Fs.lstat(path)?.mode & 0o777 == 0o600 }
+
 test "file: encrypted, private, never through a link, never with another key, never plain" {
     provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
         let dir = std.r#test.TempDir.new()?
@@ -33,7 +36,7 @@ test "file: encrypted, private, never through a link, never with another key, ne
             let s = Store.open(path, key)?
             defer Store.close(move s)
             id = add(mut s, text("needle in the haystack"), 100)?
-            assert std.sys.Fs.lstat(path)?.mode & 0o777 == 0o600 && !s.memory_only() && s.warning() is .None
+            assert is_private(path)? && !s.memory_only() && s.warning() is .None
             for name in ["h.db", "h.db-wal"] {
                 let raw = std.sys.Fs.read(dir.join(name)?)?
                 // As it would look after a power cut.
@@ -49,7 +52,8 @@ test "file: encrypted, private, never through a link, never with another key, ne
             assert std.bytes.eq(p.bytes, "needle in the haystack") && p.mime == "text/plain" && p.created == 100
         }
         let other: Vec<u8> = Vec.filled(32, 8)
-        std.sys.Fs.symlink(path, dir.join("link.db")?)?
+        // Only some accounts can make a link on Windows. A name that is not there gives the same answer: nothing is opened.
+        if !std.os.windows() { std.sys.Fs.symlink(path, dir.join("link.db")?)? } else { std.sys.Fs.make_dir_all(dir.join("link.db")?)? }
         std.sys.write_text(dir.join("plain.db")?, "SQLite format 3\0${"x".repeat(5000)}")?
         let refusal = "clipboard history cannot be opened with this key"
         for (name, k, why) in [("h.db", other.clone(), refusal.clone()), ("plain.db", key.clone(), refusal), ("link.db", key.clone(), "unable to open the history file"), ("h.db", [1, 2, 3], "the history key is not 32 bytes")] {
@@ -379,7 +383,13 @@ fn history(path: str, key: [u8]) -> Vec<u8> needs { Sqlite, std.sys.Fs } fails {
 fn hurt(path: str, good: Vec<u8>, pages: Vec<u64>) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let bad: Vec<u8> = good.clone()
     for page in pages { for i in 0..100u64 { bad[page * 4096 + 200 + i] ^= 0x5a } }
-    std.sys.Fs.write(path, bad)?
+    if (try std.sys.Fs.write(path, bad)) is .Err(_) {
+        // On Windows a file that is open cannot be made anew. It is as long as this one then.
+        let file = std.sys.Fs.open(path, .ReadWrite)?
+        let n = std.sys.Fs.write_at(file, 0, bad.view_of()) ?? 0
+        std.sys.Fs.close_quiet(move file)
+        assert n == bad.len()
+    }
     for end in ["-wal", "-shm", "-damaged"] { std.sys.Fs.remove("$path$end") ?? () }
     bad
 }
@@ -747,7 +757,7 @@ test "the damaged file is kept for two weeks, or until something is to be gone" 
         let first = hurt(path, bad, [bad.len() / 4096 - 40])?
         let s = Store.open(path, key)?
         defer Store.close(move s)
-        assert s.mend(false)?.any() && std.sys.Fs.lstat("$path-damaged")?.mode & 0o777 == 0o600
+        assert s.mend(false)?.any() && is_private("$path-damaged")?
         // The first one stays when it happens again.
         s.unhand()?
         let now = std.sys.Fs.read(path)?

@@ -2,25 +2,34 @@
 namespace yobu.base
 
 pub shareable extern service Posix {
-    fn umask(mask: u32) -> u32 = "umask"
-    fn prctl(op: i32, arg: u64, a: u64, b: u64, c: u64) -> i32 = "prctl"
-    fn malloc_trim(pad: u64) -> i32 = "malloc_trim"
-    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
-    fn signal(which: i32, to: u64) -> u64 = "signal"
-    fn limit(what: i32, @ptr to: [u64]) -> i32 = "setrlimit"
-    fn timeout(fd: i32, level: i32, name: i32, @ptr tv: [i64], len: u32) -> i32 = "setsockopt"
+    @target(os: "linux") fn umask(mask: u32) -> u32 = "umask"
+    @target(os: "linux") fn prctl(op: i32, arg: u64, a: u64, b: u64, c: u64) -> i32 = "prctl"
+    @target(os: "linux") fn malloc_trim(pad: u64) -> i32 = "malloc_trim"
+    @target(os: "linux") fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
+    @target(os: "linux") fn signal(which: i32, to: u64) -> u64 = "signal"
+    @target(os: "linux") fn limit(what: i32, @ptr to: [u64]) -> i32 = "setrlimit"
+    @target(os: "linux") fn timeout(fd: i32, level: i32, name: i32, @ptr tv: [i64], len: u32) -> i32 = "setsockopt"
 }
 
 /// First thing every program does: private files only, and no core dump or ptrace of clipboard data. And whoever
 /// started it may have ignored SIGCHLD: then the kernel collects what this one starts, nobody learns how it ended, and
 /// a signal to its number could reach a stranger.
 pub fn lock_down() needs { Posix } {
-    let _ = Posix.umask(0o077)
-    let _ = Posix.prctl(4, 0, 0, 0, 0)
-    let _ = Posix.signal(17, 0)
+    if std.os.target() is .Linux {
+        let _ = Posix.umask(0o077)
+        let _ = Posix.prctl(4, 0, 0, 0, 0)
+        let _ = Posix.signal(17, 0)
+    }
 }
 
+/// On Windows what may go along to another computer is in `%APPDATA%`, all else in `%LOCALAPPDATA%`: only the person can read either.
 fn base_dir(name: str, fallback: str) -> str needs { std.sys.Env } {
+    if std.os.windows() {
+        let own = if fallback == ".config" { "APPDATA" } else { "LOCALAPPDATA" }
+        let dir = std.sys.Env.var_non_empty(name) ?? std.sys.Env.var_non_empty(own) ?? "C:/nonexistent"
+        let part = if fallback == ".local/state" { "/state" } else if fallback == ".cache" { "/cache" } else { "" }
+        return "${dir.replace("\\", "/")}/Yobu$part"
+    }
     if std.sys.Env.var_non_empty(name) is .Some(v) { if v.starts_with("/") { return "$v/yobu" } }
     "${std.sys.Env.var_non_empty("HOME") ?? "/nonexistent"}/$fallback/yobu"
 }
@@ -37,6 +46,7 @@ pub fn plugins_dir() -> str needs { std.sys.Env } { "${config_dir()}/plugins" }
 pub fn allowed_dir() -> str needs { std.sys.Env } { "${data_dir()}/plugins" }
 pub fn cache_dir() -> str needs { std.sys.Env } { base_dir("XDG_CACHE_HOME", ".cache") }
 pub fn runtime_dir() -> str needs { std.sys.Env } {
+    if std.os.windows() { return "${base_dir("XDG_RUNTIME_DIR", "")}/run" }
     if std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") is .Some(v) { return "$v/yobu" }
     "/run/user/${std.os.current_euid() ?? 0}/yobu"
 }
@@ -45,11 +55,14 @@ pub fn socket_path() -> str needs { std.sys.Env } { "${runtime_dir()}/control.so
 /// Makes `path` and its parents, and leaves `path` itself 0700.
 pub fn secure_dir(path: str) needs { std.sys.Fs, Posix } fails { Fault } {
     std.sys.Fs.make_dir_all(path) catch { _ => fail Fault { why: "unable to create a private directory" } }
-    let done = provide { std.mem.Arena } {
-        let c = std.ffi.CStr.from_str(path) catch { _ => fail Fault { why: "a private directory has a bad name" } }
-        Posix.chmod(c, 0o700)
+    // Windows gives it the rights of the folder around it, which is the person's own.
+    if std.os.target() is .Linux {
+        let done = provide { std.mem.Arena } {
+            let c = std.ffi.CStr.from_str(path) catch { _ => fail Fault { why: "a private directory has a bad name" } }
+            Posix.chmod(c, 0o700)
+        }
+        if done != 0 { fail Fault { why: "unable to protect a private directory" } }
     }
-    if done != 0 { fail Fault { why: "unable to protect a private directory" } }
 }
 
 /// Writes 0600 through a new random name next to `path`, then renames over it.
