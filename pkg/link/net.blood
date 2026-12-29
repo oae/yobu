@@ -11,14 +11,18 @@ pub service Curl default Curl.Live {
     fn run(args: [str], limit: u64) -> Hop fails { yobu.base.Fault }
 }
 
-pub layer Curl.Live: Curl needs { std.sys.Process } {
+pub layer Curl.Live: Curl needs { std.sys.Process, std.sys.Env } {
     fn run(args: [str], limit: u64) -> Hop fails { yobu.base.Fault } {
-        let c = std.sys.command("curl")
+        // Windows has its own, which is asked for by its whole name: one that lies beside this program is not it.
+        let windows = if std.os.windows() { std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows" } else { "" }
+        let c = std.sys.command(if windows == "" { "curl" } else { "$windows/System32/curl.exe" })
         for a in args[0..args.len() - 1] { std.sys.arg(mut c, a) }
         // Every user can read a command line, only ours the environment: the address goes there.
         for a in ["--variable", "%ADDRESS", "--expand-url", "{{ADDRESS}}"] { std.sys.arg(mut c, a) }
         // Nothing of ours decides how curl connects: no proxy, TLS or key-log variable gets through.
-        c.env = .Some(["PATH=/usr/local/bin:/usr/bin:/bin", "ADDRESS=${args[args.len() - 1]}"])
+        c.env = .Some([if windows == "" { "PATH=/usr/local/bin:/usr/bin:/bin" } else { "SystemRoot=$windows" }, "ADDRESS=${args[args.len() - 1]}"])
+        // Windows would ask those who made the certificate about it, at an address that nobody here has checked.
+        if windows != "" { std.sys.arg(mut c, "--ssl-no-revoke") }
         c.timeout_ns = 8000000000
         let r = std.sys.run_bytes(c, limit) catch { _ => fail yobu.base.Fault { why: "fetch_failed" } }
         if r.truncated { fail yobu.base.Fault { why: "too_large" } }

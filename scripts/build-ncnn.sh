@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds the reduced static ncnn that pkg/lens links: only the layers its three models use, fp32,
 # one thread, no Vulkan. Output (git-ignored): pkg/lens/lib/{libncnn,libstdcxxs,libgccehs}.a
+# `build-ncnn.sh windows` builds pkg/lens/lib/windows/ncnn.lib instead, with clang and Microsoft's files, whose folders stand in
+# $INCLUDE as Visual Studio sets it (scripts/build-windows.sh).
 # Needs curl, cmake, ninja and g++. YOBU_JOBS limits the parallel jobs; YOBU_NCNN_DIR moves the work folder.
 set -euo pipefail
 
@@ -11,6 +13,7 @@ URL="https://github.com/Tencent/ncnn/releases/download/$VERSION/ncnn-$VERSION-fu
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 work=${YOBU_NCNN_DIR:-$root/build/ncnn}
 lib="$root/pkg/lens/lib" # Blood links libraries only from inside the package
+for_windows=; [[ ${1:-} != windows ]] || { for_windows=1; lib="$lib/windows"; work="$work-windows"; }
 stamp="$lib/.built-$VERSION-$(sha256sum "${BASH_SOURCE[0]}" | cut -c1-16)-$(uname -m)"
 [[ -e $stamp ]] && exit 0
 
@@ -21,7 +24,8 @@ if ! echo "$SHA256  $zip" | sha256sum --check --status 2>/dev/null; then
   echo "$SHA256  $zip.part" | sha256sum --check --status || { echo "ncnn source has the wrong checksum" >&2; exit 1; }
   mv "$zip.part" "$zip"
 fi
-rm -rf "$work/src" "$work/obj" "$lib"
+rm -rf "$work/src" "$work/obj"
+if [[ $for_windows ]]; then rm -rf "$lib"; else rm -f "$lib"/*.a "$lib"/.built-*; fi
 mkdir -p "$work/src" "$lib"
 (cd "$work/src" && cmake -E tar xf "$zip")
 
@@ -43,14 +47,32 @@ for option in AVX512 AVXVNNI AVXVNNIINT8 AVXVNNIINT16 AVXNECONVERT XOP FMA4 \
   flags+=("-DNCNN_$option=OFF")
 done
 
+how=(-DCMAKE_CXX_FLAGS="-ffunction-sections -fdata-sections" -DCMAKE_POSITION_INDEPENDENT_CODE=ON)
+if [[ $for_windows ]]; then
+  # clang's own headers come first: Microsoft's immintrin.h knows nothing of clang's switches for processors.
+  { echo 'set(CMAKE_SYSTEM_NAME Windows)'; echo 'set(CMAKE_SYSTEM_PROCESSOR AMD64)'
+    echo 'set(CMAKE_C_COMPILER clang)'; echo 'set(CMAKE_CXX_COMPILER clang++)'; echo 'set(CMAKE_AR llvm-ar)'
+    echo 'set(CMAKE_C_COMPILER_TARGET x86_64-pc-windows-msvc)'; echo 'set(CMAKE_CXX_COMPILER_TARGET x86_64-pc-windows-msvc)'
+    echo 'set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)'; echo 'set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)'
+    echo 'set(CMAKE_C_FLAGS_INIT "$ENV{YOBU_CC_FLAGS}")'; echo 'set(CMAKE_CXX_FLAGS_INIT "$ENV{YOBU_CC_FLAGS}")'; } >"$work/windows.cmake"
+  YOBU_CC_FLAGS="-isystem $(clang -print-resource-dir)/include"
+  IFS=';' read -ra dirs <<<"$INCLUDE"
+  for dir in "${dirs[@]}"; do YOBU_CC_FLAGS+=" -isystem $dir"; done
+  export YOBU_CC_FLAGS="$YOBU_CC_FLAGS -fno-exceptions -D_HAS_EXCEPTIONS=0 -ffunction-sections -fdata-sections -march=x86-64-v3"
+  how=(-DCMAKE_TOOLCHAIN_FILE="$work/windows.cmake" -DNCNN_SIMPLESTL=ON -DNCNN_AVX=ON -DNCNN_AVX2=ON -DNCNN_FMA=ON -DNCNN_F16C=ON)
+fi
+
 cmake -S "$work/src" -B "$work/obj" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_FLAGS="-ffunction-sections -fdata-sections" -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-  "${flags[@]}" >"$work/configure.log" 2>&1
+  "${how[@]}" "${flags[@]}" >"$work/configure.log" 2>&1
 cmake --build "$work/obj" --target ncnn --parallel "${YOBU_JOBS:-$(nproc)}" >"$work/build.log"
 
-cp "$work/obj/src/libncnn.a" "$lib/"
-# The C++ runtime goes in statically too; renamed so the linker cannot pick the shared one.
-cp "$(g++ -print-file-name=libstdc++.a)" "$lib/libstdcxxs.a"
-cp "$(g++ -print-file-name=libgcc_eh.a)" "$lib/libgccehs.a"
+if [[ $for_windows ]]; then
+  cp "$(find "$work/obj/src" -maxdepth 1 -name '*ncnn*.lib' -o -maxdepth 1 -name libncnn.a | head -1)" "$lib/ncnn.lib"
+else
+  cp "$work/obj/src/libncnn.a" "$lib/"
+  # The C++ runtime goes in statically too; renamed so the linker cannot pick the shared one.
+  cp "$(g++ -print-file-name=libstdc++.a)" "$lib/libstdcxxs.a"
+  cp "$(g++ -print-file-name=libgcc_eh.a)" "$lib/libgccehs.a"
+fi
 rm -rf "$work/src" "$work/obj"
 touch "$stamp"

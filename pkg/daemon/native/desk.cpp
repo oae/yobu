@@ -318,14 +318,15 @@ static void lay_dib() { if (!held.n) return; HGLOBAL g = dib_of(held.b, held.n);
 
 // ---------------------------------------------------------------------------------------------------------------- the icon beside the clock
 
-static NOTIFYICONDATAW icon; static wchar_t note[100] = L"Yobu"; static SRWLOCK note_lock = SRWLOCK_INIT; static char door[600];
+static const wchar_t *keys = L""; static NOTIFYICONDATAW icon; static wchar_t note[100] = L"Yobu"; static SRWLOCK note_lock = SRWLOCK_INIT; static char door[600];
 enum { TRAY = WM_APP + 1, NOTE, SHOW = 1, SETTINGS, QUIT };
 static void place_icon(DWORD what) { AcquireSRWLockShared(&note_lock); wcscpy_s(icon.szTip, note); ReleaseSRWLockShared(&note_lock); Shell_NotifyIconW(what, &icon); }
 /// Says a word to the daemon's own door, as the command line does.
 static void ask_door(const char *line) { int e = yobu_dial(door, strlen(door)); if (e < 0) return; AllowSetForegroundWindow(ASFW_ANY); all_of(e, line, strlen(line)); char b[256]; yobu_recv(e, b, sizeof b, 0); yobu_shut(e); }
 static DWORD WINAPI ask_settings(void *) { ask_door("{\"method\":\"settings\"}\n"); return 0; }
 static void menu(HWND h) {
-    HMENU m = CreatePopupMenu(); AppendMenuW(m, MF_STRING, SHOW, L"Open Yobu"); AppendMenuW(m, MF_STRING, SETTINGS, L"Settings"); AppendMenuW(m, MF_SEPARATOR, 0, nullptr); AppendMenuW(m, MF_STRING, QUIT, L"Quit"); SetMenuDefaultItem(m, SHOW, FALSE);
+    wchar_t open[40] = L"Open Yobu"; if (*keys) { wcscat_s(open, L"\t"); wcscat_s(open, keys); }
+    HMENU m = CreatePopupMenu(); AppendMenuW(m, MF_STRING, SHOW, open); AppendMenuW(m, MF_STRING, SETTINGS, L"Settings"); AppendMenuW(m, MF_SEPARATOR, 0, nullptr); AppendMenuW(m, MF_STRING, QUIT, L"Quit"); SetMenuDefaultItem(m, SHOW, FALSE);
     POINT p; GetCursorPos(&p); SetForegroundWindow(h);
     int c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(m); PostMessageW(h, WM_NULL, 0, 0);
     if (c == SHOW && shortcut) Say(shortcut, 0).n(0).n(0).n(0);
@@ -384,7 +385,10 @@ static DWORD WINAPI run(void *) {
     AddClipboardFormatListener(watcher);
     // Win+Alt+V, next to Windows' own Win+V: Win+Shift+V leads to its notifications and is never given out. When another program has
     // it, Ctrl+Alt+V.
-    if (!RegisterHotKey(watcher, 1, MOD_WIN | MOD_ALT | MOD_NOREPEAT, 'V')) RegisterHotKey(watcher, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V');
+    if (RegisterHotKey(watcher, 1, MOD_WIN | MOD_ALT | MOD_NOREPEAT, 'V')) keys = L"Win+Alt+V";
+    else if (RegisterHotKey(watcher, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V')) keys = L"Ctrl+Alt+V";
+    // The shelf says it while it is empty: nothing else tells which one it became.
+    SetEnvironmentVariableW(L"YOBU_KEYS", keys);
     icon.cbSize = sizeof icon; icon.hWnd = watcher; icon.uID = 1; icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP; icon.uCallbackMessage = TRAY;
     icon.hIcon = (HICON)yobu_icon(1);
     place_icon(NIM_ADD);

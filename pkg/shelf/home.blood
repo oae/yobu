@@ -1,0 +1,48 @@
+/// What `yobu-shelf` does on Windows when a person, an installation or the system starts it, and not the daemon. It is the one of the
+/// programs that Windows opens no black window for.
+namespace yobu.shelf
+
+extern service Home {
+    @target(os: "windows") priv fn stop() = "yobu_home_stop"
+    @target(os: "windows") priv fn add(@ptr version: [u8], n: u64) -> i32 = "yobu_home_add"
+    @target(os: "windows") priv fn remove() = "yobu_home_remove"
+    @target(os: "windows") priv fn front() = "yobu_home_front"
+}
+
+/// So long the daemon may take until it answers, in steps of 50 ms.
+const ANSWER_STEPS: u64 = 200
+
+/// `start`: when the person signs in. `open`: from the Start menu. `install`: these files are new here. `uninstall`: they are to go.
+fn settle(what: str) -> u8 needs { Home, yobu.wire.Sock, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Windows {
+        match what {
+            "start" => return if start_daemon() { 0 } else { 1 }
+            "open" => return if open_shelf() { 0 } else { 1 }
+            "install" => {
+                Home.stop()
+                let number = std.bytes.of_str(yobu.base.RELEASE)
+                let added = Home.add(number.view_of(), number.len()) == 1
+                return if open_shelf() && added { 0 } else { 1 }
+            }
+            "uninstall" => { Home.remove(); return 0 }
+            _ => return 2
+        }
+    }
+    2
+}
+fn start_daemon() -> bool needs { yobu.wire.Sock, std.sys.Fs, std.sys.Process } {
+    let went = yobu.wire.start([yobu.base.sibling("yobu"), "daemon"], -1) catch { std.os.Errno { .. } => return false }
+    yobu.wire.leave(went, false)
+    true
+}
+fn open_shelf() -> bool needs { Home, yobu.wire.Sock, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Windows { Home.front() }
+    if (try yobu.base.ask("show", .None)) is .Ok(_) { return true }
+    if !start_daemon() { return false }
+    for _ in 0..ANSWER_STEPS {
+        let nothing: Vec<std.os.PollFd> = []
+        yobu.wire.wait_all(mut nothing, 50) ?? ()
+        if (try yobu.base.ask("show", .None)) is .Ok(_) { return true }
+    }
+    false
+}

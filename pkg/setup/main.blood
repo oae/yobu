@@ -1,0 +1,91 @@
+/// `Yobu-Setup.exe`: puts Yobu among the programs of the person who starts it, for Windows. It asks for no rights of an administrator,
+/// and asks nothing else either: what it did can be seen, because Yobu opens, and Windows' list of apps takes it away again.
+namespace yobu.setup
+
+extern service Box {
+    @target(os: "windows") priv fn files(mut len: u64) -> std.ffi.Ptr<u8> = "yobu_box"
+    @target(os: "windows") priv fn say(@ptr text: [u8], n: u64) = "yobu_box_say"
+    @target(os: "windows") priv fn run(@ptr program: [u8], n: u64) -> i32 = "yobu_box_run"
+}
+
+/// Not more than so much comes out of the box.
+const LARGEST: u64 = 67_108_864
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    provide { Box, std.Unsafe } {
+        if std.os.target() is .Windows {
+            let done: Option<str> = try install()
+            let why = match done {
+                .Some(at) => {
+                    let program = std.bytes.of_str("$at/yobu-shelf.exe")
+                    if Box.run(program.view_of(), program.len()) == 1 { return 0 }
+                    "Yobu is installed, but it did not start. Please start it from the Start menu."
+                }
+                .None => "Yobu could not be written to your disk. Is there enough space?"
+            }
+            let b = std.bytes.of_str(why)
+            Box.say(b.view_of(), b.len())
+        }
+        1
+    }
+}
+
+/// Writes all files beside the old ones first and then takes them into use, so that a full disk leaves what was there. A program that
+/// still runs can be renamed but not written over; the new Yobu ends it and takes it away.
+fn install() -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, Box, std.Unsafe } fails { std.sys.IoError, std.compress.zstd.Error, std.NotFound } {
+    let home = std.sys.Env.var("LOCALAPPDATA") ?? ""
+    if home == "" { fail std.NotFound {} }
+    let at = "${home.replace("\\", "/")}/Programs/Yobu"
+    let all = std.compress.zstd.decompress(packed().view_of(), LARGEST)?
+    std.sys.Fs.remove_tree("$at/new")?
+    let tops: Vec<str> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let name = std.text.from_utf8_lossy(part(all, mut i)?.view_of())
+        let bytes = part(all, mut i)?
+        let file = "$at/new/$name"
+        std.sys.Fs.make_dir_all(folder_of(file))?
+        std.sys.Fs.write(file, bytes)?
+        let top = name[0..name.find("/") ?? name.len()].clone()
+        if !tops.contains(top) { tops.push(top) }
+    }
+    for top in tops {
+        let old = "$at/$top"
+        if top.ends_with(".exe") {
+            std.sys.Fs.remove("$old.old") ?? ()
+            std.sys.Fs.rename(old, "$old.old") ?? ()
+        } else { std.sys.Fs.remove_tree(old)? }
+        into_place("$at/new/$top", old)?
+    }
+    std.sys.Fs.remove_tree("$at/new") ?? ()
+    at
+}
+/// What looks for viruses holds a new file for a moment.
+fn into_place(from: str, to: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    for _ in 0..30 {
+        if (try std.sys.Fs.rename(from, to)) is .Ok(_) { return }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    std.sys.Fs.rename(from, to)?
+}
+
+/// What comes next in the box: how long it is, in four bytes, and then it itself.
+fn part(all: view Vec<u8>, mut i: u64) -> Vec<u8> fails { std.NotFound } {
+    let n: u64 = 0
+    for k in 0..4 { n = n * 256 + all.get(i + k)?.to_u64() }
+    if n > all.len() - i - 4 { fail std.NotFound {} }
+    let out = all[i + 4..i + 4 + n].to_vec()
+    i += 4 + n
+    out
+}
+fn folder_of(file: str) -> str { file[0..file.rfind("/") ?? 0].clone() }
+fn packed() -> std.bytes.Bytes needs { Box, std.Unsafe } {
+    let out = std.bytes.Bytes.new()
+    if std.os.target() is .Windows {
+        let n: u64 = 0
+        let at = Box.files(mut n)
+        out = std.bytes.Bytes.with_capacity(n)
+        for k in 0..n { out.push_byte(at.read_at(k)) }
+    }
+    out
+}
