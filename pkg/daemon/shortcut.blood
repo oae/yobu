@@ -1,26 +1,28 @@
 /// The keys that call the shelf. Hyprland and Windows hold them; here they are asked for, and others are put in their place.
 ///
 /// Hyprland reads its own file again now and then, and what it was told meanwhile is gone. So the lines that Yobu has there
-/// (`scripts/integrate-hyprland.py`) take the keys out of Yobu's settings themselves.
+/// (`scripts/integrate-hyprland.py`) take the keys from a file that is written here (`accepted_path`): what is in it was checked, and
+/// Hyprland has taken it before.
 namespace yobu.daemon
 
 /// What those lines call the shortcut, by which it is found.
 const BOUND_AS: str = "Yobu"
 
-struct Bound { held: u32, key: str, ours: bool, bare: bool }
+/// `sub`: it counts only in one of Hyprland's submaps.
+struct Bound { held: u32, key: str, ours: bool, bare: bool, sub: bool }
 
-/// All shortcuts that Hyprland has, outside of its submaps.
+/// All shortcuts that Hyprland has.
 fn parse_bound(raw: [u8]) -> Vec<Bound> fails { std.json.Bad } {
     let out: Vec<Bound> = []
     let list = std.json.Cursor.new(raw)
     while list.next_elem()? is .Some(b) {
-        if b.str_or("submap", "")? != "" { continue }
+        let sub = b.str_or("submap", "")? != ""
         let held = b.i64_or("modmask", 0)?
         let bare = b.str_or("dispatcher", "")?.contains("global")
-        out.push(Bound { held: std.num.clamp(held, 0, 0xffff).to_u32(), key: b.str_or("key", "")?, ours: b.str_or("description", "")? == BOUND_AS, bare })
+        out.push(Bound { held: std.num.clamp(held, 0, 0xffff).to_u32(), key: b.str_or("key", "")?, ours: !sub && b.str_or("description", "")? == BOUND_AS, bare, sub })
     }
     // Before they had a name: the usual keys, when they lead to a program and to no command.
-    if !(out.any { b => b.ours }) && yobu.base.Keys.of(yobu.base.usual_keys()) is .Some(k) { for b in mut out { b.ours = b.bare && b.keys() == .Some(k) } }
+    if !(out.any { b => b.ours }) && yobu.base.Keys.of(yobu.base.usual_keys()) is .Some(k) { for b in mut out { b.ours = b.bare && !b.sub && b.keys() == .Some(k) } }
     out
 }
 fn Bound.keys(b: Bound) -> Option<yobu.base.Keys> {
@@ -32,12 +34,18 @@ fn Bound.keys(b: Bound) -> Option<yobu.base.Keys> {
 /// Hyprland's words for them. `Keys` has only names that it knows, and nothing that would end the string.
 fn lua_keys(k: yobu.base.Keys) -> str { k.name().replace("Page", "Page_").replace("+", " + ") }
 
-/// What Hyprland is told, so that these are the only keys of Yobu.
-fn rebind(there: Vec<Bound>, k: yobu.base.Keys) -> str {
-    let out = "eval "
-    for b in there { if b.ours && b.keys() is .Some(old) { out.push("hl.unbind(\"${lua_keys(old)}\") ") } }
-    out.push("hl.bind(\"${lua_keys(k)}\", hl.dsp.global(\"yobu:toggle\"), { description = \"$BOUND_AS\" })")
-    out
+/// What Hyprland is told, so that these are the keys of Yobu. The old ones go by what `hl.bind` gave for them, because `hl.unbind`
+/// takes everybody's with the same keys. `old`: for lines of an older Yobu, which kept nothing.
+fn rebind(k: yobu.base.Keys, old: Option<yobu.base.Keys>) -> str {
+    let forget = if old is .Some(o) { " else hl.unbind(\"${lua_keys(o)}\")" } else { "" }
+    "eval local new = hl.bind(\"${lua_keys(k)}\", hl.dsp.global(\"yobu:toggle\"), { description = \"$BOUND_AS\" }) if not new then error(\"not bound\") end if yobu_bound then yobu_bound:remove()$forget end yobu_bound = new"
+}
+fn accepted_path() -> str needs { std.sys.Env } { "${yobu.base.state_dir()}/shortcut" }
+/// For the next time that Hyprland starts or reads its file. The usual keys need no word.
+fn accept(want: str, k: yobu.base.Keys) needs { Sys } {
+    let path = accepted_path()
+    if want == "" { std.sys.Fs.remove(path) ?? (); return }
+    yobu.base.write_private(path, "${lua_keys(k)}\n") catch { yobu.base.Fault { why } => say("warning: the shortcut is gone when Hyprland reads its settings again: $why") }
 }
 fn taken_by(who: str, k: yobu.base.Keys) -> str { "${k.name()} is taken by $who. Choose other keys." }
 
@@ -56,7 +64,7 @@ fn keys_now() -> str needs { Hypr } {
 }
 
 /// Has these keys call the shelf from now on, the usual ones for "". Returns why not, or "".
-fn take_keys(want: str) -> str needs { Hypr } {
+fn take_keys(want: str) -> str needs { Sys } {
     if std.os.target() is .Windows {
         // Next to Windows' own Win+V: Win+Shift+V leads to its notifications and is never given out.
         let tries: Vec<str> = if want == "" { ["Win+Alt+V", "Ctrl+Alt+V"] } else { [want.clone()] }
@@ -70,15 +78,27 @@ fn take_keys(want: str) -> str needs { Hypr } {
     }
     let .Some(k) = yobu.base.Keys.of(if want == "" { yobu.base.usual_keys() } else { want.clone() }) else { return "invalid request" }
     let there = parse_bound(hypr("j/binds").view_of()) catch { std.json.Bad { .. } => return "Hyprland did not answer. Without it, choose the keys in the settings of your desktop." }
-    let mine: u64 = 0
     let done = false
+    let was: Option<yobu.base.Keys> = .None
     for b in there {
-        if b.ours { mine += 1 }
+        if b.sub { continue }
+        if b.ours && was is .None { was = b.keys() }
         if b.keys() != .Some(k) { continue }
         if !b.ours { return taken_by("something else in Hyprland", k) }
         done = true
     }
-    if done && mine == 1 || said_ok(hypr(rebind(there, k))) { "" } else { "Hyprland did not take ${k.name()}. Choose other keys." }
+    if !done {
+        let alone: u64 = 0
+        for b in there { if was is .Some(_) && b.keys() == was { alone += 1 } }
+        let said = hypr(rebind(k, if alone == 1 { was } else { .None }))
+        if !said_ok(said) {
+            // It may still do it, later than anybody waited: then this undoes it.
+            if said.len() == 0 && was is .Some(old) { let _ = hypr(rebind(old, .None)) }
+            return "Hyprland did not take ${k.name()}. Choose other keys."
+        }
+    }
+    accept(want, k)
+    ""
 }
 
 /// Windows' own number of a key.

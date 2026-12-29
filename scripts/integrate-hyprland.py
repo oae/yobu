@@ -13,23 +13,14 @@ END = "-- END yobu (managed)"
 BLOCK = """-- BEGIN yobu (managed)
 -- Open Yobu's clipboard shelf on the focused monitor. The key goes straight to the daemon, which is 10 ms sooner
 -- than starting a shell and a program; hl.dsp.exec_cmd("yobu toggle") does the same.
--- Yobu's settings can name other keys than these.
+-- Yobu's settings can name other keys: those it has checked stand in this file, and nothing else counts.
 do
-    local usual, keys = "SUPER + SHIFT + V", nil
-    local file = io.open((os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/yobu/config.toml")
-    if file then
-        for line in file:lines() do
-            if line:match("^%s*%[") then break end
-            local named = line:match('^%s*shortcut%s*=%s*"([%w+ ]+)"')
-            -- A key alone would be gone from every program.
-            if named and (named:find("+", 1, true) or named:match("^F[12]%d$")) then
-                keys = named:gsub(" ", ""):gsub("Page", "Page_"):gsub("+", " + ")
-            end
-        end
-        file:close()
-    end
-    local opens = function(with) hl.bind(with, hl.dsp.global("yobu:toggle"), { description = "Yobu" }) end
-    if not (keys and pcall(opens, keys)) then opens(usual) end
+    local opens = function(keys) return hl.bind(keys, hl.dsp.global("yobu:toggle"), { description = "Yobu" }) end
+    local file = io.open((os.getenv("XDG_STATE_HOME") or (os.getenv("HOME") .. "/.local/state")) .. "/yobu/shortcut")
+    local keys = file and file:read("l")
+    if file then file:close() end
+    -- Yobu takes this one away, and no other, when other keys are chosen.
+    yobu_bound = keys and keys:match("^[%w_+ ]+$") and opens(keys) or opens("SUPER + SHIFT + V")
 end
 -- Blur only Yobu's translucent layer surface, and leave its motion to Yobu.
 hl.layer_rule({ match = { namespace = "^yobu$" }, blur = true, ignore_alpha = 0.14, no_anim = true })

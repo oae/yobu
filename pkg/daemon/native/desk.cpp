@@ -102,9 +102,8 @@ extern "C" long long yobu_desk_ask(const char *what, u64 n, char *out, u64 room)
     }
     else if (n == 9 && !memcmp(what, "j/clients", 9)) { put(o, "["); Many m = { &o, 0 }; EnumWindows(each_window, (LPARAM)&m); put(o, "]"); }
     else if (n == 10 && !memcmp(what, "j/monitors", 10)) {
-        POINT p; HWND h = GetForegroundWindow(); HMONITOR m; RECT r;
-        // The desktop reaches over all of them: then the one with the pointer.
-        if (h && h != GetShellWindow() && GetWindowRect(h, &r)) m = MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY); else { GetCursorPos(&p); m = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY); }
+        // The one with the pointer.
+        POINT p = {}; GetCursorPos(&p); HMONITOR m = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY);
         MONITORINFOEXW i; i.cbSize = sizeof i; put(o, "[{\"focused\":true,\"name\":\"");
         if (GetMonitorInfoW(m, &i)) for (wchar_t *c = i.szDevice; *c; c++) { char t = (char)*c; if (t != '\\' && t != '.') put(o, &t, 1); }
         put(o, "\"}]");
@@ -239,7 +238,9 @@ static bool open_clipboard() { for (int i = 0; i < 40; i++) { if (OpenClipboard(
 /// Whether whoever filled it asks that nobody keeps it: password managers do.
 static bool is_secret() {
     if (there(NO_WATCH) || there(IGNORE_ME)) return true;
-    if (!there(NO_HISTORY) || !open_clipboard()) return false;
+    if (!there(NO_HISTORY)) return false;
+    // The mark is there, and nobody can say what it says.
+    if (!open_clipboard()) return true;
     HANDLE h = GetClipboardData(NO_HISTORY); DWORD *v = h ? (DWORD *)GlobalLock(h) : nullptr; bool no = v && GlobalSize(h) >= 4 && !*v; if (v) GlobalUnlock(h);
     CloseClipboard(); return no;
 }
@@ -314,7 +315,8 @@ static void read_clipboard(const char *mime, int to) {
     Job *j = (Job *)calloc(1, sizeof(Job)); if (!j) abort(); j->to = to; j->format = f;
     // What was copied since would be read under the name of what was there before.
     if (GetClipboardSequenceNumber() == seen && open_clipboard()) {
-        HANDLE h = GetClipboardData(f);
+        // Also what was copied while this waited for it, perhaps by a password manager. From here on nobody else can.
+        HANDLE h = GetClipboardSequenceNumber() == seen ? GetClipboardData(f) : nullptr;
         if (h && f == CF_HDROP) { Out o = {}; UINT n = DragQueryFileW((HDROP)h, 0xffffffff, nullptr, 0); wchar_t *w = (wchar_t *)malloc(32768 * 2); if (!w) abort(); for (UINT i = 0; i < n; i++) if (DragQueryFileW((HDROP)h, i, w, 32768)) put_uri(o, w); free(w); j->b = o.b; j->n = o.n; }
         else if (h) { size_t n = GlobalSize(h); void *b = GlobalLock(h); if (b && (j->b = malloc(n + 2))) { memcpy(j->b, b, n); j->n = n; } if (b) GlobalUnlock(h); }
         CloseClipboard();

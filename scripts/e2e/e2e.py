@@ -316,6 +316,10 @@ def shortcut(shelf):
     line = lambda held, key, name: {"modmask": held, "submap": "", "key": key, "keycode": 0, "description": name, "dispatcher": "HL.Dispatcher(global)", "arg": "6"}
     there = [line(65, "V", "Yobu"), line(64, "B", "Browser")]
     told, stubborn = [], []
+    # What the lines in Hyprland's file keep of theirs.
+    bound = [there[0]]
+    accepted = HOME + "/.local/state/yobu/shortcut"
+    late = []
     hypr = socket.socket(socket.AF_UNIX)
     hypr.bind(path)
     hypr.listen()
@@ -332,13 +336,18 @@ def shortcut(shelf):
                 asked.sendall(json.dumps(there).encode())
             elif said.startswith("eval "):
                 told.append(said)
-                for keys in re.findall(r'hl\.unbind\("([^"]+)"\)', said) if not stubborn else []:
-                    *mods, key = keys.split(" + ")
-                    there[:] = [b for b in there if (b["modmask"], b["key"]) != (sum(held[m] for m in mods), key)]
-                for keys, name in re.findall(r'hl\.bind\("([^"]+)", hl\.dsp\.global\("yobu:toggle"\), \{ description = "([^"]+)" \}\)', said) if not stubborn else []:
-                    *mods, key = keys.split(" + ")
-                    there.append(line(sum(held[m] for m in mods), key, name))
-                asked.sendall(b"error: no" if stubborn else b"ok")
+                put = re.fullmatch(r'eval local new = hl\.bind\("([^"]+)", hl\.dsp\.global\("yobu:toggle"\), \{ description = "(Yobu)" \}\) if not new then error\("not bound"\) end if yobu_bound then yobu_bound:remove\(\)(?: else hl\.unbind\("[^"]+"\))? end yobu_bound = new', said)
+                if put and stubborn != ["no"]:
+                    *mods, key = put[1].split(" + ")
+                    new = line(sum(held[m] for m in mods), key, put[2])
+                    there[:] = [b for b in there if b is not bound[0]] + [new]
+                    bound[0] = new
+                # Late, it does what it was asked for and nobody hears of it.
+                if stubborn == ["late"]:
+                    stubborn.clear()
+                    late.append(asked)
+                    continue
+                asked.sendall(b"ok" if put and not stubborn else b"error: no")
             else:
                 asked.sendall(b"{}")
             asked.close()
@@ -352,15 +361,20 @@ def shortcut(shelf):
     ok("the settings say which keys open Yobu", shelf.ask("settings_get")["keys"] == "Super+Shift+V")
     ok("others are taken", choose("Ctrl+Alt+PageUp")["keys"] == "Ctrl+Alt+PageUp" and ours() == [(12, "Page_Up")], (told, there))
     ok("and stand in the file", 'shortcut = "Ctrl+Alt+PageUp"' in open(CONFIG).read())
+    ok("and in the one that Hyprland reads", open(accepted).read() == "Ctrl + Alt + Page_Up\n", open(accepted).read())
     why = choose("Super+B", shelf.refused)
     ok("those of something else are not", why == "Super+B is taken by something else in Hyprland. Choose other keys." and ours() == [(12, "Page_Up")], why)
     n = len(told)
     for bad in ['V', 'Ctrl+V', 'Super+") os.execute("x', 'Super+Shift', 'Ctrl+Shift+V']:
         choose(bad, shelf.refused)
     ok("what is none, or programs need, never gets to Hyprland", len(told) == n, told[n:])
-    stubborn.append(1)
+    stubborn.append("no")
     ok("nor are any that Hyprland does not take", choose("Super+F5", shelf.refused).startswith("Hyprland did not take Super+F5"))
-    stubborn.clear()
+    stubborn[:] = ["late"]
+    ok("a late answer counts as none, and what came of it is undone", choose("Super+F5", shelf.refused).startswith("Hyprland did not take") and ours() == [(12, "Page_Up")], ours())
+    # Somebody has the same keys in a mode of Hyprland, and beside Yobu's.
+    others = [dict(line(12, "Page_Up", "Mine"), submap="resize"), line(8, "F9", "Mine")]
+    there.extend(others)
     now = shelf.ask("settings_get")
     ok("the old ones stay after all of that", now["config"]["shortcut"] == now["keys"] == "Ctrl+Alt+PageUp" and ours() == [(12, "Page_Up")], now["keys"])
     now["config"]["shortcut"] = "Super+F6"
@@ -370,8 +384,12 @@ def shortcut(shelf):
     with open(CONFIG, "w") as f:
         f.write(edit)
     until("keys that are written into the file work as well", lambda: ours() == [(64, "F7")])
-    ok("the usual ones come back", choose("")["keys"] == "Super+Shift+V" and ours() == [(65, "V")] and "shortcut" not in open(CONFIG).read(), there)
-    ok("and the others were left alone", there[0]["description"] == "Browser" and len(there) == 2, there)
+    with open(CONFIG, "w") as f:
+        f.write(edit.replace('"super + f7"', '"Alt+F9"'))
+    time.sleep(1)
+    ok("but none that somebody has, and Hyprland will not hear of them", ours() == [(64, "F7")] and open(accepted).read() == "Super + F7\n", (there, open(accepted).read()))
+    ok("the usual ones come back", choose("")["keys"] == "Super+Shift+V" and ours() == [(65, "V")] and "shortcut" not in open(CONFIG).read() and not os.path.exists(accepted), there)
+    ok("and the others were left alone", [b for b in there if b["description"] != "Yobu"] == [line(64, "B", "Browser")] + others, there)
     hypr.close()
     os.unlink(path)
 

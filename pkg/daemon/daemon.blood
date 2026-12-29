@@ -202,8 +202,8 @@ pub fn run() -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
         .Err(f) => { say("warning: ${unreadable(f.why)}"); (yobu.base.Config {}, f.why.clone()) }
     }
     for name in ["previews", "url-previews", "file-previews"] { std.sys.Fs.remove_tree("${yobu.base.runtime_dir()}/$name") ?? () }
-    // Hyprland has the usual ones by itself, and reads the others too.
-    if std.os.target() is .Windows || config.shortcut != "" { call_with(config.shortcut) }
+    // Hyprland has the usual ones by itself, and those that were accepted before.
+    if std.os.target() is .Windows || config.shortcut != "" || (std.sys.Fs.exists(accepted_path()) ?? false) { call_with(config.shortcut) }
     let clip = clipboard() catch { _ => fail yobu.base.Fault { why: if std.os.target() is .Windows { "unable to reach the clipboard" } else { "unable to reach the Wayland compositor" } } }
     let poll = Eyes.open() catch { _ => fail yobu.base.Fault { why: "unable to watch for events" } }
     let store = yobu.store.Store.memory("starting")?
@@ -588,7 +588,14 @@ fn App.paste_now(mut a: App) needs { Sys } {
     let news = std.os.poll_batch(a.clip.conn.sock, std.os.POLLIN)
     yobu.wire.wait(mut news, 1, 0) ?? ()
     if news.items[0].revents != 0 { a.on_wayland() }
-    if std.os.target() is .Windows { if a.paste_waits() { return } }
+    if std.os.target() is .Windows {
+        if a.paste_waits() { return }
+        // The clipboard still has what was there before, and that is not what was chosen.
+        if a.unlaid {
+            for p in std.mem.take(mut a.pastes) { a.answer_later(p.0, "", "Another program holds the clipboard, so nothing was pasted") }
+            return
+        }
+    }
     for p in std.mem.take(mut a.pastes) {
         if a.held != p.1 { a.answer_later(p.0, "", "Another program took the clipboard, so nothing was pasted"); continue }
         // A refusal still leaves the clip on the clipboard, which is all a copy would do.

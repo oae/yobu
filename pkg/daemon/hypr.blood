@@ -95,16 +95,34 @@ pub fn below_tool(place: str) -> Below needs { Hypr } fails { yobu.base.Fault } 
     parse_below(hypr("j/clients").view_of(), place) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "Hyprland did not say what a screenshot may show" } }
 }
 
-fn parse_monitor(raw: [u8]) -> str fails { std.json.Bad } {
+/// The monitor that `at`, a place on the whole desktop, lies on; the focused one when it lies on none.
+fn parse_monitor(raw: [u8], at: Option<(i64, i64)>) -> str fails { std.json.Bad } {
     let list = std.json.Cursor.new(raw)
+    let focused = ""
     while list.next_elem()? is .Some(m) {
-        if m.bool_or("focused", false)? { return m.str_or("name", "")? }
+        let name = m.str_or("name", "")?
+        if m.bool_or("focused", false)? { focused = name.clone() }
+        let .Some((x, y)) = at else { continue }
+        // Places count in what is left of the pixels after the scale, and one that stands upright gives its size lying down.
+        let scale = std.num.max(m.f64_or("scale", 1.0)?, 0.1)
+        let (long, short) = (m.i64_or("width", 0)?.to_f64() / scale, m.i64_or("height", 0)?.to_f64() / scale)
+        let (w, h) = if m.i64_or("transform", 0)? % 2 == 1 { (short, long) } else { (long, short) }
+        let (dx, dy) = ((x - m.i64_or("x", 0)?).to_f64(), (y - m.i64_or("y", 0)?).to_f64())
+        if dx >= 0.0 && dy >= 0.0 && dx < w && dy < h { return name }
     }
-    ""
+    focused
+}
+fn parse_place(raw: [u8]) -> Option<(i64, i64)> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(raw)
+    let nowhere: i64 = 1 << 40
+    let (x, y) = (c.i64_or("x", nowhere)?, c.i64_or("y", nowhere)?)
+    if x == nowhere || y == nowhere { .None } else { .Some((x, y)) }
 }
 
-pub fn focused_monitor() -> str needs { Hypr } {
-    parse_monitor(hypr("j/monitors").view_of()) ?? ""
+/// The one with the pointer. Windows says only that one.
+pub fn monitor_in_use() -> str needs { Hypr } {
+    let at = parse_place(hypr("j/cursorpos").view_of()) ?? .None
+    parse_monitor(hypr("j/monitors").view_of(), at) ?? ""
 }
 
 /// Hyprland's config language is Lua here, and so is a dispatch: only a plain address goes in.

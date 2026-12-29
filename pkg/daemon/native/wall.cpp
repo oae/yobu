@@ -88,7 +88,7 @@ bool born(Place &to, wchar_t *program) {
 }
 
 /// Whether the plugin's process has nothing left that can be run but its own code, which begins with `asks` being false, and the one page
-/// of ours, of which the same is so. Nor may there be anything else to read than what it was given and Windows' notes of the process.
+/// of ours, of which the same is so.
 bool walled(HANDLE p, const Work &w) {
     MEMORY_BASIC_INFORMATION m; int run = 0; u64 own = 0; static u8 page[4096];
     for (u8 *at = nullptr; VirtualQueryEx(p, at, &m, sizeof m); at = (u8 *)m.BaseAddress + m.RegionSize) {

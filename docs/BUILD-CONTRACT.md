@@ -1002,8 +1002,10 @@ The shortcut (`shortcut` in `config.toml`, `pkg/base/keys.blood`) is a line of t
 all of them: on Wayland through `zwp_keyboard_shortcuts_inhibit_manager_v1`, which `screen.cpp` has too and marks the window for, so
 that the daemon does not open the shelf when it hears the present ones. `settings_update` takes the keys before it writes the file and
 refuses with the reason when it cannot (`pkg/daemon/shortcut.blood`); it and `settings_get` say in `keys` which ones work. Hyprland
-forgets what it was told when it reads its files again, so the block of `scripts/integrate-hyprland.py` reads the keys from
-`config.toml` as well. Only names that `Keys` knows ever get into what Hyprland is told.
+forgets what it was told when it reads its files again, so the daemon writes the keys that it took to `~/.local/state/yobu/shortcut`, and
+the block of `scripts/integrate-hyprland.py` reads them there, never from `config.toml`: what a hand wrote is checked first. Only names
+that `Keys` knows ever get into what Hyprland is told. The bind that goes is Yobu's own (`yobu_bound`), as `hl.unbind` takes every
+bind with these keys, whoever made it.
 
 The list at the side has General, Themes, Plugins and Search all. The other pages open from a row of the page Plugins or by the
 search, which knows the words of all of them, also the names of settings that went. A page of its own has the way back at

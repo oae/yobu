@@ -6,6 +6,9 @@ fn bound_of(lines: Vec<str>) -> Vec<Bound> fails { std.json.Bad } { parse_bound(
 test "the shortcut is found by its name, and the one from before that by its keys" {
     let all = bound_of([bind_line(64, "Q", "", "HL.Dispatcher(global)"), bind_line(12, "Page_Up", "Yobu", "HL.Dispatcher(global)"), bind_line(65, "V", "", "HL.Dispatcher(global)"), bind_line(0, "XF86AudioPlay", "", "HL.Dispatcher(global)")])?
     assert [b.ours for b in all] == [false, true, false, false]
+    // One of the same name and keys that counts only in a submap is somebody else's.
+    let sub = bound_of([bind_line(65, "V", "Yobu", "HL.Dispatcher(global)").replace("\"submap\":\"\"", "\"submap\":\"resize\"")])?
+    assert !sub[0].ours && sub[0].sub
     assert all[3].keys() is .None
     let old = bound_of([bind_line(64, "Q", "", "HL.Dispatcher(global)"), bind_line(65, "v", "", "HL.Dispatcher(global)")])?
     assert [b.ours for b in old] == [false, true]
@@ -13,10 +16,11 @@ test "the shortcut is found by its name, and the one from before that by its key
     assert !other[0].ours
     assert (try parse_bound(std.bytes.of_str("{}").view_of())).is_err()
 }
-test "Hyprland is told to forget the old keys and take the new ones" {
-    let all = bound_of([bind_line(65, "V", "Yobu", "HL.Dispatcher(global)"), bind_line(12, "Page_Up", "Yobu", "HL.Dispatcher(global)"), bind_line(64, "Q", "", "HL.Dispatcher(global)")])?
+test "Hyprland is told to take the new keys, and to forget only what Yobu had" {
     let k = yobu.base.Keys.of("Super+Alt+PageDown") ?? yobu.base.Keys {}
-    assert rebind(all, k) == "eval hl.unbind(\"Super + Shift + V\") hl.unbind(\"Ctrl + Alt + Page_Up\") hl.bind(\"Super + Alt + Page_Down\", hl.dsp.global(\"yobu:toggle\"), { description = \"Yobu\" })"
+    let new = "eval local new = hl.bind(\"Super + Alt + Page_Down\", hl.dsp.global(\"yobu:toggle\"), { description = \"Yobu\" }) if not new then error(\"not bound\") end if yobu_bound then yobu_bound:remove()"
+    assert rebind(k, .None) == "$new end yobu_bound = new"
+    assert rebind(k, yobu.base.Keys.of("Super+Shift+V")) == "$new else hl.unbind(\"Super + Shift + V\") end yobu_bound = new"
 }
 test "a key has the number that Windows gives it" {
     for (text, n) in [("Ctrl+Alt+V", 0x56u32), ("Ctrl+Alt+0", 0x30), ("Ctrl+F1", 0x70), ("F24", 0x87), ("Alt+Space", 0x20), ("Super+PageDown", 0x22)] { assert windows_key((yobu.base.Keys.of(text) ?? yobu.base.Keys {}).sym) == n }
