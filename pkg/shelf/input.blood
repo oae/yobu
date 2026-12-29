@@ -4,6 +4,8 @@ namespace yobu.shelf
 /// What is under the pointer.
 @derive(Copy, Eq)
 pub enum Spotted { Nothing, Card(u64), Offer(u64, u64), Deed(u64), Tab(u64), Search, Settings, Close, Page(u64), Way(u64), Source(u64), Full(u64), Made(u64), More, Choice(i64), Choose(u64), Quiz(u64)
+    /// A part of the last line of a small shelf.
+    Foot(u64)
     /// The edge that is pulled to make the shelf larger or smaller.
     Size
     /// Of the card of an application at a place: the button for what else it offers, and that which starts it once more. Then one of
@@ -65,12 +67,19 @@ pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
         .Move { root, x, y } => if root == a.root { let (bx, by) = a.before(); a.moved(x - bx, y - by) }
         .Leave { root } => if root == a.root { a.leave_size()?; a.moved(-1.0, -1.0) }
         // A click is meant, also one of a pointer that lay still while the keys were in use.
-        .Down { root, button, x, y } => if root == a.root && button == LEFT_BUTTON { a.hand.quiet = false; let (bx, by) = a.before(); a.moved(x - bx, y - by); a.down() }
+        .Down { root, button, x, y } => if root == a.root && button == LEFT_BUTTON { a.hand.quiet = false; if a.off_shelf(x, y) { return }; let (bx, by) = a.before(); a.moved(x - bx, y - by); a.down() }
             else if root == a.root && button == RIGHT_BUTTON { a.hand.quiet = false; let (bx, by) = a.before(); a.moved(x - bx, y - by); a.down_right()? }
         .Up { root, button, x, y } => if root == a.root && button == LEFT_BUTTON { let (bx, by) = a.before(); a.moved(x - bx, y - by); a.up()? }
         .Wheel { root, x, y, steps } => if root == a.root { a.wheel(x, y, steps) }
         .Rest { root, moving } => if root == a.root { if !moving { a.drift = 0.0 }; a.let_roll() }
     }
+}
+
+/// A click in the shadow around a small shelf is beside it. True when it was one.
+fn App.off_shelf(mut a: App, x: f64, y: f64) -> bool needs { Sys } {
+    if !a.spot.floats() || a.spot.body.has(x, y) { return false }
+    if a.hears() && !a.launch.busy { a.hide() }
+    true
 }
 
 fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
@@ -81,15 +90,16 @@ fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
     if a.chooser.open { return a.chooser_at(x, y) }
     if a.quiz.open {
         let (bx, by) = a.buttons_at()
-        let r = button_rect(.Close)
+        let r = a.button_rect(.Close)
         return if rect(bx + r.x, by, r.w, r.h).has(x, y) { .Close } else { .Quiz(a.quiz_at(x, y)) }
     }
     if a.acts.id != "" { return a.on_acts(x, y) }
+    if !a.launch.busy && a.foot_part(x, y) is .Some(n) { return .Foot(n) }
     if a.made_at(x, y) is .Some(n) { return .Made(n) }
     let (bx, by) = a.buttons_at()
-    if a.launch.busy { let r = button_rect(.Close); return if rect(bx + r.x, by, r.w, r.h).has(x, y) { .Close } else { .Nothing } }
+    if a.launch.busy { let r = a.button_rect(.Close); return if rect(bx + r.x, by, r.w, r.h).has(x, y) { .Close } else { .Nothing } }
     if a.field_at().has(x, y) { return .Search }
-    for which in [Spotted.Settings, Spotted.Close] { let r = button_rect(which); if rect(bx + r.x, by, r.w, r.h).has(x, y) { return which } }
+    for which in [Spotted.Settings, Spotted.Close] { let r = a.button_rect(which); if rect(bx + r.x, by, r.w, r.h).has(x, y) { return which } }
     for n in 0..a.icons.len() { let r = a.icon_at[n]; if rect(a.spot.head.x + r.x, a.spot.head.y, r.w, r.h).has(x, y) { return .Source(a.icons[n]) } }
     if a.more_at() is .Some(r) && rect(a.spot.head.x + r.x, a.spot.head.y, r.w, r.h).has(x, y) { return .More }
     // The words that show for a moment may lie over a tab, and nobody sees that below them.
@@ -200,9 +210,10 @@ fn App.down(mut a: App) needs { Sys } {
         .Search => if a.hears() {
             let was = a.typing
             a.type_on(true)
-            if was { a.query.go(a.place_in(a.query, a.hand.x - a.field_at().x), false) }
+            if was { a.query.go(a.place_in(a.query, a.hand.x - a.field_at().x, a.spot.bar), false) }
         }
         .Size => a.down_size()
+        .Foot(_) => a.held = Held { id: if twice { "" } else { a.foot.id.clone() }, box: rect(a.hand.x - 20.0, a.hand.y - 20.0, 40.0, 40.0) }
         .Choose(n) => a.down_chooser(n)
         .Quiz(n) => a.down_quiz(n)
         // Its cards are nearly there when the button is let go.
@@ -228,6 +239,7 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
         .Card(_) => { if i != AWAY { a.pick(i, false) }; if app is .Some(m) { a.use_meant(m, a.s.pressed_ctrl())? } else { a.use_card(id, a.s.pressed_ctrl())? } }
         .Deed(_) => if i != AWAY { a.pick(i, false); a.deed(i, deed)? }
         .Offer(_, n) => if i != AWAY { a.pick(i, false); a.press_offer(i, n)? }
+        .Foot(n) => if n < a.foot.spots.len() { let does = a.foot.spots[n].1.clone(); a.press_foot(id, does)? }
         .Tab(i) => a.choose_tab(i)
         .Settings => if a.at_all() { a.choose_sources()? } else { a.open_prefs()? }
         .Close => if a.hears() { a.hide() }

@@ -124,6 +124,8 @@ pub struct Stage {
     /// Has the desktop leave its own keys to a window, and what says so for one now.
     priv leaver: u32 = 0
     priv left: u32 = 0
+    /// How much there is of everything that is placed.
+    pub there: f64 = 1.0
     /// With this an application may show its window in front, also one that runs already. "" when the compositor gave none.
     pub token: str = ""
     priv grab: u32 = 0
@@ -614,6 +616,49 @@ pub fn Stage.dock(mut s: Stage, screen: u32, edge: Edge, thick: f64) -> u32 {
     root
 }
 
+/// A window anywhere on a screen, above everything: `r` counts from the screen's corner, and `body` is what of it takes clicks. It may
+/// reach past the end of the screen.
+pub fn Stage.float(mut s: Stage, screen: u32, r: Rect, body: Rect) -> u32 {
+    let root = s.c.child(s.compositor, 0)
+    let role = s.c.id()
+    s.c.begin(s.layers, 0)
+    s.c.u32(role)
+    s.c.u32(root)
+    s.c.u32(screen)
+    s.c.u32(3)
+    s.c.text("yobu")
+    s.c.end()
+    s.kinds.insert(role, .Layer)
+    s.owner.insert(role, root)
+    s.c.begin(role, 0)
+    s.c.u32(r.w.to_u32())
+    s.c.u32(r.h.to_u32())
+    s.c.end()
+    s.c.begin(role, 1)
+    s.c.u32(1 | 4)
+    s.c.end()
+    s.c.begin(role, 2)
+    s.c.i32(-1)
+    s.c.end()
+    s.c.begin(role, 3)
+    let margins: [f64; 4] = [r.y, 0.0, 0.0, r.x]
+    for m in margins { s.c.i32(m.to_i32()) }
+    s.c.end()
+    s.c.begin(role, 4)
+    s.c.u32(2)
+    s.c.end()
+    let part = s.c.child(s.compositor, 1)
+    s.c.begin(part, 1)
+    for x in [body.x, body.y, body.w, body.h] { s.c.i32(x.to_i32()) }
+    s.c.end()
+    s.c.begin(root, 5)
+    s.c.u32(part)
+    s.c.end()
+    s.c.plain(part, 0)
+    s.adopt(Sheet { root, role })
+    root
+}
+
 /// The docked window gets another size with the next frame, together with everything that is placed for that: `deep` for the shelf, and
 /// room for one of `most`. For the lower and the right edge that room comes before the shelf, and what is placed counts from there.
 pub fn Stage.resize(mut s: Stage, root: u32, edge: Edge, deep: f64, most: f64) needs { yobu.wire.Sock, std.os.Libc, Cairo } fails { std.os.Errno } {
@@ -1030,7 +1075,7 @@ pub fn Stage.place(mut s: Stage, mut n: Node, x: f64, y: f64, size: f64, alpha: 
     let y0 = std.num.max(high, within.y.round())
     let x1 = std.num.min(left + w, (within.x + within.w).round())
     let y1 = std.num.min(high + h, (within.y + within.h).round())
-    let shade = if x1 <= x0 || y1 <= y0 || w < 1.0 || h < 1.0 { 0 } else { share(alpha) }
+    let shade = if x1 <= x0 || y1 <= y0 || w < 1.0 || h < 1.0 { 0 } else { share(alpha * s.there) }
     let changed = false
     let cut = Cut { x: (x0 - left).to_i32(), y: (y0 - high).to_i32(), w: (x1 - x0).to_i32(), h: (y1 - y0).to_i32(), all_w: w.to_i32(), all_h: h.to_i32() }
     if shade != 0 && n.buffer == 0 && (cut.w != n.cut.w || cut.h != n.cut.h) { return false }

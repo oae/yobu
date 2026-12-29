@@ -306,7 +306,7 @@ fn App.draw_line(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys }
     let words = rect(IN, 1.0, r.w - IN * 2.0, r.h - 1.0)
     let own = line.kind == .Entry || line.kind == .Gate || line.kind == .Group || line.kind == .Words || line.kind == .Own || line.kind == .Chips || line.kind == .Part || line.kind == .Picks || line.kind == .Rank
     if own { return a.draw_plugin_line(p, i, line, r) }
-    if line.kind != .Heading && line.kind != .Edges && line.kind != .Deeds && line.kind != .Tiles { p.fill(rect(IN, 0.0, words.w, 1.0), round(0.0), alpha(t.line, 0.5)) }
+    if line.kind != .Heading && line.kind != .Shapes && line.kind != .Edges && line.kind != .Deeds && line.kind != .Tiles { p.fill(rect(IN, 0.0, words.w, 1.0), round(0.0), alpha(t.line, 0.5)) }
     match line.kind {
         .Heading => {
             let c = a.page_colors()
@@ -318,7 +318,19 @@ fn App.draw_line(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys }
             if line.unit != "" { let _ = p.keycap(line.unit, r.w - IN, 3.0, 24.0, c) }
             []
         }
+        .Shapes => a.draw_shapes(p, i, words)
         .Edges => a.draw_edges(p, i, words)
+        .Fact => {
+            let l = p.lay("Cursor", Type { px: 14.0, weight: 500, color: t.soft }, [])
+            let w = (l.w + 56.0).ceil()
+            let pill = rect(r.w - IN - w, ((r.h - 35.0) / 2.0).round(), w, 36.0)
+            p.pair(t, line.label, line.about, rect(IN, 1.0, pill.x - IN - 16.0, r.h - 1.0))
+            p.fill(pill, round(18.0), t.raised)
+            p.pointer(pill.x + 18.0, pill.y + 12.0, 1.0, t.soft)
+            p.show(l, pill.x + 40.0, pill.y + 18.0 - l.h / 2.0)
+            l.drop()
+            []
+        }
         .Switch => {
             let on = a.prefs.pieces[i].on.at
             let ground = rect(0.0, 4.0, r.w, r.h - 7.0)
@@ -398,23 +410,54 @@ fn App.chosen(a: App, i: u64, value: str) -> f64 {
     if value == x.says { x.on.at } else if value == x.was { 1.0 - x.on.at } else { 0.0 }
 }
 
-/// The four edges, each a small screen with the shelf where it would be.
-fn App.draw_edges(a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys } {
+/// The arrow of the mouse with its tip at `x`, `y`.
+fn Pen.pointer(p: Pen, x: f64, y: f64, size: f64, color: u32) needs { Cairo } {
+    p.color(color)
+    let at = [(0.0f64, 0.0f64), (0.0, 13.0), (3.4, 9.8), (5.9, 14.6), (8.0, 13.5), (5.6, 8.9), (10.0, 8.6)]
+    Cairo.new_path(p.c)
+    for i in 0..at.len() { if i == 0 { Cairo.move_to(p.c, x, y) } else { Cairo.line_to(p.c, x + at[i].0 * size, y + at[i].1 * size) } }
+    Cairo.close_path(p.c)
+    Cairo.fill(p.c)
+}
+/// One of several that can be chosen: its ground, and the colour of what is on it.
+fn App.draw_tile(a: App, p: Pen, i: u64, n: u64, value: str, cell: Rect, corner: f64) -> u32 needs { Cairo } {
     let t = a.look.theme
+    let on = a.chosen(i, value)
+    p.fill(cell, round(corner), mix(mix(t.raised, t.hover, a.prefs.lit(i, n)), t.accent, on))
+    mix(t.soft, t.on_accent, on)
+}
+/// The shapes that the shelf can have, each a small screen with it.
+fn App.draw_shapes(a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys } {
+    let names = a.choices("shape")
+    let w = (r.w - 12.0 * (names.len() - 1).to_f64()) / names.len().to_f64()
+    let cells: Vec<Rect> = []
+    for n in 0..names.len() {
+        let cell = rect(r.x + n.to_f64() * (w + 12.0), 0.0, w, 86.0)
+        let ink = a.draw_tile(p, i, n, names[n], cell, 16.0)
+        let screen = rect((cell.x + (w - 60.0) / 2.0).round(), 10.0, 60.0, 38.0)
+        p.outline(screen, 6.0, ink, 2.0)
+        if names[n] == "edge" { p.fill(rect(screen.x + 6.0, screen.y + 24.0, 48.0, 8.0), round(2.0), ink) }
+        else { p.pointer(screen.x + 13.0, screen.y + 7.0, 1.0, ink); p.fill(rect(screen.x + 27.0, screen.y + 12.0, 22.0, 19.0), round(3.0), ink) }
+        p.label(yobu.base.capital(names[n]), rect(cell.x, 55.0, w, 22.0), NAME.in_color(ink))
+        cells.push(cell)
+    }
+    cells
+}
+/// The four edges in one row.
+fn App.draw_edges(a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys } {
     let names = a.choices("edge")
-    let w = (r.w - 36.0) / 4.0
+    let w = (r.w - 30.0) / 4.0
     let cells: Vec<Rect> = []
     for n in 0u64..4 {
-        let cell = rect(r.x + n.to_f64() * (w + 12.0), 0.0, w, 100.0)
-        let on = a.chosen(i, names[n])
-        let ink = mix(t.soft, t.on_accent, on)
-        p.fill(cell, round(16.0), mix(mix(t.raised, t.hover, a.prefs.lit(i, n)), t.accent, on))
-        let screen = rect((cell.x + (w - 64.0) / 2.0).round(), 15.0, 64.0, 42.0)
-        p.outline(screen, 7.0, ink, 2.0)
-        let in = screen.inset(5.0)
-        let shelf = match n { 0 => rect(in.x, in.y, in.w, 9.0), 1 => rect(in.x + in.w - 10.0, in.y, 10.0, in.h), 2 => rect(in.x, in.y + in.h - 9.0, in.w, 9.0), _ => rect(in.x, in.y, 10.0, in.h) }
-        p.fill(shelf, round(2.0), ink)
-        p.label(["Top", "Right", "Bottom", "Left"][n], rect(cell.x, 65.0, w, 24.0), NAME.in_color(ink))
+        let cell = rect(r.x + n.to_f64() * (w + 10.0), 0.0, w, 50.0)
+        let ink = a.draw_tile(p, i, n, names[n], cell, 12.0)
+        let l = p.lay(["Top", "Right", "Bottom", "Left"][n], Type { px: 14.0, weight: 500, color: ink }, [])
+        let screen = rect((cell.x + (w - 44.0 - l.w) / 2.0).round(), 14.0, 34.0, 22.0)
+        p.outline(screen, 4.0, ink, 1.5)
+        let in = screen.inset(3.5)
+        p.fill(match n { 0 => rect(in.x, in.y, in.w, 4.0), 1 => rect(in.x + in.w - 4.0, in.y, 4.0, in.h), 2 => rect(in.x, in.y + in.h - 4.0, in.w, 4.0), _ => rect(in.x, in.y, 4.0, in.h) }, round(1.0), ink)
+        p.show(l, screen.x + 44.0, 25.0 - l.h / 2.0)
+        l.drop()
         cells.push(cell)
     }
     cells

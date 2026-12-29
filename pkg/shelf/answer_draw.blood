@@ -10,11 +10,14 @@ fn App.step_quiz(mut a: App, dt: f64) {
         a.quiz = Quiz { kept: std.mem.take(mut a.quiz.kept), flying: std.mem.take(mut a.quiz.flying), turns: a.quiz.turns }
     }
 }
+/// How large it is: as its card, or all that is below the search field of a small shelf.
+fn App.quiz_size(a: App) -> (f64, f64) { if a.spot.floats() { let r = a.spot.over_rows(); (r.w, r.h) } else { (a.spot.card_w, a.spot.card_h) } }
 fn App.lay_quiz(mut a: App, dx: f64, dy: f64, fade: f64, row: Rect) needs { Sys } fails { std.os.Errno } {
     if a.quiz.open && a.open && a.quiz.stale { a.draw_quiz()? }
     let shown = ease(std.num.clamp(a.quiz.show.at, 0.0, 1.0)) * fade
     // It goes where its card goes.
-    if a.slot_of(a.quiz.id) is .Some(i) { let (x, y) = a.card_at(i); a.quiz.at = rect(x, y, a.spot.card_w, a.spot.card_h) }
+    let row = if a.spot.floats() { EVERYWHERE } else { row }
+    if a.spot.floats() { a.quiz.at = a.spot.over_rows() } else if a.slot_of(a.quiz.id) is .Some(i) { let (x, y) = a.card_at(i); a.quiz.at = rect(x, y, a.spot.card_w, a.spot.card_h) }
     let (x, y) = (a.quiz.at.x, a.quiz.at.y)
     let n = a.parts.quiz
     if !a.s.place(mut n, x + dx, y + dy, 1.0, shown, row) {
@@ -59,8 +62,7 @@ fn App.draw_quiz(mut a: App) needs { Sys } fails { std.os.Errno } {
     // Drawn when the fonts have come, which makes a frame of its own.
     a.quiz.stale = a.s.fonts.await("$said${a.quiz.title}${a.quiz.project}${a.quiz.model}$own", WORDS)
     if a.quiz.stale { return }
-    let w = a.spot.card_w
-    let h = a.spot.card_h
+    let (w, h) = a.quiz_size()
     let t = a.look.theme.telling(.Change)
     let edge = alpha(t.line, 0.48)
     let k = a.s.sketch(w, h, a.scale)?
@@ -204,7 +206,7 @@ fn App.draw_part_head(mut a: App, p: Pen, t: yobu.base.Colors, w: f64, y: f64) -
 fn App.draw_asked(mut a: App, p: Pen, t: yobu.base.Colors, w: f64, from: f64) -> f64 needs { Sys } {
     let n = a.quiz.n
     let x = a.quiz.asked.questions[n].clone()
-    let small = a.spot.card_h < 240.0
+    let small = a.quiz_size().1 < 240.0
     let tight = x.many && x.choices.len() == 4 && !x.own
     let y = a.draw_part_head(p, t, w, from + if small { 0.0 } else if tight { 1.0 } else { 3.0 })
     y += if tight { 2.0 } else { 5.0 }
@@ -268,7 +270,7 @@ fn App.draw_choice(mut a: App, p: Pen, t: yobu.base.Colors, w: f64, y: f64, i: u
 /// The field for words of one's own, and how to begin a new line.
 fn App.draw_writing(mut a: App, p: Pen, t: yobu.base.Colors, w: f64, y: f64) -> f64 needs { Sys } {
     let n = a.quiz.n
-    let box = rect(16.0, y, w - 32.0, if a.spot.card_h < 240.0 { 72.0 } else { 112.0 })
+    let box = rect(16.0, y, w - 32.0, if a.quiz_size().1 < 240.0 { 72.0 } else { 112.0 })
     let r = rect(box.x + 13.0, y + 11.0, box.w - 26.0, box.h - 22.0)
     let f = a.quiz.drafts[n].field.clone()
     let caret = f.at + f.half.len()
@@ -333,7 +335,7 @@ fn App.draw_check(mut a: App, p: Pen, t: yobu.base.Colors, w: f64, from: f64) ->
 /// The warning about a password, and what became of an answer: in the middle, as high as it is.
 fn App.draw_end(mut a: App, p: Pen, t: yobu.base.Colors, w: f64, from: f64, view: f64) -> f64 needs { Sys } {
     let (mark, words, note, bad) = a.quiz.tells()
-    let small = a.spot.card_h < 240.0
+    let small = a.quiz_size().1 < 240.0
     let ink = if bad { t.danger } else { t.accent_text }
     let line = if a.quiz.phase == .Secret { all_of(15.0, 600, 21.0, w - 36.0 - 54.0, ink) } else { all_of(16.0, 600, 22.0, w - 36.0 - 54.0, ink) }
     let who = p.lay(if small { "" } else { a.quiz.model.clone() }, Type { px: 13.0, color: t.muted }.within(w - 36.0, 1), [])

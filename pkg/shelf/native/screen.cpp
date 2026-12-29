@@ -473,7 +473,7 @@ static void heard(u32 id, u32 op, const u32 *a, u32 n) {
             break; }
         case COMPOSITOR:
             if (op == 0) { Surface *s = fresh<Surface>(); s->id = arg(0); s->share = 1; comp->CreateVisual(&s->v); s->v->QueryInterface(&s->v3); s->v->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR); s->more = surfaces; surfaces = s; obj(arg(0)) = { SURFACE, s }; }
-            else if (op == 1) obj(arg(0)) = { REGION, nullptr };
+            else if (op == 1) obj(arg(0)) = { REGION, nullptr };  // With `p` it has an area.
             break;
         case SUBCOMPOSITOR: if (op == 1) {
             Surface *s = (Surface *)obj(arg(1)).p, *in = (Surface *)obj(arg(2)).p; if (!s || !in || !in->win) break;
@@ -491,7 +491,7 @@ static void heard(u32 id, u32 op, const u32 *a, u32 n) {
                 drop(s->px); drop(s->v3); drop(s->v); free(s); gone(id); dirty = true;
             } else if (op == 1) { s->attached = true; s->next = arg(0) && obj(arg(0)).kind == BUFFER ? (Buffer *)obj(arg(0)).p : nullptr; }
             else if (op == 3) s->frame = arg(0);
-            else if (op == 5) { if (s->win) { bool t = arg(0) != 0; if (t != s->win->through) { s->win->through = t; LONG_PTR e = GetWindowLongPtrW(s->win->h, GWL_EXSTYLE); SetWindowLongPtrW(s->win->h, GWL_EXSTYLE, t ? e | WS_EX_TRANSPARENT | WS_EX_LAYERED : e & ~(WS_EX_TRANSPARENT | WS_EX_LAYERED)); } } }
+            else if (op == 5) { if (s->win) { bool t = arg(0) != 0 && !obj(arg(0)).p; if (t != s->win->through) { s->win->through = t; LONG_PTR e = GetWindowLongPtrW(s->win->h, GWL_EXSTYLE); SetWindowLongPtrW(s->win->h, GWL_EXSTYLE, t ? e | WS_EX_TRANSPARENT | WS_EX_LAYERED : e & ~(WS_EX_TRANSPARENT | WS_EX_LAYERED)); } } }
             else if (op == 6) commit(s);
             break; }
         case SUBSURFACE: {
@@ -500,7 +500,7 @@ static void heard(u32 id, u32 op, const u32 *a, u32 n) {
             else if (op == 1 && s) { s->x = (int)arg(0); s->y = (int)arg(1); lay(s); }
             else if (op == 3 && s) { Surface *r = (Surface *)obj(arg(0)).p; Win *w = win_of(s); if (r && w) { w->all->RemoveVisual(s->v); w->all->AddVisual(s->v, FALSE, r->v); dirty = true; } }
             break; }
-        case REGION: if (op == 0) gone(id); break;
+        case REGION: if (op == 0) gone(id); else if (op == 1) obj(id).p = (void *)1; break;
         case LAYERS: if (op == 0) { Surface *s = (Surface *)obj(arg(1)).p; if (!s) break; Win *w = new_win(s, true); w->role = arg(0); w->screen = arg(2) ? (int)(size_t)obj(arg(2)).p : 0; obj(arg(0)) = { LAYER, s }; } break;
         case LAYER: {
             Surface *s = (Surface *)o.p; Win *w = s ? s->win : nullptr;

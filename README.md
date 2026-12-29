@@ -15,7 +15,8 @@ These are screenshots of the program itself in Hyprland, with made-up clips.
 ## What it does
 
 - Keeps text, links, images, code, colours, emoji, files, rich text, e-mail addresses and phone numbers in an
-  encrypted history, and shows them as cards on a shelf at any edge of the screen.
+  encrypted history, and shows them as cards on a shelf at any edge of the screen,
+  or in a small list next to the mouse cursor.
 - Searches everything but covered clips, including text and objects found inside images. `ocr:query` and
   `object:query` search only those.
 - Copies, pastes straight into the window you came from, opens links, and keeps favourites for good.

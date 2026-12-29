@@ -1,0 +1,366 @@
+/// The small shelf beside the pointer: where it stands and where everything on it is.
+namespace yobu.shelf
+
+const SMALL_W: f64 = 448.0
+const SMALL_H: f64 = 492.0
+/// From its edge to what is on it, and the room around it for its shadow.
+const SMALL_IN: f64 = 12.0
+const AROUND: f64 = 40.0
+const SMALL_ROUND: f64 = 21.0
+/// From one row to the next; never fewer than three of them.
+const LINE_H: f64 = 34.0
+const LINE_GAP: f64 = 4.0
+/// Where the rows begin, and what is below them: the last line, and before it a warning.
+const LINES_AT: f64 = 102.0
+const LINES_END: f64 = 52.0
+const FOOT_H: f64 = 43.0
+const WARN_H: f64 = 68.0
+/// How far the line around the chosen row is from it.
+const RING_NEAR: f64 = 2.0
+/// It comes from so far away, from where the pointer is.
+const NEAR_WAY: f64 = 6.0
+/// Settings and close, each so wide, and the button of the sources.
+const SMALL_TOOL: f64 = 36.0
+const SMALL_TOOLS: f64 = 74.0
+const SOURCE_W: f64 = 54.0
+
+/// How large it is on a screen of this size: on a small one with fewer rows.
+pub fn small_size(w: f64, h: f64) -> (f64, f64) {
+    let high = SMALL_H
+    while high > h - SMALL_IN * 2.0 && high > SMALL_H - 6.0 * (LINE_H + LINE_GAP) { high -= LINE_H + LINE_GAP }
+    (std.num.min(SMALL_W, w - SMALL_IN * 2.0), high)
+}
+/// Where it begins along one way of a screen that is `m` long, when the pointer is at `p`: `off` behind it, else as far before it, and
+/// where neither has room on the side with more of it.
+fn beside_at(p: f64, long: f64, m: f64, off: f64) -> f64 {
+    let after = p + off
+    let before = p - off - long
+    let at = if after + long <= m - SMALL_IN { after } else if before >= SMALL_IN { before } else if m - p >= p { after } else { before }
+    std.num.max(std.num.min(at, m - SMALL_IN - long), SMALL_IN).round()
+}
+/// Where the whole of it stands on a screen of `w` by `h`. The hot spot of the pointer is at its corner, or a little beside it.
+pub fn near_spot(p: (f64, f64), w: f64, h: f64) -> Rect {
+    let (wide, high) = small_size(w, h)
+    rect(beside_at(p.0, wide, w, 16.0), beside_at(p.1, high, h, 12.0), wide, high)
+}
+
+/// Where the window with it has everything.
+pub fn Spot.small(w: f64, h: f64, banner: bool) -> Spot {
+    let body = rect(AROUND, AROUND, w - AROUND * 2.0, h - AROUND * 2.0)
+    let (x, wide) = (body.x + SMALL_IN, body.w - SMALL_IN * 2.0)
+    let y = body.y + LINES_AT
+    let high = body.h - LINES_AT - LINES_END - if banner { WARN_H + 8.0 } else { 0.0 }
+    Spot {
+        form: .Beside, edge: .Bottom, side: true, w, h, body
+        head: rect(x, body.y + SMALL_IN, wide, 40.0), field_y: body.y + SMALL_IN, icons: false
+        // As many tabs as there are stand on one line.
+        tabs: rect(x, body.y + 58.0, wide, LINE_H), rows: 1, each: 99
+        banner: rect(x, y + high + 8.0, wide, WARN_H), lined: true
+        list: rect(x - CLEAR, y - CLEAR, wide + CLEAR * 2.0, high + CLEAR * 2.0)
+        card_w: wide, card_h: LINE_H, travel: 200.0, gap: LINE_GAP, bar: 40.0, tab_h: LINE_H
+        foot: rect(body.x, body.y + body.h - FOOT_H, body.w, FOOT_H)
+    }
+}
+/// What a sheet, a question or whatever else lies over the rows has: all from the tabs down.
+fn Spot.over_rows(s: Spot) -> Rect { rect(s.head.x, s.tabs.y, s.head.w, s.body.y + s.body.h - SMALL_IN - s.tabs.y) }
+
+/// The window for it on screen `i`, where the pointer was when it was called, or in the middle when nobody knows.
+fn App.stand_beside(mut a: App, i: u64) {
+    let x = a.s.screens[i]
+    let (wide, high) = small_size(x.w, x.h)
+    let at = rect(((x.w - wide) / 2.0).round(), ((x.h - high) / 2.0).round(), wide, high)
+    a.toward_x = 0.0
+    a.toward_y = -1.0
+    if a.pointer is .Some(p) && a.asked_for == x.name && p.0 >= 0.0 && p.1 >= 0.0 && p.0 <= x.w && p.1 <= x.h {
+        at = near_spot(p, x.w, x.h)
+        a.toward_x = if at.x >= p.0 { -1.0 } else { 1.0 }
+        a.toward_y = if at.y >= p.1 { -1.0 } else { 1.0 }
+    }
+    let all = at.inset(-AROUND)
+    a.spot = Spot.small(all.w, all.h, false)
+    a.root = a.s.float(x.id, all, a.spot.body)
+}
+
+/// Its ground, with a shadow and a thin line around it.
+fn Pen.small_panel(p: Pen, s: Spot, color: u32, line: u32, dark: bool) needs { Cairo } {
+    let b = s.body
+    p.shade(rect(b.x, b.y + 5.0, b.w, b.h - 3.0), SMALL_ROUND, if dark { 0.42 } else { 0.24 })
+    // What is on the shelf stands on one colour, not on the shadow.
+    p.save()
+    p.clip(b, round(SMALL_ROUND))
+    p.wipe(b)
+    p.restore()
+    p.fill(b, round(SMALL_ROUND), color)
+    p.outline(b, SMALL_ROUND, alpha(line, 0.7), 1.0)
+}
+
+/// The tabs of a small shelf stand on one line and fill it: their names, or their marks where those are known better or the names have
+/// no room.
+fn App.measure_small(mut a: App) needs { Sys } {
+    let f = a.spot.head
+    a.field_w = f.w - a.lead() - 6.0 - SMALL_TOOLS
+    a.field_there = a.field_w
+    a.tab_at.clear()
+    let n = a.tabs.len()
+    if n == 0 { return }
+    let wide = a.spot.tabs.w
+    let cell = (wide - (n - 1).to_f64() * TAB_NEAR) / n.to_f64()
+    let marks = !a.tabs.any(|t| t.mark == "" && t.says == "")
+    if a.at_all() { a.pack = 3 } else if a.at_apps() && marks { a.pack = 3 } else {
+        for pack in [0u64, 1] {
+            a.pack = pack
+            let own: Vec<f64> = []
+            let all: f64 = 0.0
+            let most: f64 = 0.0
+            for i in 0..n {
+                let l = lay(a.s.fonts, a.tab_name(i), Type { px: 13.0, weight: 600 }, [])
+                let (more, gap) = a.tally(i)
+                own.push(l.w.ceil() + more + gap)
+                l.drop()
+                all += own[i]
+                most = std.num.max(most, own[i])
+            }
+            if most + 16.0 <= cell { break }
+            // Those with longer names take some of the room of the others.
+            let air = (wide - (n - 1).to_f64() * TAB_NEAR - all) / n.to_f64()
+            if air >= 14.0 {
+                let x: f64 = 0.0
+                for i in 0..n { a.tab_at.push(rect(x, 0.0, own[i] + air, a.spot.tab_h)); x += own[i] + air + TAB_NEAR }
+                return
+            }
+            if pack == 1 && marks { a.pack = 3 }
+        }
+    }
+    for i in 0..n { a.tab_at.push(rect(i.to_f64() * (cell + TAB_NEAR), 0.0, cell, a.spot.tab_h)) }
+    if a.at_all() { for i in 0..n { let _ = a.tab_there(i) } }
+}
+const TAB_NEAR: f64 = 2.0
+
+/// The button for the sources: the mark of the chosen one, or that of Yobu when there is no other.
+fn App.draw_source(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let t = a.look.theme
+    let w = a.icons_wide()
+    let h = a.spot.bar
+    let k = a.sketch_part(w, h)?
+    let near = a.hand.at == .More || a.chooser.open
+    k.pen.fill(rect(0.0, 0.0, a.whole(w), a.whole(h)), round(13.0), if near && a.more_at() is .Some(_) { t.accent_lit() } else { t.accent })
+    if a.more_at() is .None || a.src >= a.sources.len() { k.pen.mark(mut a.look.icons, "yo", rect(10.0, 10.0, 20.0, 20.0), t.on_accent) } else {
+        a.draw_icon(k.pen, a.src, rect(9.0, 10.0, 20.0, 20.0), t.on_accent)
+        k.pen.chevron(39.0, 20.0, 90.0, t.on_accent)
+    }
+    let n = a.parts.icons
+    a.finish_part(k, mut n, w, h)
+    a.parts.icons = n
+}
+
+/// The box with what a warning says, below the rows.
+fn App.draw_warning(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let t = a.look.theme.telling(.Warning)
+    let r = a.spot.banner
+    let l = lay(a.s.fonts, a.warning, Type { px: 13.0, weight: 550, color: t.danger, leading: 1.05, align: .Centre }.within(r.w - 32.0, 2), [])
+    let k = a.sketch_part(r.w, r.h)?
+    k.pen.fill(rect(0.0, 0.0, a.whole(r.w), a.whole(r.h)), round(12.0), t.alarm())
+    let y = (r.h - 18.0 - 5.0 - l.h) / 2.0
+    k.pen.mark(mut a.look.icons, "warning", rect((r.w - 18.0) / 2.0, y.round(), 18.0, 18.0), t.danger)
+    k.pen.show(l, 16.0, y.round() + 23.0)
+    l.drop()
+    let n = a.parts.banner
+    a.finish_part(k, mut n, r.w, r.h)
+    a.parts.banner = n
+}
+
+// The last line: where the chosen clip is from, or what else can be done with it.
+
+/// What stands there, and what a click on its parts does.
+pub struct Foot {
+    /// The item it is about, what was drawn, and where the parts are that can be clicked.
+    id: str = "", said: str = "", spots: Vec<(Rect, str)> = []
+}
+/// The words of it: from the left, and from the right a key with what it does. A name in the third place can be clicked.
+struct FootSays { app: str = "", mark: str = "", who: str = "", more: str = "", bad: bool = false, left: Vec<(str, str, str)> = [], right: Vec<(str, str, str)> = [] }
+
+fn App.foot_says(a: App, at: u64) -> FootSays needs { Sys } {
+    let item = a.items[at]
+    if item.kind == APP {
+        let .Some(c) = a.app_drawn(item.id) else { return FootSays {} }
+        let out = FootSays {}
+        if a.launch.id == item.id && a.launch.said != "" { return FootSays { mark: "warning", who: a.launch.said.clone(), bad: true } }
+        if c.deed() is .Go(_) && !a.starts(item.id) { out.left.push(("Ctrl+Enter", "Start again", "again")) } else if c.note != item.title { out.who = c.note.clone() }
+        if !c.acts.is_empty() && !a.starts(item.id) { out.right.push(("Ctrl+K", "Actions", "acts")) }
+        return out
+    }
+    if item.kind == THREAD {
+        let c = std.json.decode<yobu.base.ThreadCard>(item.preview) catch { std.json.Bad { .. } => return FootSays {} }
+        return FootSays { mark: "folder", who: if c.project == "" { "T3 Code" } else { c.project.clone() }, more: state_of(c.state).1, right: if a.can_answer(item.id) { [("Ctrl+Enter", "Open thread", "open")] } else { [] } }
+    }
+    let keys: Vec<(str, str, str)> = if a.at_clips() || a.at_all() || a.at_list() { [("1–9", "", ""), ("", "+", ""), ("Ctrl", "", "")] } else { [] }
+    if is_entry(item) { return FootSays { mark: item.icon.clone(), who: item.subtitle.clone(), right: keys } }
+    let hidden = item.sensitive && !item.placeholder
+    if hidden && item.id != a.look.peek { return FootSays { mark: "lock", who: "Private", right: [("Ctrl+H", "Show", "show")] } }
+    let (app, who) = if item.source is .Some(s) { (s.icon.clone(), s.name.clone()) } else { ("", "") }
+    let out = FootSays { app, who, more: size_text(item, .None, false), right: keys }
+    if hidden { out.right = [("Ctrl+H", "Hide", "hide")] }
+    if a.theme_at(a.sel) is .Some(_) {
+        if a.look.offer.asks == item.id { out.right = [("", ANSWERS[1].clone(), "both"), ("", ANSWERS[0].clone(), "replace")]; out.app = ""; out.who = ""; out.more = "" }
+        else { out.right = [("Ctrl+Enter", "Use this theme", "use")] }
+    }
+    out
+}
+fn App.lay_foot(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { std.os.Errno } {
+    let at = a.item_at(a.sel)
+    let says = if at is .Some(i) && !a.unasked { a.foot_says(i) } else { FootSays {} }
+    let id = if at is .Some(i) { a.items[i].id.clone() } else { "" }
+    let key = "$id ${says.app} ${says.mark} ${says.who} ${says.more} ${std.text.join(["${x.0}${x.1}" for x in says.left], " ")} ${std.text.join(["${x.0}${x.1}" for x in says.right], " ")} ${a.look.offer.mark} ${if a.hand.at is .Foot(n) { n + 1 } else { 0 }}"
+    let n = a.parts.foot
+    let blank = id == ""
+    if !blank && (a.stale.foot || a.foot.said != key || n.pixels_w == 0) {
+        a.stale.foot = false
+        a.foot.said = key
+        a.foot.id = id
+        a.draw_foot(mut n, says)?
+    }
+    // The words that show for a moment take its place, and a question has all of the shelf.
+    let there = if blank { 0.0 } else { fade * (1.0 - std.num.clamp(a.quiz.show.at, 0.0, 1.0)) * (1.0 - ease(a.note_show.at)) }
+    let f = a.spot.foot
+    let _ = a.put(mut n, f.x + dx, f.y + dy, there)
+    a.parts.foot = n
+}
+fn App.draw_foot(mut a: App, mut n: Node, move s: FootSays) needs { Sys } fails { std.os.Errno } {
+    let t = a.look.theme
+    let f = a.spot.foot
+    let k = a.sketch_part(f.w, f.h)?
+    let p = k.pen
+    p.fill(rect(SMALL_IN, 0.0, f.w - SMALL_IN * 2.0, 1.0), round(0.0), alpha(t.line, 0.7))
+    let mid = 1.0 + (f.h - 1.0) / 2.0
+    a.foot.spots = []
+    // From the right, so that the words on the left know their room.
+    let end = f.w - SMALL_IN - 8.0
+    for i in 0..s.right.len() { end = a.draw_foot_part(p, s.right[i], end, mid, true) - if s.right[i].2 == "" { 4.0 } else { 14.0 } }
+    let x = SMALL_IN + 8.0
+    for i in 0..s.left.len() { x = a.draw_foot_part(p, s.left[i], x, mid, false) + 14.0 }
+    if s.app != "" || s.who != "" && s.mark == "" && s.left.is_empty() && s.more != "" { p.app_icon(mut a.look.icons, s.app, s.who, rect(x, mid - 9.0, 18.0, 18.0), t); x += 26.0 }
+    else if s.mark != "" { p.mark(mut a.look.icons, s.mark, rect(x, mid - 9.0, 18.0, 18.0), if s.bad { t.danger } else { t.accent_text }); x += 26.0 }
+    let more = p.lay(if s.more == "" { "" } else if s.who == "" { s.more.clone() } else { "·  ${s.more}" }, SMALL.in_color(t.muted), [])
+    if s.who != "" {
+        let l = p.lay(s.who, Type { px: 13.0, weight: 550, color: if s.bad { t.danger } else { t.soft } }.within(std.num.max(end - x - more.w - 16.0, 20.0), 1), [])
+        p.show(l, x, mid - l.h / 2.0)
+        x += l.line().1 + 8.0
+        l.drop()
+    }
+    if s.more != "" && x + more.w <= end { p.show(more, x, mid - more.h / 2.0) }
+    more.drop()
+    a.finish_part(k, mut n, f.w, f.h)
+}
+/// A key with what it does, from `x` on or up to there (`last`). Answers where the other end is.
+fn App.draw_foot_part(mut a: App, p: Pen, part: (str, str, str), x: f64, mid: f64, last: bool) -> f64 needs { Cairo, std.Unsafe } {
+    let t = a.look.theme
+    let (key, words, does) = part.clone()
+    let i = a.foot.spots.len()
+    let on = does != "" && a.hand.at == .Foot(i)
+    let cap = p.lay(key, Type { px: 12.0, weight: 550, color: if on { t.accent_text } else { t.soft } }, [])
+    let cap_w = if key == "" { 0.0 } else { cap.w.ceil() + 14.0 }
+    let l = p.lay(words, Type { px: 13.0, weight: 550, color: if on { t.accent_text } else { t.soft } }, [])
+    let gap = if key == "" || words == "" { 0.0 } else { 8.0 }
+    let w = cap_w + gap + l.w.ceil()
+    let from = if last { x - w } else { x }
+    let box = rect(from - 7.0, mid - 14.0, w + 14.0, 28.0)
+    // The answers to a question are buttons.
+    let asks = does == "both" || does == "replace"
+    let marked = asks && a.look.offer.mark == if does == "both" { 1 } else { 0 }
+    if marked { p.fill(box, round(9.0), t.accent); l.color = t.on_accent } else if on || asks { p.fill(box, round(9.0), t.raised) }
+    // The key stands at the outer end.
+    let (kx, lx) = if last { (from + w - cap_w, from) } else { (from, from + cap_w + gap) }
+    if key != "" { p.fill(rect(kx, mid - 11.0, cap_w, 22.0), round(7.0), if on { t.card } else { t.raised }); p.show(cap, kx + 7.0, mid - cap.h / 2.0) }
+    p.show(l, lx, mid - l.h / 2.0)
+    cap.drop()
+    l.drop()
+    if does != "" { a.foot.spots.push((box, does)) }
+    if last { from } else { from + w }
+}
+/// The part of it at `x`, `y`.
+fn App.foot_part(a: App, x: f64, y: f64) -> Option<u64> {
+    let f = a.spot.foot
+    if !a.spot.floats() || a.note_show.at > 0.0 || a.parts.foot.pixels_w == 0 || a.foot.id != a.chosen_seen() { return .None }
+    for i in 0..a.foot.spots.len() { let r = a.foot.spots[i].0; if rect(f.x + r.x, f.y + r.y, r.w, r.h).has(x, y) { return .Some(i) } }
+    .None
+}
+/// A click on the part that does `does`, for the item `id` that it was about.
+fn App.press_foot(mut a: App, id: str, does: str) needs { Sys } fails { std.os.Errno } {
+    let i = a.place_of(id)
+    if i == AWAY || id == "" { return }
+    match does {
+        "show" | "hide" => a.deed(i, does)?
+        "acts" => a.open_acts(id)?
+        "again" => if a.meant(id) is .Some(m) { a.start_app(m.anew())? }
+        "open" => a.open_thread(id)?
+        "use" | "both" => a.press_offer(i, 1)?
+        "replace" => a.press_offer(i, 0)?
+        _ => {}
+    }
+}
+
+// What else an application offers, over the rows.
+
+const MENU_IN: f64 = 10.0
+const MENU_HEAD: f64 = 40.0
+const MENU_ROW: f64 = 42.0
+const MENU_W: f64 = 348.0
+/// How many of `n` actions show at once.
+fn App.acts_fit(a: App, noted: bool, n: u64) -> u64 {
+    if !a.spot.floats() { return rows_fit(a.spot.card_h, noted, n) }
+    let room = a.spot.foot.y - 6.0 - a.spot.tabs.y - MENU_IN * 2.0 - MENU_HEAD - 5.0
+    std.num.min(std.num.max((room / MENU_ROW).floor(), 1.0).to_u64(), n)
+}
+/// Where they stand: on the card, or in a box of their own above the last line. The rows of `App.act_row` count from there.
+fn App.acts_box(a: App, index: u64) -> Rect {
+    if !a.spot.floats() { return a.box_of(index) }
+    let n = if a.app_drawn(a.acts.id) is .Some(c) { c.acts.len() } else { 1 }
+    let h = MENU_IN * 2.0 + MENU_HEAD + 5.0 + a.acts_fit(false, n).to_f64() * MENU_ROW
+    let w = std.num.min(MENU_W, a.spot.head.w)
+    rect(a.spot.head.x + a.spot.head.w - w, a.spot.foot.y - 6.0 - h, w, h)
+}
+fn App.act_row(a: App, n: u64, more: bool) -> Rect {
+    if !a.spot.floats() { return row_rect(a.spot.card_w, a.spot.card_h, n, more) }
+    rect(MENU_IN, MENU_IN + MENU_HEAD + 5.0 + n.to_f64() * MENU_ROW, std.num.min(MENU_W, a.spot.head.w) - MENU_IN * 2.0 - if more { 8.0 } else { 0.0 }, MENU_ROW)
+}
+fn App.lay_menu(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno } {
+    let n = a.parts.acts
+    let open = a.acts.id != ""
+    if open && a.stale.menu { a.stale.menu = false; a.draw_menu(mut n)?; a.menu_at = a.acts_box(0) }
+    a.menu_show.to = if open { 1.0 } else { 0.0 }
+    let _ = a.put(mut n, a.menu_at.x - AROUND + dx, a.menu_at.y - AROUND + dy, a.menu_show.at)
+    if !open && a.menu_show.at <= 0.0 { a.s.bare(mut n) }
+    a.parts.acts = n
+}
+fn App.draw_menu(mut a: App, mut n: Node) needs { Sys } fails { std.os.Errno } {
+    let .Some(c) = a.app_drawn(a.acts.id) else { return }
+    let at = a.place_of(a.acts.id)
+    let title = if a.item_at(at) is .Some(i) { a.items[i].title.clone() } else { "" }
+    let r = a.acts_box(at)
+    let t = a.look.theme.telling(.Change)
+    let k = a.s.sketch(r.w + AROUND * 2.0, r.h + AROUND * 2.0, a.scale)?
+    let p = k.pen
+    let b = rect(AROUND, AROUND, r.w, r.h)
+    p.shade(rect(b.x, b.y + 4.0, b.w, b.h - 3.0), 19.0, if a.dark { 0.42 } else { 0.2 })
+    p.fill(b, round(19.0), t.raised)
+    p.outline(b, 19.0, t.line, 1.0)
+    p.save()
+    p.move_by(AROUND, AROUND)
+    let mid = MENU_IN + MENU_HEAD / 2.0
+    let esc = p.key_at("Esc", r.w - MENU_IN - 8.0, mid, t)
+    let l = p.lay(title, Type { px: 14.0, weight: 600, color: t.text }.within(esc - MENU_IN - 24.0, 1), [])
+    p.show(l, MENU_IN + 12.0, mid - l.h / 2.0)
+    l.drop()
+    a.draw_act_rows(p, t, c.acts, c.own > 0, t.hover, r.w - 9.0)
+    p.restore()
+    a.s.finish(k, mut n, r.w + AROUND * 2.0, r.h + AROUND * 2.0)
+}
+/// A key on its ground, up to `end`. Answers where it begins.
+fn Pen.key_at(p: Pen, key: str, end: f64, mid: f64, t: yobu.base.Colors) -> f64 needs { Cairo, std.Unsafe } {
+    let l = p.lay(key, Type { px: 12.0, weight: 550, color: t.soft }, [])
+    let w = l.w.ceil() + 14.0
+    p.fill(rect(end - w, mid - 11.0, w, 22.0), round(7.0), t.card)
+    p.show(l, end - w + 7.0, mid - l.h / 2.0)
+    l.drop()
+    end - w
+}

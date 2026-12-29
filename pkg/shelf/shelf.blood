@@ -16,13 +16,17 @@ const PATIENCE: u64 = 80000000
 const COME: f64 = 60.0
 const LEAVE: f64 = 5.9
 const BEYOND: f64 = -8.0
+/// A small shelf is there after 80 ms and gone after 64. On its way it lacks no more than so many pixels.
+const COME_NEAR: f64 = 100.0
+const NEAR_TIME: f64 = 0.08
+const LEAVE_NEAR: f64 = 8.9
 /// Fades of about 140 ms, and of 80.
 const FADE: f64 = 34.0
 const QUICK: f64 = 95.0
 
 /// What the panel's drawing depends on.
 @derive(Copy, Eq)
-struct Ground { edge: Edge, w: i32, h: i32, scale: i32, color: u32, pulled: bool }
+struct Ground { form: Form, edge: Edge, w: i32, h: i32, scale: i32, color: u32, line: u32, dark: bool, pulled: bool }
 
 /// The parts of the window besides the cards.
 @derive(Copy)
@@ -50,11 +54,14 @@ pub struct Parts {
     pub menu: Node = Node {}
     pub full: Node = Node {}
     pub tip: Node = Node {}
+    /// The last line of a small shelf.
+    pub foot: Node = Node {}
+    pub acts: Node = Node {}
 }
 
 /// Parts to draw again with the next frame.
 @derive(Copy)
-pub struct Stale { pub search: bool = true, pub tabs: bool = true, pub icons: bool = true, pub buttons: bool = true, pub bar: bool = true, pub report: bool = true }
+pub struct Stale { pub search: bool = true, pub tabs: bool = true, pub icons: bool = true, pub buttons: bool = true, pub bar: bool = true, pub report: bool = true, pub foot: bool = true, pub menu: bool = true }
 
 pub struct App {
     pub s: Stage
@@ -73,6 +80,10 @@ pub struct App {
     /// The monitor the daemon named, and the one the shelf is on.
     pub asked_for: str = ""
     pub screen: str = ""
+    /// Where the pointer was on the one that the daemon named, and the way from the small shelf to it.
+    pub pointer: Option<(f64, f64)> = .None
+    pub toward_x: f64 = 0.0
+    pub toward_y: f64 = -1.0
     pub hz: f64 = 60.0
     pub scale: f64 = 1.0
     /// Open, or opening. While the panel still slides out it is no longer open.
@@ -242,6 +253,10 @@ pub struct App {
     pub launch: Launch = Launch {}
     pub quiz: Quiz = Quiz {}
     pub acts: Acts = Acts {}
+    /// Of a small shelf: the last line, and how much there is of what an application offers, and where.
+    pub foot: Foot = Foot {}
+    pub menu_show: Spring = Spring { pull: QUICK, near: 0.004 }
+    pub menu_at: Rect = rect(0.0, 0.0, 0.0, 0.0)
     /// The card below the pointer says what a click does.
     pub hinted: bool = false
 }
@@ -263,7 +278,7 @@ pub fn App.dress(mut a: App) needs { Sys } fails { std.os.Errno } {
     if now.colors != a.look.theme { a.look.theme = now.colors; a.look.icons.bleach() }
     if a.root == 0 { return }
     let there = a.target()
-    if a.spot.edge != edge_of(c.edge) || there is .Some(i) && a.s.screens[i].name != a.screen {
+    if !a.stands_as(c) || there is .Some(i) && a.s.screens[i].name != a.screen {
         if a.open { a.tear_down(); a.build()? }
         return
     }
@@ -276,17 +291,23 @@ pub fn App.dress(mut a: App) needs { Sys } fails { std.os.Errno } {
 
 fn App.target(a: App) -> Option<u64> {
     let c = a.conf()
-    let name = if c.follow_focused_monitor { a.asked_for.clone() } else { c.monitor.clone() }
+    // Beside the pointer it is where the pointer is.
+    let name = if c.follow_focused_monitor || form_of(c.shape) == .Beside { a.asked_for.clone() } else { c.monitor.clone() }
     for i in 0..a.s.screens.len() { if a.s.screens[i].name == name { return .Some(i) } }
     if a.s.screens.len() == 0 { .None } else { .Some(0) }
 }
+
+/// Whether the window has the form and the edge of these settings.
+fn App.stands_as(a: App, c: yobu.base.Config) -> bool { a.spot.form == form_of(c.shape) && (a.spot.floats() || a.spot.edge == edge_of(c.edge)) }
 
 /// Opens the shelf on `monitor`, or turns it around while it slides out.
 pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os.Errno } {
     if monitor != "" { a.asked_for = monitor.clone() }
     a.leave_at = .None
     let there = a.target()
-    let same = if there is .Some(i) { a.s.screens[i].name == a.screen && a.spot.edge == edge_of(a.conf().edge) } else { false }
+    let same = if there is .Some(i) { a.s.screens[i].name == a.screen && a.stands_as(a.conf()) } else { false }
+    // The pointer has gone on since.
+    if a.spot.floats() && !a.open { same = false }
     if a.root != 0 && !same { a.tear_down() }
     if a.open && a.root != 0 { a.attend(); return }
     a.unasked = false
@@ -352,9 +373,10 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
 
 /// The panel comes in, or turns around.
 fn App.slide_in(mut a: App) {
-    if a.reveal.at == 0.0 { a.reveal.speed = a.look.pace.power() / COMES }
+    let near = a.spot.floats()
+    if a.reveal.at == 0.0 { a.reveal.speed = a.look.pace.power() / if near { NEAR_TIME } else { COMES } }
     a.reveal.to = 1.0
-    a.reveal.pull = COME
+    a.reveal.pull = if near { COME_NEAR } else { COME }
     a.lip.to = 1.0
     a.lip.time = COMES
 }
@@ -393,12 +415,13 @@ fn App.build(mut a: App) needs { Sys } fails { std.os.Errno } {
     }
     let edge = edge_of(a.conf().edge)
     let x = a.s.screens[i]
-    let deep = depth_of(a.conf().size, edge, x.w, x.h)
     a.screen = x.name.clone()
     a.hz = x.hz
     a.ready = false
-    a.spot = Spot.new(edge, 468.0, 468.0, false, false, 1)
-    a.root = a.s.dock(x.id, edge, deep + SPARE)
+    if form_of(a.conf().shape) == .Beside { a.stand_beside(i) } else {
+        a.spot = Spot.new(edge, 468.0, 468.0, false, false, 1)
+        a.root = a.s.dock(x.id, edge, depth_of(a.conf().size, edge, x.w, x.h) + SPARE)
+    }
     if a.unasked || !a.hears() { a.s.listen(a.root, false) }
     a.reveal.jump(0.0)
     a.lip.jump(0.0)
@@ -417,8 +440,12 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     let panel = a.panel
     if panel.surface == 0 { panel = a.s.node(root) } else { a.s.join(mut panel, root) }
     a.panel = panel
-    a.s.lower(panel, root)
+    // A small one has a shadow, and nothing is blurred behind that.
+    let floats = a.spot.floats()
+    if !floats { a.s.lower(panel, root) }
     let lip = a.s.node(root)
+    // The ground of a chosen row lies below its words.
+    if floats { a.place_rings() }
     let n = std.num.min((a.spot.reach() / a.spot.pitch()).ceil().to_u64() + 6, 40)
     for _ in 0..n {
         let card = a.s.node(root)
@@ -426,19 +453,18 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
         a.slots.push(Slot { card, over })
     }
     a.veil.node = a.s.node(root)
-    a.edge = a.s.node(root)
-    a.ring_was.node = a.s.node(root)
-    a.ring.node = a.s.node(root)
+    if !floats { a.place_rings() }
     let made = a.s.node(root)
     a.ring_was.key = a.s.node(root)
     a.ring.key = a.s.node(root)
     a.ring_was.more = a.s.node(root)
     a.ring.more = a.s.node(root)
     a.pin.node = a.s.node(root)
+    let (foot, acts): (Node, Node) = if floats { (a.s.node(root), a.s.node(root)) } else { (Node {}, Node {}) }
     a.parts = Parts {
         lip, made, flash: a.s.node(root), hint: a.s.node(root), bar: a.s.node(root), quiz: a.s.node(root), icons: a.s.node(root), light: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
         buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), menu: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
-        full: a.s.node(root), tip: a.s.node(root)
+        full: a.s.node(root), tip: a.s.node(root), foot, acts
     }
     a.size.mark = a.s.node(root)
     a.size.line = a.s.node(root)
@@ -450,6 +476,12 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     if a.shown.len() > 0 { a.pick(a.sel, true); a.ring.settle(); a.scroll.jump(a.scroll.to) }
     // The compositor copies the panel, unseen, while the cards are drawn here.
     a.s.c.flush()?
+}
+
+fn App.place_rings(mut a: App) {
+    a.edge = a.s.node(a.root)
+    a.ring_was.node = a.s.node(a.root)
+    a.ring.node = a.s.node(a.root)
 }
 
 /// Draws everything again: the scale, the colours or the layout changed.
@@ -525,7 +557,7 @@ pub fn App.hide(mut a: App) needs { Sys } {
     a.s.let_through(a.root)
     a.s.listen(a.root, false)
     a.reveal.to = BEYOND
-    a.reveal.pull = LEAVE
+    a.reveal.pull = if a.spot.floats() { LEAVE_NEAR } else { LEAVE }
     a.lip.to = 0.0
     a.lip.time = GOES
     a.dirty = true
@@ -540,7 +572,7 @@ fn App.drop_parts(mut a: App) needs { Cairo } {
     let panel = a.panel
     if panel.sub != 0 { a.s.leave(mut panel) }
     a.panel = panel
-    for n in [p.lip, p.made, p.flash, p.hint, p.bar, p.quiz, p.icons, p.light, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.menu, p.note, p.report, p.full, p.tip] { a.s.drop_node(n) }
+    for n in [p.lip, p.made, p.flash, p.hint, p.bar, p.quiz, p.icons, p.light, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.menu, p.note, p.report, p.full, p.tip, p.foot, p.acts] { a.s.drop_node(n) }
     a.slots = []
     a.tab_at.clear()
     a.lift_chooser()
@@ -607,7 +639,7 @@ fn App.forget(mut a: App) needs { Sys } {
 
 fn App.still(a: App) -> bool {
     if !a.size.lit.still() || a.size.on && (a.size.corners[0].surface == 0 || a.size.by != 0.0) { return false }
-    for s in [a.reveal, a.scroll, a.hot_show, a.report.show, a.tip.show] { if !s.still() { return false } }
+    for s in [a.reveal, a.scroll, a.hot_show, a.menu_show, a.report.show, a.tip.show] { if !s.still() { return false } }
     if !a.lip.still() || !a.note_show.still() || !a.glow.still() || !a.src_glow.still() || !a.tabs_in.still() || !a.ring.still() || !a.ring_was.still() || a.veil.id != "" || a.pin.id != "" { return false }
     for s in a.slots { if !s.still() { return false } }
     a.empty.still() && a.full.still() && a.made.still() && a.chooser.still() && a.quiz.still()
@@ -661,6 +693,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.roll(now, dt)
     a.lip.step(dt)
     a.hot_show.step(dt)
+    a.menu_show.step(dt)
     a.note_show.step(dt)
     a.glow.step(dt, a.tab_at, a.tab)
     a.src_glow.step(dt, a.icon_at, a.lit_icon())
@@ -703,6 +736,11 @@ const EVERYWHERE: Rect = Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 2000
 fn App.row_box(a: App, more: f64, dx: f64, dy: f64) -> Rect {
     let p = a.spot
     let goes_on = a.scroll.at < a.most() - 0.5
+    if p.floats() {
+        let more = std.num.min(more, RING_NEAR)
+        let from = p.list.y + CLEAR - more
+        return rect(EVERYWHERE.x, from + dy, EVERYWHERE.w, p.list.h - CLEAR * 2.0 + more * 2.0)
+    }
     let (from, long) = if p.side { (p.list.y, p.list.h) } else { (p.list.x, p.list.w) }
     let first = if a.scroll.at > 0.5 { from + CLEAR - more } else if p.side { from } else { p.body.x }
     let last = if goes_on { from + long - CLEAR + more } else if p.side { p.body.y + p.body.h - 2.0 } else { p.body.x + p.body.w }
@@ -712,6 +750,8 @@ fn App.row_box(a: App, more: f64, dx: f64, dy: f64) -> Rect {
 fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     // It moves as a whole, and nothing shines through it on the way.
     let (dx, dy) = a.shift()
+    a.s.there = if a.spot.floats() { std.num.clamp(a.reveal.at, 0.0, 1.0) } else { 1.0 }
+    defer a.s.there = 1.0
     let (px, py) = a.panel_at()
     let panel = a.panel
     let _ = a.put(mut panel, px + dx, py + dy, 1.0)
@@ -748,9 +788,11 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     let _ = a.s.place(mut bar, bx + dx, by + dy, 1.0, if a.bar.is_empty() { 0.0 } else { lit }, row)
     a.parts.bar = bar
     let hint = a.parts.hint
-    let _ = a.s.place(mut hint, bx + bar.w - 9.0 - hint.w + dx, by - a.spot.card_h + FOOT + 6.5 + dy, 1.0, if a.hinted && hot > 0.0 { lit * a.hint_seen() } else { 0.0 }, row)
+    let (hx, hy) = a.hint_at(bx + bar.w, by)
+    let _ = a.s.place(mut hint, hx - hint.w + dx, hy + dy, 1.0, if a.hinted && hot > 0.0 { lit * a.hint_seen() } else { 0.0 }, row)
     a.parts.hint = hint
 
+    if a.spot.floats() { a.lay_foot(dx, dy, fade)?; a.lay_menu(dx, dy)? }
     a.lay_quiz(dx, dy, fade, row)?
     a.lay_made(dx, dy, fade, row)?
     a.lay_head(dx, dy, steady)?

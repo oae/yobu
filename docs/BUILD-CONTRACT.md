@@ -61,7 +61,7 @@ New:
   starts gets it. When it hangs up everything that was open there ends (`close_own`); when the daemon does, the shelf closes
   and leaves, and only what it still had to delete goes to the next daemon over this socket (`delete_late`).
 - On it there are also event lines, any time, between replies: `{"event":"show","monitor":"DP-1"}`,
-  `{"event":"toggle","monitor":"DP-1"}`, `{"event":"hide"}`, `{"event":"settings","monitor":"DP-1"}`, `{"event":"changed"}`
+  `{"event":"toggle","monitor":"DP-1","x":700,"y":300}`, `{"event":"hide"}`, `{"event":"settings","monitor":"DP-1"}`, `{"event":"changed"}`
   (history or image results changed: re-query). An event line always has `event`; a reply always has `ok`.
   `{"event":"scheme","dark":true}` says whether the desktop wants dark: as the first line of all, and when it changes. Without
   `dark` the desktop does not say.
@@ -811,6 +811,15 @@ open a new one comes in at the end where there is room for it, else with the nex
   (`PART`) the cards take the new size, all of them before that frame is shown. Pictures are stretched meanwhile, and asked for in the
   new size once at the end (`App.renew_pictures`). Esc takes it back, two clicks are Auto. What came out goes into the settings as they are
   then (`settings_get`, `settings_update`), or through the settings window when that is open.
+- `shape = "cursor"` in `config.toml` makes it a small shelf of 448 by 492 beside the pointer instead (`Form.Beside`, `beside.blood`,
+  `beside_draw.blood`). `show` and `toggle` say with `x` and `y` where on the monitor the pointer is; without them it stands in the middle.
+  Its window is no larger than it with its shadow, and takes clicks only where it is drawn; on Windows a click in the shadow closes it.
+  It is the same row as at an edge, turned upright, with lines of 34 instead of cards: `Spot.small` has its measures, and whatever reads
+  `BAR` or `GAP` of a part takes `Spot.bar`, `tab_h` and `gap`. A line is `App.draw_near`, and the ground of the chosen or pointed one
+  lies below it (`App.draw_row_ground`), so it draws none itself. What a card says besides is in the last line, about the chosen item
+  (`App.foot_says`); a click there means the item that was drawn. What an application offers has a box of its own (`App.lay_menu`), and a
+  sheet or a question has all below the field (`Spot.over_rows`). Two things have to be read before Enter, and nothing lies over them
+  here: where the entry of an application is from (`App.app_strip`), and all of what somebody else wrote (`App.line_whole`), else Enter shows it whole first.
 - On a side edge the shown source has the lines that its tabs fill, four to a line or three where it is narrow (`App.spot_for`). Its cards come in with them: with
   another source the lines may be more or fewer, but while one stays nothing moves (`App.tabs_seen`). A tab that has no room in the
   lines that are there comes with the next opening, and Favorites that Alt asks for take the place of the last one. All sources have

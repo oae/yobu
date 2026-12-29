@@ -71,6 +71,8 @@ pub struct Slot {
     /// The first of those that is drawn.
     pub top: u64 = 0
     pub button: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// On a small shelf: what its last words take, before which the buttons for the pointer stand.
+    pub tail: f64 = 0.0
 }
 fn Slot.still(s: Slot) -> bool { s.id == "" || s.off.still() && s.show.still() && s.press.still() && s.over_show.still() }
 /// How much of the card is there.
@@ -176,7 +178,7 @@ fn App.near(a: App) -> (u64, u64) {
 fn App.in_sight(a: App, along: f64, at: f64) -> bool {
     // Less than a pixel of it may be none (`App.row_box`).
     let from = along - at
-    from < a.spot.reach() - CLEAR * 2.0 - 1.0 && from + a.spot.pitch() - GAP > 1.0
+    from < a.spot.reach() - CLEAR * 2.0 - 1.0 && from + a.spot.pitch() - a.spot.gap > 1.0
 }
 
 /// Gives every place that shows a slot, and takes back the ones that left.
@@ -298,6 +300,7 @@ fn App.draw_on(mut a: App, i: u64, mut n: Node) -> bool needs { Sys } fails { st
     let w = a.spot.card_w
     let h = a.spot.card_h
     let item = a.items[at].clone()
+    if a.spot.floats() { return a.draw_near(i, item, mut n)? }
     if item.kind == APP { return a.draw_app(i, item, mut n)? }
     if item.kind == THREAD { a.draw_thread(i, item, mut n)?; return true }
     item.sensitive = covers(item, a.look.peek)
@@ -346,7 +349,8 @@ fn App.lay_card(mut a: App, i: u64, dx: f64, dy: f64, fade: f64, row: Rect) need
     // Nothing is left behind the upper one, least of all words that wait for their cover to go.
     let covered = a.slots[i].over_show.at == 1.0
     let card = a.slots[i].card
-    let low = if live && !covered { fade * show } else { 0.0 }
+    // The lines of a small shelf have no ground of their own.
+    let low = if live && !covered { fade * show * if a.spot.floats() { 1.0 - a.slots[i].over_show.at } else { 1.0 } } else { 0.0 }
     if !a.s.place(mut card, x, y, size, low, row) {
         if gone { low = 0.0 } else {
             // Drawn anew it has its words, and those are not for a cover that is still going.
@@ -432,6 +436,8 @@ fn App.light(mut a: App, id: str) {
     old.show.to = 0.0
     a.ring = new
     a.ring_was = old
+    // The buttons for the pointer stand beside what the chosen row says.
+    if a.spot.floats() { a.stale.bar = true }
 }
 fn App.step_rings(mut a: App, dt: f64) {
     let (bare, plain) = a.ring_shows(a.ring.id)
@@ -456,9 +462,11 @@ fn App.lay_edge(mut a: App, hot: f64, dx: f64, dy: f64, row: Rect) needs { Sys }
     let seen = if i is .Some(n) { hot * a.part_of(n) } else { 0.0 }
     let n = a.edge
     if !a.put_around(mut n, i, seen, 0.0, dx, dy, row) {
-        let k = a.s.sketch(a.spot.card_w, a.spot.card_h, a.scale)?
-        k.pen.outline(rect(0.0, 0.0, a.spot.card_w, a.spot.card_h), ROUND, a.look.theme.line, 1.0)
-        a.s.finish(k, mut n, a.spot.card_w, a.spot.card_h)
+        if a.spot.floats() { a.draw_row_ground(mut n, false)? } else {
+            let k = a.s.sketch(a.spot.card_w, a.spot.card_h, a.scale)?
+            k.pen.outline(rect(0.0, 0.0, a.spot.card_w, a.spot.card_h), ROUND, a.look.theme.line, 1.0)
+            a.s.finish(k, mut n, a.spot.card_w, a.spot.card_h)
+        }
         let _ = a.put_around(mut n, i, seen, 0.0, dx, dy, row)
     }
     a.edge = n
@@ -466,9 +474,14 @@ fn App.lay_edge(mut a: App, hot: f64, dx: f64, dy: f64, row: Rect) needs { Sys }
 fn App.lay_ring(mut a: App, mut r: Ring, marked: f64, dx: f64, dy: f64, row: Rect) needs { Sys } fails { std.os.Errno } {
     let i = a.slot_of(r.id)
     let part = if i is .Some(n) { marked * a.part_of(n) } else { 0.0 }
+    // What lies over the rows of a small shelf is no wider than they are, and it would look out at the sides.
+    if a.spot.floats() { part *= 1.0 - std.num.clamp(std.num.max(a.quiz.show.at, std.num.max(a.report.show.at, a.full.show.at)), 0.0, 1.0) }
     let seen = if r.line == 0.0 { 0.0 } else if r.show.to == 1.0 { part * (0.32 + 0.68 * ease(r.line)) } else { part * ease(r.line) }
-    let at = if a.look.motion == .Yobu { 1.0 } else { r.show.at }
-    if seen > 0.0 && r.painted != at || !a.put_around(mut r.node, i, seen, RING_OUT, dx, dy, row) {
+    let floats = a.spot.floats()
+    let out = if floats { RING_NEAR } else { RING_OUT }
+    let at = if a.look.motion == .Yobu || floats { 1.0 } else { r.show.at }
+    if floats { if !a.put_around(mut r.node, i, seen, out, dx, dy, row) || seen > 0.0 && r.painted != at { a.draw_row_ground(mut r.node, true)?; r.painted = at; let _ = a.put_around(mut r.node, i, seen, out, dx, dy, row) } }
+    else if seen > 0.0 && r.painted != at || !a.put_around(mut r.node, i, seen, RING_OUT, dx, dy, row) {
         let w = a.spot.card_w + RING_OUT * 2.0
         let h = a.spot.card_h + RING_OUT * 2.0
         let k = a.s.sketch(w, h, a.scale)?
@@ -485,8 +498,9 @@ fn App.lay_ring(mut a: App, mut r: Ring, marked: f64, dx: f64, dy: f64, row: Rec
     let lit = if plain && r.age + r.chip > 0.0 && !a.is_veiled(n) && !a.slots[n].marked { part } else { 0.0 }
     if r.stale && lit > 0.0 { r.stale = false; a.draw_key(mut r)? }
     let (x, y) = a.card_at(n)
-    let _ = a.s.place(mut r.key, x + a.spot.card_w - 16.0 - r.key.w + dx, y + 10.0 + dy, 1.0, lit, row)
-    lit *= ease(r.offers)
+    let (right, high) = a.key_in()
+    let _ = a.s.place(mut r.key, x + a.spot.card_w - right - r.key.w + dx, y + high + dy, 1.0, lit, row)
+    lit *= if floats { 0.0 } else { ease(r.offers) }
     if r.more_stale && lit > 0.0 { r.more_stale = false; a.draw_more(mut r.more, r.id, true, a.hand.at == .Acts(a.place_of(r.id)))? }
     let (fx, fy) = a.foot_at(n, r.more.w)
     let _ = a.s.place(mut r.more, fx + dx, fy + dy, 1.0, lit, row)
@@ -582,10 +596,11 @@ pub fn App.pick(mut a: App, index: u64, follow: bool) needs { Cairo, std.sys.Clo
         a.sight.chosen = .Some(if there || a.sight.lets(a.sel, id) { id.clone() } else { "" })
         let at = a.start(a.sel)
         // What the card with its ring leaves of the list, which is little on a low screen.
-        let long = a.spot.pitch() - GAP + CLEAR * 2.0
+        let long = a.spot.pitch() - a.spot.gap + CLEAR * 2.0
         let left = std.num.max(a.spot.reach() - long, 0.0)
-        let before = std.num.min(48.0, left / 2.0)
-        let low = at + long + std.num.min(GAP - CLEAR * 2.0 + 48.0, left - before) - a.spot.reach()
+        // The rows of a small shelf stand whole.
+        let before = if a.spot.floats() { 0.0 } else { std.num.min(48.0, left / 2.0) }
+        let low = at + long + (if a.spot.floats() { 0.0 } else { std.num.min(GAP - CLEAR * 2.0 + 48.0, left - before) }) - a.spot.reach()
         if a.scroll.to > at - before { a.roll_to(at - before) } else if a.scroll.to < low { a.roll_to(low) }
     }
     a.dirty = true
@@ -636,7 +651,7 @@ fn App.move_up(mut a: App) {
 /// Whether no other card is where that of slot `i` comes, or comes there too.
 fn App.is_clear(a: App, i: u64) -> bool {
     let quick = a.edits.quick
-    let room = a.spot.pitch() - if quick { GAP } else { 10.0 }
+    let room = a.spot.pitch() - if quick { a.spot.gap } else { std.num.min(10.0, a.spot.gap) }
     for k in 0..a.slots.len() {
         let x = a.slots[k]
         // In a series the one that came back first is further along, and does not wait for the next.
@@ -726,7 +741,7 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
     if gone.len() == 1 && how == .Refresh && !quick {
         let i = gone[0]
         let item = old[old_shown[a.slots[i].index]].clone()
-        if !says_itself(item) && a.open && a.reveal.still() && a.in_sight(a.along(i), a.scroll.at - shift) && a.slots[i].drawn && !item.placeholder && a.look.offer.asks != item.id {
+        if !says_itself(item) && !a.spot.floats() && a.open && a.reveal.still() && a.in_sight(a.along(i), a.scroll.at - shift) && a.slots[i].drawn && !item.placeholder && a.look.offer.asks != item.id {
             a.take_veil(i, Veil { marked: a.ring.id == item.id && a.ring.chip == 1.0, item: .Some(item), go: Clock { to: 1.0, time: a.look.pace.remove } })
         }
     }
@@ -750,6 +765,7 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
                 let made = a.items[a.shown[now]].created_at
                 if old[old_shown[was]].created_at != made && a.talk.seen.remove(a.slots[i].id) is .Some(s) { s.created = made; a.talk.seen.insert(a.slots[i].id.clone(), s) }
             }
+            if a.spot.floats() && was != now && (was < 9 || now < 9) { a.slots[i].fresh = false }
             a.slots[i].index = now
             // On the screen it is where it was, and goes on to where it was going.
             let by = a.start(was) - a.start(now) + shift

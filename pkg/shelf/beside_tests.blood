@@ -1,0 +1,187 @@
+/// The small shelf beside the pointer: where it stands, what a line says, and what the pointer and the keys do there.
+namespace yobu.shelf
+
+test "the small shelf stands beside the pointer, all of it on the screen" {
+    assert near_spot((1888.0, 1046.0), 1920.0, 1080.0).same(rect(1424.0, 542.0, 448.0, 492.0))
+    assert near_spot((700.0, 300.0), 1920.0, 1080.0).same(rect(716.0, 312.0, 448.0, 492.0))
+    for (w, h) in [(1366.0f64, 768.0f64), (1920.0, 1080.0), (4096.0, 1728.0), (1080.0, 1920.0), (800.0, 420.0)] {
+        for i in 0..41 { for n in 0..41 {
+            let p = ((w - 1.0) * i.to_f64() / 40.0, (h - 1.0) * n.to_f64() / 40.0)
+            let r = near_spot(p, w, h)
+            assert r.x >= SMALL_IN && r.y >= SMALL_IN && r.x + r.w <= w - SMALL_IN && r.y + r.h <= h - SMALL_IN
+            // What the pointer is on stays to see wherever there is room for that.
+            assert !r.has(p.0, p.1) || h < 800.0
+        } }
+        let (wide, high) = small_size(w, h)
+        for banner in [false, true] {
+            let s = Spot.small(wide + AROUND * 2.0, high + AROUND * 2.0, banner)
+            let rows = (s.list.h - CLEAR * 2.0 + LINE_GAP) / (LINE_H + LINE_GAP)
+            assert rows == rows.round() && rows >= 1.0 && (high < SMALL_H || rows == if banner { 7.0 } else { 9.0 })
+            assert s.card_h == LINE_H && s.list.y + s.list.h - CLEAR <= if banner { s.banner.y } else { s.foot.y }
+            assert (!banner || s.banner.y + s.banner.h <= s.foot.y) && s.foot.y + s.foot.h == s.body.y + s.body.h && s.tabs.y > s.head.y + s.head.h
+        }
+    }
+}
+test "a line has the first words of a clip, or those that are searched for" {
+    assert line_about("\n  \n   first  \nsecond", "", false) == "first" && line_about("", "a", false) == ""
+    let long = "one\n${"two ".repeat(200)}harbour master\nthree"
+    assert line_about(long, "one", false) == "one"
+    let near = line_about(long, "HARBOUR", false)
+    assert near.starts_with("…") && near.contains("harbour master three") && near.len() < 500
+    // Letters of several bytes are not cut in two.
+    assert line_about("ğüş".repeat(300), "", false).len() <= 400 && line_about("a\n${"ğüş".repeat(300)}z", "z", false).contains("z")
+}
+test "a line of the settings that says nothing for the shape is not there" {
+    for key in ["edge", "size", "follow", "monitor"] { assert is_beside_the_point(.Beside, key) && !is_beside_the_point(.Along, key) }
+    assert is_beside_the_point(.Along, "beside") && !is_beside_the_point(.Beside, "beside") && !is_beside_the_point(.Beside, "paste") && !is_beside_the_point(.Beside, "shape")
+}
+
+fn Rect.same(r: Rect, o: Rect) -> bool { r.x == o.x && r.y == o.y && r.w == o.w && r.h == o.h }
+/// The same shelf, called beside the pointer at 700, 300.
+fn Desk.by_pointer(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    d.a.cfg.shape = "cursor"
+    d.a.s.screens[0].w = 1920.0
+    d.a.s.screens[0].h = 1080.0
+    d.a.tear_down()
+    d.a.open = false
+    d.a.pointer = .Some((700.0, 300.0))
+    d.a.show("made-up", std.sys.Clock.now())?
+    let got: Vec<Input> = []
+    d.a.s.sized(d.a.root, SMALL_W + AROUND * 2.0, SMALL_H + AROUND * 2.0, mut got)
+    for e in got { d.a.take(e)? }
+    let _ = d.rest()?
+    assert d.a.spot.floats() && d.a.spot.body.same(rect(AROUND, AROUND, SMALL_W, SMALL_H))
+}
+/// What the line of the item at `index` says.
+fn Desk.line(d: Desk, index: u64) -> str needs { Sys } {
+    let item = d.a.items[index].clone()
+    item.sensitive = covers(item, d.a.look.peek)
+    d.a.words_on(item, .None, false).text
+}
+fn Desk.on_foot(d: Desk, does: str) -> (f64, f64) {
+    for s in d.a.foot.spots { if s.1 == does { return (d.a.spot.foot.x + s.0.x + s.0.w / 2.0, d.a.spot.foot.y + s.0.y + s.0.h / 2.0) } }
+    (0.0, 0.0)
+}
+
+/// Clips: the rows, a hidden one, the last line, and clicks beside the shelf.
+fn clips_beside(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.by_pointer()?
+    d.say(dozen())?
+    let _ = d.rest()?
+    assert d.a.slot_of(SECRET) is .Some(_) && d.a.slot_of("4") is .Some(_) && d.a.parts.foot.strength() == OPAQUE
+    assert d.line(0) == "Hidden content" && d.line(1) == "Made-up words 1" && d.line(3) == "notes.txt"
+    // The first is a hidden one: it is shown and hidden again from the last line.
+    assert d.a.foot.id == SECRET && d.a.foot.said.contains("Private") && !d.a.foot.said.contains("harbour")
+    let _ = d.click(d.on_foot("show").0, d.on_foot("show").1)?
+    d.pass(0.6)?
+    assert d.a.look.peek == SECRET && d.line(0) == "password=harbour-otter"
+    let _ = d.click(d.on_foot("hide").0, d.on_foot("hide").1)?
+    d.pass(0.6)?
+    assert d.a.look.peek == "" && d.line(0) == "Hidden content"
+    // The keys go down the rows, and the chosen one is always whole.
+    for n in 0u64..11 {
+        d.press(Key { sym: DOWN })?
+        let _ = d.rest()?
+        let box = d.a.box_of(n + 1)
+        assert d.a.sel == n + 1 && box.y >= d.a.spot.list.y + CLEAR - 0.5 && box.y + box.h <= d.a.spot.list.y + d.a.spot.list.h - CLEAR + 0.5 && d.a.foot.id == d.a.items[n + 1].id
+    }
+    // The buttons for the pointer stand before what the line says at its end.
+    let b = d.a.box_of(8)
+    d.a.take(.Move { root: d.a.root, x: b.x + 60.0, y: b.y + 17.0 })?
+    d.pass(0.6)?
+    let r = d.a.deed_box(d.a.bar.len() - 1)
+    assert d.a.bar.len() > 1 && r.w == DEED_NEAR && r.x + r.w < b.x + b.w && r.y >= b.y && r.y + r.h <= b.y + b.h
+    assert d.click(b.x + 60.0, b.y + 17.0)? == "paste ${d.a.items[8].id}"
+}
+fn clicks_beside(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.by_pointer()?
+    d.say(dozen())?
+    let _ = d.rest()?
+    // Between its rows nothing happens, in its shadow it closes.
+    let _ = d.click(d.a.spot.body.x + 4.0, d.a.spot.body.y + 200.0)?
+    assert d.a.open
+    let _ = d.click(d.a.spot.body.x - 10.0, d.a.spot.body.y + 200.0)?
+    assert !d.a.open
+}
+/// Applications: where an entry is from stands on its line whatever else does, and what it offers opens over the rows.
+fn apps_beside(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_apps(dir)?
+    d.by_pointer()?
+    d.a.enter_source(1, "")?
+    let (list, apps) = harbour("")
+    apps[2].windows = 2
+    apps[2].own = 1
+    apps[4].own = 2
+    d.apps(list, "two", apps)?
+    let _ = d.rest()?
+    assert d.a.at_apps()
+    let told: u64 = 0
+    for item in d.a.items.clone() {
+        let .Some(c) = d.a.app_drawn(item.id) else { assert false; return }
+        if c.own == 0 { continue }
+        for chosen in [false, true] {
+            let s = d.a.app_strip(item, chosen)
+            assert s.sign == ORIGINS[c.own.to_u64()].0 && s.dot == 20.0 && s.w < d.a.spot.card_w - 100.0
+            s.drop()
+        }
+        told += 1
+    }
+    assert told > 0
+    let _ = d.told()
+    d.press(Key { sym: 0x6b, ctrl: true })?
+    let _ = d.rest()?
+    assert d.a.acts.id != "" && d.a.parts.acts.strength() == OPAQUE
+    let box = d.a.acts_box(0)
+    assert d.a.spot.body.has(box.x, box.y) && box.y + box.h <= d.a.spot.foot.y
+    // Only what stands in the box is meant now.
+    let row = d.a.act_row(1, false)
+    assert d.a.on_acts(box.x + row.x + 20.0, box.y + row.y + 20.0) != .Nothing && d.a.on_acts(d.a.spot.list.x + 20.0, d.a.spot.list.y + 20.0) == .Nothing
+    d.press(Key { sym: ESCAPE })?
+    let _ = d.rest()?
+    assert d.a.acts.id == "" && d.a.open && d.a.parts.acts.strength() == 0
+    d.press(Key { sym: RETURN })?
+    d.heard()?
+    assert d.told() != ""
+    // Why it did not start stands in the last line.
+    d.started(yobu.base.APP_FAILED)?
+    let _ = d.rest()?
+    if d.a.launch.said != "" { assert d.a.foot.said.contains(yobu.base.APP_FAILED) }
+}
+/// The question of an agent has all of the room below the search field.
+fn question_beside(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_threads(dir, "on", ["b done tides Count the boats"])?
+    d.by_pointer()?
+    d.a.enter_source(1, "")?
+    d.asks("r1", ["colour", "note"])?
+    d.a.pick(0, true)
+    let _ = d.rest()?
+    d.press(Key { sym: RETURN })?
+    d.settled()?
+    assert d.a.quiz.open && d.a.quiz.at.same(d.a.spot.over_rows()) && d.a.parts.foot.strength() == 0 && d.a.ring.node.strength() == 0
+    let _ = d.sent()
+    let out = d.taps([0x31, RETURN, RETURN, RETURN])?
+    assert out.contains("a [") && d.a.open
+}
+fn small(which: u64) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which { 0 => clips_beside(dir)?, 1 => clicks_beside(dir)?, 2 => apps_beside(dir)?, _ => question_beside(dir)? }
+    }
+}
+test "the rows of a small shelf say what a clip is, and nothing of a hidden one" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { small(0)? }
+}
+test "a click beside a small shelf closes it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { small(1)? }
+}
+test "the line of an application on a small shelf says where its entry is from" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { small(2)? }
+}
+test "the question of an agent is answered on a small shelf" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { small(3)? }
+}

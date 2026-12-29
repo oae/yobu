@@ -90,14 +90,15 @@ fn App.note_apps(a: App, mut s: Sight) {
         if i is .Some(i) && a.slots[i].drawn && a.slots[i].app is .Some(c) {
             s.apps.push(Meant { id: id.clone(), digest: c.digest.clone(), deed: c.deed() })
             // Half of it is there.
-            if a.slots[i].offers && (a.slots[i].over_show.at - a.slots[i].over_show.to).abs() <= 0.5 {
+            let floats = a.spot.floats()
+            if a.slots[i].offers && if floats { a.menu_show.at >= 0.5 } else { (a.slots[i].over_show.at - a.slots[i].over_show.to).abs() <= 0.5 } {
                 s.offers = id.clone()
                 s.top = a.slots[i].top
-                let fit = rows_fit(a.spot.card_h, c.own > 0, c.acts.len())
+                let fit = a.acts_fit(c.own > 0, c.acts.len())
                 for n in 0..fit {
                     if s.top + n >= c.acts.len() { break }
-                    let r = row_rect(a.spot.card_w, a.spot.card_h, n, fit < c.acts.len())
-                    s.rows.push((rect(r.x, r.y, r.w, ROW_STEP), c.acts[s.top + n].id.clone()))
+                    let r = a.act_row(n, fit < c.acts.len())
+                    s.rows.push((rect(r.x, r.y, r.w, if floats { MENU_ROW } else { ROW_STEP }), c.acts[s.top + n].id.clone()))
                 }
             }
         } else { for x in a.sight.apps { if x.id == id { s.apps.push(x.clone()) } } }
@@ -121,7 +122,7 @@ fn App.want_icon(mut a: App, id: str) needs { Sys } {
     a.ask_icon(key)
 }
 fn App.ask_icon(mut a: App, key: str) needs { Sys } {
-    let side = (measure(a.spot.card_h).pic * a.scale).round().to_u32()
+    let side = ((if a.spot.floats() { LEAD_W } else { measure(a.spot.card_h).pic }) * a.scale).round().to_u32()
     a.ask_lens(yobu.base.PreviewAsk { name: key[ICON.len()..].clone(), id: key.clone(), kind: "icon", w: side, h: side })
 }
 
@@ -366,7 +367,7 @@ fn App.draw_app(mut a: App, i: u64, item: yobu.base.Item, mut n: Node) -> bool n
             p.show(l, 62.0, m.title + 14.0 - l.h / 2.0)
             l.drop()
         }
-        a.draw_acts(p, t, c.acts, c.own > 0)
+        a.draw_act_rows(p, t, c.acts, c.own > 0, t.raised, w - 15.0)
         let about = p.lay("Choose an action", BUTTON.in_color(t.muted), [])
         p.show(about, 16.0, foot - about.h / 2.0)
         about.drop()
@@ -420,6 +421,9 @@ fn Pen.status(p: Pen, t: yobu.base.Colors, windows: u32, end: f64, mid: f64, sli
     l.drop()
     l.w + WINDOW_DOT
 }
+/// The most that the name of a source takes on a line.
+const THERE_W: f64 = 64.0
+const SMALL_AGE: Type = Type { px: 12.0, weight: 500 }
 /// The dot before that, with its gap.
 const WINDOW_DOT: f64 = 12.0
 /// Words with a mark on a ground of their own, `high`, around `x` and `mid`.
@@ -446,30 +450,30 @@ fn App.found_by(a: App, id: str, typed: str) -> str {
     if a.sources[from].list is .Some(l) { std.text.join(l.found_by(line, typed), " · ") } else { "" }
 }
 /// What it offers, one below the other, and how far that is rolled when not all of it shows.
-fn App.draw_acts(mut a: App, p: Pen, t: yobu.base.Colors, acts: Vec<yobu.base.AppAct>, noted: bool) needs { Sys } {
-    let w = a.spot.card_w
-    let h = a.spot.card_h
-    let fit = rows_fit(h, noted, acts.len())
+/// `lit`: the ground below the pointer. `bar`: where that stands.
+fn App.draw_act_rows(mut a: App, p: Pen, t: yobu.base.Colors, acts: Vec<yobu.base.AppAct>, noted: bool, lit: u32, bar: f64) needs { Sys } {
+    let near = a.spot.floats()
+    let fit = a.acts_fit(noted, acts.len())
     let more = fit < acts.len()
     for n in 0..fit {
         let at = a.acts.top + n
         if at >= acts.len() { break }
-        let r = row_rect(w, h, n, more)
+        let r = a.act_row(n, more)
         let marked = at == a.acts.at
         let on = a.hand.at == .Act(at)
-        if marked || on { p.fill(r, round(12.0), if marked { t.hover } else { t.raised }) }
-        p.mark(mut a.look.icons, "arrow", rect(r.x + 12.0, r.y + 13.0, 18.0, 18.0), if marked { t.text } else { t.accent_text })
+        if marked || on { p.fill(r, round(12.0), if marked { if near { t.changed() } else { t.hover } } else { lit }) }
+        p.mark(mut a.look.icons, "arrow", rect(r.x + 12.0, r.y + (r.h - 18.0) / 2.0, 18.0, 18.0), if marked { t.text } else { t.accent_text })
         let l = p.lay(acts[at].title, Type { px: 15.0, weight: 500, color: t.text, width: r.w - 79.0 }, [])
-        p.show(l, r.x + 40.0, r.y + ROW_H / 2.0 - l.h / 2.0)
+        p.show(l, r.x + 40.0, r.y + r.h / 2.0 - l.h / 2.0)
         l.drop()
-        if marked { p.mark(mut a.look.icons, "enter", rect(r.x + r.w - 29.0, r.y + 13.5, 17.0, 17.0), t.text) }
+        if marked { p.mark(mut a.look.icons, "enter", rect(r.x + r.w - 29.0, r.y + (r.h - 17.0) / 2.0, 17.0, 17.0), t.text) }
     }
     if !more { return }
-    let tall = fit.to_f64() * ROW_STEP - 2.0
-    let y = row_rect(w, h, 0, true).y
+    let tall = fit.to_f64() * (if near { MENU_ROW } else { ROW_STEP }) - 2.0
+    let y = a.act_row(0, true).y
     let thumb = std.num.max((tall * fit.to_f64() / acts.len().to_f64()).round(), 16.0)
-    p.fill(rect(w - 15.0, y, 3.0, tall), round(1.5), alpha(t.line, 0.48))
-    p.fill(rect(w - 15.0, y + ((tall - thumb) * a.acts.top.to_f64() / (acts.len() - fit).to_f64()).round(), 3.0, thumb), round(1.5), t.soft)
+    p.fill(rect(bar, y, 3.0, tall), round(1.5), alpha(t.line, 0.48))
+    p.fill(rect(bar, y + ((tall - thumb) * a.acts.top.to_f64() / (acts.len() - fit).to_f64()).round(), 3.0, thumb), round(1.5), t.soft)
 }
 
 /// The end of the first line of its card when it is the chosen one (`chosen`), or below the pointer.
@@ -480,17 +484,23 @@ fn App.app_strip(a: App, item: yobu.base.Item, chosen: bool) -> Strip needs { Sy
     let windows: u32 = if c is .Some(x) { x.windows } else { 0 }
     let does = if busy { if a.launch.going { "Switching…" } else { "Starting…" } } else if c is .Some(x) { deed_name(x.deed()) } else { "" }
     let (mark, ground, ink) = if busy { ("clock", t.raised, t.text) } else if chosen { ("enter", t.accent, t.on_accent) } else { ("", t.changed(), t.accent_text) }
-    let age = lay(a.s.fonts, status_of(windows, is_slim(a.spot.card_w)), SMALL.in_color(t.soft), [])
+    let near = a.spot.floats()
+    // What its entry is has to be read before it is started, and only here nothing ever lies over it.
+    let own: u32 = if near && c is .Some(x) && x.own < 3 { x.own } else { 0 }
+    let says = if own > 0 { ORIGINS[own.to_u64()].1.clone() } else if near && a.at_all() { a.short_there(item) } else { status_of(windows, is_slim(a.spot.card_w)) }
+    let age = lay(a.s.fonts, says, (if near { SMALL_AGE.within(if own > 0 { 200.0 } else { THERE_W }, 1) } else { SMALL }).in_color(if own > 0 { t.accent_text } else { t.soft }), [])
+    if near { t.card = a.row_ground(chosen) }
     let l = lay(a.s.fonts, does, TOLD_OF.in_color(ink), [])
     let chip = (if mark == "" { 17.0 } else { 37.0 } + l.w).ceil()
-    let dot = if windows > 0 { WINDOW_DOT } else { 0.0 }
-    a.with_rest(Strip { age, does: l, w: (SOFT + dot + age.w + 9.0).ceil() + chip, chip, t, mark, ground, dot }, does, t.soft)
+    let dot = if own > 0 { 20.0 } else if windows > 0 { WINDOW_DOT } else { 0.0 }
+    a.with_rest(Strip { age, does: l, w: (SOFT + dot + age.w + 9.0).ceil() + chip, chip, t, mark, ground, dot, sign: if own > 0 { ORIGINS[own.to_u64()].0.clone() } else { "" } }, does, t.soft)
 }
 /// Whether the application `id` is on its way.
 fn App.starts(a: App, id: str) -> bool { a.launch.busy && a.launch.id == id }
 /// Whether the card with the bright line says nothing at the end of its first line, and whether it has no use for the button of `Ring.more`.
 fn App.ring_shows(a: App, id: str) -> (bool, bool) {
     if a.card_kind(id) != .App { return (false, true) }
+    if a.spot.floats() { return (false, true) }
     let acts = if a.app_drawn(id) is .Some(c) { !c.acts.is_empty() } else { false }
     (a.acts.id == id, !acts)
 }
@@ -519,7 +529,7 @@ fn App.mark_more(mut a: App, p: Pen, item: yobu.base.Item) needs { Sys } {
 /// What lies on the card of an application below the pointer: the same as on the chosen one, but without the keys.
 fn App.draw_pointed(mut a: App, item: yobu.base.Item, index: u64) needs { Sys } fails { std.os.Errno } {
     a.bar = []
-    if a.app_drawn(item.id) is .Some(c) && !c.acts.is_empty() {
+    if !a.spot.floats() && a.app_drawn(item.id) is .Some(c) && !c.acts.is_empty() {
         a.bar.push(MORE.clone())
         let n = a.parts.bar
         a.draw_more(mut n, item.id, false, a.hand.at == .Acts(index))?
@@ -543,6 +553,7 @@ fn App.pointed(a: App, i: u64) -> f64 { if a.tells(i) && a.slots[i].id == a.ring
 
 /// What is on the card at place `index` at `x`, `y`.
 fn App.on_app(a: App, index: u64, x: f64, y: f64) -> Spotted {
+    if a.spot.floats() { return .Card(index) }
     let box = a.box_of(index)
     let .Some(i) = a.slot_at(index) else { return .Card(index) }
     let .Some(c) = a.slots[i].app else { return .Card(index) }
@@ -557,11 +568,12 @@ fn App.on_acts(a: App, x: f64, y: f64) -> Spotted {
     let index = a.place_of(a.acts.id)
     let .Some(i) = a.slot_at(index) else { return .Nothing }
     let .Some(c) = a.slots[i].app else { return .Nothing }
-    let box = a.box_of(index)
-    if !box.has(x, y) || !a.spot.list.has(x, y) { return .Nothing }
+    let floats = a.spot.floats()
+    let box = a.acts_box(index)
+    if !box.has(x, y) || !floats && !a.spot.list.has(x, y) { return .Nothing }
     if !a.slots[i].offers { return .Shut }
     let r = a.slots[i].button
-    if rect(box.x + r.x, box.y + r.y, r.w, r.h).has(x, y) { return .Back }
+    if !floats && rect(box.x + r.x, box.y + r.y, r.w, r.h).has(x, y) { return .Back }
     // The rows as they were to see, not as they are rolled since.
     let s = a.seen()
     if s.offers != a.acts.id { return .Shut }
@@ -611,7 +623,8 @@ fn App.down_right(mut a: App) needs { Sys } fails { std.os.Errno } {
 
 /// The card of `id` fades to what it shows from now on.
 fn App.turn_app(mut a: App, id: str) {
-    if a.slot_of(id) is .Some(i) { a.slots[i].turns = a.slots[i].drawn }
+    // A line of a small shelf stays, and what it offers stands in a box of its own.
+    if a.slot_of(id) is .Some(i) { if a.spot.floats() { a.slots[i].fresh = false } else { a.slots[i].turns = a.slots[i].drawn } }
     a.ring.stale = true
     a.ring.more_stale = true
     a.stale.bar = true
@@ -623,7 +636,7 @@ fn App.open_acts(mut a: App, id: str) needs { Sys } fails { std.os.Errno } {
     if i == AWAY || a.launch.busy || a.acts.id == id { return }
     let .Some(c) = a.app_drawn(id) else { return }
     if c.acts.is_empty() { return }
-    if a.spot.card_h < LOWEST { a.tell(NO_ROOM)?; return }
+    if a.spot.card_h < LOWEST && !a.spot.floats() { a.tell(NO_ROOM)?; return }
     a.unsay()
     a.pick(i, true)
     a.acts = Acts { id: id.clone(), typing: a.typing }
@@ -648,7 +661,7 @@ fn App.drop_acts(mut a: App) needs { std.sys.Clock } {
 /// Marks action `at`, which comes to be seen.
 fn App.mark_act(mut a: App, at: u64) needs { std.sys.Clock } {
     let .Some(c) = a.app_drawn(a.acts.id) else { return }
-    let fit = rows_fit(a.spot.card_h, c.own > 0, c.acts.len())
+    let fit = a.acts_fit(c.own > 0, c.acts.len())
     a.acts.at = std.num.min(at, c.acts.len() - 1)
     a.acts.top = std.num.clamp(a.acts.top, a.acts.at + 1 - std.num.min(fit, a.acts.at + 1), a.acts.at)
     a.acts.roll = a.acts.top.to_f64()
@@ -659,7 +672,7 @@ fn App.mark_act(mut a: App, at: u64) needs { std.sys.Clock } {
 /// The wheel or the fingers roll them by whole ones.
 fn App.roll_acts(mut a: App, by: f64) needs { std.sys.Clock } {
     let .Some(c) = a.app_drawn(a.acts.id) else { return }
-    a.acts.roll = std.num.clamp(a.acts.roll + by, 0.0, (c.acts.len() - rows_fit(a.spot.card_h, c.own > 0, c.acts.len())).to_f64())
+    a.acts.roll = std.num.clamp(a.acts.roll + by, 0.0, (c.acts.len() - a.acts_fit(c.own > 0, c.acts.len())).to_f64())
     let top = a.acts.roll.round().to_u64()
     if top == a.acts.top { return }
     a.acts.top = top
@@ -688,7 +701,7 @@ fn App.press_acts(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
             if k.again { return }
             if k.ctrl { if a.meant(a.acts.id) is .Some(m) { a.start_app(m.anew())? }; return }
             // Rolled out of sight, it is shown first.
-            if a.acts.at < a.acts.top || a.acts.at >= a.acts.top + rows_fit(a.spot.card_h, c.own > 0, c.acts.len()) { a.mark_act(a.acts.at); return }
+            if a.acts.at < a.acts.top || a.acts.at >= a.acts.top + a.acts_fit(c.own > 0, c.acts.len()) { a.mark_act(a.acts.at); return }
             if a.act_meant(a.acts.at) is .Some(m) { a.start_app(m)? }
         }
         _ => {}
@@ -710,7 +723,7 @@ fn App.start_app(mut a: App, m: Meant) needs { Sys } fails { std.os.Errno } {
     if a.launch.busy || !a.open { return }
     let .Some((from, line)) = a.line_of(m.id) else { return }
     let .Some(list) = a.sources[from].list else { return }
-    if a.spot.card_h < LOWEST { a.tell(NO_ROOM)?; return }
+    if a.spot.card_h < LOWEST && !a.spot.floats() { a.tell(NO_ROOM)?; return }
     let app = list.text(line).to_owned()
     a.close_acts()
     a.unsay()

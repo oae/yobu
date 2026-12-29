@@ -189,6 +189,8 @@ const HIGH: f64 = 680.0
 /// Whether the shelf, which lies above every window, leaves the settings free.
 fn App.has_room(a: App) -> bool {
     let .Some(i) = a.target() else { return true }
+    // The small one would come up wherever the pointer is.
+    if form_of(a.conf().shape) == .Beside { return false }
     let x = a.s.screens[i]
     let edge = edge_of(a.conf().edge)
     let scale = if a.prefs.w > 0.0 { a.prefs.scale } else { a.scale }
@@ -248,7 +250,7 @@ fn App.wear(mut a: App, move draft: Option<yobu.base.Config>) needs { Sys } fail
     let was = a.conf()
     a.draft = draft
     let now = a.conf()
-    let there = was.edge != now.edge || was.follow_focused_monitor != now.follow_focused_monitor || was.monitor != now.monitor
+    let there = was.shape != now.shape || was.edge != now.edge || was.follow_focused_monitor != now.follow_focused_monitor || was.monitor != now.monitor
     if there && a.prefs.root != 0 { if a.has_room() { a.show("", std.sys.Clock.now())? } else { a.hide() } }
     if there || was.theme_source != now.theme_source || was.theme != now.theme || was.url_preview != now.url_preview { a.dress()? }
 }
@@ -707,7 +709,7 @@ fn App.stops(a: App) -> Vec<Place> {
             .Tiles => for x in a.tile_stops(piece) { all.push(x) }
             .Number => { if a.prefs.lines[piece - LINES].key == "size" { all.push(Place { piece, cell: 3 }) }; all.push(Place { piece, cell: 1 }) }
             .Picks => all.push(Place { piece, cell: a.picked() })
-            .Edges | .Choice => all.push(Place { piece, cell: a.choices(a.prefs.lines[piece - LINES].key).index_of(a.prefs.pieces[piece].says) ?? 0 })
+            .Shapes | .Edges | .Choice => all.push(Place { piece, cell: a.choices(a.prefs.lines[piece - LINES].key).index_of(a.prefs.pieces[piece].says) ?? 0 })
             .Deeds => for cell in 0..a.prefs.pieces[piece].cells.len() { if a.prefs.has_cell(piece, cell) { all.push(Place { piece, cell }) } }
             _ => {}
         }
@@ -754,7 +756,7 @@ fn Prefs.home(p: Prefs) -> u64 { if p.page < PAGES.len() && (p.page < LISTED || 
 fn Prefs.has_cell(p: Prefs, piece: u64, cell: u64) -> bool { cell < p.pieces[piece].cells.len() && p.pieces[piece].cells[cell].w > 0.0 }
 /// Whether the arrows go from one to the next.
 fn Kind.is_row(k: Kind) -> bool { k == .Entry || k == .Rank }
-fn Kind.is_choice(k: Kind) -> bool { k == .Edges || k == .Choice || k == .Picks }
+fn Kind.is_choice(k: Kind) -> bool { k == .Shapes || k == .Edges || k == .Choice || k == .Picks }
 /// What kind of line a piece is; `Heading`, which does nothing, for the ones that are none.
 fn Prefs.kind(p: Prefs, piece: u64) -> Kind { if piece >= LINES && piece - LINES < p.lines.len() { p.lines[piece - LINES].kind } else { .Heading } }
 fn Prefs.is_field(p: Prefs, at: Place) -> bool { at.piece == SEARCH || p.kind(at.piece) == .Apps || p.kind(at.piece) == .Number && at.cell == 1 }
@@ -762,7 +764,7 @@ fn Prefs.is_field(p: Prefs, at: Place) -> bool { at.piece == SEARCH || p.kind(at
 fn Prefs.is_off(p: Prefs, piece: u64) -> bool {
     // The row of a page opens it, and its heading has the way back, whatever their switch does.
     let kind = p.kind(piece)
-    if kind == .Heading || kind == .Entry || kind == .Gate { return false }
+    if kind == .Heading || kind == .Entry || kind == .Gate || kind == .Fact { return false }
     let key = p.lines[piece - LINES].key.clone()
     is_idle(p.conf, key) || (key == "mode" || key == "motion") && p.gallery.on_paper(p.conf)
 }
@@ -896,7 +898,7 @@ fn App.click_line(mut a: App, i: u64, cell: u64) needs { Sys } fails { std.os.Er
             if line.key == "opens" && a.source_named(value) == .Some(a.first_source()) { value = "" }
             let _ = word(mut a.prefs.conf, line.key, .Some(value))
         }
-        .Edges => { let _ = word(mut a.prefs.conf, line.key, .Some(a.choices(line.key).get_cloned(cell) ?? "")) }
+        .Shapes | .Edges => { let _ = word(mut a.prefs.conf, line.key, .Some(a.choices(line.key).get_cloned(cell) ?? "")) }
         .Deeds => { if cell == 2 { a.ask_about(.Wipe) } else { a.vision(if cell == 0 { "reindex" } else { "cancel" }) }; return }
         .Tiles => { a.click_tile(line.first + cell / PARTS, cell % PARTS)?; return }
         .Add => { a.paste_theme()?; return }
@@ -915,6 +917,7 @@ fn App.toggle(mut a: App, key: str) needs { Sys } fails { std.os.Errno } {
 fn App.choices(a: App, key: str) -> Vec<str> {
     match key {
         "tone" => ["0", "1", "2", "3", "4", "5"]
+        "shape" => ["edge", "cursor"]
         "edge" => ["top", "right", "bottom", "left"]
         "mode" => ["desktop", "light", "dark"]
         "motion" => ["theme", "yobu"]
@@ -1039,7 +1042,7 @@ fn App.says(mut a: App, piece: u64) -> str {
         .Rank => "${a.ranks(line)}"
         .More => "${a.prefs.more}"
         .Number => "${line.number(mut a.prefs.conf)} ${line.unit}${if line.key == "size" && amount(mut a.prefs.conf, line.key, .None) == 0 { " auto" } else { "" }}".trim()
-        .Edges | .Choice => {
+        .Shapes | .Edges | .Choice => {
             if line.key == "tone" { return "${if a.row_named(EMOJI) is .Some(x) { x.tone } else { 0 }}" }
             let now = word(mut a.prefs.conf, line.key, .None)
             if line.key == "opens" { return a.sources[a.source_named(now) ?? a.first_source()].card.name.clone() }

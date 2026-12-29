@@ -10,6 +10,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 #include <shlobj.h>
 #include <wincred.h>
 #include <wincodec.h>
@@ -52,6 +53,7 @@ static bool exe_of(DWORD pid, Exe &e) {
 }
 static const wchar_t *last_of(const wchar_t *path) { const wchar_t *n = wcsrchr(path, L'\\'); return n ? n + 1 : path; }
 static BOOL CALLBACK other(HWND h, LPARAM p) { DWORD pid = 0; GetWindowThreadProcessId(h, &pid); DWORD *x = (DWORD *)p; if (pid && pid != x[0]) { x[1] = pid; return FALSE; } return TRUE; }
+static double scale_of(HMONITOR m) { UINT x = 96, y = 96; GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &x, &y); return x / 96.0; }
 /// The program a window belongs to. An application of the store sits in a frame of another program.
 static DWORD pid_of(HWND h) {
     DWORD x[2] = { 0, 0 }; GetWindowThreadProcessId(h, x); Exe e;
@@ -102,11 +104,18 @@ extern "C" long long yobu_desk_ask(const char *what, u64 n, char *out, u64 room)
     }
     else if (n == 9 && !memcmp(what, "j/clients", 9)) { put(o, "["); Many m = { &o, 0 }; EnumWindows(each_window, (LPARAM)&m); put(o, "]"); }
     else if (n == 10 && !memcmp(what, "j/monitors", 10)) {
-        // The one with the pointer.
+        // The one with the pointer, as large as its taskbar leaves it.
         POINT p = {}; GetCursorPos(&p); HMONITOR m = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY);
-        MONITORINFOEXW i; i.cbSize = sizeof i; put(o, "[{\"focused\":true,\"name\":\"");
+        MONITORINFOEXW i = {}; i.cbSize = sizeof i; put(o, "[{\"focused\":true,\"name\":\"");
         if (GetMonitorInfoW(m, &i)) for (wchar_t *c = i.szDevice; *c; c++) { char t = (char)*c; if (t != '\\' && t != '.') put(o, &t, 1); }
-        put(o, "\"}]");
+        char t[160]; const RECT &r = i.rcWork; snprintf(t, sizeof t, "\",\"x\":0,\"y\":0,\"width\":%ld,\"height\":%ld,\"scale\":%.4f}]", r.right - r.left, r.bottom - r.top, scale_of(m)); put(o, t);
+    } else if (n == 11 && !memcmp(what, "j/cursorpos", 11)) {
+        POINT p = {}; if (!GetCursorPos(&p)) { put(o, "{}"); } else {
+            HMONITOR m = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY); MONITORINFO i = {}; i.cbSize = sizeof i; GetMonitorInfoW(m, &i); const RECT &r = i.rcWork; double k = scale_of(m);
+            // Over the taskbar it counts as at the end of what is beside that.
+            long x = p.x < r.left ? r.left : p.x >= r.right ? r.right - 1 : p.x, y = p.y < r.top ? r.top : p.y >= r.bottom ? r.bottom - 1 : p.y;
+            char t[80]; snprintf(t, sizeof t, "{\"x\":%ld,\"y\":%ld}", (long)((x - r.left) / k), (long)((y - r.top) / k)); put(o, t);
+        }
     } else put(o, "{}");
     size_t k = o.n < room ? o.n : 0; memcpy(out, o.b, k); free(o.b); return (long long)k;
 }

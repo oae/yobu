@@ -1,0 +1,213 @@
+/// The rows of the small shelf: each is one line with a number, a picture or a mark, words, and at its end the age and what Enter does.
+namespace yobu.shelf
+
+const LINE_IN: f64 = 9.0
+const NUMBER_W: f64 = 18.0
+const LEAD_W: f64 = 22.0
+/// What stands on such a line: the words, whether they are code, and what is said behind them.
+struct Words { text: str, mono: bool = false, soft: bool = false, bad: bool = false, more: str = "", tints: Vec<Tint> = [] }
+
+/// The first line of `s` with something on it, or where the words begin that are searched for when they are further down.
+fn line_about(s: str, words: str, code: bool) -> str {
+    let first = ""
+    for line in s.lines() { if line.trim() != "" { first = line.trim().clone(); break } }
+    // Nobody sees more than that of a long one.
+    first = first[0..first.floor_char_boundary(std.num.min(first.len(), 400))].clone()
+    if words == "" { return first }
+    let low = std.text.ascii_lower_str(s)
+    let near = std.text.ascii_lower_str(first)
+    for word in std.text.ascii_lower_str(words).split(" ") {
+        if word == "" { continue }
+        if (near.find(word) ?? AWAY) < 40 { continue }
+        let at = low.find(word) ?? AWAY
+        if at == AWAY { continue }
+        let from = shortly_before(s, at, code)
+        let part = s[from..s.floor_char_boundary(std.num.min(from + 400, s.len()))].clone()
+        let rest = part.replace("\n", " ").trim().clone()
+        return if from == 0 { rest } else { "…$rest" }
+    }
+    first
+}
+/// How wide a line's words may be so that nothing lies over them, also on the chosen one.
+fn App.line_room(a: App) -> f64 { a.spot.card_w - LINE_IN * 2.0 - NUMBER_W - LEAD_W - 18.0 - if a.at_all() { 170.0 } else { 112.0 } }
+/// Whether the words of an entry stand on its line whole and just as they are.
+fn App.line_whole(a: App, item: yobu.base.Item) -> bool needs { Cairo, std.Unsafe } {
+    let s = item.preview
+    if s.contains("\n") || s.contains("\t") || s.contains("  ") || s.trim() != s { return false }
+    let l = lay(a.s.fonts, s, if item.kind == "emoji" { EMOJI_LINE } else { LINE_WORDS }, [])
+    let own = l.w
+    l.drop()
+    if item.kind == "emoji" { return own <= LEAD_W + 6.0 }
+    if item.title != s { let l = lay(a.s.fonts, item.title, LINE_WORDS, []); own += l.w + 10.0; l.drop() }
+    own <= a.line_room()
+}
+const EMOJI_LINE: Type = Type { px: 18.0 }
+const LINE_WORDS: Type = Type { px: 14.0, weight: 500 }
+
+fn App.words_on(a: App, item: yobu.base.Item, extra: Option<view Extra>, folder: bool) -> Words needs { Sys } {
+    let look = a.look.words.clone()
+    if item.kind == APP {
+        let out = Words { text: item.title.clone() }
+        let typed = a.query.text.clone()
+        out.tints = found_marks(item.title, typed, a.look.theme.telling(.Change))
+        let found = a.found_by(item.id, typed)
+        if found != "" { out.more = "$KEYWORD$found" }
+        return out
+    }
+    if item.kind == THREAD {
+        let c = std.json.decode<yobu.base.ThreadCard>(item.preview) catch { std.json.Bad { .. } => return Words { text: item.title.clone() } }
+        return Words { text: item.title.clone(), more: c.project, tints: found_marks(item.title, a.query.text, a.look.theme.telling(.Change)) }
+    }
+    if is_entry(item) {
+        if item.kind == "emoji" || item.title == item.preview { return Words { text: item.title.clone(), tints: a.look.marks(item.title) } }
+        return Words { text: item.title.clone(), more: line_about(item.preview, "", false), tints: a.look.marks(item.title) }
+    }
+    if item.placeholder { return Words { text: "Too large to keep", bad: true } }
+    if secret(item) { return Words { text: "Hidden content", soft: true } }
+    if item.metadata.theme is .Some(x) {
+        if a.look.offer.asks == item.id { return Words { text: "You already have another “${a.look.offer.taken}”." } }
+        return Words { text: x.name.clone(), more: "Theme", tints: a.look.marks(x.name) }
+    }
+    match item.kind {
+        "image" => {
+            let size = if extra is .Some(x) { size_of_picture(x.preview) } else { "" }
+            Words { text: what(item, "", false).1, more: size }
+        }
+        "url" => {
+            let url = straight(item.preview.trim())
+            let title = link_title(url)
+            if extra is .Some(x) && x.link is .Some(page) && page.title != "" { title = page.title.clone() }
+            Words { text: title, more: host_of(url), tints: a.look.marks(title) }
+        }
+        "file" => {
+            let all = paths_of(item)
+            let name = if all.is_empty() { item.title.clone() } else { base_name(all[0]) }
+            Words { text: name, more: if all.len() > 1 { "and ${all.len() - 1} more" } else { "" }, tints: a.look.marks(name) }
+        }
+        "color" => Words { text: item.title.trim().clone(), mono: true, tints: a.look.marks(item.title.trim()) }
+        "code" => {
+            let line = line_about(item.preview, look, true)
+            let tints = highlight(line, language_of(item), a.look.theme)
+            for x in a.look.marks(line) { tints.push(x) }
+            Words { text: line, mono: true, tints }
+        }
+        _ => { let line = line_about(item.preview, look, false); Words { text: line, tints: a.look.marks(line) } }
+    }
+}
+
+/// The mark, picture or sign at the beginning of a line, in `r`.
+fn App.draw_lead(mut a: App, p: Pen, item: yobu.base.Item, extra: Option<view Extra>, folder: bool, r: Rect, t: yobu.base.Colors) needs { Sys } {
+    let at = r.inset(1.5)
+    if item.kind == APP { p.app_picture(mut a.look.icons, t, item.title, extra, r, r.w); return }
+    if item.kind == THREAD {
+        let state = if (try std.json.decode<yobu.base.ThreadCard>(item.preview)) is .Ok(c) { state_of(c.state).0 } else { "" }
+        p.mark(mut a.look.icons, if state == "" { "threads" } else { state }, at, t.accent_text)
+        return
+    }
+    if item.kind == "emoji" && !item.sensitive {
+        let l = p.lay(if is_entry(item) { item.preview.clone() } else { first_of(item.preview.trim()) }, EMOJI_LINE.in_color(t.text), [])
+        if l.w <= r.w + 6.0 { p.show_emoji(l, r.x + (r.w - l.w) / 2.0, r.y + (r.h - l.h) / 2.0); l.drop(); return }
+        l.drop()
+    }
+    if is_entry(item) { p.mark(mut a.look.icons, item.icon, at, t.accent_text); return }
+    if own_color(item) is .Some(c) && !item.placeholder && !secret(item) {
+        let box = r.inset(2.0)
+        p.fill(box, round(6.0), mix(t.card, c, (c & 255).to_f64() / 255.0) | 255)
+        p.outline(box, 6.0, alpha(t.text, 0.16), 1.0)
+        return
+    }
+    if (item.kind == "image" || picture_file(item) || item.kind == "url") && !item.sensitive && extra is .Some(x) && x.picture is .Some(b) { p.picture(b, r, 5.0, .Fill); return }
+    p.mark(mut a.look.icons, what(item, language_of(item), folder).0, at, if item.placeholder { t.danger } else { t.accent_text })
+}
+
+/// Draws the line of slot `i` on `n`; true when no preview is missing on it. The ground is that of the shelf, or what lies below it for the
+/// chosen one.
+fn App.draw_near(mut a: App, i: u64, move item: yobu.base.Item, mut n: Node) -> bool needs { Sys } fails { std.os.Errno } {
+    let app: Option<yobu.base.AppCard> = if item.kind == APP { a.app_of(item.id) } else { .None }
+    if item.kind == APP && app is .None { return false }
+    item.sensitive = covers(item, a.look.peek)
+    let starred = item.favorite && !a.grows(item.id)
+    let extra: Option<Extra> = if item.sensitive { .None } else { a.preview_of(item) }
+    a.slots[i].pictured = if extra is .Some(x) { x.picture is .Some(_) } else { false }
+    let folder = if extra is .Some(x) { x.preview.preview_kind == "directory" } else { false }
+    let t = if says_itself(item) { a.look.theme.telling(.Change) } else { a.look.worn_by(item) }
+    let (w, h) = (a.spot.card_w, a.spot.card_h)
+    let mid = h / 2.0
+    let words = a.words_on(item, if extra is .Some(x) { .Some(x) } else { .None }, folder)
+    let s = a.strip_for(item)
+    let k = a.s.sketch(w, h, a.scale)?
+    let p = k.pen
+    if t.card != a.look.theme.card { p.fill(rect(0.0, 0.0, w, h), round(10.0), t.card) }
+
+    let x = LINE_IN
+    if !a.at_apps() && !a.at_threads() {
+        let index = a.slots[i].index
+        if index < 9 && !says_itself(item) {
+            let box = rect(x, mid - 9.0, NUMBER_W, 19.0)
+            p.fill(box, round(5.0), alpha(t.text, 0.08))
+            p.label("${index + 1}", box, Type { px: 12.0, weight: 500, color: t.soft })
+        }
+        x += NUMBER_W + LINE_IN
+    }
+    a.draw_lead(p, item, if extra is .Some(x) { .Some(x) } else { .None }, folder, rect(x, mid - LEAD_W / 2.0, LEAD_W, LEAD_W), t)
+    x += LEAD_W + LINE_IN
+
+    // The end first: the words have what it leaves.
+    let end = w - LINE_IN
+    a.slots[i].tail = 0.0
+    if s.rest is .Some(l) {
+        if l.w > 0.0 { p.show(l, end - l.w, mid - l.h / 2.0); end -= l.w + LINE_IN }
+        a.slots[i].tail = w - end
+    }
+    p.show(s.age, end - s.age.w, mid - s.age.h / 2.0)
+    if s.age.w > 0.0 { end -= s.age.w }
+    p.before_age(mut a.look.icons, s, end, mid)
+    end -= s.dot + if s.age.w > 0.0 { 12.0 } else { 0.0 }
+    s.drop()
+    if starred { end -= 20.0 }
+
+    let ink = if words.bad { t.danger } else if words.soft { t.soft } else { t.text }
+    let style = Type { px: if words.mono { 13.0 } else { 14.0 }, weight: if words.mono { 400 } else { 500 }, mono: words.mono, color: ink }
+    let l = p.lay(words.text, style.within(std.num.max(end - x, 20.0), 1), words.tints.view_of())
+    p.show(l, x, mid - l.h / 2.0)
+    x += l.line().1
+    l.drop()
+    a.slots[i].star = x + 7.0
+    if starred { p.mark(mut a.look.icons, "do-starred", rect(x + 9.0, mid - 7.0, 14.0, 14.0), t.star); x += 23.0; end += 20.0 }
+    if words.more != "" && end - x > 48.0 {
+        let l = p.lay(words.more, Type { px: 12.0, weight: 500, color: t.muted }.within(end - x - 10.0, 1), [])
+        p.show(l, x + 10.0, mid - l.h / 2.0)
+        l.drop()
+    }
+    if app is .Some(c) {
+        if a.slots[i].app != .Some(c.clone()) { a.ring.stale = true; a.stale.bar = true; a.dirty = true }
+        a.slots[i].app = .Some(c)
+        a.slots[i].offers = a.acts.id == item.id
+        a.slots[i].top = a.acts.top
+        a.slots[i].button = rect(0.0, 0.0, 0.0, 0.0)
+        if a.acts.id == item.id { a.stale.menu = true }
+    }
+    a.slots[i].marked = false
+    a.s.finish(k, mut n, w, h)
+    item.sensitive || extra is .Some(_)
+}
+/// The dot of an open application before its words, or the mark of what its entry is. They end at `end`, and `s.dot` is its room.
+fn Pen.before_age(p: Pen, mut icons: Icons, s: Strip, end: f64, mid: f64) needs { Cairo } {
+    if s.dot <= 0.0 { return }
+    if s.sign == "" { p.fill(rect(end - s.dot, mid - 3.0, 6.0, 6.0), round(3.0), s.t.accent_text) } else { p.mark(mut icons, s.sign, rect(end - s.dot, mid - 7.0, 14.0, 14.0), s.t.accent_text) }
+}
+
+/// The colour of the chosen row, or of the one below the pointer.
+fn App.row_ground(a: App, chosen: bool) -> u32 { if chosen { a.look.theme.changed() } else { a.look.theme.raised } }
+/// What is taken at the end of the row of slot `i`: the buttons for the pointer stand before it.
+fn App.tail(a: App, i: u64) -> f64 { if a.slots[i].id == a.ring.id && a.ring.wide > 0.0 { LINE_IN + a.ring.wide + 4.0 } else if a.slots[i].tail > 0.0 { a.slots[i].tail } else { 4.0 } }
+/// Draws the line around the chosen row with the ground below it, or the ground of the one below the pointer.
+fn App.draw_row_ground(mut a: App, mut n: Node, chosen: bool) needs { Sys } fails { std.os.Errno } {
+    let out = if chosen { RING_NEAR } else { 0.0 }
+    let (w, h) = (a.spot.card_w + out * 2.0, a.spot.card_h + out * 2.0)
+    let k = a.s.sketch(w, h, a.scale)?
+    let all = rect(0.0, 0.0, w, h)
+    k.pen.fill(all, round(10.0 + out), a.row_ground(chosen))
+    if chosen { k.pen.outline(all, 10.0 + out, a.look.theme.accent, 2.0) }
+    a.s.finish(k, mut n, w, h)
+}
