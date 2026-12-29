@@ -126,10 +126,32 @@ static bool described(const wchar_t *path, Out &o) {
 }
 struct Seek { const char *name; size_t n; wchar_t path[600]; };
 static BOOL CALLBACK seek(HWND h, LPARAM p) { Seek *s = (Seek *)p; Out o = {}; put(o, ""); DWORD pid = pid_of(h); put_class(o, pid); Exe e; bool hit = o.n == s->n && !memcmp(o.b, s->name, o.n) && exe_of(pid, e); if (hit) wcscpy_s(s->path, e.path); free(o.b); return !hit; }
-/// The name of the application whose window has this class, or nothing.
+/// The picture that the Start menu has for an application of the store: its program has none. It stands in the list of what belongs to it,
+/// next to the program or one or two folders up, and lies there in many sizes.
+static bool store_icon(const wchar_t *exe, wchar_t (&out)[600]) {
+    wchar_t dir[600]; wcscpy_s(dir, exe); HANDLE f = INVALID_HANDLE_VALUE;
+    for (int up = 0; up < 3 && f == INVALID_HANDLE_VALUE; up++) {
+        wchar_t *end = wcsrchr(dir, L'\\'), at[640]; if (!end || end - dir < 3) return false;
+        *end = 0; swprintf(at, 640, L"%ls\\AppxManifest.xml", dir); f = CreateFileW(at, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    }
+    if (f == INVALID_HANDLE_VALUE) return false;
+    static const char KEY[] = "Square44x44Logo=\""; DWORD n = 0; char *b = (char *)malloc(1 << 19); if (!b) abort();
+    if (!ReadFile(f, b, (1 << 19) - 1, &n, nullptr)) n = 0;
+    CloseHandle(f); b[n] = 0; char *v = strstr(b, KEY), *e = v ? strchr(v += sizeof KEY - 1, '"') : nullptr; bool ok = false;
+    if (e && e - v < 200) {
+        wchar_t *logo = wide(v, (int)(e - v)), *dot = wcsrchr(logo, L'.');
+        if (dot && !wcsstr(logo, L"..") && !wcschr(logo, L':') && !_wcsicmp(dot, L".png")) {
+            *dot = 0; static const wchar_t *const sizes[] = { L".targetsize-48_altform-unplated", L".targetsize-48", L".targetsize-64", L".targetsize-32", L".scale-200", L".scale-150", L".scale-100", L"" };
+            for (const wchar_t *z : sizes) if (!ok) { ok = swprintf(out, 600, L"%ls\\%ls%ls.png", dir, logo, z) > 0 && GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES; }
+        }
+        free(logo);
+    }
+    free(b); return ok;
+}
+/// The name of the application whose window has this class, and in a second line the file with its icon. Nothing when it is not there.
 extern "C" long long yobu_desk_name(const char *cls, u64 n, char *out, u64 room) {
     Seek s = { cls, (size_t)n, {} }; EnumWindows(seek, (LPARAM)&s); Out o = {}; put(o, "");
-    if (s.path[0]) described(s.path, o);
+    if (s.path[0]) { wchar_t own[600]; described(s.path, o); put(o, "\n"); put16(o, store_icon(s.path, own) ? own : s.path, -1); o.n = strlen(o.b); }
     size_t k = o.n < room ? o.n : 0; memcpy(out, o.b, k); free(o.b); return (long long)k;
 }
 /// Gives that window the keyboard. 0 when it is gone.

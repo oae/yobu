@@ -8,6 +8,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #define UNICODE
+#include <stdio.h>
 #include <winsock2.h>
 #include <windows.h>
 #include <windowsx.h>
@@ -638,4 +639,36 @@ int xkb_compose_state_feed(void *, u32) { return 0; }
 int xkb_compose_state_get_status(void *) { return 0; }
 int xkb_compose_state_get_utf8(void *, char *, size_t) { return 0; }
 void xkb_compose_state_reset(void *) {}
+}
+
+// ---------------------------------------------------------------------------------------------------------------- icons of programs
+
+/// The icon of a program, `side` pixels wide, as premultiplied BGRA. `name`: its file, or the name that Windows knows it by. Only from a
+/// disk of this computer: another one would be waited for while the shelf is drawn.
+extern "C" int yobu_program_icon(const char *name, unsigned long long n, unsigned long long side, unsigned char *out) {
+    wchar_t w[1024], path[1024] = L""; int k = n && n < 1000 ? MultiByteToWideChar(CP_UTF8, 0, name, (int)n, w, 1023) : 0; if (!k) return 0;
+    w[k] = 0;
+    if (wcschr(w, L'\\')) wcscpy_s(path, w);
+    else if (!wcspbrk(w, L"/:%")) {
+        wchar_t key[1200]; swprintf(key, 1200, L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\%ls.exe", w);
+        static const HKEY places[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }; for (HKEY from : places) { DWORD room = sizeof path; if (!path[0] && RegGetValueW(from, key, nullptr, RRF_RT_REG_SZ, nullptr, path, &room)) path[0] = 0; }
+        if (path[0] == L'"') { memmove(path, path + 1, wcslen(path) * 2); if (wchar_t *q = wcschr(path, L'"')) *q = 0; }
+        if (!path[0]) { wchar_t win[300]; if (GetWindowsDirectoryW(win, 300)) swprintf(path, 1024, L"%ls\\%ls.exe", win, w); }
+    }
+    wchar_t root[4] = { path[0], L':', L'\\', 0 }; if (path[1] != L':' || path[2] != L'\\') return 0;
+    UINT disk = GetDriveTypeW(root); if (disk != DRIVE_FIXED && disk != DRIVE_REMOVABLE) return 0;
+    HICON icon = nullptr; UINT id; int s = (int)side; if (PrivateExtractIconsW(path, 0, s, s, &icon, &id, 1, 0) != 1 || !icon) return 0;
+    ICONINFO i = {}; bool ok = false;
+    if (GetIconInfo(icon, &i) && i.hbmColor) {
+        BITMAPINFO b = {}; b.bmiHeader.biSize = sizeof b.bmiHeader; b.bmiHeader.biWidth = s; b.bmiHeader.biHeight = -s; b.bmiHeader.biPlanes = 1; b.bmiHeader.biBitCount = 32;
+        HDC dc = GetDC(nullptr); size_t all = (size_t)side * side * 4; unsigned char *mask = (unsigned char *)malloc(all); bool clear = true;
+        ok = mask && GetDIBits(dc, i.hbmColor, 0, s, out, &b, DIB_RGB_COLORS) == s && GetDIBits(dc, i.hbmMask, 0, s, mask, &b, DIB_RGB_COLORS) == s;
+        for (size_t p = 3; ok && p < all; p += 4) if (out[p]) { clear = false; break; }
+        // An old icon says with a second picture where it is.
+        for (size_t p = 0; ok && p < all; p += 4) { unsigned a = clear ? (mask[p] ? 0 : 255) : out[p + 3]; for (int c = 0; c < 3; c++) out[p + c] = (unsigned char)((out[p + c] * a + 127) / 255); out[p + 3] = (unsigned char)a; }
+        free(mask); ReleaseDC(nullptr, dc);
+    }
+    if (i.hbmColor) DeleteObject(i.hbmColor);
+    if (i.hbmMask) DeleteObject(i.hbmMask);
+    DestroyIcon(icon); return ok;
 }
