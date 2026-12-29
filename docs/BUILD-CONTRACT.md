@@ -998,6 +998,13 @@ later, with `base_revision`. A change that keeps less history deletes items at t
 first, like network permission, deleting the analysis and restoring the defaults. When another program changed the
 file, the window shows its settings, and says so when a change made in the window was lost by that.
 
+The shortcut (`shortcut` in `config.toml`, `pkg/base/keys.blood`) is a line of the page General. While it waits for keys the window has
+all of them: on Wayland through `zwp_keyboard_shortcuts_inhibit_manager_v1`, which `screen.cpp` has too and marks the window for, so
+that the daemon does not open the shelf when it hears the present ones. `settings_update` takes the keys before it writes the file and
+refuses with the reason when it cannot (`pkg/daemon/shortcut.blood`); it and `settings_get` say in `keys` which ones work. Hyprland
+forgets what it was told when it reads its files again, so the block of `scripts/integrate-hyprland.py` reads the keys from
+`config.toml` as well. Only names that `Keys` knows ever get into what Hyprland is told.
+
 The list at the side has General, Themes, Plugins and Search all. The other pages open from a row of the page Plugins or by the
 search, which knows the words of all of them, also the names of settings that went. A page of its own has the way back at
 its head, and Escape takes it. `PAGES` counts them (`prefs_pages.blood`), and `prefs_tests.blood` has a table of every
