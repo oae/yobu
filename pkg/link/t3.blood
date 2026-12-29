@@ -24,7 +24,7 @@ pub fn server(at: str, token: str, who: str) -> Server fails { yobu.base.Fault }
 }
 
 /// `again`: it may be sent once more when the connection was gone.
-fn Server.send(mut s: Server, body: str, again: bool) -> Said needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+fn Server.send(mut s: Server, body: str, again: bool) -> Said needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Peer } fails { yobu.base.Fault } {
     let session = if s.session == "" { "" } else { "Mcp-Session-Id: ${s.session}\r\n" }
     let head = "POST ${s.wire.to.path} HTTP/1.1\r\nAuthorization: Bearer ${s.token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMcp-Protocol-Version: $PROTOCOL\r\n$session"
     let said = s.wire.ask(head, std.bytes.of_str(body), ANSWER, again)?
@@ -33,7 +33,7 @@ fn Server.send(mut s: Server, body: str, again: bool) -> Said needs { std.sys.Ne
 }
 
 /// The answer to one tool, as JSON. A session that the server has forgotten is begun again, once.
-fn Server.call(mut s: Server, tool: str, with: str) -> Vec<u8> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+fn Server.call(mut s: Server, tool: str, with: str) -> Vec<u8> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Peer } fails { yobu.base.Fault } {
     let broken = yobu.base.Fault { why: "broken" }
     s.no = ""
     for _ in 0..2 {
@@ -72,7 +72,7 @@ fn result_in(body: [u8], id: u64) -> Vec<u8> fails { std.json.Bad, yobu.base.Fau
 struct Desk { server: Server, projects: Map<str, str> = Map.new(), live: Vec<yobu.base.Thread> = [], past: Vec<yobu.base.Thread> = [], more: bool = false, full: bool = false, nameless: Set<str> = Set.new() }
 
 /// Every page of a list, up to `most` of its rows, to `take`. Whether there are more.
-fn Server.pages(mut s: Server, tool: str, with: str, key: str, most: u64, mut out: Vec<Vec<u8>>) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+fn Server.pages(mut s: Server, tool: str, with: str, key: str, most: u64, mut out: Vec<Vec<u8>>) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Peer } fails { yobu.base.Fault, std.json.Bad } {
     let from: u64 = 0
     let had: u64 = 0
     loop {
@@ -87,7 +87,7 @@ fn Server.pages(mut s: Server, tool: str, with: str, key: str, most: u64, mut ou
     }
 }
 
-fn Desk.rows(mut d: Desk, settled: bool, most: u64) -> Vec<yobu.base.Thread> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+fn Desk.rows(mut d: Desk, settled: bool, most: u64) -> Vec<yobu.base.Thread> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Peer } fails { yobu.base.Fault, std.json.Bad } {
     let raw: Vec<Vec<u8>> = []
     let more = d.server.pages("t3_thread_list", "\"allProjects\":true,\"includeSubagents\":false,\"settled\":$settled,", "threads", most, mut raw)?
     if settled { d.more = more }
@@ -99,7 +99,7 @@ fn Desk.rows(mut d: Desk, settled: bool, most: u64) -> Vec<yobu.base.Thread> nee
 }
 
 /// `rows`, and the projects again when one is in a project that nobody has heard of. Is there none after that either, it is not asked for again.
-fn Desk.named(mut d: Desk, settled: bool, most: u64) -> Vec<yobu.base.Thread> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+fn Desk.named(mut d: Desk, settled: bool, most: u64) -> Vec<yobu.base.Thread> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Peer } fails { yobu.base.Fault, std.json.Bad } {
     let out = d.rows(settled, most)?
     if !out.any(|t| t.project == "" && !d.nameless.contains(t.id)) { return out }
     d.name_projects()?
@@ -109,7 +109,7 @@ fn Desk.named(mut d: Desk, settled: bool, most: u64) -> Vec<yobu.base.Thread> ne
 }
 
 /// Looks at the threads that somebody works on, and once at all others, which only change by becoming one of these again.
-fn Desk.look(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+fn Desk.look(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Peer } fails { yobu.base.Fault, std.json.Bad } {
     let live = d.named(false, 300)?
     let gone = d.live.any(|t| !live.any(|x| x.id == t.id))
     let asked: u64 = 0
@@ -130,12 +130,12 @@ fn Desk.look(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.b
     d.live = live
 }
 /// `look`, and why it did not work, or "".
-fn Desk.news(mut d: Desk) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } {
+fn Desk.news(mut d: Desk) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Peer } {
     d.look() catch { yobu.base.Fault { why } => return why, std.json.Bad { .. } => return "broken" }
     ""
 }
 /// Those that nobody works on any more.
-fn Desk.others(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+fn Desk.others(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Peer } fails { yobu.base.Fault } {
     d.past = d.named(true, yobu.base.THREADS_MOST) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "broken" }, _ => ? }
     d.full = true
 }
@@ -144,7 +144,7 @@ fn Desk.all(d: Desk) -> yobu.base.Threads {
     for t in d.past { if !d.live.any(|x| x.id == t.id) { out.threads.push(t.clone()) } }
     out
 }
-fn Desk.name_projects(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+fn Desk.name_projects(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Peer } fails { yobu.base.Fault, std.json.Bad } {
     let raw: Vec<Vec<u8>> = []
     let _ = d.server.pages("t3_project_list", "", "projects", 1000, mut raw)?
     for r in raw {
@@ -155,7 +155,7 @@ fn Desk.name_projects(mut d: Desk) needs { std.sys.Net, std.sys.Fs, std.sys.Cloc
 
 /// The question that a thread waits with, none when it is a permission: those can only be given in T3 Code. `known`: the one from the
 /// last look, which stands as long as T3 Code gives no answer. Somebody may be writing at it.
-fn Desk.asked_in(mut d: Desk, thread: str, known: Option<yobu.base.Asked>) -> Option<yobu.base.Asked> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+fn Desk.asked_in(mut d: Desk, thread: str, known: Option<yobu.base.Asked>) -> Option<yobu.base.Asked> needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Peer } fails { yobu.base.Fault, std.json.Bad } {
     let id = std.json.encode(thread)
     let all = d.server.call("t3_pending_request", "{\"action\":\"list\",\"threadId\":$id}") catch { yobu.base.Fault { why } => { if why != "broken" { fail yobu.base.Fault { why } }; return if why_not(d.server.no) == "answered" { .None } else if known is .Some(_) { known.clone() } else { fail unreadable() } } }
     let list = std.json.Cursor.new(all).field("requestIds")?
@@ -223,7 +223,7 @@ fn app_link(link: str) -> str {
 }
 
 /// What the server finds for `words`: titles, and places in messages.
-fn Desk.find(mut d: Desk, words: str) -> yobu.base.ThreadsFound needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault, std.json.Bad } {
+fn Desk.find(mut d: Desk, words: str) -> yobu.base.ThreadsFound needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Peer } fails { yobu.base.Fault, std.json.Bad } {
     let got = d.server.call("t3_thread_search", "{\"query\":${std.json.encode(words)},\"limit\":50}")?
     let out = yobu.base.ThreadsFound { find: words.clone(), hits: [] }
     let all = std.json.Cursor.new(got).field("matches")?
@@ -242,7 +242,7 @@ fn Desk.find(mut d: Desk, words: str) -> yobu.base.ThreadsFound needs { std.sys.
 
 /// Sends the answer of the person to the question of `ask`, once. `going` is called just before: a fault from then on is only another
 /// one than "unknown" when T3 Code itself has said no.
-fn Server.answer(mut s: Server, ask: yobu.base.LinkAsk, chan: std.os.Fd) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+fn Server.answer(mut s: Server, ask: yobu.base.LinkAsk, chan: yobu.wire.Talk) needs { yobu.wire.Sock, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Peer } fails { yobu.base.Fault } {
     // What stands there now has to be what the person has seen. This makes the session too, so that nothing but the answer is sent below.
     s.still_asks(ask)?
     if s.wire.fd < 0 { s.wire.dial()? }
@@ -260,7 +260,7 @@ fn Server.answer(mut s: Server, ask: yobu.base.LinkAsk, chan: std.os.Fd) needs {
     }
 }
 /// Fails unless T3 Code still asks what the person has seen.
-fn Server.still_asks(mut s: Server, ask: yobu.base.LinkAsk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix } fails { yobu.base.Fault } {
+fn Server.still_asks(mut s: Server, ask: yobu.base.LinkAsk) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Peer } fails { yobu.base.Fault } {
     let now = s.call("t3_pending_request", "{\"action\":\"read\",\"threadId\":${std.json.encode(ask.thread)},\"requestId\":${std.json.encode(ask.request)}}") catch { yobu.base.Fault { why } => fail yobu.base.Fault { why: if why_not(s.no) == "answered" { "answered" } else { why } } }
     let asked = asked_of(now) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "broken" } }
     let same = if asked is .Some(q) { q.request == ask.request && q.digest() == ask.same } else { false }

@@ -217,7 +217,7 @@ static void configure(Win *w) {
         double x, y, wide, high; dock(w, &x, &y, &wide, &high); say_scale(w);
         Say(w->role, 0).n(++count).n((u32)lround(wide)).n((u32)lround(high));
     } else {
-        RECT r; GetClientRect(w->h, &r); w->on = MonitorFromWindow(w->h, MONITOR_DEFAULTTONEAREST); Mon *m = mon_of(w->on); w->scale = m ? m->scale : 1; say_scale(w);
+        RECT r; GetClientRect(w->h, &r); w->on = MonitorFromWindow(w->h, MONITOR_DEFAULTTONEAREST); w->scale = GetDpiForWindow(w->h) / 96.0; say_scale(w);
         Say(w->role, 0).n((u32)lround(long_of(w, r.right))).n((u32)lround(long_of(w, r.bottom))).n(0); Say(w->base, 0).n(++count);
     }
     for (int i = 0; i < mons_n; i++) if (mons[i].h == w->on) for (u32 k = 2; k < objs_n; k++) if (objs[k].kind == OUTPUT && (u32)(size_t)objs[k].p == mons[i].name) Say(w->s->id, 0).n(k);
@@ -424,9 +424,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
         case WM_ACTIVATE: if (LOWORD(a) == WA_INACTIVE && w->shown) let_go_of(w); break;
         case WM_SIZE: if (!w->docked && w->shown && a != SIZE_MINIMIZED) configure(w); return 0;
         case WM_GETMINMAXINFO: if (w->least_w) { RECT r = { 0, 0, (LONG)(w->least_w * w->scale), (LONG)(w->least_h * w->scale) }; AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(h)); ((MINMAXINFO *)b)->ptMinTrackSize = { r.right - r.left, r.bottom - r.top }; } return 0;
-        case WM_DPICHANGED: { RECT *r = (RECT *)b; if (!w->docked) SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); screens_changed(); return 0; }
+        case WM_DPICHANGED: { RECT *r = (RECT *)b; screens_changed(); if (!w->docked) SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); if (w->shown) configure(w); return 0; }
         case WM_CLOSE: Say(w->role, 1); return 0;
-        case WM_DISPLAYCHANGE: screens_changed(); return 0;
+        case WM_DISPLAYCHANGE: screens_changed(); if (w->docked && w->shown) configure(w); return 0;
         case WM_SETTINGCHANGE: if (a == SPI_SETWORKAREA) screens_changed(); return 0;
         case WM_CLIPBOARDUPDATE: tell_clipboard(); return 0;
     }

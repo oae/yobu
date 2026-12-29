@@ -159,9 +159,14 @@ extern "C" int yobu_desk_paste(u64 window, int shift) {
 }
 /// Whether the person wants dark programs: 1, 0, or -1 when Windows does not say.
 extern "C" int yobu_desk_dark(void) { DWORD v = 0, n = sizeof v; return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &n) ? -1 : !v; }
-/// Opens a web address with the browser of the person. Nothing else gets here.
+/// Opens a web address with the browser of the person, or a thread with T3 Code when that is there. Nothing else gets here.
 extern "C" int yobu_desk_open(const char *url, u64 n) {
-    if (n < 8 || (_strnicmp(url, "http://", 7) && _strnicmp(url, "https://", 8))) return 0;
+    bool thread = n > 17 && !memcmp(url, "t3code://threads/", 17); HKEY k;
+    if (!thread && (n < 8 || (_strnicmp(url, "http://", 7) && _strnicmp(url, "https://", 8)))) return 0;
+    // Else Windows would offer to look for such a program in its store.
+    if (thread) { if (RegOpenKeyExW(HKEY_CLASSES_ROOT, L"t3code\\shell\\open\\command", 0, KEY_QUERY_VALUE, &k)) return 0; RegCloseKey(k); }
+    // Only who has the last key or click may let another program come to the front. The shelf had it, for Yobu.
+    INPUT none = {}; none.type = INPUT_MOUSE; SendInput(1, &none, sizeof none);
     wchar_t *w = wide(url, (int)n); AllowSetForegroundWindow(ASFW_ANY); INT_PTR r = (INT_PTR)ShellExecuteW(nullptr, L"open", w, nullptr, nullptr, SW_SHOWNORMAL); free(w); return r > 32;
 }
 /// 1: no other daemon of this person runs, and none will while this one does.
@@ -356,18 +361,22 @@ static void menu(HWND h) {
 /// What stands at the icon. It takes effect at once, from whichever thread.
 extern "C" void yobu_desk_note(const char *text, u64 n) { wchar_t *w = wide(text, (int)n); AcquireSRWLockExclusive(&note_lock); bool other = wcsncmp(note, w, 99) != 0; wcsncpy_s(note, w, _TRUNCATE); ReleaseSRWLockExclusive(&note_lock); free(w); if (other && watcher) PostMessageW(watcher, NOTE, 0, 0); }
 
+/// The keys, or a click on the icon. Before the daemon has asked for them they wait until it does.
+static bool early;
+static void pressed() { if (shortcut) Say(shortcut, 0).n(0).n(0).n(0); else early = true; }
+
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
     switch (m) {
         // Many at once when something is installed: read when it is quiet again.
         case APPS: SetTimer(h, APPS, 1000, nullptr); return 0;
         case WM_TIMER: if (a == APPS) { KillTimer(h, APPS); yobu_apps_look(); } return 0;
         case WM_CLIPBOARDUPDATE: tell_clipboard(); return 0;
-        case WM_HOTKEY: if (shortcut) Say(shortcut, 0).n(0).n(0).n(0); return 0;
+        case WM_HOTKEY: pressed(); return 0;
         case WM_RENDERFORMAT: if (a == CF_DIBV5) lay_dib(); return 0;
         case WM_RENDERALLFORMATS: if (held.n && open_clipboard()) { if (GetClipboardOwner() == h) lay_dib(); CloseClipboard(); } return 0;
         // Something else is on it now.
         case WM_DESTROYCLIPBOARD: if (held.b) { free(held.b); held = {}; } return 0;
-        case TRAY: if (LOWORD(b) == WM_LBUTTONUP) { if (shortcut) Say(shortcut, 0).n(0).n(0).n(0); } else if (LOWORD(b) == WM_RBUTTONUP || LOWORD(b) == WM_CONTEXTMENU) menu(h); return 0;
+        case TRAY: if (LOWORD(b) == WM_LBUTTONUP) pressed(); else if (LOWORD(b) == WM_RBUTTONUP || LOWORD(b) == WM_CONTEXTMENU) menu(h); return 0;
         case NOTE: place_icon(NIM_MODIFY); return 0;
         case WM_ENDSESSION: if (a && device) { Say(device, 2); flush(); } return 0;
     }
@@ -392,7 +401,7 @@ static void heard(u32 id, u32 op, const u32 *a, u32 n) {
         case CONTROL: if (op == 0) { obj(arg(0)) = { SOURCE, (Source *)calloc(1, sizeof(Source)) }; } else if (op == 1) { obj(arg(0)) = { DEVICE }; device = arg(0); seen = GetClipboardSequenceNumber() - 1; tell_clipboard(); } break;
         case DEVICE: if (op == 0 && arg(0)) set_clipboard(arg(0)); else if (op == 1) { device = 0; gone(id); } break;
         case SOURCE: { Source *s = obj(id).s; if (op == 0 && s && s->n < 16 && n > 1) s->mimes[s->n++] = _strdup((const char *)(a + 1)); else if (op == 1) gone(id); break; }
-        case SHORTCUTS: if (op == 0) { obj(arg(0)) = { SHORTCUT }; shortcut = arg(0); } break;
+        case SHORTCUTS: if (op == 0) { obj(arg(0)) = { SHORTCUT }; shortcut = arg(0); if (early) pressed(); early = false; } break;
         default: break;
     }
 }
