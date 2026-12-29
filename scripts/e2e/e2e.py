@@ -386,6 +386,7 @@ def shortcut(shelf):
     until("keys that are written into the file work as well", lambda: ours() == [(64, "F7")])
     with open(CONFIG, "w") as f:
         f.write(edit.replace('"super + f7"', '"Alt+F9"'))
+    EXPECTED.append(("yobu: warning: Alt+F9 is taken by something else in Hyprland. Choose other keys.", 1))
     time.sleep(1)
     ok("but none that somebody has, and Hyprland will not hear of them", ours() == [(64, "F7")] and open(accepted).read() == "Super + F7\n", (there, open(accepted).read()))
     ok("the usual ones come back", choose("")["keys"] == "Super+Shift+V" and ours() == [(65, "V")] and "shortcut" not in open(CONFIG).read() and not os.path.exists(accepted), there)
