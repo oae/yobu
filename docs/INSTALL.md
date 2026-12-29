@@ -22,6 +22,7 @@ It also edits, between marked lines or by one entry:
   from a script or in another compositor
 - `~/.config/caelestia/hypr-vars.lua`, if it exists: Caelestia's own clipboard shortcuts are switched off
 - `~/.local/state/caelestia/dots-state.json`, if it exists: Caelestia's `clipboard` component is switched off
+  (only for Caelestia CLI 1.x; the file of CLI 2.0 is left alone, because there the component is only a list of packages)
 
 If this machine tracks the two Lua files in `~/code/homelab`, the tracked copies get the same edits. cliphist's
 watchers are stopped; its database is not touched.

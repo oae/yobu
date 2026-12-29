@@ -19,6 +19,10 @@ def main() -> int:
     if not path.exists():
         return 0
     data = json.loads(path.read_text(encoding="utf-8"))
+    # Caelestia CLI 2.0 writes a versioned file, and its clipboard component only
+    # names packages (cliphist, wl-clipboard): there is nothing to switch off.
+    if "version" in data:
+        return 0
     components = data.get("enabled_components", [])
     if args.mode == "disable":
         updated = [item for item in components if item != "clipboard"]
