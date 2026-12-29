@@ -327,8 +327,9 @@ static void lay_text(const char *b, size_t n) { wchar_t *w = wide(b, (int)n); la
 static void set_clipboard(u32 id) {
     Source *s = obj(id).s; if (!s || !s->n) return;
     const char *mime = s->mimes[0]; bool secret = false; for (int i = 0; i < s->n; i++) if (!strcmp(s->mimes[i], SECRET)) secret = true;
-    if (!fetch(id, mime, held) || !open_clipboard()) { Say(id, 1); return; }
-    EmptyClipboard();
+    Out now = {}; if (!fetch(id, mime, now) || !open_clipboard()) { if (now.b) SecureZeroMemory(now.b, now.n); free(now.b); Say(id, 1); return; }
+    // When the last one was from here as well, this takes `held` away (WM_DESTROYCLIPBOARD) before it returns.
+    EmptyClipboard(); held = now;
     // Windows' own history and its cloud leave out what is covered here.
     if (secret) { DWORD no = 0; lay(NO_WATCH, &no, 4); lay(NO_HISTORY, &no, 4); lay(NO_CLOUD, &no, 4); }
     lay(MARK, "1", 1);
@@ -347,6 +348,25 @@ static void lay_dib() { if (!held.n) return; HGLOBAL g = dib_of(held.b, held.n);
 static const wchar_t *keys = L""; static NOTIFYICONDATAW icon; static wchar_t note[100] = L"Yobu"; static SRWLOCK note_lock = SRWLOCK_INIT; static char door[600];
 enum { TRAY = WM_APP + 1, NOTE, APPS, SHOW = 1, SETTINGS, QUIT };
 static void place_icon(DWORD what) { AcquireSRWLockShared(&note_lock); wcscpy_s(icon.szTip, note); ReleaseSRWLockShared(&note_lock); Shell_NotifyIconW(what, &icon); }
+/// The window that the person works in. A click on the icon makes a part of the taskbar the one in front, and a paste would go there.
+static HWND last;
+/// Whether that is only in front on the way to something else: the taskbar, what opens from it, the menu of the icon.
+static bool passing(HWND h) {
+    static const wchar_t *const parts[] = { L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"TopLevelWindowForOverflowXamlIsland", L"NotifyIconOverflowWindow", L"XamlExplorerHostIslandWindow", L"ForegroundStaging", L"Windows.UI.Core.CoreWindow", L"Yobu daemon" };
+    wchar_t c[64] = L""; GetClassNameW(h, c, 64); for (const wchar_t *p : parts) if (!wcscmp(c, p)) return true;
+    return false;
+}
+/// The shelf itself has the class of the settings, which are a window like others, but is no window of the taskbar.
+static bool shelf(HWND h) { wchar_t c[8] = L""; return GetClassNameW(h, c, 8) && !wcscmp(c, L"Yobu") && GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW; }
+static void CALLBACK fronted(HWINEVENTHOOK, DWORD, HWND h, LONG, LONG, DWORD, DWORD) { if (h && !passing(h) && !shelf(h)) last = h; }
+/// The keys, or a click on the icon. Before the daemon has asked for them they wait until it does.
+static bool early;
+static void pressed() {
+    if (!shortcut) { early = true; return; }
+    // The window is in front again before the shelf opens: it is where a paste goes, and what the shelf gives the keyboard back to.
+    HWND now = GetForegroundWindow(); if ((!now || passing(now)) && IsWindowVisible(last) && !IsIconic(last)) SetForegroundWindow(last);
+    Say(shortcut, 0).n(0).n(0).n(0);
+}
 /// Says a word to the daemon's own door, as the command line does.
 static void ask_door(const char *line) { int e = yobu_dial(door, strlen(door)); if (e < 0) return; AllowSetForegroundWindow(ASFW_ANY); all_of(e, line, strlen(line)); char b[256]; yobu_recv(e, b, sizeof b, 0); yobu_shut(e); }
 static DWORD WINAPI ask_settings(void *) { ask_door("{\"method\":\"settings\"}\n"); return 0; }
@@ -355,16 +375,13 @@ static void menu(HWND h) {
     HMENU m = CreatePopupMenu(); AppendMenuW(m, MF_STRING, SHOW, open); AppendMenuW(m, MF_STRING, SETTINGS, L"Settings"); AppendMenuW(m, MF_SEPARATOR, 0, nullptr); AppendMenuW(m, MF_STRING, QUIT, L"Quit"); SetMenuDefaultItem(m, SHOW, FALSE);
     POINT p; GetCursorPos(&p); SetForegroundWindow(h);
     int c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(m); PostMessageW(h, WM_NULL, 0, 0);
-    if (c == SHOW && shortcut) Say(shortcut, 0).n(0).n(0).n(0);
+    if (c == SHOW) pressed();
     if (c == SETTINGS) { HANDLE t = CreateThread(nullptr, 0, ask_settings, nullptr, 0, nullptr); if (t) CloseHandle(t); }
     if (c == QUIT && device) Say(device, 2);
 }
 /// What stands at the icon. It takes effect at once, from whichever thread.
 extern "C" void yobu_desk_note(const char *text, u64 n) { wchar_t *w = wide(text, (int)n); AcquireSRWLockExclusive(&note_lock); bool other = wcsncmp(note, w, 99) != 0; wcsncpy_s(note, w, _TRUNCATE); ReleaseSRWLockExclusive(&note_lock); free(w); if (other && watcher) PostMessageW(watcher, NOTE, 0, 0); }
 
-/// The keys, or a click on the icon. Before the daemon has asked for them they wait until it does.
-static bool early;
-static void pressed() { if (shortcut) Say(shortcut, 0).n(0).n(0).n(0); else early = true; }
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
     switch (m) {
@@ -415,6 +432,7 @@ static DWORD WINAPI run(void *) {
     // A window that is never shown. One for messages only would not hear of the taskbar.
     watcher = CreateWindowExW(WS_EX_TOOLWINDOW, L"Yobu daemon", L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, me, nullptr);
     if (!watcher) { yobu_shut(line); return 1; }
+    fronted(nullptr, 0, GetForegroundWindow(), 0, 0, 0, 0); SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, fronted, 0, 0, WINEVENT_OUTOFCONTEXT);
     AddClipboardFormatListener(watcher); yobu_apps_tell(watcher, APPS);
     // Win+Alt+V, next to Windows' own Win+V: Win+Shift+V leads to its notifications and is never given out. When another program has
     // it, Ctrl+Alt+V.
