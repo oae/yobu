@@ -32,6 +32,10 @@ pub shareable extern service Sock {
     @target(os: "windows") priv fn win_never_wait(fd: i32) -> i32 = "yobu_never_wait"
     @target(os: "windows") priv fn win_send(fd: i32, @ptr b: [u8], n: u64) -> i64 = "yobu_send"
     @target(os: "windows") priv fn win_recv(fd: i32, @ptr mut b: [u8], n: u64, now: i32) -> i64 = "yobu_recv"
+    @target(os: "windows") priv fn win_recv_beside(fd: i32, @ptr mut b: [u8], n: u64) -> i64 = "yobu_recv_beside"
+    @target(os: "windows") priv fn win_send_beside(fd: i32, @ptr b: [u8], n: u64) -> i64 = "yobu_send_beside"
+    @target(os: "windows") priv fn win_behind(most: u64) = "yobu_behind"
+    @target(os: "windows") priv fn win_look(@ptr path: [u8], n: u64, @ptr mut head: [u8], room: u64) -> i32 = "yobu_look"
     @target(os: "windows") priv fn win_wait(@ptr mut all: [std.os.PollFd], n: u64, ms: i32) -> i32 = "yobu_wait"
     @target(os: "windows") priv fn win_given() -> i32 = "yobu_given"
     @target(os: "windows") priv fn win_room(len: u64) -> u64 = "yobu_room"
@@ -39,6 +43,9 @@ pub shareable extern service Sock {
     @target(os: "windows") priv fn win_room_clear(at: u64, len: u64) -> i32 = "yobu_room_clear"
     @target(os: "windows") priv fn win_start(@ptr words: [u8], n: u64, end: i32) -> i32 = "yobu_start"
     @target(os: "windows") priv fn win_leave(process: i32, now: i32) = "yobu_leave"
+    @target(os: "windows") priv fn win_kill(process: i32) = "yobu_kill"
+    @target(os: "windows") priv fn win_ended(process: i32) -> i32 = "yobu_ended"
+    @target(os: "windows") priv fn win_front(process: i32) = "yobu_let_front"
     @target(os: "windows") priv fn win_watch(out: i32, @ptr dir: [u8], n: u64, itself: i32) = "yobu_watch"
     @target(os: "windows") priv fn win_unwatch(out: i32) = "yobu_unwatch"
 }
@@ -182,7 +189,11 @@ pub fn me() -> i32 needs { Sock } { Sock.getpid() }
 /// process's, and this is still the same one.
 pub fn hold(pid: i32) -> i32 needs { Sock } fails { std.os.Errno } { Sock.pidfd_open(pid, 0)? }
 
-pub fn kill(child: i32) needs { Sock } { let _ = Sock.pidfd_send_signal(child, 9, 0, 0) }
+/// Ends it. `is_gone`, or on Windows `leave`, still has to let go of it.
+pub fn kill(child: i32) needs { Sock } {
+    if std.os.target() is .Windows { Sock.win_kill(child) }
+    if std.os.target() is .Linux { let _ = Sock.pidfd_send_signal(child, 9, 0, 0) }
+}
 
 /// Collects it if it has ended, and does not wait for that. `true`: nothing of it is left but the descriptor.
 pub fn is_gone(child: i32) -> bool needs { Sock } {

@@ -131,16 +131,16 @@ fn App.job_lost(mut a: App, w: Work) needs { Sys } { if w.vision { a.fail_work(w
 
 /// Nobody looks into clips any more: the lens goes, and an answer that comes all the same is for no job. What it was at waits in the
 /// history, like the other pictures.
-fn App.end_work(mut a: App) needs { std.sys.ProcSys } {
+fn App.end_work(mut a: App) needs { yobu.wire.Sock, std.sys.ProcSys } {
     for p in mut a.peers { p.work = .None }
-    if a.lens > 0 { let _ = std.sys.ProcSys.kill(a.lens, 9) }
+    if a.lens > 0 { end_now(a.lens) }
 }
 
 /// Two minutes on one clip: the worker is stuck. Or a client did not take its answer.
 fn App.job_overdue(mut a: App, fd: i32) needs { Sys } {
     let i = a.peer_with(fd)
     if i == a.peers.len() { return }
-    if a.lens > 0 && a.peers[i].work is .Some(_) { let _ = std.sys.ProcSys.kill(a.lens, 9) }
+    if a.lens > 0 && a.peers[i].work is .Some(_) { end_now(a.lens) }
     a.part(i)
 }
 
@@ -208,11 +208,19 @@ fn App.run_lens(mut a: App) needs { Sys } {
 }
 
 fn App.hold_lens(mut a: App, on: bool) needs { std.sys.ProcSys } {
-    let _ = std.sys.ProcSys.kill(a.lens, if on { 19 } else { 18 })
+    // On Windows it runs behind everything else (`yobu-lens`).
+    if !(std.os.target() is .Windows) { let _ = std.sys.ProcSys.kill(a.lens, if on { 19 } else { 18 }) }
     a.lens_held = on
 }
 
-fn start_lens() -> i32 needs { std.sys.Fs, std.sys.Process } {
+/// Ends a program that `start_lens` has started. `ended` still has to see it go.
+fn end_now(pid: i32) needs { yobu.wire.Sock, std.sys.ProcSys } {
+    if std.os.target() is .Windows { yobu.wire.kill(pid); return }
+    let _ = std.sys.ProcSys.kill(pid, 9)
+}
+
+fn start_lens() -> i32 needs { std.sys.Fs, std.sys.Process, yobu.wire.Sock } {
+    if std.os.target() is .Windows { return yobu.wire.start([yobu.base.sibling("yobu-lens"), "work"], -1) ?? 0 }
     let c = std.sys.command(yobu.base.sibling("yobu-lens"))
     std.sys.arg(mut c, "work")
     alone(c)
@@ -233,7 +241,12 @@ fn let_go(move child: std.sys.IoChild) -> i32 needs { std.sys.Process } {
 }
 
 /// Collects a child that has exited.
-fn ended(pid: i32) -> bool needs { std.sys.ProcSys } {
+fn ended(pid: i32) -> bool needs { yobu.wire.Sock, std.sys.ProcSys } {
+    if std.os.target() is .Windows {
+        let gone = yobu.wire.ended(pid)
+        if gone { yobu.wire.leave(pid, false) }
+        return gone
+    }
     let status = std.sys.SpawnStatus { value: 0 }
     let got = std.sys.ProcSys.wait(pid, mut status, std.sys.WNOHANG) ?? pid
     got != 0

@@ -2,16 +2,20 @@
 /// that gives the focused window's class a name and an icon.
 namespace yobu.daemon
 
+/// What asking for windows takes.
+bundle Hypr = { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix, Win32 }
+
 /// `{}` when there is no Hyprland to ask, nothing when it is there and does not answer. It passes on titles as they
 /// are, so one window whose title is not UTF-8 would otherwise make the whole answer unreadable.
-fn hypr(cmd: str) -> std.bytes.Bytes needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+fn hypr(cmd: str) -> std.bytes.Bytes needs { Hypr } {
     let got = answer_to(cmd)
     let out = std.bytes.Bytes.new()
     out.push_str(std.text.from_utf8_lossy(got.view_of()))
     out
 }
 
-fn answer_to(cmd: str) -> std.bytes.Bytes needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+fn answer_to(cmd: str) -> std.bytes.Bytes needs { Hypr } {
+    if std.os.target() is .Windows { return desk_says(cmd) }
     let got = std.bytes.Bytes.new()
     got.push_str("{}")
     let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return got }
@@ -56,8 +60,14 @@ fn parse_window(raw: [u8]) -> Option<Win> fails { std.json.Bad } {
 }
 
 /// Fails when Hyprland does not say: then the window may be one of an excluded application.
-pub fn active_window() -> Option<Win> needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } fails { yobu.base.Fault } {
+pub fn active_window() -> Option<Win> needs { Hypr } fails { yobu.base.Fault } {
     parse_window(hypr("j/activewindow").view_of()) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "Hyprland did not say which window has the focus" } }
+}
+
+/// The program that has just copied something. Windows says who that was; elsewhere it is the one in front.
+fn copier() -> Option<Win> needs { Hypr } fails { yobu.base.Fault } {
+    if !(std.os.target() is .Windows) { return active_window()? }
+    parse_window(hypr("j/copier").view_of()) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "Windows did not say who copied this" } }
 }
 
 /// What a screenshot may show, by class: the windows on the workspace of the tool, the one used last first, and the one
@@ -81,7 +91,7 @@ fn parse_below(raw: [u8], place: str) -> Below fails { std.json.Bad } {
 }
 
 /// Fails like `active_window`, and for the same reason.
-pub fn below_tool(place: str) -> Below needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } fails { yobu.base.Fault } {
+pub fn below_tool(place: str) -> Below needs { Hypr } fails { yobu.base.Fault } {
     parse_below(hypr("j/clients").view_of(), place) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "Hyprland did not say what a screenshot may show" } }
 }
 
@@ -93,7 +103,7 @@ fn parse_monitor(raw: [u8]) -> str fails { std.json.Bad } {
     ""
 }
 
-pub fn focused_monitor() -> str needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+pub fn focused_monitor() -> str needs { Hypr } {
     parse_monitor(hypr("j/monitors").view_of()) ?? ""
 }
 
@@ -113,7 +123,8 @@ fn focus_on(address: str) -> str { "dispatch hl.dsp.focus({ window = \"address:$
 /// over its middle would have the keyboard: so it is given once more.
 fn to_front(address: str) -> str { "[[BATCH]]${focus_on(address)};dispatch hl.dsp.window.bring_to_top();${focus_on(address)}" }
 
-pub fn focus_window(address: str) -> bool needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+pub fn focus_window(address: str) -> bool needs { Hypr } {
+    if std.os.target() is .Windows { return Win32.front(window_of(address)) == 1 }
     plain_address(address) && said_ok(hypr(to_front(address)))
 }
 
@@ -154,7 +165,8 @@ fn parse_free(raw: [u8], address: str) -> Option<(i64, i64)> fails { std.json.Ba
 /// same time, and then Hyprland gives the keyboard to the window under the pointer: to one that floats over that middle, such as
 /// Yobu's settings. That the pointer goes away from there does not always bring it back. So one request gives it to the window again and
 /// puts the pointer where nothing lies over that: whether the shelf lets go before this or after it, the window has the keyboard then.
-pub fn clear_pointer(address: str) needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+pub fn clear_pointer(address: str) needs { Hypr } {
+    if std.os.target() is .Windows { return }
     if (parse_free(hypr("j/clients").view_of(), address) ?? .None) is .Some((x, y)) { let _ = hypr("[[BATCH]]${focus_on(address)};dispatch hl.dsp.cursor.move({ x = $x, y = $y })") }
 }
 
@@ -180,7 +192,8 @@ pub fn paste_mods(class: str, picture: bool) -> str {
 
 /// Presses the key with the code `v` in that window. Asked for a V, Hyprland would look it up in the layout in use, or in
 /// the one that was when it first looked, and press it in the first layout, where that key may be a C.
-pub fn paste_into(address: str, mods: str, v: u64) -> bool needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys, std.sys.Env, yobu.base.Posix } {
+pub fn paste_into(address: str, mods: str, v: u64) -> bool needs { Hypr } {
+    if std.os.target() is .Windows { return mods != "" && Win32.paste(window_of(address), if mods == "CTRL SHIFT" { 1 } else { 0 }) == 1 }
     mods != "" && plain_address(address) && said_ok(hypr("dispatch hl.dsp.send_shortcut({ mods = \"$mods\", key = \"code:$v\", window = \"address:$address\" })"))
 }
 
@@ -211,12 +224,17 @@ fn letter(key: str, layout: u64) -> str {
 /// Names and icons already looked up, so a copy reads the desktop entries once per application.
 pub struct Apps { priv known: Vec<(str, yobu.base.Source)> = [] }
 
-pub fn Apps.source(mut a: Apps, class: str) -> yobu.base.Source needs { std.sys.Fs, std.sys.Env } {
+pub fn Apps.source(mut a: Apps, class: str) -> yobu.base.Source needs { std.sys.Fs, std.sys.Env, Win32 } {
     let id = clean_id(class)
     if id == "" { return yobu.base.Source {} }
     for k in a.known { if k.0 == id { return k.1.clone() } }
     let s = yobu.base.Source { id: id.clone(), name: friendly(id), icon: id.lower(), confidence: 0.75 }
-    if desktop_entry(id) is .Some(e) {
+    if std.os.target() is .Windows {
+        let (b, name) = (std.bytes.of_str(id), std.bytes.Bytes.new())
+        name.resize(1024, 0)
+        name.truncate(Win32.name(b.view_of(), b.len(), mut name.slice_mut(0, 1024), 1024).to_u64())
+        if name.len() > 0 { s.name = clip(std.text.from_utf8_lossy(name.view_of()), 128) }
+    } else if desktop_entry(id) is .Some(e) {
         s.name = clip(e.0, 128)
         s.icon = if e.1.len() > 256 { "application-x-executable" } else { e.1.clone() }
     }

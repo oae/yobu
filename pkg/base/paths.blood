@@ -8,8 +8,12 @@ pub shareable extern service Posix {
     @target(os: "linux") fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
     @target(os: "linux") fn signal(which: i32, to: u64) -> u64 = "signal"
     @target(os: "linux") fn limit(what: i32, @ptr to: [u64]) -> i32 = "setrlimit"
+    @target(os: "windows") fn failing(how: u32) -> u32 = "SetErrorMode"
     @target(os: "linux") fn timeout(fd: i32, level: i32, name: i32, @ptr tv: [i64], len: u32) -> i32 = "setsockopt"
 }
+
+/// Gives memory that is not needed any more back to the system.
+pub fn trim() needs { Posix } { if std.os.target() is .Linux { let _ = Posix.malloc_trim(0) } }
 
 /// First thing every program does: private files only, and no core dump or ptrace of clipboard data. And whoever
 /// started it may have ignored SIGCHLD: then the kernel collects what this one starts, nobody learns how it ended, and
@@ -20,6 +24,8 @@ pub fn lock_down() needs { Posix } {
         let _ = Posix.prctl(4, 0, 0, 0, 0)
         let _ = Posix.signal(17, 0)
     }
+    // Windows would write down what was in the memory of a program that fails, and offer to send it away.
+    if std.os.target() is .Windows { let _ = Posix.failing(0x8003) }
 }
 
 /// On Windows what may go along to another computer is in `%APPDATA%`, all else in `%LOCALAPPDATA%`: only the person can read either.
@@ -83,10 +89,10 @@ fn put_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError 
 }
 
 /// The program `name` next to this one, or in `../lib/yobu` beside it.
-pub fn sibling(name: str) -> str needs { std.sys.Fs } {
-    let me = std.sys.Fs.read_link("/proc/self/exe") ?? "/usr/bin/yobu"
-    let cut = me.rfind("/") ?? 0
-    let dir = me[0..cut].clone()
+pub fn sibling(name: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let me = (std.sys.Process.self_path() ?? "/usr/bin/yobu").replace("\\", "/")
+    let dir = me[0..me.rfind("/") ?? 0].clone()
+    if std.os.windows() { return "$dir/$name${if name.starts_with("plugins") { "" } else { ".exe" }}" }
     let near = "$dir/$name"
     if std.sys.Fs.exists(near) ?? false { return near }
     "$dir/../lib/yobu/$name"

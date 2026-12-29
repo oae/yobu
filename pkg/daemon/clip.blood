@@ -55,8 +55,9 @@ pub struct Clip {
 const PULLS: u64 = 4
 const PUSHES: u64 = 32
 
-pub fn Clip.open(path: str) -> Clip needs { yobu.wire.Sock, std.os.Libc, std.Unsafe } fails { std.os.Errno } {
-    let conn = yobu.wire.Conn.open(path)?
+pub fn Clip.open(path: str) -> Clip needs { yobu.wire.Sock, std.os.Libc, std.Unsafe } fails { std.os.Errno } { Clip.over(yobu.wire.Conn.open(path)?)? }
+/// Over a connection to whoever has the clipboard: on Windows that is a part of this program (`native/desk.cpp`).
+fn Clip.over(move conn: yobu.wire.Conn) -> Clip needs { yobu.wire.Sock, std.os.Libc, std.Unsafe } fails { std.os.Errno } {
     let registry = conn.registry()
     let ready = conn.sync()
     conn.flush()?
@@ -67,7 +68,7 @@ pub enum Turn { Quiet, Gone, Blind, Selection(Offer) }
 
 /// Handles everything that has arrived. Answers the clipboard's newest owner, if it changed, or an offer numbered 0 when
 /// it is empty now; `Blind` when the compositor turns out to let nobody at the clipboard.
-pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os.Libc, std.os.FdAtSys } fails { std.os.Errno } {
+pub fn Clip.turn(mut c: Clip) -> Turn needs { yobu.wire.Sock, std.Unsafe, std.os.Libc } fails { std.os.Errno } {
     if !c.conn.read()? { return .Gone }
     let newest: u32 = 0
     let empty = false
@@ -158,10 +159,10 @@ pub fn Clip.drop_offer(mut c: Clip, id: u32) {
 }
 
 /// A reader asks for the selection: opens a transfer to it.
-fn Clip.serve(mut c: Clip, owner: u32, mime: str) needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys } fails { std.os.Errno } {
+fn Clip.serve(mut c: Clip, owner: u32, mime: str) needs { yobu.wire.Sock, std.os.Libc } fails { std.os.Errno } {
     let .Some(fd) = c.conn.take_fd() else { return }
     // The mark says only that the rest is a secret.
-    if mime == SECRET_HINT { let _ = std.os.FdAtSys.write(fd, "secret") ?? 0; yobu.wire.shut(fd); return }
+    if mime == SECRET_HINT { let _ = yobu.wire.write(fd, "secret") ?? 0; yobu.wire.shut(fd); return }
     yobu.wire.nonblock(fd)?
     c.pushes.push(Push { fd, owner, at: 0 })
     c.opened.push(fd)
@@ -260,7 +261,7 @@ pub fn Clip.surplus(c: Clip) -> Option<i32> { if c.pulls.len() > PULLS { .Some(c
 pub fn Clip.crowd(c: Clip) -> Option<i32> { if c.pushes.len() > PUSHES { .Some(c.pushes[0].fd) } else { .None } }
 
 /// Moves what an incoming pipe holds. The finished transfer once it ended or passed its limit.
-pub fn Clip.pull(mut c: Clip, fd: i32) -> Option<Pull> needs { std.os.FdAtSys } {
+pub fn Clip.pull(mut c: Clip, fd: i32) -> Option<Pull> needs { yobu.wire.Sock, std.os.Libc } {
     for i in 0..c.pulls.len() {
         if c.pulls[i].fd != fd { continue }
         if !drain(mut c.pulls[i]) { return .None }
@@ -274,13 +275,13 @@ pub fn Clip.take_pull(mut c: Clip, fd: i32) -> Option<Pull> {
     .None
 }
 
-fn drain(mut p: Pull) -> bool needs { std.os.FdAtSys } {
+fn drain(mut p: Pull) -> bool needs { yobu.wire.Sock, std.os.Libc } {
     for _ in 0..16 {
         let old = p.data.len()
         let step = std.num.min(p.limit + 1 - old, 65536)
         if step == 0 { return true }
         p.data.resize(old + step, 0)
-        let got = try std.os.FdAtSys.read(p.fd, mut p.data.slice_mut(old, old + step))
+        let got = try yobu.wire.read(p.fd, mut p.data.slice_mut(old, old + step))
         match got {
             .Ok(n) => { p.data.truncate(old + n.to_u64()); if n == 0 { return true } }
             .Err(e) => { p.data.truncate(old); return e.code != std.os.EAGAIN && e.code != std.os.EINTR }
@@ -290,7 +291,7 @@ fn drain(mut p: Pull) -> bool needs { std.os.FdAtSys } {
 }
 
 /// Writes what an outgoing pipe has room for: `(finished, bytes moved)`.
-pub fn Clip.push(mut c: Clip, fd: i32) -> (bool, u64) needs { std.os.FdAtSys } {
+pub fn Clip.push(mut c: Clip, fd: i32) -> (bool, u64) needs { yobu.wire.Sock, std.os.Libc } {
     for i in 0..c.pushes.len() {
         if c.pushes[i].fd != fd { continue }
         let owner = c.pushes[i].owner
@@ -304,9 +305,9 @@ pub fn Clip.push(mut c: Clip, fd: i32) -> (bool, u64) needs { std.os.FdAtSys } {
     (true, 0)
 }
 
-fn pour(fd: i32, bytes: [u8], mut at: u64) -> bool needs { std.os.FdAtSys } {
+fn pour(fd: i32, bytes: [u8], mut at: u64) -> bool needs { yobu.wire.Sock, std.os.Libc } {
     while at < bytes.len() {
-        let sent = try std.os.FdAtSys.write(fd, bytes[at..std.num.min(at + 1048576, bytes.len())])
+        let sent = try yobu.wire.write(fd, bytes[at..std.num.min(at + 1048576, bytes.len())])
         match sent {
             .Ok(n) => at += n.to_u64()
             .Err(e) => return e.code != std.os.EAGAIN && e.code != std.os.EINTR

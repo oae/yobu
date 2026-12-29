@@ -68,9 +68,10 @@ fn is_local(mountinfo: str, path: [u8]) -> bool {
 
 /// Opens a regular file or a folder on a local disk. A link, a device or a remote mount is refused,
 /// also when a linked parent folder leads there.
-pub fn Local.open(uri: str) -> Local needs { std.sys.Fs } fails { Failed } {
+pub fn Local.open(uri: str) -> Local needs { yobu.wire.Sock, std.sys.Fs } fails { Failed } {
     let no = Failed { code: "unsupported_source" }
     let path = path_of(uri)?
+    if std.os.target() is .Windows { return Local.open_there(path)? }
     let mounts = std.sys.Fs.read_text("/proc/self/mountinfo") catch { _ => fail no }
     if !is_local(mounts, path) { fail no }
     let os = std.path.OsPath.from_bytes(path)
@@ -85,6 +86,24 @@ pub fn Local.open(uri: str) -> Local needs { std.sys.Fs } fails { Failed } {
     let slash = path.len()
     while slash > 0 && path[slash - 1] != '/' { slash -= 1 }
     Local { fd, stat, name: (try std.text.from_utf8_slice(path[slash..path.len()])).ok() }
+}
+
+/// Whether it names a folder of a disk of this computer on Windows, where a folder is not opened.
+fn folder_there(uri: str) -> bool needs { yobu.wire.Sock } {
+    if !(std.os.target() is .Windows) { return false }
+    let path = path_of(uri) catch { Failed { .. } => return false }
+    let head: [u8; 1] = [0]
+    yobu.wire.look(std.text.from_utf8_lossy(path[std.num.min(path.len(), 1)..]), mut head[..]) == 2
+}
+/// The same on Windows, for `/C:/...`.
+fn Local.open_there(path: [u8]) -> Local needs { yobu.wire.Sock, std.sys.Fs } fails { Failed } {
+    let no = Failed { code: "unsupported_source" }
+    let at = std.text.from_utf8_slice(path[std.num.min(path.len(), 1)..]) catch { _ => fail no }
+    let head: [u8; 1] = [0]
+    if yobu.wire.look(at, mut head[..]) != 1 { fail no }
+    let stat = std.sys.Fs.lstat(at) catch { _ => fail no }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(at), .ReadNonBlockNoFollow, 0) catch { _ => fail no }
+    Local { fd, stat, name: .Some(at[(at.rfind("/") ?? 0) + 1..].clone()) }
 }
 
 pub fn Local.close(move l: Local) needs { std.sys.Fs } {

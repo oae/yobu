@@ -24,10 +24,10 @@ fn real(plugin: str, action: str, text: str) -> Ask needs { std.sys.Fs } fails {
 struct Went { reply: Reply, turns: u64, longest: u64, all: u64 }
 
 /// Runs `program` the way the daemon's loop would, but for at most `time`.
-fn went(program: str, move ask: Ask, time: u64) -> Went needs { Machine } fails { yobu.base.Fault, std.sys.IoError } {
+fn went(program: str, move ask: Ask, time: u64) -> Went needs { Machine } fails { yobu.base.Fault, std.sys.IoError, std.os.Errno } {
     let from = std.sys.Clock.now()
-    let poll = std.sys.Poll.open()?
-    defer std.sys.Poll.close(mut poll) ?? ()
+    let poll = Eyes.open()?
+    defer poll.close()
     let r = Run.start(program, move ask, mut poll, std.sys.Token { raw: 1 }, from)?
     r.until = from + time
     let pid = r.pid
@@ -37,7 +37,7 @@ fn went(program: str, move ask: Ask, time: u64) -> Went needs { Machine } fails 
     let longest: u64 = 0
     let turns: u64 = 0
     loop {
-        let _ = std.sys.Poll.wait_timers(mut poll, mut timers, mut ready, .None)?
+        poll.wait(mut timers, mut ready)?
         let before = worked()?
         let step = r.turn(mut poll, std.sys.Clock.now())
         longest = std.num.max(longest, worked()? - before)
@@ -64,15 +64,15 @@ fn liar(dir: str, script: str) -> str needs { std.sys.Fs } fails { std.sys.IoErr
     wrote?
     path
 }
-fn lies(dir: str, script: str, move ask: Ask, time: u64) -> Went needs { Machine } fails { yobu.base.Fault, std.sys.IoError } { went(liar(dir, script)?, move ask, time)? }
+fn lies(dir: str, script: str, move ask: Ask, time: u64) -> Went needs { Machine } fails { yobu.base.Fault, std.sys.IoError, std.os.Errno } { went(liar(dir, script)?, move ask, time)? }
 
 test "a plugin: one that somebody else has collected did not finish, and nothing is killed" {
     provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
         std.sys.Process.ignore_sigpipe()
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
-        let poll = std.sys.Poll.open()?
-        defer std.sys.Poll.close(mut poll) ?? ()
+        let poll = Eyes.open()?
+        defer poll.close()
         let r = Run.start(liar(dir.path(), "$READS printf '\\002\\000\\000\\000Ta'")?, small()?, mut poll, std.sys.Token { raw: 1 }, std.sys.Clock.now())?
         while r.got.len() < 7 { let _ = r.turn(mut poll, std.sys.Clock.now()) }
         let status = std.sys.SpawnStatus { value: 0 }
@@ -202,8 +202,8 @@ test "a plugin: only one whole answer and a clean end count" {
 test "a plugin: stopped while its answer is looked at, there is no answer" {
     provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock } {
         std.sys.Process.ignore_sigpipe()
-        let poll = std.sys.Poll.open()?
-        defer std.sys.Poll.close(mut poll) ?? ()
+        let poll = Eyes.open()?
+        defer poll.close()
         let r = Run.start(REAL, real(ODD, "same", "a".repeat(yobu.base.PLUG_TEXT))?, mut poll, std.sys.Token { raw: 1 }, std.sys.Clock.now())?
         while !r.looking { assert r.turn(mut poll, std.sys.Clock.now()) is .Wait(_) }
         assert r.pid == 0
@@ -231,8 +231,8 @@ test "a plugin: nothing is sent before the wall is up, and nothing of the daemon
             let w = lies(dir.path(), script, Ask.run("/dev/null", ANY, "run", large)?, 300 * MS)?
             assert w.reply == failed(reply) && w.longest < 200 * MS
         }
-        let poll = std.sys.Poll.open()?
-        defer std.sys.Poll.close(mut poll) ?? ()
+        let poll = Eyes.open()?
+        defer poll.close()
         // What a program is started with. The shell itself sets PWD and the like, so this looks from outside.
         let r = Run.start(liar(dir.path(), "read line")?, small()?, mut poll, std.sys.Token { raw: 1 }, std.sys.Clock.now())?
         // For a moment it still shows what this program was started with. When it waits for its input it is itself.
@@ -346,7 +346,7 @@ test "a plugin: only the file that was allowed is run" {
     }
 }
 
-fn read(json: str) -> Reply needs { Machine } fails { yobu.base.Fault, std.sys.IoError } { went(REAL, Ask.card(std.bytes.of_str(json).view_of())?, 5 * SECOND)?.reply }
+fn read(json: str) -> Reply needs { Machine } fails { yobu.base.Fault, std.sys.IoError, std.os.Errno } { went(REAL, Ask.card(std.bytes.of_str(json).view_of())?, 5 * SECOND)?.reply }
 
 const SAMPLE: str = """
     { "yobu": 1, "door": 1, "id": "dev.sample.json", "name": "JSON tools", "by": "Sample", "version": "1.0.12", "about": "Formats and minifies JSON.",

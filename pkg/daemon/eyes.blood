@@ -1,0 +1,33 @@
+/// What the loop waits for: ends, and the next deadline. On Linux that is the system's own queue. On Windows an end is a socket that
+/// the standard library does not know, so they stand in a list here (`yobu.wire.wait_all`).
+namespace yobu.daemon
+
+pub struct Eyes { priv poll: std.sys.Poller, priv ends: Vec<std.os.PollFd> = [], priv tokens: Vec<std.sys.Token> = [] }
+
+pub fn Eyes.open() -> Eyes needs { std.sys.Poll } fails { std.sys.IoError } { Eyes { poll: std.sys.Poll.open()? } }
+pub fn Eyes.close(mut e: Eyes) needs { std.sys.Poll } { std.sys.Poll.close(mut e.poll) ?? () }
+
+pub fn Eyes.add(mut e: Eyes, fd: i32, token: std.sys.Token, interest: std.sys.Interest) needs { std.sys.Poll } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { std.sys.Poll.register(mut e.poll, fd, token, interest)?; return }
+    e.ends.push(std.os.PollFd { fd, events: if interest.contains(.Writable) { std.os.POLLOUT } else { std.os.POLLIN }, revents: 0 })
+    e.tokens.push(token)
+}
+pub fn Eyes.drop(mut e: Eyes, fd: i32) needs { std.sys.Poll } {
+    if !(std.os.target() is .Windows) { std.sys.Poll.deregister(mut e.poll, fd) ?? (); return }
+    for i in 0..e.ends.len() { if e.ends[i].fd == fd { let _ = e.ends.swap_remove(i) ?? std.os.PollFd { fd, events: 0, revents: 0 }; let _ = e.tokens.swap_remove(i) ?? std.sys.Token { raw: 0 }; return } }
+}
+
+/// Waits until something has come, or until a deadline. Both come out as events, a deadline with the token of its slot.
+pub fn Eyes.wait(mut e: Eyes, mut timers: std.sys.TimerHeap, mut out: Vec<std.sys.PollEvent>) needs { std.sys.Poll, std.sys.Clock, yobu.wire.Sock } fails { std.sys.IoError, std.os.Errno } {
+    if !(std.os.target() is .Windows) { let _ = std.sys.Poll.wait_timers(mut e.poll, mut timers, mut out, .None)?; return }
+    out.clear()
+    let ms: i32 = -1
+    if timers.next() is .Some(due) {
+        let now = std.sys.Clock.now()
+        ms = if due > now { std.num.min((due - now + 999999) / 1000000, 2147483647).to_i32() } else { 0 }
+    }
+    yobu.wire.wait_all(mut e.ends, ms)?
+    for i in 0..e.ends.len() { if e.ends[i].revents != 0 { out.push(std.sys.PollEvent { token: e.tokens[i], readable: true, writable: true, hangup: false, error: false }) } }
+    // No end has an event of its own for them; the list of deadlines is asked by the standard library's own wait, which returns at once.
+    if timers.next() is .Some(due) { if due <= std.sys.Clock.now() { let late: Vec<std.sys.PollEvent> = []; let _ = std.sys.Poll.wait_timers(mut e.poll, mut timers, mut late, .Some(0))?; for x in late { out.push(x) } } }
+}

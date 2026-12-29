@@ -31,6 +31,7 @@ int yobu_twin(int fd);
 long long yobu_send(int fd, const char *b, unsigned long long n);
 long long yobu_recv(int fd, char *b, unsigned long long n, int now);
 void *yobu_room_at(void);
+void *yobu_icon(int little);
 }
 
 template <class T> static void drop(T *&p) { if (p) { p->Release(); p = nullptr; } }
@@ -48,7 +49,7 @@ struct Win {
     bool docked, shown, listens, through; int want_w, want_h, anchor, margin[4], least_w, least_h, screen; u32 role, base, grab;
     int left, top;       // where its own first pixel lies in the window
     HWND before;         // who had the keyboard before it
-    bool hover, tracked;
+    bool hover, tracked; u32 title;
 };
 struct Surface {
     u32 id; IDCompositionVisual2 *v; IDCompositionVisual3 *v3; IDCompositionSurface *px; int px_w, px_h;
@@ -106,8 +107,10 @@ static BOOL CALLBACK each(HMONITOR h, HDC, LPRECT, LPARAM) {
     if (mons_n == 16) return FALSE;
     MONITORINFOEXW i; i.cbSize = sizeof i; if (!GetMonitorInfoW(h, &i)) return TRUE;
     Mon &m = mons[mons_n++]; m = {}; m.h = h; m.name = names++;
-    m.x = i.rcMonitor.left; m.y = i.rcMonitor.top; m.w = i.rcMonitor.right - m.x; m.hi = i.rcMonitor.bottom - m.y;
-    WideCharToMultiByte(CP_UTF8, 0, i.szDevice, -1, m.text, sizeof m.text, 0, 0);
+    // Without the taskbar, as a bar of the desktop keeps its place on Linux.
+    m.x = i.rcWork.left; m.y = i.rcWork.top; m.w = i.rcWork.right - m.x; m.hi = i.rcWork.bottom - m.y;
+    // `\\\\.\\DISPLAY1`, and people see it.
+    const wchar_t *d0 = wcsrchr(i.szDevice, '\\'); WideCharToMultiByte(CP_UTF8, 0, d0 ? d0 + 1 : i.szDevice, -1, m.text, sizeof m.text, 0, 0);
     UINT x = 96, y = 96; GetDpiForMonitor(h, MDT_EFFECTIVE_DPI, &x, &y); m.scale = x / 96.0;
     DEVMODEW d = {}; d.dmSize = sizeof d; m.hz = EnumDisplaySettingsW(i.szDevice, ENUM_CURRENT_SETTINGS, &d) && d.dmDisplayFrequency > 1 ? d.dmDisplayFrequency : 60;
     return TRUE;
@@ -169,10 +172,18 @@ static void take_picture(Surface *s, Buffer *b) {
 }
 static void configure(Win *w);
 static void show(Win *w);
+/// The bar with the title has the colour of what is under it.
+static void paint_title(Surface *s, Buffer *b) {
+    Win *w = win_of(s); if (!w || w->docked || b->h < 3 || b->w < 3 || s->x > 0 || s->y > 0) return;
+    u32 c; memcpy(&c, (u8 *)yobu_room_at() + b->at + 2 * b->stride + 8, 4);
+    if (c >> 24 != 255 || c == w->title) return;
+    w->title = c; int r = c >> 16 & 255, g = c >> 8 & 255, l = c & 255; COLORREF bar = RGB(r, g, l); BOOL dark = r * 3 + g * 6 + l < 1280;
+    DwmSetWindowAttribute(w->h, 20 /* dark letters and buttons, or light ones */, &dark, sizeof dark); DwmSetWindowAttribute(w->h, 35 /* the bar */, &bar, sizeof bar);
+}
 static void commit(Surface *s) {
     if (s->attached) {
         s->attached = false;
-        if (s->next) { Buffer *b = s->next; take_picture(s, b); Say(b->id, 0); s->changed = true; }
+        if (s->next) { Buffer *b = s->next; take_picture(s, b); paint_title(s, b); Say(b->id, 0); s->changed = true; }
         else if (s->px) { s->v->SetContent(nullptr); drop(s->px); s->px_w = s->px_h = 0; dirty = true; }
         s->next = nullptr;
     }
@@ -234,7 +245,7 @@ static void give_back(Win *w) {
 static Win *new_win(Surface *s, bool docked) {
     Win *w = fresh<Win>(); w->s = s; s->win = w; w->docked = docked; w->scale = 1;
     static ATOM kind; HINSTANCE me = GetModuleHandleW(nullptr);
-    if (!kind) { WNDCLASSEXW c = { sizeof c }; c.lpfnWndProc = proc; c.hInstance = me; c.lpszClassName = L"Yobu"; c.hCursor = nullptr; c.hIcon = LoadIconW(me, MAKEINTRESOURCEW(1)); kind = RegisterClassExW(&c); }
+    if (!kind) { WNDCLASSEXW c = { sizeof c }; c.lpfnWndProc = proc; c.hInstance = me; c.lpszClassName = L"Yobu"; c.hCursor = nullptr; c.hIcon = (HICON)yobu_icon(0); c.hIconSm = (HICON)yobu_icon(1); kind = RegisterClassExW(&c); }
     w->h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | (docked ? WS_EX_TOPMOST | WS_EX_TOOLWINDOW : 0), L"Yobu", L"Yobu", docked ? WS_POPUP : WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr, me, w);
     if (!w->h) return w;
     comp->CreateTargetForHwnd(w->h, TRUE, &w->target); comp->CreateVisual(&w->all);
@@ -411,6 +422,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
         case WM_DPICHANGED: { RECT *r = (RECT *)b; if (!w->docked) SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); screens_changed(); return 0; }
         case WM_CLOSE: Say(w->role, 1); return 0;
         case WM_DISPLAYCHANGE: screens_changed(); return 0;
+        case WM_SETTINGCHANGE: if (a == SPI_SETWORKAREA) screens_changed(); return 0;
         case WM_CLIPBOARDUPDATE: tell_clipboard(); return 0;
     }
     return DefWindowProcW(h, m, a, b);

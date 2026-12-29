@@ -105,8 +105,9 @@ long long yobu_recv(int fd, char *b, unsigned long long n, int now) {
 struct one { int fd; short events, revents; };
 /// Waits until something can be read of one of them. A number below zero is none.
 int yobu_wait(struct one *all, unsigned long long n, int ms) {
-    WSAPOLLFD p[64]; int at[64], k = 0;
-    for (unsigned long long i = 0; i < n; i++) { all[i].revents = 0; if (all[i].fd >= 0 && k < 64) { p[k].fd = (SOCKET)all[i].fd; p[k].events = POLLRDNORM; p[k].revents = 0; at[k++] = (int)i; } }
+    // More than the daemon ever has: `MAX_PEERS`, `PUSHES` and what it has itself.
+    WSAPOLLFD p[256]; int at[256], k = 0;
+    for (unsigned long long i = 0; i < n; i++) { all[i].revents = 0; if (all[i].fd >= 0 && k < 256) { p[k].fd = (SOCKET)all[i].fd; p[k].events = all[i].events & 4 ? POLLWRNORM : POLLRDNORM; p[k].revents = 0; at[k++] = (int)i; } }
     if (!k) { Sleep(ms < 0 ? INFINITE : ms); return 0; }
     int r = WSAPoll(p, k, ms); if (r < 0) return wrong();
     for (int i = 0; i < k; i++) all[at[i]].revents = p[i].revents ? 1 : 0;
@@ -177,6 +178,18 @@ void yobu_leave(int process, int now) { HANDLE h = (HANDLE)(INT_PTR)process; if 
 /// 1 when it has ended.
 int yobu_ended(int process) { return WaitForSingleObject((HANDLE)(INT_PTR)process, 0) == WAIT_OBJECT_0; }
 
+/// The icon of this program in the size of the title bar and the icons beside the clock, or in that of the taskbar.
+static BOOL CALLBACK first_icon(HMODULE m, LPCWSTR kind, LPWSTR name, LONG_PTR to) { int *t = (int *)to; (void)kind; *(HICON *)(t + 2) = LoadImageW(m, name, IMAGE_ICON, t[0], t[1], 0); return FALSE; }
+void *yobu_icon(int little) {
+    struct { int w, h; HICON it; } f = { GetSystemMetrics(little ? SM_CXSMICON : SM_CXICON), GetSystemMetrics(little ? SM_CYSMICON : SM_CYICON), 0 };
+    EnumResourceNamesW(GetModuleHandleW(0), (LPCWSTR)RT_GROUP_ICON, first_icon, (LONG_PTR)&f);
+    return f.it ? f.it : LoadIconW(0, (LPCWSTR)IDI_APPLICATION);
+}
+/// Ends it. `yobu_leave` still has to let go of it.
+void yobu_kill(int process) { TerminateProcess((HANDLE)(INT_PTR)process, 1); }
+/// Lets it take the front of the screen, for what the person has just asked this program.
+void yobu_let_front(int process) { DWORD id = GetProcessId((HANDLE)(INT_PTR)process); if (id) AllowSetForegroundWindow(id); }
+
 // ---------------------------------------------------------------------------------------------------------------- folders
 
 struct watch { int out; HANDLE change, wait; wchar_t *dir; struct watch *next; };
@@ -202,4 +215,52 @@ void yobu_unwatch(int out) {
         *at = w->next; UnregisterWaitEx(w->wait, INVALID_HANDLE_VALUE); FindCloseChangeNotification(w->change); free(w->dir); free(w);
     }
     ReleaseSRWLockExclusive(&watching);
+}
+
+// ---------------------------------------------------------------------------------------------------------------- files
+
+/// What `path` is: 1 a file, whose first bytes are put into `head`, 2 a folder. 0 for a link, for what is on another computer, and for
+/// a file that would first have to be brought from one.
+int yobu_look(const char *path, unsigned long long n, unsigned char *head, unsigned long long room) {
+    wchar_t *w = wide(path, (int)n), real[1024]; if (!w) return 0;
+    for (wchar_t *c = w; *c; c++) if (*c == '/') *c = '\\';
+    // Only `C:\...`: a name such as `\\server\folder` would already greet that computer when it is opened.
+    int ok = ((w[0] | 32) >= 'a' && (w[0] | 32) <= 'z') && w[1] == ':' && w[2] == '\\';
+    if (ok) { wchar_t root[] = { w[0], ':', '\\', 0 }; UINT d = GetDriveTypeW(root); ok = d == DRIVE_FIXED || d == DRIVE_REMOVABLE || d == DRIVE_CDROM || d == DRIVE_RAMDISK; }
+    HANDLE f = ok ? CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, 0) : INVALID_HANDLE_VALUE;
+    free(w);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    BY_HANDLE_FILE_INFORMATION i; int kind = 0; memset(head, 0, room);
+    // A folder on the way may have been a link to another computer.
+    DWORD k = GetFinalPathNameByHandleW(f, real, 1024, VOLUME_NAME_DOS);
+    if (k && k < 1024 && wcsncmp(real, L"\\\\?\\UNC\\", 8) && GetFileType(f) == FILE_TYPE_DISK && GetFileInformationByHandle(f, &i)
+        && !(i.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))) {
+        kind = i.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 2 : 1;
+        if (kind == 1) { DWORD got; ReadFile(f, head, (DWORD)room, &got, 0); }
+    }
+    CloseHandle(f);
+    return kind;
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the lens
+
+/// Reads while other threads write to the same end. The end of a standard input does one thing at a time, so nothing may wait on it.
+long long yobu_recv_beside(int fd, char *b, unsigned long long n) {
+    static HANDLE news; if (!news && (!(news = CreateEventW(0, TRUE, FALSE, 0)) || WSAEventSelect((SOCKET)fd, news, FD_READ | FD_CLOSE))) return wrong();
+    for (;;) {
+        int k = recv((SOCKET)fd, b, n > 1 << 20 ? 1 << 20 : (int)n, 0); if (k >= 0) return k;
+        k = wrong(); if (k != AGAIN) return k == GONE ? 0 : k;
+        WSANETWORKEVENTS e; WaitForSingleObject(news, INFINITE); WSAEnumNetworkEvents((SOCKET)fd, news, &e);
+        if (e.lNetworkEvents & FD_CLOSE) { k = recv((SOCKET)fd, b, n > 1 << 20 ? 1 << 20 : (int)n, 0); return k > 0 ? k : 0; }
+    }
+}
+/// Its reader has made it an end that does not wait.
+long long yobu_send_beside(int fd, const char *b, unsigned long long n) { long long k; while ((k = yobu_send(fd, b, n)) == AGAIN) Sleep(1); return k; }
+/// This program works only when nothing else wants to, and never has more memory than `most`.
+void yobu_behind(unsigned long long most) {
+    SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS);
+    PROCESS_POWER_THROTTLING_STATE t = { PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_EXECUTION_SPEED };
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &t, sizeof t);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION l = { 0 }; l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY; l.ProcessMemoryLimit = most;
+    HANDLE j = CreateJobObjectW(0, 0); if (j && SetInformationJobObject(j, JobObjectExtendedLimitInformation, &l, sizeof l)) AssignProcessToJobObject(j, GetCurrentProcess());
 }

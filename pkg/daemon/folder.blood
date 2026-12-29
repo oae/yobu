@@ -53,7 +53,8 @@ fn names_in(fd: i32, most: u64) -> Option<Vec<(Vec<u8>, u8)>> needs { std.os.FdA
 
 /// The files of one plugin, in the order of their names, or a sentence. `mine`: nothing but a plain folder and plain files of the
 /// person's own will do, and no link leads there.
-fn read_files(dir: str, mine: bool) -> Vec<FileBytes> needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys } fails { yobu.base.Fault } {
+fn read_files(dir: str, mine: bool) -> Vec<FileBytes> needs { yobu.wire.Sock, std.sys.Fs, std.os.Libc, std.os.FdAtSys } fails { yobu.base.Fault } {
+    if std.os.target() is .Windows { return read_files_there(dir)? }
     let opened = if mine { try std.os.DirFd.open_dir_nofollow(dir) } else { try std.os.DirFd.open_dir(dir) }
     let .Ok(d) = move opened else { fail fault(NO_FOLDER) }
     defer std.os.DirFd.close_quiet(move d)
@@ -63,11 +64,7 @@ fn read_files(dir: str, mine: bool) -> Vec<FileBytes> needs { yobu.wire.Sock, st
     let all: Vec<FileBytes> = []
     for (raw, _) in names {
         let name = std.text.from_utf8_lossy(raw)
-        // It stands in sentences on a page and on a terminal.
-        if !is_file(name) { fail fault("A file in it has a name with something else in it than a to z, digits, `.`, `-` and `_`.") }
-        let most: u64 = 0
-        for (known, size) in PLUGIN_FILES { if known == name { most = size } }
-        if most == 0 { fail fault("$name is not a file of a plugin. Those are plugin.json, items.tsv, x64.img and arm64.img.") }
+        let most = plugin_file(name)?
         let read = fault("$name cannot be read, or is too long.")
         let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
         let fd = std.os.DirFd.open_at_bytes(d, raw, flags, 0) catch { std.os.Errno { code } => fail if code == std.os.ELOOP { fault("$name is only a link. The file itself has to be here.") } else { read } }
@@ -83,6 +80,32 @@ fn read_files(dir: str, mine: bool) -> Vec<FileBytes> needs { yobu.wire.Sock, st
     }
     if !all.any(|f| f.name == "plugin.json") { fail fault("It has no plugin.json.") }
     all
+}
+
+/// The same on Windows, where the folder of the person's plugins is one that nobody else can write into.
+fn read_files_there(dir: str) -> Vec<FileBytes> needs { std.sys.Fs } fails { yobu.base.Fault } {
+    let seen = std.sys.Fs.lstat(dir) catch { std.sys.IoError { .. } => fail fault(NO_FOLDER) }
+    if !(seen.kind is .Dir) { fail fault(NO_FOLDER) }
+    let names = [e.name.clone() for e in std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => fail fault(NO_FOLDER) }]
+    if names.len() > 64 { fail fault("It has more files than a plugin has.") }
+    names.sort_by_key(|n| n.clone())
+    let all: Vec<FileBytes> = []
+    for name in names {
+        let most = plugin_file(name)?
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/$name", most) catch { std.sys.IoError { .. } => fail fault("$name cannot be read, or is too long.") }
+        let bytes = bytes.into_vec()
+        let digest = std.hash.blake3(bytes)
+        all.push(FileBytes { name: name.clone(), bytes, digest })
+    }
+    if !all.any(|f| f.name == "plugin.json") { fail fault("It has no plugin.json.") }
+    all
+}
+/// How long a file of this name may be in a plugin.
+fn plugin_file(name: str) -> u64 fails { yobu.base.Fault } {
+    // It stands in sentences on a page and on a terminal.
+    if !is_file(name) { fail fault("A file in it has a name with something else in it than a to z, digits, `.`, `-` and `_`.") }
+    for (known, size) in PLUGIN_FILES { if known == name { return size } }
+    fail fault("$name is not a file of a plugin. Those are plugin.json, items.tsv, x64.img and arm64.img.")
 }
 
 /// All that can be read, none when it is more than `most`: a file can grow while it is read.
@@ -137,4 +160,4 @@ fn clear_away(path: str) needs { std.sys.Fs } {
 }
 
 /// The digest of the plugin in `dir`, as it was built. A file that is not of a plugin has no place in it, and a link is no file.
-fn plugin_digest(dir: str) -> str needs { yobu.wire.Sock, std.os.Libc, std.os.FdAtSys } fails { yobu.base.Fault } { digest_of_all(read_files(dir, false)?) }
+fn plugin_digest(dir: str) -> str needs { yobu.wire.Sock, std.sys.Fs, std.os.Libc, std.os.FdAtSys } fails { yobu.base.Fault } { digest_of_all(read_files(dir, false)?) }

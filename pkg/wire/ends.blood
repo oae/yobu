@@ -34,6 +34,11 @@ pub fn wait(mut fds: std.os.PollBatch, n: u64, ms: i32) needs { Sock, std.os.Lib
     if std.os.target() is .Linux { let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(n), ms)? }
 }
 
+/// The same for a list of any length on Windows. Each has what it waits for in `events`: `POLLIN` or `POLLOUT`.
+pub fn wait_all(mut all: Vec<std.os.PollFd>, ms: i32) needs { Sock } fails { std.os.Errno } {
+    if std.os.target() is .Windows { let n = all.len(); let _ = checked_end(Sock.win_wait(mut all.view_of_mut(), n, ms))? }
+}
+
 /// Two ends that belong together.
 pub fn pair() -> (i32, i32) needs { Sock, std.os.Libc } fails { std.os.Errno } {
     if std.os.target() is .Windows {
@@ -88,8 +93,45 @@ pub fn start(words: Vec<str>, end: i32) -> i32 needs { Sock } fails { std.os.Err
     let b = std.bytes.of_str(all)
     checked_end(Sock.win_start(b.view_of(), b.len(), end))?
 }
+/// Whether a program has ended.
+pub fn ended(process: i32) -> bool needs { Sock } { Sock.win_ended(process) == 1 }
+/// Lets it take the front of the screen, as what the person has just asked for.
+pub fn let_front(process: i32) needs { Sock } { Sock.win_front(process) }
 /// Lets go of a program, and ends it first when `now`.
 pub fn leave(process: i32, now: bool) needs { Sock } { Sock.win_leave(process, if now { 1 } else { 0 }) }
 /// Says a byte on `out` when something in `dir` changed. `itself`: a link to another folder does not count as one.
 pub fn watch(out: i32, dir: str, itself: bool) needs { Sock } { let b = std.bytes.of_str(dir); Sock.win_watch(out, b.view_of(), b.len(), if itself { 1 } else { 0 }) }
 pub fn unwatch(out: i32) needs { Sock } { Sock.win_unwatch(out) }
+/// What `path` names on Windows: 1 a file, 2 a folder, both on a disk of this computer, and the first bytes of it. 0 for all else.
+pub fn look(path: str, mut head: [u8]) -> i32 needs { Sock } {
+    if std.os.target() is .Windows { let b = std.bytes.of_str(path); return Sock.win_look(b.view_of(), b.len(), mut head, head.len()) }
+    0
+}
+/// This program works only when nothing else on Windows wants to, and never has more memory than `most`.
+pub fn stay_behind(most: u64) needs { Sock } { if std.os.target() is .Windows { Sock.win_behind(most) } }
+
+/// The ends that a program reads and writes when another one of Yobu's has started it to talk with it.
+@derive(Copy)
+pub struct Talk { ear: i32, mouth: i32 }
+pub fn Talk.own() -> Talk needs { Sock } {
+    if std.os.target() is .Windows { let one = given(); return Talk { ear: one, mouth: one } }
+    Talk { ear: 0, mouth: 1 }
+}
+/// How many bytes came; 0 is the end. Other threads may talk meanwhile.
+pub fn Talk.hear(t: Talk, mut into: [u8]) -> u64 needs { Sock, std.os.Libc } {
+    if t.ear < 0 { return 0 }
+    if std.os.target() is .Windows { return std.num.max(Sock.win_recv_beside(t.ear, mut into, into.len()), 0).to_u64() }
+    loop { return (read(t.ear, mut into) catch { std.os.Errno { code } => if code == std.os.EINTR { continue } else { return 0 } }).to_u64() }
+}
+/// False when nobody listens any more.
+pub fn Talk.say(t: Talk, line: str) -> bool needs { Sock, std.os.Libc } {
+    let (all, at) = (std.bytes.of_str(line), 0u64)
+    while at < all.len() {
+        let went = try { if std.os.target() is .Windows { checked(Sock.win_send_beside(t.mouth, all.view_of()[at..], all.len() - at))? } else { write(t.mouth, all.view_of()[at..])? } }
+        match went {
+            .Ok(n) => at += n.to_u64()
+            .Err(e) => if e.code != std.os.EINTR { return false }
+        }
+    }
+    true
+}

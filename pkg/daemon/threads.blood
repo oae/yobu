@@ -104,10 +104,9 @@ fn App.stored_as(a: App, plugin: i64, name: str) -> Option<SignIn> needs { Sys }
 /// Has systemd start `yobu-link` for one thing, with `first` as its first line. Our end of the channel.
 fn App.start_yobu_link(mut a: App, mode: str, first: yobu.base.LinkAsk) -> i32 needs { Sys } fails { yobu.base.Fault } {
     let no = fault(NO_T3)
-    if a.bus.sock < 0 || !a.bus.hands_on { fail no }
-    let (here, there) = std.os.unix_pair() catch { _ => fail no }
-    let fd = std.os.into_raw(move here)
-    let its = std.os.into_raw(move there)
+    let windows = std.os.target() is .Windows
+    if !windows && (a.bus.sock < 0 || !a.bus.hands_on) { fail no }
+    let (fd, its) = yobu.wire.pair() catch { _ => fail no }
     defer yobu.wire.shut(its)
     errdefer yobu.wire.shut(fd)
     // Such a socket takes that much at once, whoever reads it when. What it does not take is not waited for.
@@ -116,6 +115,7 @@ fn App.start_yobu_link(mut a: App, mode: str, first: yobu.base.LinkAsk) -> i32 n
     let at: u64 = 0
     if line.len() > yobu.base.ASK_LINE || !pour(fd, line, mut at) || at != line.len() { fail no }
     a.threads.count += 1
+    if windows { yobu.wire.leave(yobu.wire.start([yobu.base.sibling("yobu-link"), mode.clone()], its) catch { _ => fail no }, false); return fd }
     let unit = link_unit("yobu-link-${yobu.wire.me()}-${a.threads.count}.service", std.path.normalize(yobu.base.sibling("yobu-link")), mode)
     a.threads.serial = a.bus.call_with(SYSTEMD, "StartTransientUnit", "ssa(sv)a(sa(sv))", unit.view_of(), its)?
     fd
@@ -190,7 +190,7 @@ fn App.on_link(mut a: App, fd: i32) needs { Sys } {
     if fd != a.threads.fd { return }
     let old = a.threads.inbox.len()
     a.threads.inbox.resize(old + 65536, 0)
-    let got = try std.os.FdAtSys.read(fd, mut a.threads.inbox.slice_mut(old, old + 65536))
+    let got = try yobu.wire.read(fd, mut a.threads.inbox.slice_mut(old, old + 65536))
     let n = match got { .Ok(n) => n.to_u64(), .Err(_) => 0 }
     a.threads.inbox.truncate(old + n)
     if n == 0 {
@@ -367,7 +367,7 @@ fn App.try_back(mut a: App, plugin: i64, s: SignIn, last: bool) needs { Sys } {
 fn App.on_back(mut a: App, fd: i32) needs { Sys } {
     let b = std.bytes.Bytes.new()
     b.resize(4096, 0)
-    let got = try std.os.FdAtSys.read(fd, mut b.slice_mut(0, 4096))
+    let got = try yobu.wire.read(fd, mut b.slice_mut(0, 4096))
     if got is .Err(e) && (e.code == std.os.EAGAIN || e.code == std.os.EINTR) { return }
     let n = match got { .Ok(n) => n.to_u64(), .Err(_) => 0 }
     // It is a short line, sent at once.

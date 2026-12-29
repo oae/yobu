@@ -6,20 +6,23 @@ const MEMORY: u64 = 671_088_640
 /// The daemon ends a job after two minutes. On a busy machine a full screen may take that long: then what was read by now is the answer.
 const READING: u64 = 100_000_000_000
 
-fn work(socket: str) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Ncnn, Limits } {
-    let _ = Limits.nice(10)
-    // The daemon's unit has glibc return every free page at once. The nets ask for the same pages again and again, which
-    // was almost half of all the work: here blocks up to 32 MB stay in the heap, and up to 64 MB of it may be free.
-    let _ = Limits.mallopt(-3, 33_554_432)
-    let _ = Limits.mallopt(-1, 67_108_864)
-    let _ = Limits.setrlimit(9, [MEMORY, MEMORY])
+fn work(socket: str) -> u8 needs { yobu.wire.Sock, std.os.Libc, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Ncnn, Limits } {
+    yobu.wire.stay_behind(MEMORY)
+    if std.os.target() is .Linux {
+        let _ = Limits.nice(10)
+        // The daemon's unit has glibc return every free page at once. The nets ask for the same pages again and again, which
+        // was almost half of all the work: here blocks up to 32 MB stay in the heap, and up to 64 MB of it may be free.
+        let _ = Limits.mallopt(-3, 33_554_432)
+        let _ = Limits.mallopt(-1, 67_108_864)
+        let _ = Limits.setrlimit(9, [MEMORY, MEMORY])
+    }
     let c = yobu.base.Client.open(socket, 30) catch { yobu.base.Fault { .. } => return 1 }
     let done = try jobs(mut c)
     c.close()
     if done is .Ok(_) { 0 } else { 1 }
 }
 
-fn jobs(mut c: yobu.base.Client) needs { std.sys.Fs, std.sys.Clock, Ncnn } fails { yobu.base.Fault } {
+fn jobs(mut c: yobu.base.Client) needs { yobu.wire.Sock, std.os.Libc, std.sys.Fs, std.sys.Clock, Ncnn } fails { yobu.base.Fault } {
     let weights: Vec<f32> = []
     loop {
         let next = c.call("job_next", .None)?
@@ -45,7 +48,7 @@ fn code_job(job: yobu.base.Job, text: [u8], mut weights: Vec<f32>) -> yobu.base.
 }
 
 /// Text that looks like a secret is never sent, only that it was there: `sensitive`.
-fn vision_job(job: yobu.base.Job, move body: std.bytes.Bytes) -> yobu.base.JobResult needs { std.sys.Fs, std.sys.Clock, Ncnn } {
+fn vision_job(job: yobu.base.Job, move body: std.bytes.Bytes) -> yobu.base.JobResult needs { yobu.wire.Sock, std.sys.Fs, std.sys.Clock, Ncnn } {
     let out = yobu.base.JobResult {
         job: "vision"
         id: job.id.clone()
@@ -64,7 +67,7 @@ fn vision_job(job: yobu.base.Job, move body: std.bytes.Bytes) -> yobu.base.JobRe
     out
 }
 
-fn look(job: yobu.base.Job, move body: std.bytes.Bytes) -> (str, Vec<yobu.base.Label>) needs { std.sys.Fs, std.sys.Clock, Ncnn } fails { Failed } {
+fn look(job: yobu.base.Job, move body: std.bytes.Bytes) -> (str, Vec<yobu.base.Label>) needs { yobu.wire.Sock, std.sys.Fs, std.sys.Clock, Ncnn } fails { Failed } {
     let until = std.sys.Clock.now() + READING
     let img = decode_job(job.mime, move body)?
     let text = if job.ocr { read_text(img, until)? } else { "" }
@@ -73,7 +76,7 @@ fn look(job: yobu.base.Job, move body: std.bytes.Bytes) -> (str, Vec<yobu.base.L
 }
 
 /// The clip's own picture, or the one its single file link names, without its transparency.
-fn decode_job(mime: str, move body: std.bytes.Bytes) -> image.Image needs { std.sys.Fs } fails { Failed } {
+fn decode_job(mime: str, move body: std.bytes.Bytes) -> image.Image needs { yobu.wire.Sock, std.sys.Fs } fails { Failed } {
     let bytes = move body
     if mime == "text/uri-list" {
         let links = uris(bytes.view_of())?

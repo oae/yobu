@@ -29,13 +29,8 @@ const UNREAD: u64 = 134217728
 enum Answer { Data(str), Raw(str, Vec<u8>), Refused(str), Later }
 
 fn App.accept(mut a: App) needs { Sys } {
-    let door = std.os.from_raw(a.door)
-    let got = try std.os.unix_accept(door)
-    let _ = std.os.into_raw(move door)
-    let .Ok(c) = move got else { return }
-    let mine = try { std.os.unix_peer(c)?.uid() == (std.os.current_euid() ?? 0) } catch { std.os.Errno { .. } => false }
-    let fd = std.os.into_raw(move c)
-    if !mine || (a.peers.len() >= MAX_PEERS && !a.drop_idle()) { yobu.wire.shut(fd); return }
+    let fd = yobu.wire.enter(a.door) catch { std.os.Errno { .. } => return }
+    if !yobu.wire.is_mine(fd) || (a.peers.len() >= MAX_PEERS && !a.drop_idle()) { yobu.wire.shut(fd); return }
     yobu.wire.nonblock(fd) ?? ()
     a.peers.push(Peer { fd, number: a.number })
     a.number += 1
@@ -62,10 +57,10 @@ fn App.on_peer(mut a: App, fd: i32) needs { Sys } {
 }
 
 /// Reads one piece. `false` once the client has hung up.
-fn fill(mut p: Peer) -> bool needs { std.os.FdAtSys } {
+fn fill(mut p: Peer) -> bool needs { yobu.wire.Sock, std.os.Libc } {
     let old = p.inbox.len()
     p.inbox.resize(old + 65536, 0)
-    let got = try std.os.FdAtSys.read(p.fd, mut p.inbox.slice_mut(old, old + 65536))
+    let got = try yobu.wire.read(p.fd, mut p.inbox.slice_mut(old, old + 65536))
     p.inbox.truncate(old + (match got { .Ok(n) => n.to_u64(), .Err(_) => 0 }))
     match got { .Ok(n) => n > 0, .Err(e) => e.code == std.os.EAGAIN || e.code == std.os.EINTR }
 }
@@ -145,7 +140,7 @@ fn App.retune(mut a: App, i: u64, want: u8) needs { std.sys.Poll, std.sys.Clock 
     let fd = a.peers[i].fd
     // One that does not take its answer within a minute is let go. A job has its own deadline.
     if a.peers[i].work is .None { a.timers.set(FD_SLOTS + fd.to_u64(), if want == 2 { .Some(std.sys.Clock.now() + WHOLE) } else { .None }) }
-    if a.peers[i].mode != 0 { std.sys.Poll.deregister(mut a.poll, fd) ?? () }
+    if a.peers[i].mode != 0 { a.poll.drop(fd) }
     a.peers[i].mode = want
     if want != 0 { a.watch(fd, PEER, want == 2) }
 }
@@ -157,7 +152,7 @@ fn Peer.written(mut p: Peer) {
 }
 
 /// `false` when the client is gone.
-fn App.pour_out(mut a: App, i: u64) -> bool needs { std.os.FdAtSys } {
+fn App.pour_out(mut a: App, i: u64) -> bool needs { yobu.wire.Sock, std.os.Libc } {
     while a.peers[i].out.len() > 0 {
         let from = a.peers[i].at
         let at = from
@@ -173,7 +168,7 @@ fn App.pour_out(mut a: App, i: u64) -> bool needs { std.os.FdAtSys } {
 
 fn App.part(mut a: App, i: u64) needs { Sys } {
     let p = a.peers.swap_remove(i) catch { std.NotFound { .. } => return }
-    if p.mode != 0 { std.sys.Poll.deregister(mut a.poll, p.fd) ?? () }
+    if p.mode != 0 { a.poll.drop(p.fd) }
     a.timers.set(FD_SLOTS + p.fd.to_u64(), .None)
     yobu.wire.shut(p.fd)
     if p.worker { a.lens_left = true }

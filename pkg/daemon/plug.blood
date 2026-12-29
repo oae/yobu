@@ -146,7 +146,7 @@ fn Run.is_over(r: Run) -> bool { r.pid == 0 }
 
 /// Starts `program` with nothing of the daemon's: no environment, no other descriptor. It opens the image itself. `poll` answers with
 /// `token` when `turn` is to be called.
-pub fn Run.start(program: str, move ask: Ask, mut poll: std.sys.Poller, token: std.sys.Token, now: u64) -> Run
+pub fn Run.start(program: str, move ask: Ask, mut poll: Eyes, token: std.sys.Token, now: u64) -> Run
     needs { std.sys.Poll, yobu.wire.Sock, std.os.Libc, std.sys.ProcSys } fails { yobu.base.Fault }
 {
     let no = fault(NO_START)
@@ -156,9 +156,9 @@ pub fn Run.start(program: str, move ask: Ask, mut poll: std.sys.Poller, token: s
     let pid: Option<i32> = try {
         yobu.wire.nonblock(to)?
         yobu.wire.nonblock(from)?
-        std.sys.Poll.register(mut poll, from, token, std.sys.Interest.of(.Readable))?
+        poll.add(from, token, std.sys.Interest.of(.Readable))?
         // Only when there is room again: before the wall is up there is, and nothing may be sent.
-        std.sys.Poll.register(mut poll, to, token, std.sys.Interest.of(.Writable).with(.Edge))?
+        poll.add(to, token, std.sys.Interest.of(.Writable).with(.Edge))?
         spawn_plug(program, r.ask, its_in, its_out)?
     }
     yobu.wire.shut(its_in)
@@ -169,10 +169,10 @@ pub fn Run.start(program: str, move ask: Ask, mut poll: std.sys.Poller, token: s
 }
 
 /// Closes both pipes: nothing more that comes counts, and one that has ended would wake the loop without a pause.
-fn Run.hang_up(mut r: Run, mut poll: std.sys.Poller) needs { yobu.wire.Sock, std.sys.Poll, std.os.Libc } {
+fn Run.hang_up(mut r: Run, mut poll: Eyes) needs { yobu.wire.Sock, std.sys.Poll, std.os.Libc } {
     if r.to < 0 { return }
     for fd in [r.to, r.from] {
-        std.sys.Poll.deregister(mut poll, fd) ?? ()
+        poll.drop(fd)
         yobu.wire.shut(fd)
     }
     r.to = -1
@@ -180,6 +180,8 @@ fn Run.hang_up(mut r: Run, mut poll: std.sys.Poller) needs { yobu.wire.Sock, std
 }
 
 fn spawn_plug(program: str, ask: Ask, input: i32, output: i32) -> i32 needs { yobu.wire.Sock, std.sys.ProcSys } fails { std.os.Errno } {
+    // There is no wall on Windows yet, and without one no plugin runs.
+    if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
     let acts = std.sys.SpawnActions { words: [0; 12] }
     let _ = std.sys.ProcSys.actions_init(mut acts)
     let _ = std.sys.ProcSys.actions_dup(mut acts, input, 0)
@@ -205,12 +207,14 @@ fn spawn_plug(program: str, ask: Ask, input: i32, output: i32) -> i32 needs { yo
 pub fn Run.stop(mut r: Run, why: str) needs { std.sys.ProcSys } {
     if r.bad != "" { return }
     r.bad = why.clone()
+    if std.os.target() is .Windows { return }
     // 0 would be every process of the daemon's own group.
     if r.pid != 0 { let _ = std.sys.ProcSys.kill(r.pid, 9) }
 }
 
 /// Moves what the pipes take and hold, then looks at a piece of the answer, and never waits.
-pub fn Run.turn(mut r: Run, mut poll: std.sys.Poller, now: u64) -> RunStep needs { yobu.wire.Sock, std.sys.Poll, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+pub fn Run.turn(mut r: Run, mut poll: Eyes, now: u64) -> RunStep needs { yobu.wire.Sock, std.sys.Poll, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys } {
+    if std.os.target() is .Windows { return .Done(.Failed(if r.bad == "" { NO_START } else { r.bad.clone() })) }
     if r.pid != 0 {
         if now >= r.until { r.stop("The plugin took too long.") }
         if r.bad == "" && !r.ended {

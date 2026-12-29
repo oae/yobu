@@ -5,7 +5,7 @@ namespace yobu.daemon
 /// Everything the daemon asks of the machine.
 pub bundle Sys = {
     std.os.Libc, std.os.FdAtSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Poll, std.sys.Process, std.sys.Stdio,
-    std.sys.ProcSys, std.Unsafe, yobu.wire.Sock, yobu.base.Posix, yobu.store.Sqlite
+    std.sys.ProcSys, std.Unsafe, yobu.wire.Sock, yobu.base.Posix, yobu.store.Sqlite, Win32
 }
 
 /// What a watched descriptor is, carried in its token.
@@ -73,7 +73,7 @@ pub linear struct App {
     stuck: str = ""
     stuck_until: u64 = 0
     apps: Apps = Apps {}
-    poll: std.sys.Poller
+    poll: Eyes
     timers: std.sys.TimerHeap
     door: i32
     door_open: bool = false
@@ -82,6 +82,9 @@ pub linear struct App {
     number: u64 = 1
     /// The window that had the focus when the shelf was asked for.
     focus: Win = Win { class: "", address: "", place: "" }
+    /// On Windows: what was copied last has not reached the clipboard yet, and how long the pastes wait for that and for their window.
+    unlaid: bool = false
+    paste_until: u64 = 0
     /// Pastes waiting for that window to get its focus back: client, clip, window, modifiers.
     pastes: Vec<(u64, i64, str, str)> = []
     /// The clip that was made the clipboard last, and the one that is on it now: 0 when another program has copied
@@ -150,13 +153,13 @@ pub fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("yobu: $t
 
 fn App.watch(mut a: App, fd: i32, kind: u64, write: bool) needs { std.sys.Poll } {
     let t = std.sys.Token { raw: kind << 32 | fd.to_u64() }
-    std.sys.Poll.register(mut a.poll, fd, t, std.sys.Interest.of(if write { .Writable } else { .Readable })) ?? ()
+    a.poll.add(fd, t, std.sys.Interest.of(if write { .Writable } else { .Readable })) ?? ()
 }
 
 /// Forgets a descriptor and closes it.
 fn App.forget(mut a: App, fd: i32) needs { yobu.wire.Sock, std.sys.Poll, std.os.Libc } {
     a.timers.set(FD_SLOTS + fd.to_u64(), .None)
-    std.sys.Poll.deregister(mut a.poll, fd) ?? ()
+    a.poll.drop(fd)
     yobu.wire.shut(fd)
 }
 
@@ -166,6 +169,14 @@ fn App.fd_deadline(mut a: App, fd: i32, at: u64) { a.timers.set(FD_SLOTS + fd.to
 fn take_door() -> i32 needs { Sys } fails { yobu.base.Fault } {
     yobu.base.secure_dir(yobu.base.runtime_dir())?
     let running = yobu.base.Fault { why: "Yobu daemon is already running" }
+    if std.os.target() is .Windows {
+        let dir = std.bytes.of_str(yobu.base.runtime_dir())
+        if Win32.only(dir.view_of(), dir.len()) != 1 { fail running }
+        std.sys.Fs.remove(yobu.base.socket_path()) ?? ()
+        let fd = yobu.wire.door(yobu.base.socket_path(), 64) catch { _ => fail yobu.base.Fault { why: "unable to open the control socket" } }
+        yobu.wire.nonblock(fd) ?? ()
+        return fd
+    }
     let dir = std.os.open(yobu.base.runtime_dir(), std.os.O_RDONLY | std.os.O_CLOEXEC, 0) catch { _ => fail yobu.base.Fault { why: "unable to open the runtime folder" } }
     let locked = try std.os.flock(dir, .ExclusiveNonBlocking)
     let _ = std.os.into_raw(move dir)
@@ -191,8 +202,8 @@ pub fn run() -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
         .Err(f) => { say("warning: ${unreadable(f.why)}"); (yobu.base.Config {}, f.why.clone()) }
     }
     for name in ["previews", "url-previews", "file-previews"] { std.sys.Fs.remove_tree("${yobu.base.runtime_dir()}/$name") ?? () }
-    let clip = Clip.open(yobu.wire.display_path() ?? "") catch { _ => fail yobu.base.Fault { why: "unable to reach the Wayland compositor" } }
-    let poll = std.sys.Poll.open() catch { _ => fail yobu.base.Fault { why: "unable to watch for events" } }
+    let clip = clipboard() catch { _ => fail yobu.base.Fault { why: if std.os.target() is .Windows { "unable to reach the clipboard" } else { "unable to reach the Wayland compositor" } } }
+    let poll = Eyes.open() catch { _ => fail yobu.base.Fault { why: "unable to watch for events" } }
     let store = yobu.store.Store.memory("starting")?
     let a = App { store, config, clip, poll, timers: std.sys.TimerHeap.new(), door, stamp, unread }
     let code = try a.serve()
@@ -202,6 +213,14 @@ pub fn run() -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
     let App { store, .. } = a
     yobu.store.Store.close(move store)
     code?
+}
+
+fn clipboard() -> Clip needs { Sys } fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let door = std.bytes.of_str(yobu.base.socket_path())
+        return Clip.over(yobu.wire.Conn.over(yobu.wire.checked_end(Win32.line(door.view_of(), door.len()))?)?)?
+    }
+    Clip.open(yobu.wire.display_path() ?? "")?
 }
 
 fn App.serve(mut a: App) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
@@ -214,7 +233,7 @@ fn App.serve(mut a: App) -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.
     loop {
         a.settle()
         if a.out is .Some(code) { return code }
-        let _ = std.sys.Poll.wait_timers(mut a.poll, mut a.timers, mut ready, .None) catch { _ => fail yobu.base.Fault { why: "unable to watch for events" } }
+        a.poll.wait(mut a.timers, mut ready) catch { _ => fail yobu.base.Fault { why: "unable to watch for events" } }
         for e in ready {
             if e.token.timer_slot() is .Some(slot) {
                 if a.timers.take_fired(slot) { a.deadline(slot) }
@@ -242,6 +261,7 @@ fn App.settle(mut a: App) needs { Sys } {
     if a.changed {
         a.changed = false
         for x in std.mem.replace(mut a.store.gone, []) { drop_previews(x.0, x.1) }
+        if std.os.target() is .Windows { let note = std.bytes.of_str("Yobu\n${a.tray_note()} · Click to open"); Win32.note(note.view_of(), note.len()) }
         let _ = a.tell(yobu.base.Event { event: "changed" })
     }
     a.flush_peers()
@@ -252,7 +272,7 @@ fn App.settle(mut a: App) needs { Sys } {
     for p in a.peers { if p.out.len() > 0 { return } }
     a.moved = 0
     a.store.narrow()
-    let _ = yobu.base.Posix.malloc_trim(0)
+    yobu.base.trim()
 }
 
 fn App.deadline(mut a: App, slot: u64) needs { Sys } {
@@ -275,7 +295,7 @@ fn App.deadline(mut a: App, slot: u64) needs { Sys } {
         a.store.rest()
         a.gather()
         a.store.age(wall_seconds())
-        let _ = yobu.base.Posix.malloc_trim(0)
+        yobu.base.trim()
     }
     else if slot >= FD_SLOTS {
         let fd = (slot - FD_SLOTS).to_i32()
@@ -409,13 +429,13 @@ fn App.excluded(a: App, from: yobu.base.Source) -> bool {
 
 /// Someone copied something: decides from the types and the focused application alone what to read.
 fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
-    if is_ours(o.mimes.view_of()) { a.held = a.taken; return }
+    if is_ours(o.mimes.view_of()) { a.held = a.taken; a.unlaid = false; return }
     a.held = 0
     a.refresh()
     if !a.copies() { return }
     let ways = wanted(o.mimes.view_of())
     if ways.is_empty() || paused() { return }
-    let win = active_window() catch { yobu.base.Fault { why } => { say("$why; a copy was left out"); return } }
+    let win = copier() catch { yobu.base.Fault { why } => { say("$why; a copy was left out"); return } }
     let front = win ?? Win.default()
     // A screenshot tool only hands on a picture of what is below it. That is left out if it may show an excluded one.
     let shot = yobu.base.shot_tool(front.class) && ways.any(|w| w.1.starts_with("image/"))
@@ -423,6 +443,8 @@ fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
     if shot { below = below_tool(front.place) catch { yobu.base.Fault { why } => { say("$why; it was left out"); return } } }
     let from = a.apps.source(front.class)
     if a.excluded(from) { return }
+    // Windows says who filled the clipboard. A program that does it for another one must not hide that.
+    if std.os.target() is .Windows { if a.excluded(a.apps.source(((active_window() ?? .None) ?? Win.default()).class)) { return } }
     if shot {
         if a.excluded(a.apps.source(below.last)) { return }
         for class in below.here { if a.excluded(a.apps.source(class)) { return } }
@@ -508,6 +530,7 @@ fn App.take_out(mut a: App, id: i64, class: str) -> str needs { Sys } fails { yo
     a.clip.own(st.mime, st.bytes, st.sensitive)?
     a.taken = id
     a.held = id
+    a.unlaid = std.os.target() is .Windows
     a.given = .None
     paste_mods(class, st.mime.starts_with("image/"))
 }
@@ -518,6 +541,7 @@ fn App.give(mut a: App, text: str, class: str) -> str needs { Sys } fails { yobu
     a.clip.own(TEXT, std.bytes.of_str(text), false)?
     a.taken = -1
     a.held = -1
+    a.unlaid = std.os.target() is .Windows
     a.given = .Some((std.hash.blake3(std.bytes.of_str(text)), std.sys.Clock.now() + TAKEN_OVER))
     paste_mods(class, false)
 }
@@ -552,7 +576,9 @@ fn App.rise(mut a: App) needs { Sys } {
 fn App.paste_now(mut a: App) needs { Sys } {
     // The compositor may have told of another owner since the last look.
     let news = std.os.poll_batch(a.clip.conn.sock, std.os.POLLIN)
-    if (std.os.Libc.poll(mut news, std.ffi.CNfds.from_u64(1), 0) ?? 0) > 0 { a.on_wayland() }
+    yobu.wire.wait(mut news, 1, 0) ?? ()
+    if news.items[0].revents != 0 { a.on_wayland() }
+    if std.os.target() is .Windows { if a.paste_waits() { return } }
     for p in std.mem.take(mut a.pastes) {
         if a.held != p.1 { a.answer_later(p.0, "", "Another program took the clipboard, so nothing was pasted"); continue }
         // A refusal still leaves the clip on the clipboard, which is all a copy would do.
@@ -561,9 +587,34 @@ fn App.paste_now(mut a: App) needs { Sys } {
     }
 }
 
+/// On Windows the clipboard is filled, and the window comes to the front, a moment later. Whether that has not happened yet: then
+/// the pastes are looked at again, for half a second.
+fn App.paste_waits(mut a: App) -> bool needs { Sys } {
+    let now = std.sys.Clock.now()
+    if a.paste_until == 0 { a.paste_until = now + 500 * MS }
+    let ready = !a.unlaid
+    let front = ((active_window() ?? .None) ?? Win.default()).address
+    for p in a.pastes { if p.2 != front { ready = false } }
+    if ready || now >= a.paste_until { a.paste_until = 0; return false }
+    a.timers.set(AT_PASTE, .Some(now + 8 * MS))
+    true
+}
+
 // The session bus: the key, the tray and the shelf's unit.
 
+/// On Windows there is none. What it is for is asked of the system itself, which answers at once.
+fn App.join_windows(mut a: App) needs { Sys } {
+    a.ask_desktop()
+    if a.keyless() {
+        let known = std.sys.Fs.exists(database_path()) ?? true
+        let got = try { desk_key(if known { .None } else { .Some(yobu.base.random_bytes(32)?) })? }
+        match got { .Ok(key) => a.unlock(key.view_of()), .Err(f) => a.in_memory("Clipboard history is memory-only: ${f.why}") }
+    }
+    a.open_door()
+}
+
 fn App.join_bus(mut a: App) needs { Sys } {
+    if std.os.target() is .Windows { a.join_windows(); return }
     a.timers.set(AT_KEY, .Some(std.sys.Clock.now() + 3 * SECOND))
     let up = try {
         a.bus = Bus.open(bus_path())?

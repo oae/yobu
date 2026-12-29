@@ -1,43 +1,60 @@
 /// One connection to the daemon's control socket: JSON lines, and raw bytes after some replies.
 namespace yobu.base
 
-pub linear struct Client { priv fd: std.os.Fd, priv inbox: std.bytes.Bytes }
+/// `patience`: so many milliseconds may a read take, -1 for as long as it takes.
+pub linear struct Client { priv fd: i32, priv patience: i32, priv inbox: std.bytes.Bytes }
 
 const NO_DAEMON: str = "Unable to connect to the Yobu daemon"
 const GONE: str = "Yobu daemon disconnected"
 const LINE_CAP: u64 = 16777216
 
 /// `wait_s` bounds each read; 0 waits for as long as it takes.
-pub fn Client.open(path: str, wait_s: i64) -> Client needs { std.os.Libc, Posix } fails { Fault } {
-    let fd = std.os.unix_connect(path) catch { _ => fail Fault { why: NO_DAEMON } }
-    let _ = Posix.timeout(fd.borrow().raw_fd(), 1, 20, [wait_s, 0], 16)
-    Client { fd, inbox: std.bytes.Bytes.new() }
+pub fn Client.open(path: str, wait_s: i32) -> Client needs { std.os.Libc, yobu.wire.Sock } fails { Fault } {
+    let fd = yobu.wire.dial(path) catch { _ => fail Fault { why: NO_DAEMON } }
+    Client { fd, patience: if wait_s == 0 { -1 } else { wait_s * 1000 }, inbox: std.bytes.Bytes.new() }
 }
 
-pub fn Client.raw_fd(c: Client) -> i32 { c.fd.borrow().raw_fd() }
+pub fn Client.raw_fd(c: Client) -> i32 { c.fd }
 
-pub fn Client.close(move c: Client) needs { std.os.Libc } {
-    let Client { fd, inbox: _ } = c
-    std.os.close(move fd) ?? ()
+pub fn Client.close(move c: Client) needs { std.os.Libc, yobu.wire.Sock } {
+    let Client { fd, patience: _, inbox: _ } = c
+    yobu.wire.shut(fd)
 }
 
-pub fn Client.send(mut c: Client, method: str, move params: Option<Params>) needs { std.sys.Fs } fails { Fault } {
+pub fn Client.send(mut c: Client, method: str, move params: Option<Params>) needs { std.os.Libc, yobu.wire.Sock } fails { Fault } {
     c.put(std.json.encode(Request { method: method.clone(), params }))?
 }
 
 /// The same, with parameters that are JSON text already: `job_done` takes a whole `JobResult`.
-pub fn Client.send_json(mut c: Client, method: str, params: str) needs { std.sys.Fs } fails { Fault } {
+pub fn Client.send_json(mut c: Client, method: str, params: str) needs { std.os.Libc, yobu.wire.Sock } fails { Fault } {
     c.put("{\"method\":\"$method\",\"params\":$params}")?
 }
 
-fn Client.put(mut c: Client, move line: str) needs { std.sys.Fs } fails { Fault } {
+fn Client.put(mut c: Client, move line: str) needs { std.os.Libc, yobu.wire.Sock } fails { Fault } {
     line.push("\n")
-    std.sys.Fs.write_all(c.fd, line) catch { _ => fail Fault { why: GONE } }
+    let (all, at) = (std.bytes.of_str(line), 0u64)
+    while at < all.len() {
+        at += (yobu.wire.write(c.fd, all.view_of()[at..]) catch { std.os.Errno { code } => if code == std.os.EINTR { 0i64 } else { fail Fault { why: GONE } } }).to_u64()
+    }
 }
 
-fn Client.more(mut c: Client) needs { std.sys.Fs } fails { Fault } {
-    let n = std.sys.Fs.read_some(c.fd, mut c.inbox) catch { _ => fail Fault { why: "Yobu daemon request timed out" } }
-    if n == 0 { fail Fault { why: GONE } }
+/// Up to `most` bytes that have come or are coming. 0: nothing more will.
+fn Client.take(mut c: Client, most: u64) -> u64 needs { std.os.Libc, yobu.wire.Sock } fails { Fault } {
+    let late = Fault { why: "Yobu daemon request timed out" }
+    let news = std.os.poll_batch(c.fd, std.os.POLLIN)
+    let old = c.inbox.len()
+    loop {
+        yobu.wire.wait(mut news, 1, c.patience) catch { std.os.Errno { code } => if code == std.os.EINTR { continue } else { fail late } }
+        if news.items[0].revents == 0 { fail late }
+        c.inbox.resize(old + most, 0)
+        let n = yobu.wire.read(c.fd, mut c.inbox.slice_mut(old, old + most)) catch { std.os.Errno { code } => { c.inbox.truncate(old); if code == std.os.EINTR { continue } else { fail late } } }
+        c.inbox.truncate(old + n.to_u64())
+        return n.to_u64()
+    }
+}
+
+fn Client.more(mut c: Client) needs { std.os.Libc, yobu.wire.Sock } fails { Fault } {
+    if c.take(65536)? == 0 { fail Fault { why: GONE } }
 }
 
 /// A complete line that has already arrived, without reading.
@@ -50,9 +67,9 @@ pub fn Client.ready(mut c: Client) -> Option<str> {
 }
 
 /// Reads whatever is waiting on the socket: call it when the descriptor is readable.
-pub fn Client.fill(mut c: Client) needs { std.sys.Fs } fails { Fault } { c.more()? }
+pub fn Client.fill(mut c: Client) needs { std.os.Libc, yobu.wire.Sock } fails { Fault } { c.more()? }
 
-pub fn Client.line(mut c: Client) -> str needs { std.sys.Fs } fails { Fault } {
+pub fn Client.line(mut c: Client) -> str needs { std.os.Libc, yobu.wire.Sock } fails { Fault } {
     loop {
         if c.ready() is .Some(l) { return l }
         if c.inbox.len() > LINE_CAP { fail Fault { why: "Invalid response from the Yobu daemon" } }
@@ -61,33 +78,35 @@ pub fn Client.line(mut c: Client) -> str needs { std.sys.Fs } fails { Fault } {
 }
 
 /// Exactly `n` raw bytes that follow a reply.
-pub fn Client.bytes(mut c: Client, n: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+pub fn Client.bytes(mut c: Client, n: u64) -> std.bytes.Bytes needs { std.os.Libc, yobu.wire.Sock } fails { Fault } {
     let early = std.num.min(n, c.inbox.len())
     let out = std.bytes.Bytes.with_capacity(n)
     out.push_bytes(c.inbox.view_range(0, early))
     c.inbox.consume(early)
     while out.len() < n {
-        let got = std.sys.Fs.read_some_max(c.fd, mut out, n - out.len()) catch { _ => fail Fault { why: "Yobu daemon request timed out" } }
-        if got == 0 { fail Fault { why: GONE } }
+        // All that is on its way belongs to this: nothing else was asked for.
+        if c.take(std.num.min(n - out.len(), 1048576))? == 0 { fail Fault { why: GONE } }
+        out.push_bytes(c.inbox.view_range(0, c.inbox.len()))
+        c.inbox.consume(c.inbox.len())
     }
     out
 }
 
 /// The `data` of one reply as JSON text. A refused request fails with the daemon's own sentence.
-pub fn Client.reply(mut c: Client) -> str needs { std.sys.Fs } fails { Fault } {
+pub fn Client.reply(mut c: Client) -> str needs { std.os.Libc, yobu.wire.Sock } fails { Fault } {
     let line = c.line()?
     let r = std.json.decode<Reply>(line) catch { _ => fail Fault { why: "Invalid response from the Yobu daemon" } }
     if !r.ok { fail Fault { why: r.error ?? "Request failed" } }
     r.data
 }
 
-pub fn Client.call(mut c: Client, method: str, move params: Option<Params>) -> str needs { std.sys.Fs } fails { Fault } {
+pub fn Client.call(mut c: Client, method: str, move params: Option<Params>) -> str needs { std.os.Libc, yobu.wire.Sock } fails { Fault } {
     c.send(method, move params)?
     c.reply()?
 }
 
 /// One request on its own connection.
-pub fn ask(method: str, move params: Option<Params>) -> str needs { std.os.Libc, Posix, std.sys.Fs, std.sys.Env } fails { Fault } {
+pub fn ask(method: str, move params: Option<Params>) -> str needs { std.os.Libc, yobu.wire.Sock, std.sys.Env } fails { Fault } {
     let c = Client.open(socket_path(), 3)?
     let got = try c.call(method, move params)
     Client.close(move c)

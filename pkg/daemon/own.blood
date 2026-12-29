@@ -17,6 +17,8 @@ struct Own {
     starts: Vec<(u32, u64, u64)> = []
     /// How many there were, for their names.
     count: u64 = 0
+    /// The newest one on Windows, 0 before there is any.
+    process: i32 = 0
 }
 
 /// What only the shelf may ask for. For all of it a person has clicked or pressed a key on what Yobu drew.
@@ -112,9 +114,14 @@ fn App.shelf(mut a: App, method: str, source: str, number: u64) -> bool needs { 
     e.monitor = focused_monitor()
     a.shelf_opens()
     a.own.again = false
+    if std.os.target() is .Windows {
+        a.ask_desktop()
+        if a.own.process != 0 { yobu.wire.let_front(a.own.process) }
+    }
     if a.tell(e) { a.own.told = .Some(e); return true }
     a.start_shelf(e, number)?
-    false
+    // Windows has started it by now, or that has failed.
+    std.os.target() is .Windows
 }
 
 /// Asked for by the tray or by Hyprland's shortcut: nobody waits for the answer.
@@ -122,18 +129,28 @@ fn App.toggle_shelf(mut a: App) needs { Sys } { let _ = a.shelf("toggle", "", 0)
 
 /// Has systemd start the shelf with one end of a new channel, on which `e` waits for it already.
 fn App.start_shelf(mut a: App, e: yobu.base.Event, number: u64) needs { Sys } fails { yobu.base.Fault } {
-    if a.bus.sock < 0 { fail yobu.base.Fault { why: NO_SHELF } }
-    if !a.bus.hands_on { fail yobu.base.Fault { why: "This session bus cannot hand the shelf its channel" } }
-    let (here, there) = std.os.unix_pair() catch { _ => fail yobu.base.Fault { why: NO_SHELF } }
-    let fd = std.os.into_raw(move here)
-    let its = std.os.into_raw(move there)
+    let windows = std.os.target() is .Windows
+    if !windows && a.bus.sock < 0 { fail yobu.base.Fault { why: NO_SHELF } }
+    if !windows && !a.bus.hands_on { fail yobu.base.Fault { why: "This session bus cannot hand the shelf its channel" } }
+    let (fd, its) = yobu.wire.pair() catch { _ => fail yobu.base.Fault { why: NO_SHELF } }
     defer yobu.wire.shut(its)
     errdefer yobu.wire.shut(fd)
     yobu.wire.nonblock(fd) catch { _ => fail yobu.base.Fault { why: NO_SHELF } }
     a.own.count += 1
+    if windows {
+        let old = a.own.process
+        a.own.process = yobu.wire.start([yobu.base.sibling("yobu-shelf")], its) catch { _ => fail yobu.base.Fault { why: NO_SHELF } }
+        if old != 0 { yobu.wire.leave(old, false) }
+        a.new_shelf(fd, e)
+        return
+    }
     let unit = shelf_unit("yobu-shelf-${yobu.wire.me()}-${a.own.count}.service", std.path.normalize(yobu.base.sibling("yobu-shelf")))
     let serial = a.bus.call_with(SYSTEMD, "StartTransientUnit", "ssa(sv)a(sa(sv))", unit.view_of(), its)?
     a.own.starts.push((serial, number, a.number))
+    a.new_shelf(fd, e)
+}
+/// `fd`: the end to a shelf that has just been started, on which `e` is the first it hears.
+fn App.new_shelf(mut a: App, fd: i32, e: yobu.base.Event) needs { Sys } {
     a.own.told = .Some(e.clone())
     // One that has hung up and still waits for an answer.
     for i in 0..a.peers.len() { if a.peers[i].own { a.peers[i].own = false; a.close_own() } }

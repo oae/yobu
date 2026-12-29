@@ -1,0 +1,41 @@
+/// What the daemon asks of Windows itself (`native/desk.cpp`). On Linux the compositor, the session bus and systemd do all of this.
+namespace yobu.daemon
+
+pub shareable extern service Win32 {
+    /// Begins the part that is the compositor to `Clip`, and answers the end to it.
+    @target(os: "windows") fn line(@ptr door: [u8], n: u64) -> i32 = "yobu_desk_open_line"
+    /// What Hyprland answers to the same words.
+    @target(os: "windows") fn ask(@ptr what: [u8], n: u64, @ptr mut out: [u8], room: u64) -> i64 = "yobu_desk_ask"
+    @target(os: "windows") fn name(@ptr class: [u8], n: u64, @ptr mut out: [u8], room: u64) -> i64 = "yobu_desk_name"
+    @target(os: "windows") fn front(window: u64) -> i32 = "yobu_desk_front"
+    @target(os: "windows") fn paste(window: u64, shift: i32) -> i32 = "yobu_desk_paste"
+    @target(os: "windows") fn dark() -> i32 = "yobu_desk_dark"
+    @target(os: "windows") fn open(@ptr url: [u8], n: u64) -> i32 = "yobu_desk_open"
+    @target(os: "windows") fn only(@ptr name: [u8], n: u64) -> i32 = "yobu_desk_only"
+    @target(os: "windows") fn key(@ptr mut key: [u8]) -> i32 = "yobu_desk_key"
+    @target(os: "windows") fn keep(@ptr key: [u8]) -> i32 = "yobu_desk_keep"
+    @target(os: "windows") fn note(@ptr text: [u8], n: u64) = "yobu_desk_note"
+}
+
+/// Windows' answer to the words of `hypr`.
+fn desk_says(what: str) -> std.bytes.Bytes needs { Win32 } {
+    let got = std.bytes.Bytes.new()
+    let b = std.bytes.of_str(what)
+    got.resize(65536, 0)
+    let n = Win32.ask(b.view_of(), b.len(), mut got.slice_mut(0, 65536), 65536)
+    got.truncate(n.to_u64())
+    got
+}
+/// The number in an address of `hypr`, 0 when it is none.
+fn window_of(address: str) -> u64 { if plain_address(address) { std.num.parse_u64_radix(address[2..], 16) ?? 0 } else { 0 } }
+
+/// The key of the history, as Windows keeps it for this person. `fresh` is kept when there is none.
+fn desk_key(fresh: Option<Vec<u8>>) -> Vec<u8> needs { Win32 } fails { yobu.base.Fault } {
+    let key: Vec<u8> = Vec.filled(32, 0)
+    let got = Win32.key(mut key.view_of_mut())
+    if got == 1 { return key }
+    if got < 0 { fail fault("Windows did not hand out its key") }
+    let .Some(new) = fresh else { fail fault("Windows does not have its key any more") }
+    if Win32.keep(new.view_of()) != 1 { fail fault("Windows did not keep its key") }
+    new.clone()
+}
