@@ -1,0 +1,162 @@
+/// What the shelf opens with, the line of the settings for it, and where the row of cards ends.
+namespace yobu.shelf
+
+/// Opens the shelf for the first time in its life: only the clipboard is known until the daemon says more.
+fn Desk.first_time(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    d.a.hide()
+    let _ = d.rest()?
+    d.a.sources = only_clips()
+    d.a.src = 0
+    d.a.sources_known = false
+    d.a.show("made-up", std.sys.Clock.now())?
+    d.size()?
+}
+fn Desk.closed(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } { d.a.hide(); let _ = d.rest()?; assert d.a.root == 0 }
+
+fn it_opens_there(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_emoji(dir)?
+    d.a.cfg.opens_with = EMOJI.clone()
+    // Known already: it is there with the first frame.
+    d.closed()?
+    d.a.show("made-up", std.sys.Clock.now())?
+    assert d.a.src == 1
+    d.size()?
+    let _ = d.rest()?
+    assert d.cards() == (0, 5) && names(d.a.tabs).contains("Animals")
+    // Turned around on its way out, from another source.
+    d.a.go_source(0)?
+    d.say(dozen())?
+    let _ = d.rest()?
+    assert d.cards().0 > 5 && d.cards().1 == 0
+    d.a.hide()
+    d.pass(0.05)?
+    d.a.show("made-up", std.sys.Clock.now())?
+    for _ in 0..40 { d.frame()?; assert d.cards().0 == 0 }
+    assert d.a.src == 1 && d.cards() == (0, 5)
+    // The first time nobody knows of it before the daemon has answered. No clip is to see before, and what was typed stays.
+    d.first_time()?
+    assert d.a.src == 0 && d.a.wanted == EMOJI
+    d.a.type_on(true)
+    d.letter("f")?
+    d.offer(switched_on(2), [])?
+    assert d.a.src == 1 && d.a.query.text == "f" && d.a.wanted == ""
+    d.hand_over(LIST)?
+    let _ = d.rest()?
+    assert d.cards().0 == 0 && d.cards().1 > 0
+    // Whoever asks for another one by name gets that one.
+    d.first_time()?
+    d.a.go_named(SIGNS)?
+    d.offer(switched_on(3), [])?
+    assert d.a.src == 2
+    d.first_time()?
+    d.a.go_named(CLIPBOARD)?
+    d.offer(switched_on(3), [])?
+    assert d.a.src == 0
+    // Switched off, it is the first one again, and nothing waits.
+    d.first_time()?
+    d.offer(switched_on(1), [])?
+    assert d.a.src == 0 && d.a.wanted == ""
+    // What was asked for before it closed is answered first.
+    d.say([])?
+    d.say(dozen())?
+    let _ = d.rest()?
+    assert d.cards().0 > 5
+    // All of them together are a place too.
+    d.a.cfg.opens_with = yobu.base.SEARCH_ALL.clone()
+    let all = switched_on(2)
+    all.insert(0, yobu.base.search_all_card()) ?? ()
+    d.first_time()?
+    d.offer(all, [])?
+    assert d.a.at_all()
+    d.closed()?
+    d.a.show("made-up", std.sys.Clock.now())?
+    assert d.a.at_all()
+}
+
+fn it_is_chosen(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    // With the clipboard alone there is nothing to choose.
+    assert o.a.prefs.page == 0 && o.line("opens") == 0
+    o.cards = five()
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    let at = o.line("opens")
+    assert at != 0 && o.words().contains("Open with|What Yobu shows first.||Search all|Clipboard|Emoji|Signs|Applications|Gulls")
+    assert o.a.says(at) == "clips" && o.a.prefs.pieces[at].cells.len() == 6
+    let line = o.a.prefs.lines[at - LINES].clone()
+    for c in o.a.prefs.pieces[at].cells { assert c.x >= IN && c.x + c.w <= o.a.prefs.view().w - IN + 0.5 && c.y + c.h < line.h }
+    assert o.a.prefs.lines[at - LINES + 1].y == line.y + line.h
+    o.a.show_line(at)
+    o.rest()?
+    o.click(Place { piece: at, cell: 0 })?
+    o.rest()?
+    assert o.conf.opens_with == yobu.base.SEARCH_ALL && o.a.says(at) == yobu.base.SEARCH_ALL
+    // One that is switched off is not there to choose, but it is not forgotten.
+    o.click(Place { piece: at, cell: 5 })?
+    o.rest()?
+    assert o.conf.opens_with == "folder/dev.sample.gulls"
+    o.cards.truncate(5)
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    assert o.a.says(o.line("opens")) == "clips" && o.conf.opens_with == "folder/dev.sample.gulls"
+    // The first one does not stand in the file.
+    o.click(Place { piece: o.line("opens"), cell: 1 })?
+    o.rest()?
+    assert o.conf.opens_with == ""
+    // Many of them, in a narrow window, take more rows.
+    let many = five()
+    for i in 0..9 { many.push(on_now("folder/dev.sample.more$i", "Another made-up source $i", "list", 6 + i.to_i64())) }
+    o.cards = many
+    o.a.obey(yobu.base.Event { event: "sources" })?
+    o.rest()?
+    let cells = o.a.prefs.pieces[o.line("opens")].cells.clone()
+    assert cells.len() == 15 && cells[14].y > cells[0].y + OPENS_STEP
+    for i in 1..cells.len() { assert cells[i].y > cells[i - 1].y || cells[i].x > cells[i - 1].x + cells[i - 1].w }
+}
+
+/// Cards end as far from both ends of the panel, wherever the row is. Only the line around a card reaches past that.
+fn the_row_has_air(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for edge in ["bottom", "top", "left", "right"] {
+        d.on_screen(edge, 1920.0, 1080.0, 1.0)?
+        d.say(dozen())?
+        let _ = d.rest()?
+        let b = d.a.spot.body
+        let side = d.a.spot.side
+        let cut: u64 = 0
+        for to in [0.0f64, 100.0, 777.0, d.a.most()] {
+            d.a.scroll.jump(to)
+            d.a.dirty = true
+            let _ = d.rest()?
+            // What a number means is there to see.
+            let seen = [x.0.clone() for x in d.seen()]
+            for x in d.a.seen().cards { assert seen.contains(x.1) }
+            for s in d.a.slots {
+                if s.id == "" || s.card.cut.w == 0 || s.card.shade == 0 { continue }
+                let (from, long) = if side { (s.card.at_y, s.card.cut.h) } else { (s.card.at_x, s.card.cut.w) }
+                let (first, last) = if side { (d.a.spot.list.y + CLEAR, b.y + b.h - 20.0) } else { (b.x + 20.0, b.x + b.w - 20.0) }
+                assert from.to_f64() >= first - 0.5 && (from + long).to_f64() <= last + 0.5
+                if s.card.cut.w < s.card.cut.all_w || s.card.cut.h < s.card.cut.all_h { cut += 1 }
+            }
+        }
+        assert cut > 0
+    }
+}
+
+enum Opening { There, Chosen, Air }
+fn opening_test(which: Opening) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { match which { .There => it_opens_there(dir)?, .Chosen => it_is_chosen(dir)?, .Air => the_row_has_air(dir)? } }
+}
+test "the shelf opens at the source that the settings name, also the first time" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { opening_test(.There)? }
+}
+test "what the shelf opens with is chosen among what is switched on" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { opening_test(.Chosen)? }
+}
+test "the row of cards ends before the panel does, at both ends and on every edge" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { opening_test(.Air)? }
+}

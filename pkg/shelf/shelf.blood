@@ -294,12 +294,14 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     a.launch = Launch { turn: a.launch.turn }
     a.ring.stale = true
     a.ring.more_stale = true
-    // A clip has another first line where all of them stand together.
-    if a.at_all() { for x in mut a.slots { x.fresh = false } }
+    let was = a.src
+    let mixed = a.at_all()
     a.typing = false
     a.query.set("")
     a.calm = Calm {}
     a.src = a.home()
+    // A clip has another first line where all of them stand together.
+    if a.at_all() != mixed { for x in mut a.slots { x.fresh = false } }
     a.guest = 0
     a.tab = 0
     a.settling = true
@@ -328,6 +330,7 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
         a.next_one = ""
         a.sight_was.chosen = .Some("")
         a.sight.chosen = .Some("")
+        if a.src != was && !a.at_clips() { a.clear_row(); a.await_row() }
         a.arrange()
     }
     // Without a screen there is nothing to show.
@@ -335,6 +338,9 @@ pub fn App.show(mut a: App, monitor: str, now: u64) needs { Sys } fails { std.os
     a.slide_in()
     a.talk.beat_at = .Some(now)
     a.ask_sources()
+    // Before the daemon has said what is switched on, only the clipboard is known.
+    let name = a.conf().opens_with
+    if name != "" && a.source_named(name) is .None && a.talk.wants.contains(.Sources) { a.wanted = name }
     a.ask_apps(anew)
     a.ask()
     a.ask_kinds()
@@ -694,6 +700,16 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
 
 const EVERYWHERE: Rect = Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 }
 
+/// Where cards show: they end as far from both ends of the panel, but where none goes on there is nothing to cut, and one that
+/// grows for a moment may reach past that. `more`: how far what lies around a card does.
+fn App.row_box(a: App, more: f64, dx: f64, dy: f64) -> Rect {
+    let p = a.spot
+    let goes_on = a.scroll.at < a.most() - 0.5
+    let (from, long) = if p.side { (p.list.y, p.list.h) } else { (p.list.x, p.list.w) }
+    let first = if a.scroll.at > 0.5 { from + CLEAR - more } else if p.side { from } else { p.body.x }
+    let last = if goes_on { from + long - CLEAR + more } else if p.side { p.body.y + p.body.h - 2.0 } else { p.body.x + p.body.w }
+    if p.side { rect(EVERYWHERE.x, first + dy, EVERYWHERE.w, last - first) } else { rect(first + dx, EVERYWHERE.y, last - first, EVERYWHERE.h) }
+}
 /// Puts every part where it belongs now.
 fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     let p = a.spot
@@ -704,8 +720,8 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     let _ = a.put(mut panel, all.x + dx, all.y + dy, 1.0)
     a.panel = panel
     a.lay_lip(dx, dy)?
-    // Cards run on to the panel's own end.
-    let row = if p.side { rect(EVERYWHERE.x, p.list.y + dy, EVERYWHERE.w, p.body.y + p.body.h - p.list.y - 2.0) } else { rect(p.body.x + dx, EVERYWHERE.y, p.body.w, EVERYWHERE.h) }
+    let row = a.row_box(0.0, dx, dy)
+    let around = a.row_box(CLEAR, dx, dy)
     // The row steps back while a sheet lies over it, and the bar with it. Below the panel of all sources the bar stays as it is.
     let sheet = std.num.max(a.report.show.at, a.full.show.at)
     let steady = 1.0 - 0.6 * sheet
@@ -720,13 +736,13 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     let hot = a.hot_show.at * fade
     a.lay_edge(hot, dx, dy, row)?
     let ring = std.mem.replace(mut a.ring_was, Ring {})
-    a.lay_ring(mut ring, marked, dx, dy, row)?
+    a.lay_ring(mut ring, marked, dx, dy, around)?
     a.ring_was = ring
     let ring = std.mem.replace(mut a.ring, Ring {})
-    a.lay_ring(mut ring, marked, dx, dy, row)?
+    a.lay_ring(mut ring, marked, dx, dy, around)?
     a.ring = ring
-    a.lay_pin(dx, dy, fade, row)
-    a.lay_flash(marked, dx, dy, row)
+    a.lay_pin(dx, dy, fade, around)
+    a.lay_flash(marked, dx, dy, around)
 
     if a.stale.bar && a.hot is .Some(_) { a.draw_bar()? }
     let bar = a.parts.bar

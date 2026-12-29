@@ -162,8 +162,10 @@ pub fn App.fetch_for(mut a: App, into: Into) needs { Sys } fails { std.os.Errno 
 
 pub fn App.at_clips(a: App) -> bool { a.src < a.sources.len() && a.sources[a.src].card.plugin == 0 }
 fn App.at_list(a: App) -> bool { a.src < a.sources.len() && a.sources[a.src].card.plugin > 0 }
-/// Where the shelf opens: at the first source that has cards of its own.
-fn App.home(a: App) -> u64 {
+/// Where the shelf opens: at the source that the settings name, if it is switched on.
+fn App.home(a: App) -> u64 { a.source_named(a.conf().opens_with) ?? a.first_source() }
+/// The first source that has cards of its own: there it opens when the settings say nothing.
+fn App.first_source(a: App) -> u64 {
     for i in 0..a.sources.len() { if a.sources[i].card.plugin >= 0 { return i } }
     0
 }
@@ -202,6 +204,7 @@ pub fn App.sources_came(mut a: App, r: yobu.base.Reply) needs { Sys } fails { st
     if !r.ok { a.sources_known = false; return }
     let s = std.json.decode<yobu.base.Sources>(r.data) catch { std.json.Bad { .. } => return }
     let was = if a.src < a.sources.len() { a.sources[a.src].card.plugin } else { -1 }
+    let wanted = std.mem.take(mut a.wanted)
     let old = std.mem.replace(mut a.sources, [])
     let to: Option<u64> = .None
     let same = old.len() == s.sources.len()
@@ -238,7 +241,8 @@ pub fn App.sources_came(mut a: App, r: yobu.base.Reply) needs { Sys } fails { st
         a.arrange()
     } else { a.enter_source(a.src, "")? }
     a.renew_chooser()
-    if a.wanted != "" { let name = std.mem.take(mut a.wanted); a.go_named(name)? }
+    // What was typed since the shelf opened goes along, where the search stays on this computer.
+    if wanted != "" && a.open && a.source_named(wanted) is .Some(i) && i != a.src { a.enter_source(i, if is_threads(a.sources[i].card) { "" } else { a.query.text.clone() })? }
 }
 
 /// Has the list of source `i` sent, unless it is here or on its way, and the fonts for it loaded meanwhile.
@@ -479,6 +483,7 @@ fn App.go_number(mut a: App, number: i64) needs { Sys } fails { std.os.Errno } {
 pub fn App.go_named(mut a: App, name: str) needs { Sys } fails { std.os.Errno } {
     if name == "" { return }
     a.close_chooser()
+    a.wanted = ""
     if a.source_named(name) is .Some(i) { a.go_source(i)? } else if a.talk.wants.contains(.Sources) { a.wanted = name.clone() }
 }
 /// `:` as the first letter at the clipboard goes to the emoji, and is not typed there.
@@ -498,6 +503,7 @@ fn App.enter_source(mut a: App, src: u64, words: str) needs { Sys } fails { std.
     a.leave_launch()
     a.clear_row()
     a.calm = Calm {}
+    a.wanted = ""
     a.src = src
     a.field_there = 0.0
     a.tabs = []

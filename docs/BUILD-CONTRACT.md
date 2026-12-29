@@ -1007,6 +1007,13 @@ the block of `scripts/integrate-hyprland.py` reads them there, never from `confi
 that `Keys` knows ever get into what Hyprland is told. The bind that goes is Yobu's own (`yobu_bound`), as `hl.unbind` takes every
 bind with these keys, whoever made it.
 
+"Open with" (`opens_with`, the name of a source) is a line there too, once more than one source is switched on. The shelf opens at that
+one, or at the first source with cards of its own while it is switched off. A new shelf knows only the clipboard until `sources` is
+answered: nothing of it is shown before, and what was typed goes along (`App.wanted`). A source named by `yobu show` comes first.
+
+The row of cards ends 20 px from both ends of the panel, wherever it is scrolled to; only the line around the chosen card reaches 6 px
+past that. A card that lies in that gap is not to see, so no key or click means it (`App.row_box`, `App.in_sight`).
+
 The list at the side has General, Themes, Plugins and Search all. The other pages open from a row of the page Plugins or by the
 search, which knows the words of all of them, also the names of settings that went. A page of its own has the way back at
 its head, and Escape takes it. `PAGES` counts them (`prefs_pages.blood`), and `prefs_tests.blood` has a table of every
