@@ -4,6 +4,7 @@ namespace yobu.shelf
 
 extern service Home {
     @target(os: "windows") priv fn stop() = "yobu_home_stop"
+    @target(os: "windows") priv fn follow() = "yobu_home_follow"
     @target(os: "windows") priv fn add(@ptr version: [u8], n: u64) -> i32 = "yobu_home_add"
     @target(os: "windows") priv fn remove() = "yobu_home_remove"
     @target(os: "windows") priv fn front() = "yobu_home_front"
@@ -16,14 +17,14 @@ const ANSWER_STEPS: u64 = 200
 fn settle(what: str) -> u8 needs { Home, yobu.wire.Sock, yobu.base.Posix, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
     if std.os.target() is .Windows {
         match what {
-            "start" => return if start_daemon() { 0 } else { 1 }
-            "open" => return if open_shelf() { 0 } else { 1 }
+            "start" => { Home.follow(); return if start_daemon() { 0 } else { 1 } }
+            "open" => { Home.follow(); return if open_shelf() { 0 } else { 1 } }
             "install" => {
                 Home.stop()
-                first_settings() catch { _ => () }
+                let ready: Option<()> = try first_settings()
                 let number = std.bytes.of_str(yobu.base.RELEASE)
                 let added = Home.add(number.view_of(), number.len()) == 1
-                return if open_shelf() && added { 0 } else { 1 }
+                return if open_shelf() && added && ready is .Some(_) { 0 } else { 1 }
             }
             "uninstall" => { Home.remove(); return 0 }
             _ => return 2

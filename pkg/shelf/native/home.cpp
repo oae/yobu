@@ -19,22 +19,31 @@ static bool here() { DWORD n = GetModuleFileNameW(nullptr, dir, MAX_PATH); if (!
 static void set(HKEY k, const wchar_t *name, const wchar_t *text) { RegSetValueExW(k, name, 0, REG_SZ, (const BYTE *)text, (DWORD)((wcslen(text) + 1) * 2)); }
 static bool link_path(wchar_t *out) { PWSTR p = nullptr; bool ok = SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &p)); if (ok) swprintf(out, MAX_PATH, L"%ls\\Yobu.lnk", p); CoTaskMemFree(p); return ok; }
 
-/// Ends the programs of Yobu that run from this folder, but not this one.
-extern "C" void yobu_home_stop(void) {
+/// Ends the programs of Yobu that run from this folder, but not this one. `apart`: only when one of them belongs to another desktop.
+static void stop(bool apart) {
     if (!here()) return;
     size_t n = wcslen(dir); HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); if (all == INVALID_HANDLE_VALUE) return;
-    PROCESSENTRY32W e = { sizeof e }; HANDLE left[32]; DWORD k = 0;
+    PROCESSENTRY32W e = { sizeof e }; HANDLE left[32]; DWORD k = 0, mine = 0; bool other = false;
+    ProcessIdToSessionId(GetCurrentProcessId(), &mine);
     for (BOOL more = Process32FirstW(all, &e); more; more = Process32NextW(all, &e)) {
         if (_wcsnicmp(e.szExeFile, L"yobu", 4) || e.th32ProcessID == GetCurrentProcessId()) continue;
         HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, e.th32ProcessID); if (!p) continue;
         wchar_t at[MAX_PATH]; DWORD room = MAX_PATH; bool ours = QueryFullProcessImageNameW(p, 0, at, &room) && !_wcsnicmp(at, dir, n) && at[n] == L'\\' && _wcsnicmp(at + n + 1, L"yobu-setup", 10);
-        if (ours && k < 32 && TerminateProcess(p, 0)) left[k++] = p; else CloseHandle(p);
+        DWORD its = mine; ProcessIdToSessionId(e.th32ProcessID, &its); if (ours && its != mine) other = true;
+        if (ours && k < 32) left[k++] = p; else CloseHandle(p);
     }
-    CloseHandle(all); if (k) WaitForMultipleObjects(k, left, TRUE, 3000); while (k) CloseHandle(left[--k]);
+    CloseHandle(all); bool go = other || !apart;
+    if (go) for (DWORD i = 0; i < k; i++) TerminateProcess(left[i], 0);
+    if (go && k) WaitForMultipleObjects(k, left, TRUE, 3000); while (k) CloseHandle(left[--k]);
+    if (apart) return;
     // What an update has put aside, because it still ran.
     wchar_t old[MAX_PATH]; swprintf(old, MAX_PATH, L"%ls\\*.old", dir); WIN32_FIND_DATAW f; HANDLE h = FindFirstFileW(old, &f);
     if (h != INVALID_HANDLE_VALUE) { do { swprintf(old, MAX_PATH, L"%ls\\%ls", dir, f.cFileName); DeleteFileW(old); } while (FindNextFileW(h, &f)); FindClose(h); }
 }
+
+extern "C" void yobu_home_stop(void) { stop(false); }
+/// The same person can sign in twice, here and from another computer. The history has room for one Yobu: it goes where they are now.
+extern "C" void yobu_home_follow(void) { stop(true); }
 
 /// Makes Yobu one of the person's programs: started when they sign in, in the Start menu, and in the list that takes programs away again.
 extern "C" int yobu_home_add(const char *version, u64 n) {
