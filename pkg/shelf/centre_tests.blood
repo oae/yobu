@@ -1,0 +1,214 @@
+/// The launcher: how large it is, when only its field shows, and what the keys and the pointer mean then.
+namespace yobu.shelf
+
+test "the launcher has room for its rows and its preview on every screen" {
+    assert launch_size(1920.0, 1080.0, 6) == (816.0, 416.0)
+    for (w, h) in [(1280.0f64, 720.0f64), (1366.0, 768.0), (1920.0, 1080.0), (4096.0, 1728.0), (1080.0, 1920.0), (640.0, 400.0)] {
+        for n in 4u64..11 { for banner in [false, true] {
+            let (wide, high) = launch_size(w, h, n)
+            assert wide <= w - 32.0 && high <= h - LAUNCH_IN * 2.0 && high <= launch_size(w, h, 10).1
+            let s = Spot.centre(wide + AROUND * 2.0, high + AROUND * 2.0, banner)
+            let rows = (s.list.h - CLEAR * 2.0 + LAUNCH_GAP) / (LAUNCH_ROW + LAUNCH_GAP)
+            let room = if h > 700.0 { n } else { rows.to_u64() + if banner { 1 } else { 0 } }
+            assert rows == rows.round() && rows >= 2.0 && rows == (room - if banner { 1 } else { 0 }).to_f64()
+            assert s.list.y + CLEAR == s.body.y + LAUNCH_HEAD + LAUNCH_IN && (!banner || s.list.y + s.list.h - CLEAR < s.banner.y)
+            assert s.banner.y + s.banner.h <= s.body.y + s.body.h - LAUNCH_IN && s.head.y + s.head.h <= s.list.y + CLEAR
+            // The preview stands beside the rows and above its last line, and is left out where it would have no room.
+            assert (s.aside.w > 200.0) == (s.body.w >= BARE_LIST) && (s.aside.w > 0.0 || s.card_w == s.body.w - LAUNCH_IN * 2.0)
+            if s.aside.w > 0.0 {
+                assert s.aside.x > s.list.x + s.list.w - CLEAR && s.aside.x + s.aside.w <= s.body.x + s.body.w - LAUNCH_IN
+                assert s.aside.y + s.aside.h <= s.foot.y && s.foot.y + s.foot.h == s.body.y + s.body.h - LAUNCH_IN
+            }
+        } }
+    }
+}
+test "the settings that say nothing for the launcher are not there, and it searches all sources by itself" {
+    for key in ["edge", "size", "beside"] { assert is_beside_the_point(.Centre, key) }
+    for key in ["rows", "follow", "monitor", "shape", "paste"] { assert !is_beside_the_point(.Centre, key) }
+    assert is_beside_the_point(.Along, "rows") && is_beside_the_point(.Beside, "rows")
+    let c = yobu.base.Config { shape: "launcher" }
+    assert opens_name(c) == yobu.base.SEARCH_ALL
+    c.opens_with = "clips"
+    assert opens_name(c) == "clips"
+    c.opens_with = ""
+    c.shape = "edge"
+    assert opens_name(c) == ""
+}
+
+const KEY_K: u32 = 0x6b
+/// The launcher on a common screen, with clips, signs, emoji and applications.
+fn Desk.in_middle(dir: str) -> Desk needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_all(dir, true)?
+    d.a.cfg.shape = "launcher"
+    d.a.s.screens[0].w = 1920.0
+    d.a.s.screens[0].h = 1080.0
+    d.a.tear_down()
+    d.a.open = false
+    d.calls()?
+    d
+}
+fn Desk.calls(mut d: Desk) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    d.a.show("made-up", std.sys.Clock.now())?
+    let got: Vec<Input> = []
+    d.a.s.sized(d.a.root, LAUNCH_W + AROUND * 2.0, launch_high(6) + AROUND * 2.0, mut got)
+    for e in got { d.a.take(e)? }
+    d.clips(dozen(), 12)?
+    let _ = d.rest()?
+    let _ = d.done()
+    assert d.a.spot.launches() && d.a.spot.body.same(rect(AROUND, AROUND, LAUNCH_W, launch_high(6)))
+}
+fn Desk.only_field(d: Desk) -> bool { d.a.is_low() && d.a.launch_area().h == LAUNCH_HEAD && d.a.floor_at() == d.a.spot.body.y + LAUNCH_HEAD && d.a.parts.side.strength() == 0 }
+
+fn field_first(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.in_middle(dir)?
+    assert d.a.at_all() && d.only_field() && d.a.typing && d.a.shown.len() > 0
+    // What does not show cannot be meant.
+    for k in [0x63u32, 0x73, 0x68, KEY_K] { assert d.key(Key { sym: k, ctrl: true })? == "" && d.a.acts.id == "" && d.a.look.peek == "" }
+    assert d.key(Key { sym: DELETE })? == "" && d.a.talk.undo.is_empty()
+    assert d.key(Key { sym: RETURN })? == "" && d.key(Key { sym: 0x31, ctrl: true })? == "" && d.key(Key { sym: UP })? == "" && d.only_field()
+    assert d.a.spotted(d.a.spot.list.x + 40.0, d.a.spot.list.y + 40.0) == .Nothing
+    let window = d.a.root
+    let at = d.a.spot.body
+    // It opens downwards with the first letter; the field and the window stay where they are.
+    d.press(Key { sym: 0x66, text: "f" })?
+    let last = d.a.floor_at()
+    for _ in 0..40 {
+        d.frame()?
+        assert d.a.floor_at() >= last && d.a.root == window && d.a.spot.body.same(at)
+        last = d.a.floor_at()
+    }
+    assert !d.a.is_low() && last == at.y + at.h && d.a.launch_area().same(at)
+    // It stays so when the letter goes again.
+    d.press(Key { sym: BACKSPACE })?
+    let _ = d.rest()?
+    assert d.a.query.text == "" && !d.a.is_low()
+    d.a.hide()
+    let _ = d.rest()?
+    d.calls()?
+    assert d.only_field()
+    // The key down opens it without a letter.
+    d.press(Key { sym: DOWN })?
+    let _ = d.rest()?
+    assert !d.a.is_low() && d.a.sel == 0
+    // A click beside it closes it.
+    let _ = d.click(d.a.spot.body.x - 10.0, d.a.spot.body.y + 100.0)?
+    assert !d.a.open
+}
+/// The keys go down the rows while the field goes on taking letters, and the preview goes along.
+fn rows_and_preview(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.in_middle(dir)?
+    d.press(Key { sym: DOWN })?
+    let _ = d.rest()?
+    let n = d.a.shown.len()
+    assert n > 8 && d.a.parts.side.strength() == OPAQUE
+    for i in 1..n {
+        d.press(Key { sym: DOWN })?
+        let _ = d.rest()?
+        let box = d.a.box_of(i)
+        assert d.a.sel == i && d.a.typing && d.a.side_id == d.a.items[d.a.shown[i]].id
+        assert box.y >= d.a.spot.list.y + CLEAR - 0.5 && box.y + box.h <= d.a.spot.list.y + d.a.spot.list.h - CLEAR + 0.5
+    }
+    d.press(Key { sym: PAGE_UP })?
+    let _ = d.rest()?
+    assert d.a.sel == n - 6 && d.a.typing
+    for i in 0..n {
+        let item = d.a.items[d.a.shown[i]].clone()
+        d.a.pick(i, true)
+        let _ = d.rest()?
+        if item.id == SECRET { assert d.a.side_was.contains("covered") }
+        // All that somebody else wrote is there to read, so Enter means it at once.
+        if is_entry(item) { assert d.a.in_side(item) && d.key(Key { sym: RETURN })? != ""; d.a.launch.busy = false }
+        if !d.a.open { d.calls()?; d.press(Key { sym: DOWN })?; let _ = d.rest()? }
+    }
+}
+/// What else can be done with a clip has the same menu as an application.
+fn menu_of_a_clip(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.in_middle(dir)?
+    d.press(Key { sym: DOWN })?
+    let _ = d.rest()?
+    d.a.pick(d.a.place_of(PLAIN_ONE), true)
+    let _ = d.rest()?
+    assert std.text.join([x.title.clone() for x in d.a.acts_there(PLAIN_ONE)], ", ") == "Copy, Add to favorites, Delete"
+    d.press(Key { sym: KEY_K, ctrl: true })?
+    let _ = d.rest()?
+    assert d.a.acts.id == PLAIN_ONE && d.a.parts.acts.strength() == OPAQUE && d.a.spot.body.has(d.a.acts_box(0).x, d.a.acts_box(0).y)
+    // It stands on the rows and leaves its own to see, where there is room for that above or below.
+    for i in 0..6 {
+        d.press(Key { sym: ESCAPE })?
+        d.a.pick(i, true)
+        let _ = d.rest()?
+        d.press(Key { sym: KEY_K, ctrl: true })?
+        let _ = d.rest()?
+        let (box, row) = (d.a.acts_box(0), d.a.box_of(i))
+        assert d.a.menu_at.same(box) && box.y >= d.a.spot.tabs.y && box.y + box.h <= d.a.menu_end() && (box.y >= row.y + row.h || box.y + box.h <= row.y || row.y + row.h + box.h > d.a.menu_end() - 4.0 && row.y - box.h < d.a.spot.tabs.y + 4.0)
+    }
+    d.press(Key { sym: ESCAPE })?
+    d.a.pick(d.a.place_of(PLAIN_ONE), true)
+    let _ = d.rest()?
+    d.press(Key { sym: KEY_K, ctrl: true })?
+    let _ = d.rest()?
+    let _ = d.done()
+    assert d.key(Key { sym: DOWN })? == "" && d.key(Key { sym: RETURN })? == "favorite $PLAIN_ONE"
+    let _ = d.rest()?
+    assert d.a.acts.id == "" && d.a.open
+    // The dots at the end of a row open it as well.
+    let i = d.a.place_of(PLAIN_ONE)
+    let (b, r) = (d.a.box_of(i), d.a.dots_in())
+    let _ = d.click(b.x + r.x + 10.0, b.y + r.y + 10.0)?
+    let _ = d.rest()?
+    assert d.a.acts.id == PLAIN_ONE
+    d.press(Key { sym: ESCAPE })?
+    let _ = d.rest()?
+    assert d.a.acts.id == "" && d.a.open
+}
+/// Another source opens the list for good, and has its name on the button. The tabs stand beside the list of sources.
+fn source_of_the_launcher(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.in_middle(dir)?
+    assert d.a.source_says() == "All sources"
+    let before = d.a.launch_source()
+    let _ = d.click(d.a.spot.head.x + before.x + 10.0, d.a.spot.head.y + before.y + 10.0)?
+    let _ = d.rest()?
+    assert d.a.chooser.open && !d.a.is_low() && d.a.tab_at.len() == d.a.tabs.len()
+    let tab = d.a.tab_at[1]
+    let at = (d.a.spot.tabs.x + tab.x + 20.0, d.a.spot.tabs.y + tab.y + 10.0)
+    assert d.a.spotted(at.0, at.1) == .Tab(1)
+    let _ = d.click(at.0, at.1)?
+    let _ = d.rest()?
+    assert !d.a.chooser.open && d.a.tab == 1 && d.a.source_says() == d.a.tabs[1].name && !d.a.is_low()
+    d.a.hide()
+    let _ = d.rest()?
+    d.calls()?
+    // Looked at and left again, it is only the field as before.
+    let r = d.a.launch_source()
+    let _ = d.click(d.a.spot.head.x + r.x + 10.0, d.a.spot.head.y + r.y + 10.0)?
+    let _ = d.rest()?
+    d.press(Key { sym: ESCAPE })?
+    let _ = d.rest()?
+    assert !d.a.chooser.open && d.only_field()
+    d.a.enter_source(d.a.source_named("clips") ?? 0, "")?
+    let _ = d.rest()?
+    assert !d.a.is_low() && d.a.source_says() == title_of(d.a.sources[d.a.src].card)
+    let now = d.a.launch_source()
+    assert now.x + now.w == r.x + r.w && d.a.icon_at[0].same(now) && d.a.field_w <= now.x
+}
+fn in_launcher(which: u64) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which { 0 => field_first(dir)?, 1 => rows_and_preview(dir)?, 2 => menu_of_a_clip(dir)?, _ => source_of_the_launcher(dir)? }
+    }
+}
+test "the launcher is only a field until something is typed" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_launcher(0)? }
+}
+test "the keys go through the rows of the launcher while one types, and the preview shows the chosen one" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_launcher(1)? }
+}
+test "what else can be done with a clip stands in a menu of the launcher" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_launcher(2)? }
+}
+test "the button of the launcher says which source it is, and its list has the tabs beside it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_launcher(3)? }
+}

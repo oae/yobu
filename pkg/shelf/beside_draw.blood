@@ -29,16 +29,18 @@ fn line_about(s: str, words: str, code: bool) -> str {
     first
 }
 /// How wide a line's words may be so that nothing lies over them, also on the chosen one.
-fn App.line_room(a: App) -> f64 { a.spot.card_w - LINE_IN * 2.0 - NUMBER_W - LEAD_W - 18.0 - if a.at_all() { 170.0 } else { 112.0 } }
+fn App.line_room(a: App) -> f64 { if a.spot.launches() { return a.spot.card_w - a.spot.inside * 2.0 - a.spot.lead - a.spot.gap_in - DOTS - 120.0 }; a.spot.card_w - LINE_IN * 2.0 - NUMBER_W - LEAD_W - 18.0 - if a.at_all() { 170.0 } else { 112.0 } }
 /// Whether the words of an entry stand on its line whole and just as they are.
 fn App.line_whole(a: App, item: yobu.base.Item) -> bool needs { Cairo, std.Unsafe } {
     let s = item.preview
     if s.contains("\n") || s.contains("\t") || s.contains("  ") || s.trim() != s { return false }
-    let l = lay(a.s.fonts, s, if item.kind == "emoji" { EMOJI_LINE } else { LINE_WORDS }, [])
+    let words = LINE_WORDS
+    words.px = a.spot.words
+    let l = lay(a.s.fonts, s, if item.kind == "emoji" { EMOJI_LINE } else { words }, [])
     let own = l.w
     l.drop()
-    if item.kind == "emoji" { return own <= LEAD_W + 6.0 }
-    if item.title != s { let l = lay(a.s.fonts, item.title, LINE_WORDS, []); own += l.w + 10.0; l.drop() }
+    if item.kind == "emoji" { return own <= a.spot.lead + 6.0 }
+    if item.title != s { let l = lay(a.s.fonts, item.title, words, []); own += l.w + 10.0; l.drop() }
     own <= a.line_room()
 }
 const EMOJI_LINE: Type = Type { px: 18.0 }
@@ -97,15 +99,17 @@ fn App.words_on(a: App, item: yobu.base.Item, extra: Option<view Extra>, folder:
 
 /// The mark, picture or sign at the beginning of a line, in `r`.
 fn App.draw_lead(mut a: App, p: Pen, item: yobu.base.Item, extra: Option<view Extra>, folder: bool, r: Rect, t: yobu.base.Colors) needs { Sys } {
-    let at = r.inset(1.5)
-    if item.kind == APP { p.app_picture(mut a.look.icons, t, item.title, extra, r, r.w); return }
+    let at = r.inset(if a.spot.launches() { 4.0 } else { 1.5 })
+    if item.kind == APP { p.app_picture(mut a.look.icons, t, item.title, extra, r, if a.spot.aside.w > 0.0 { SIDE_ICON } else { r.w }); return }
     if item.kind == THREAD {
         let state = if (try std.json.decode<yobu.base.ThreadCard>(item.preview)) is .Ok(c) { state_of(c.state).0 } else { "" }
         p.mark(mut a.look.icons, if state == "" { "threads" } else { state }, at, t.accent_text)
         return
     }
     if item.kind == "emoji" && !item.sensitive {
-        let l = p.lay(if is_entry(item) { item.preview.clone() } else { first_of(item.preview.trim()) }, EMOJI_LINE.in_color(t.text), [])
+        let big = EMOJI_LINE.in_color(t.text)
+        if a.spot.launches() { big.px = 26.0 }
+        let l = p.lay(if is_entry(item) { item.preview.clone() } else { first_of(item.preview.trim()) }, big, [])
         if l.w <= r.w + 6.0 { p.show_emoji(l, r.x + (r.w - l.w) / 2.0, r.y + (r.h - l.h) / 2.0); l.drop(); return }
         l.drop()
     }
@@ -116,7 +120,7 @@ fn App.draw_lead(mut a: App, p: Pen, item: yobu.base.Item, extra: Option<view Ex
         p.outline(box, 6.0, alpha(t.text, 0.16), 1.0)
         return
     }
-    if (item.kind == "image" || picture_file(item) || item.kind == "url") && !item.sensitive && extra is .Some(x) && x.picture is .Some(b) { p.picture(b, r, 5.0, .Fill); return }
+    if (item.kind == "image" || picture_file(item) || item.kind == "url") && !item.sensitive && extra is .Some(x) && x.picture is .Some(b) { p.picture(b, r, if a.spot.launches() { 8.0 } else { 5.0 }, .Fill); return }
     p.mark(mut a.look.icons, what(item, language_of(item), folder).0, at, if item.placeholder { t.danger } else { t.accent_text })
 }
 
@@ -137,10 +141,10 @@ fn App.draw_near(mut a: App, i: u64, move item: yobu.base.Item, mut n: Node) -> 
     let s = a.strip_for(item)
     let k = a.s.sketch(w, h, a.scale)?
     let p = k.pen
-    if t.card != a.look.theme.card { p.fill(rect(0.0, 0.0, w, h), round(10.0), t.card) }
+    if t.card != a.look.theme.card { p.fill(rect(0.0, 0.0, w, h), round(a.spot.corner), t.card) }
 
-    let x = LINE_IN
-    if !a.at_apps() && !a.at_threads() {
+    let x = a.spot.inside
+    if !a.at_apps() && !a.at_threads() && !a.spot.launches() {
         let index = a.slots[i].index
         if index < 9 && !says_itself(item) {
             let box = rect(x, mid - 9.0, NUMBER_W, 19.0)
@@ -149,11 +153,11 @@ fn App.draw_near(mut a: App, i: u64, move item: yobu.base.Item, mut n: Node) -> 
         }
         x += NUMBER_W + LINE_IN
     }
-    a.draw_lead(p, item, if extra is .Some(x) { .Some(x) } else { .None }, folder, rect(x, mid - LEAD_W / 2.0, LEAD_W, LEAD_W), t)
-    x += LEAD_W + LINE_IN
+    a.draw_lead(p, item, if extra is .Some(x) { .Some(x) } else { .None }, folder, rect(x, mid - a.spot.lead / 2.0, a.spot.lead, a.spot.lead), t)
+    x += a.spot.lead + a.spot.gap_in
 
     // The end first: the words have what it leaves.
-    let end = w - LINE_IN
+    let end = w - a.spot.inside
     a.slots[i].tail = 0.0
     if s.rest is .Some(l) {
         if l.w > 0.0 { p.show(l, end - l.w, mid - l.h / 2.0); end -= l.w + LINE_IN }
@@ -167,7 +171,7 @@ fn App.draw_near(mut a: App, i: u64, move item: yobu.base.Item, mut n: Node) -> 
     if starred { end -= 20.0 }
 
     let ink = if words.bad { t.danger } else if words.soft { t.soft } else { t.text }
-    let style = Type { px: if words.mono { 13.0 } else { 14.0 }, weight: if words.mono { 400 } else { 500 }, mono: words.mono, color: ink }
+    let style = Type { px: a.spot.words - if words.mono { 1.0 } else { 0.0 }, weight: if words.mono { 400 } else { 500 }, mono: words.mono, color: ink }
     let l = p.lay(words.text, style.within(std.num.max(end - x, 20.0), 1), words.tints.view_of())
     p.show(l, x, mid - l.h / 2.0)
     x += l.line().1
@@ -175,7 +179,7 @@ fn App.draw_near(mut a: App, i: u64, move item: yobu.base.Item, mut n: Node) -> 
     a.slots[i].star = x + 7.0
     if starred { p.mark(mut a.look.icons, "do-starred", rect(x + 9.0, mid - 7.0, 14.0, 14.0), t.star); x += 23.0; end += 20.0 }
     if words.more != "" && end - x > 48.0 {
-        let l = p.lay(words.more, Type { px: 12.0, weight: 500, color: t.muted }.within(end - x - 10.0, 1), [])
+        let l = p.lay(words.more, Type { px: a.spot.words - 2.0, weight: 500, color: t.muted }.within(end - x - 10.0, 1), [])
         p.show(l, x + 10.0, mid - l.h / 2.0)
         l.drop()
     }
@@ -203,11 +207,11 @@ fn App.row_ground(a: App, chosen: bool) -> u32 { if chosen { a.look.theme.change
 fn App.tail(a: App, i: u64) -> f64 { if a.slots[i].id == a.ring.id && a.ring.wide > 0.0 { LINE_IN + a.ring.wide + 4.0 } else if a.slots[i].tail > 0.0 { a.slots[i].tail } else { 4.0 } }
 /// Draws the line around the chosen row with the ground below it, or the ground of the one below the pointer.
 fn App.draw_row_ground(mut a: App, mut n: Node, chosen: bool) needs { Sys } fails { std.os.Errno } {
-    let out = if chosen { RING_NEAR } else { 0.0 }
+    let out = if chosen { a.spot.ring } else { 0.0 }
     let (w, h) = (a.spot.card_w + out * 2.0, a.spot.card_h + out * 2.0)
     let k = a.s.sketch(w, h, a.scale)?
     let all = rect(0.0, 0.0, w, h)
-    k.pen.fill(all, round(10.0 + out), a.row_ground(chosen))
-    if chosen { k.pen.outline(all, 10.0 + out, a.look.theme.accent, 2.0) }
+    k.pen.fill(all, round(a.spot.corner + out), a.row_ground(chosen))
+    if chosen { k.pen.outline(all, a.spot.corner + out, a.look.theme.accent, 2.0) }
     a.s.finish(k, mut n, w, h)
 }

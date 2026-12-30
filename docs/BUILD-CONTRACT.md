@@ -820,6 +820,14 @@ open a new one comes in at the end where there is room for it, else with the nex
   (`App.foot_says`); a click there means the item that was drawn. What an application offers has a box of its own (`App.lay_menu`), and a
   sheet or a question has all below the field (`Spot.over_rows`). Two things have to be read before Enter, and nothing lies over them
   here: where the entry of an application is from (`App.app_strip`), and all of what somebody else wrote (`App.line_whole`), else Enter shows it whole first.
+- `shape = "launcher"` makes it a search field of 816 by 72 in the middle of the screen (`Form.Centre`, `centre.blood`, `side.blood`), over all
+  sources unless `opens_with` names one. The first letter, the key down or another source opens it downwards to `rows` rows (4 to 10, 6 by
+  itself, fewer on a low screen) with a preview of the chosen one beside them, and it stays so until it closes (`App.tall`,
+  `App.wants_list`). The window is as large as that from the start and only the part that is drawn takes clicks (`Stage.take_area`); while it
+  grows its lower end is a drawing of its own (`App.lay_launch`) and all parts are cut there (`App.floor_at`). While only the field shows
+  (`App.is_low`) no key means a result. The caret is always in the field: Up, Down and the Page keys go through the rows meanwhile. "…",
+  a right click and Ctrl+K open the menu for clips as well (`App.acts_there`). The tabs stand beside the open list of sources. The
+  preview is the inside of a card (`Spot.side_card`), so what somebody else wrote counts as read when it stood there whole (`App.in_side`).
 - On a side edge the shown source has the lines that its tabs fill, four to a line or three where it is narrow (`App.spot_for`). Its cards come in with them: with
   another source the lines may be more or fewer, but while one stays nothing moves (`App.tabs_seen`). A tab that has no room in the
   lines that are there comes with the next opening, and Favorites that Alt asks for take the place of the last one. All sources have

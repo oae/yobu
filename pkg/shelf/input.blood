@@ -48,7 +48,11 @@ pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
             let .Some(w) = a.s.sheet(a.root) else { return }
             if a.ready && w.scale != a.scale { a.redraw()? }
         }
-        .Focus { root: _, on: _ } => a.alt_alone = false
+        .Focus { root, on } => {
+            a.alt_alone = false
+            // Only a window that has the keys can tell the input method of its field.
+            if on && root == a.root && a.typing { a.stale.search = true; a.dirty = true }
+        }
         // Keys may be for the settings window.
         .Press { key } => if a.s.focus == a.root { a.press(key)? }
         .Release { key } => if a.s.focus == a.root { a.release(key) }
@@ -77,7 +81,7 @@ pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
 
 /// A click in the shadow around a small shelf is beside it. True when it was one.
 fn App.off_shelf(mut a: App, x: f64, y: f64) -> bool needs { Sys } {
-    if !a.spot.floats() || a.spot.body.has(x, y) { return false }
+    if !a.spot.floats() || (if a.spot.launches() { a.launch_area() } else { a.spot.body }).has(x, y) { return false }
     if a.hears() && !a.launch.busy { a.hide() }
     true
 }
@@ -88,6 +92,7 @@ fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
     if a.report.open { return .Page(a.report_at(x, y)) }
     if a.full.open { return .Full(a.full_at(x, y)) }
     if a.chooser.open { return a.chooser_at(x, y) }
+    if a.is_low() && y > a.spot.body.y + LAUNCH_HEAD { return .Nothing }
     if a.quiz.open {
         let (bx, by) = a.buttons_at()
         let r = a.button_rect(.Close)
@@ -99,13 +104,14 @@ fn App.spotted(a: App, x: f64, y: f64) -> Spotted {
     let (bx, by) = a.buttons_at()
     if a.launch.busy { let r = a.button_rect(.Close); return if rect(bx + r.x, by, r.w, r.h).has(x, y) { .Close } else { .Nothing } }
     if a.field_at().has(x, y) { return .Search }
-    for which in [Spotted.Settings, Spotted.Close] { let r = a.button_rect(which); if rect(bx + r.x, by, r.w, r.h).has(x, y) { return which } }
+    // In the launcher the settings and the tabs are there with the list of sources.
+    if !a.spot.launches() { for which in [Spotted.Settings, Spotted.Close] { let r = a.button_rect(which); if rect(bx + r.x, by, r.w, r.h).has(x, y) { return which } } }
     for n in 0..a.icons.len() { let r = a.icon_at[n]; if rect(a.spot.head.x + r.x, a.spot.head.y, r.w, r.h).has(x, y) { return .Source(a.icons[n]) } }
-    if a.more_at() is .Some(r) && rect(a.spot.head.x + r.x, a.spot.head.y, r.w, r.h).has(x, y) { return .More }
+    if a.more_at() is .Some(r) && rect(a.spot.head.x + r.x, a.spot.head.y + r.y, r.w, r.h).has(x, y) { return .More }
     // The words that show for a moment may lie over a tab, and nobody sees that below them.
     if a.says_at(x, y) { return .Nothing }
     let (tx, ty) = a.tabs_at()
-    for i in 0..a.tab_at.len() { let r = a.tab_at[i]; if rect(tx + r.x, ty + r.y, r.w, r.h).has(x, y) { return .Tab(i) } }
+    if !a.spot.launches() { for i in 0..a.tab_at.len() { let r = a.tab_at[i]; if rect(tx + r.x, ty + r.y, r.w, r.h).has(x, y) { return .Tab(i) } } }
     if a.way_at(x, y) is .Some(i) { return .Way(i) }
     if !a.spot.list.has(x, y) { return .Nothing }
     if a.deed_at(x, y) is .Some(i) { return .Deed(i) }
@@ -232,7 +238,7 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
     // The compositor lets go of the button when the shelf closes: that is no click.
     if !a.open || began != a.hand.at { a.look_under(); return }
     let Held { id, deed, box, app, .. } = std.mem.replace(mut a.held, Held {})
-    if a.up_app(began, id, app, box)? { return }
+    if a.up_app(began, id, app, deed, box)? { return }
     if began is .Card(_) || began is .Offer(_, _) || began is .Deed(_) || began is .Way(_) { a.held = Held { box, until: std.sys.Clock.now() + TWICE } }
     let i = a.place_of(id)
     match began {
@@ -240,8 +246,8 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
         .Deed(_) => if i != AWAY { a.pick(i, false); a.deed(i, deed)? }
         .Offer(_, n) => if i != AWAY { a.pick(i, false); a.press_offer(i, n)? }
         .Foot(n) => if n < a.foot.spots.len() { let does = a.foot.spots[n].1.clone(); a.press_foot(id, does)? }
-        .Tab(i) => a.choose_tab(i)
-        .Settings => if a.at_all() { a.choose_sources()? } else { a.open_prefs()? }
+        .Tab(i) => { a.close_chooser(); a.choose_tab(i) }
+        .Settings => if a.spot.launches() { a.close_chooser(); a.open_prefs()? } else if a.at_all() { a.choose_sources()? } else { a.open_prefs()? }
         .Close => if a.hears() { a.hide() }
         .Page(n) => a.press_page(n)?
         .Way(i) => a.go_way(i)?
@@ -255,7 +261,7 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
         _ => {}
     }
     // What has lain below it is there now, and the second click of two is not for that.
-    if (began is .Choice(_) || began is .Choose(_)) && !a.chooser.open || began is .Quiz(_) && !a.quiz.open { a.held = Held { box: rect(a.hand.x - 20.0, a.hand.y - 20.0, 40.0, 40.0), until: std.sys.Clock.now() + TWICE } }
+    if (began is .Choice(_) || began is .Choose(_) || began is .Tab(_) && a.spot.launches()) && !a.chooser.open || began is .Quiz(_) && !a.quiz.open { a.held = Held { box: rect(a.hand.x - 20.0, a.hand.y - 20.0, 40.0, 40.0), until: std.sys.Clock.now() + TWICE } }
 }
 /// What Enter or a click does with an item. With Ctrl held a link opens, and a theme is used.
 fn App.main_deed(a: App, index: u64, ctrl: bool) -> str {
@@ -292,6 +298,7 @@ fn App.wheel(mut a: App, x: f64, y: f64, steps: f64) needs { Cairo, std.sys.Cloc
     if a.acts.id != "" { a.roll_acts(if steps != 0.0 { steps } else { by / ROW_STEP }); return }
     if a.chooser.open { a.roll_chooser_to(a.chooser.roll.to + if steps != 0.0 { steps * ROW * 2.0 } else { by }); return }
     if a.quiz.open { a.roll_quiz(if steps != 0.0 { steps * 60.0 } else { by }); return }
+    if a.is_low() { return }
     if steps == 0.0 { a.pull(by); return }
     // About one card a notch, from where the row is going already.
     a.roll_to(a.scroll.to + steps * a.spot.pitch())
@@ -311,6 +318,7 @@ pub fn App.type_on(mut a: App, on: bool) needs { std.sys.Clock } {
 }
 /// The search text is another: ask for its items.
 fn App.asked_other(mut a: App) needs { Sys } {
+    if a.query.text.trim() != "" { a.grow() }
     a.peek_at("")
     a.unsay()
     a.drop_made()
@@ -329,7 +337,10 @@ pub fn App.choose_tab(mut a: App, tab: u64) needs { Sys } {
     a.drop_made()
     let clips = a.asks_history()
     a.tab = tab
+    a.grow()
     a.stale.tabs = true
+    // Its name stands on the button.
+    if a.spot.launches() { a.place_source() }
     a.glow_to(false)
     // Words that show may lie on it.
     if a.note_show.to > 0.0 { a.draw_note() ?? () }
@@ -439,7 +450,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     if k.sym == ESCAPE { a.hide(); return }
     if k.sym == TAB || k.sym == BACK_TAB {
         let tabs = std.num.max(a.tabs.len(), 1)
-        if k.ctrl { a.choose_tab((a.tab + if k.shift || k.sym == BACK_TAB { tabs - 1 } else { 1 }) % tabs) } else { a.type_on(!a.typing) }
+        if k.ctrl { a.choose_tab((a.tab + if k.shift || k.sym == BACK_TAB { tabs - 1 } else { 1 }) % tabs) } else { a.type_on(!a.typing || a.spot.launches()) }
         return
     }
     if k.sym == ALT_L || k.sym == ALT_R { return }
@@ -451,6 +462,8 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         if k.sym == 0x66 { a.type_on(true); return }
         if k.sym == 0x2c && a.at_all() { if !k.again { a.choose_sources()? }; return }
         if a.press_undo(k) { return }
+        // Nobody sees which one is chosen then.
+        if a.is_low() && (digit != 0 || k.sym == 0x63 && a.query.at == a.query.from || k.sym == 0x73 || k.sym == 0x68 || k.sym == 0x6b) { return }
         // Of the text in the field only what is picked there.
         if k.sym == 0x63 && !(a.typing && a.query.at != a.query.from) { if !k.again { a.deed(a.place_of(a.chosen_seen()), "copy")? }; return }
         if k.sym == 0x73 { a.deed(a.place_of(a.marked_seen()), "star")?; return }
@@ -464,9 +477,10 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
             return
         }
         if digit != 0 { if !k.again { a.use_number(digit - 1)? }; return }
-        if k.sym == 0x6b { let id = a.chosen_seen(); if a.card_kind(id) == .App { if !k.again { a.open_acts(id)? }; return } }
+        if k.sym == 0x6b { let id = a.chosen_seen(); if a.card_kind(id) == .App || a.spot.launches() && id != "" { if !k.again { a.open_acts(id)? }; return } }
     }
     if k.sym == RETURN || k.sym == ENTER {
+        if a.is_low() { return }
         if n == 0 && a.filled && (!a.talk.asking || a.at_all()) && a.seen().many == 0 { if a.empty.says is .Some(s) && s.still { return }; a.go_way(0)?; return }
         let id = a.chosen_seen()
         // The one that started the last one may still be down.
@@ -514,8 +528,7 @@ fn App.press_undo(mut a: App, k: Key) -> bool needs { Sys } {
 
 /// How many whole cards show.
 fn App.screenful(a: App) -> u64 {
-    if a.shown.len() == 0 { return 1 }
-    std.num.max(a.index_at(a.start(a.sel) + a.spot.reach()) - a.sel, 2) - 1
+    std.num.max(((a.spot.reach() - CLEAR * 2.0 + a.spot.gap) / a.spot.pitch()).floor(), 2.0).to_u64() - 1
 }
 
 /// Text from the clipboard, for the field that asked for it: if that is not the one with the caret any more, for none.
@@ -536,9 +549,15 @@ pub fn App.pasted(mut a: App, text: str) needs { Sys } fails { std.os.Errno } {
 
 fn App.type_key(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     let end = a.query.at == a.query.text.len() && a.query.from == a.query.at
+    if a.spot.launches() {
+        // The list goes along, and what is typed goes on being for the field.
+        let by = if k.sym == PAGE_DOWN || k.sym == PAGE_UP { a.screenful() } else { 1 }
+        if k.sym == DOWN || k.sym == PAGE_DOWN { if a.is_low() { a.grow() } else { a.pick(std.num.min(a.sel + by, std.num.max(a.shown.len(), 1) - 1), true) }; return }
+        if k.sym == UP || k.sym == PAGE_UP { if !a.is_low() { a.pick(a.sel - std.num.min(a.sel, by), true) }; return }
+    }
     if k.sym == DOWN || k.sym == RIGHT && end && !k.shift { a.type_on(false); return }
     if k.sym == BACKSPACE && a.query.text == "" { a.choose_tab(0); return }
-    if a.query.spare(k) { a.deed(a.place_of(a.marked_seen()), "delete")?; return }
+    if a.query.spare(k) { if a.is_low() { return }; a.deed(a.place_of(a.marked_seen()), "delete")?; return }
     if !k.ctrl && !k.alt && !k.logo && a.is_colon(k.text)? { return }
     match a.query.press(k) {
         .Changed => a.asked_other()

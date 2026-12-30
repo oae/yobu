@@ -1,0 +1,281 @@
+/// The launcher: a search field in the middle of the screen. Once something is typed there, or another source chosen, a list opens below it
+/// with a preview of the chosen result beside it. It stays where it is until it closes, whatever is typed.
+namespace yobu.shelf
+
+const LAUNCH_W: f64 = 816.0
+/// The line with the field, from the edge to what is below it, and that line in all.
+const LAUNCH_HEAD: f64 = 72.0
+const LAUNCH_IN: f64 = 12.0
+const LAUNCH_ROUND: f64 = 24.0
+const LAUNCH_ROW: f64 = 50.0
+const LAUNCH_GAP: f64 = 4.0
+/// How wide the list is beside the preview, and how much is between them and after that.
+const LAUNCH_LIST: f64 = 416.0
+const BESIDE_LIST: f64 = 20.0
+const LAUNCH_END: f64 = 24.0
+/// Below this width there is only the list.
+const BARE_LIST: f64 = 700.0
+/// The line below the preview.
+const UNDER_SIDE: f64 = 36.0
+/// "…" at the end of a row.
+const DOTS: f64 = 28.0
+/// The lower end of its ground, which is a drawing of its own while it grows: what the line with the field has left below the round
+/// corners at the top.
+const LAUNCH_CAP: f64 = 44.0
+
+/// How large it is on a screen of this size, with so many rows: with fewer where they have no room.
+pub fn launch_size(w: f64, h: f64, rows: u64) -> (f64, f64) {
+    let n = rows
+    while n > 3 && launch_high(n) > h - LAUNCH_IN * 2.0 { n -= 1 }
+    (std.num.min(LAUNCH_W, w - 32.0), launch_high(n))
+}
+fn launch_high(rows: u64) -> f64 { LAUNCH_HEAD + LAUNCH_IN + rows.to_f64() * (LAUNCH_ROW + LAUNCH_GAP) - LAUNCH_GAP + LAUNCH_IN }
+
+/// Where the window with it has everything.
+pub fn Spot.centre(w: f64, h: f64, banner: bool) -> Spot {
+    let body = rect(AROUND, AROUND, w - AROUND * 2.0, h - AROUND * 2.0)
+    let (x, wide) = (body.x + LAUNCH_IN, body.w - LAUNCH_IN * 2.0)
+    let y = body.y + LAUNCH_HEAD + LAUNCH_IN
+    let high = body.h - LAUNCH_HEAD - LAUNCH_IN * 2.0
+    let long = if body.w < BARE_LIST { wide } else { LAUNCH_LIST }
+    let side = if long == wide { rect(x, y, 0.0, 0.0) } else { rect(x + long + BESIDE_LIST, y, body.w - LAUNCH_IN - long - BESIDE_LIST - LAUNCH_END, high) }
+    // A warning takes the place of the last row.
+    let rows = high - if banner { LAUNCH_ROW + LAUNCH_GAP } else { 0.0 }
+    Spot {
+        form: .Centre, edge: .Bottom, side: true, w, h, body
+        head: rect(x, body.y, wide, LAUNCH_HEAD), field_y: body.y, icons: false
+        tabs: rect(if side.w > 0.0 { side.x } else { x }, y, if side.w > 0.0 { side.w } else { wide }, high), rows: 1, each: 99
+        banner: rect(x, y + high - LAUNCH_ROW, long, LAUNCH_ROW), lined: true
+        list: rect(x - CLEAR, y - CLEAR, long + CLEAR * 2.0, rows + CLEAR * 2.0)
+        card_w: long, card_h: LAUNCH_ROW, travel: 200.0, gap: LAUNCH_GAP, bar: LAUNCH_HEAD, tab_h: LINE_H
+        foot: if side.w > 0.0 { rect(side.x, y + high - UNDER_SIDE, side.w, UNDER_SIDE) } else { rect(x, y + high - UNDER_SIDE, wide, 0.0) }
+        aside: rect(side.x, side.y, side.w, std.num.max(side.h - UNDER_SIDE - LAUNCH_GAP, 0.0))
+        lead: 30.0, inside: 10.0, gap_in: 16.0, corner: 14.0, ring: 0.0, words: 16.0
+    }
+}
+
+/// The window for it in the middle of screen `i`, as large as it gets.
+fn App.stand_centre(mut a: App, i: u64) {
+    let x = a.s.screens[i]
+    let (wide, high) = launch_size(x.w, x.h, a.conf().rows)
+    let at = rect(((x.w - wide) / 2.0).round(), ((x.h - high) / 2.0).round(), wide, high)
+    a.toward_x = 0.0
+    a.toward_y = 1.0
+    let all = at.inset(-AROUND)
+    a.spot = Spot.centre(all.w, all.h, a.warning != "")
+    a.tall = false
+    a.rise.jump(if a.wants_list() { 1.0 } else { 0.0 })
+    a.root = a.s.float(x.id, all, a.launch_area())
+    a.area = a.launch_area().h
+}
+/// Whether it shows more than the field. Once it did it stays so.
+fn App.wants_list(a: App) -> bool {
+    a.tall || !a.at_all() && a.wanted == "" || a.chooser.open || a.quiz.open || a.acts.id != "" || a.report.open || a.full.open || a.warning != "" || a.unasked || a.note_until is .Some(_)
+}
+/// Only the field is there: nothing below it can be meant.
+fn App.is_low(a: App) -> bool { a.spot.launches() && a.rise.at < 0.5 }
+/// Shows the list from now on.
+fn App.grow(mut a: App) { if !a.tall { a.tall = true; a.dirty = true } }
+/// Where clicks are for it.
+fn App.launch_area(a: App) -> Rect { let b = a.spot.body; if a.rise.to == 1.0 { b } else { rect(b.x, b.y, b.w, LAUNCH_HEAD) } }
+fn App.step_launch(mut a: App, dt: f64) {
+    if !a.spot.launches() { return }
+    if a.open {
+        // Another source than all of them opened it for good; what lies over it for a moment did not.
+        if !a.at_all() && a.wanted == "" { a.tall = true }
+        a.rise.to = if a.wants_list() { 1.0 } else { 0.0 }
+        let r = a.launch_area()
+        if a.area != r.h { a.area = r.h; a.s.take_area(a.root, r) }
+    }
+    a.rise.step(dt)
+}
+/// Where its lower end is now. It ends at a whole pixel: two drawings meet there.
+fn App.floor_at(a: App) -> f64 {
+    let b = a.spot.body
+    let y = b.y + LAUNCH_HEAD + (b.h - LAUNCH_HEAD) * ease(a.rise.at)
+    if a.rise.at >= 1.0 { return y }
+    let m: f64 = 1.0
+    while m < 20.0 && (m * a.scale - (m * a.scale).round()).abs() > 0.01 { m += 1.0 }
+    ((y - LAUNCH_CAP) / m).ceil() * m + LAUNCH_CAP
+}
+
+/// Its ground: down to its end now, and that end by itself.
+fn App.lay_launch(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno } {
+    let low = a.floor_at() - LAUNCH_CAP
+    let whole = a.rise.at >= 1.0
+    let row = if whole { EVERYWHERE } else { rect(EVERYWHERE.x, EVERYWHERE.y, EVERYWHERE.w, low.round() + dy.round() - EVERYWHERE.y) }
+    let n = a.panel
+    if !a.s.place(mut n, dx, dy, 1.0, 1.0, row) {
+        // Its memory was given back when all of it was there.
+        a.panel_of = .None
+        a.draw_panel()?
+        n = a.panel
+        let _ = a.s.place(mut n, dx, dy, 1.0, 1.0, row)
+    }
+    a.panel = n
+    let end = a.parts.end
+    if !whole && (end.pixels_w == 0 || a.end_of != a.panel_of) { a.end_of = a.panel_of; a.draw_low_end(mut end)? }
+    let _ = a.s.place(mut end, dx, low.round() + dy.round(), 1.0, if whole { 0.0 } else { 1.0 }, EVERYWHERE)
+    a.parts.end = end
+}
+fn App.draw_low_end(mut a: App, mut n: Node) needs { Sys } fails { std.os.Errno } {
+    let s = a.spot
+    let from = s.body.y + s.body.h - LAUNCH_CAP
+    let k = a.s.sketch(s.w, s.h - from, a.scale)?
+    k.pen.save()
+    k.pen.move_by(0.0, -from)
+    k.pen.small_panel(s, a.look.theme.card, a.look.theme.line, a.dark)
+    k.pen.restore()
+    a.s.finish(k, mut n, s.w, s.h - from)
+}
+
+// The line with the field.
+
+/// The button with the name of the source, and of its tab when that is not the first one.
+fn App.source_says(a: App) -> str {
+    let name = if a.at_all() { "All sources" } else if a.src < a.sources.len() { title_of(a.sources[a.src].card) } else { "" }
+    if a.tab == 0 || a.tab >= a.tabs.len() { name } else if a.at_all() { a.tabs[a.tab].name.clone() } else { "$name · ${a.tabs[a.tab].name}" }
+}
+const SOURCE_TYPE: Type = Type { px: 14.0, weight: 500 }
+/// Where it is on that line.
+fn App.launch_source(a: App) -> Rect needs { Cairo, std.Unsafe } {
+    let l = lay(a.s.fonts, a.source_says(), SOURCE_TYPE.within(220.0, 1), [])
+    let w = l.line().1.ceil() + 44.0
+    l.drop()
+    let h = a.spot.head
+    rect(h.w - 6.0 - w, 16.0, w, 40.0)
+}
+/// It has another name now: the field ends before it.
+fn App.place_source(mut a: App) needs { Cairo, std.Unsafe } {
+    if a.icon_at.is_empty() { return }
+    a.icon_at[0] = a.launch_source()
+    a.field_w = a.launch_field()
+    a.field_there = a.field_w
+    a.stale.icons = true
+    a.stale.search = true
+}
+/// How wide the field is: between it and that button is the one for the settings.
+fn App.launch_field(a: App) -> f64 { std.num.max((if a.icon_at.is_empty() { a.spot.head.w } else { a.icon_at[0].x }) - 8.0 - LAUNCH_SET - 8.0 - 8.0, 120.0) }
+fn App.draw_launch_source(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let t = a.look.theme
+    let r = a.launch_source()
+    let k = a.sketch_part(r.w, r.h)?
+    let near = a.hand.at == .More || a.chooser.open
+    if near { k.pen.fill(rect(0.0, 0.0, a.whole(r.w), a.whole(r.h)), round(12.0), t.raised) }
+    let l = k.pen.lay(a.source_says(), SOURCE_TYPE.in_color(if near { t.text } else { t.soft }).within(220.0, 1), [])
+    k.pen.show(l, 12.0, r.h / 2.0 - l.h / 2.0)
+    l.drop()
+    k.pen.chevron(r.w - 20.0, r.h / 2.0, 90.0, if near { t.text } else { t.soft })
+    let n = a.parts.icons
+    a.finish_part(k, mut n, r.w, r.h)
+    a.parts.icons = n
+}
+/// The tabs stand below each other beside the list of sources, while that is open: in two rows where one has no room for them.
+fn App.measure_launch(mut a: App) needs { Sys } {
+    a.pack = 0
+    a.tab_at.clear()
+    a.field_w = a.launch_field()
+    a.field_there = a.field_w
+    let n = a.tabs.len()
+    if n == 0 { return }
+    let box = a.spot.tabs
+    let fit = std.num.max(((box.h + TAB_NEAR) / (LINE_H + TAB_NEAR)).floor(), 1.0).to_u64()
+    let across = (n + fit - 1) / fit
+    let w = (box.w - (across - 1).to_f64() * TAB_NEAR) / across.to_f64()
+    for i in 0..n { a.tab_at.push(rect((i / fit).to_f64() * (w + TAB_NEAR), (i % fit).to_f64() * (LINE_H + TAB_NEAR), w, LINE_H)) }
+}
+/// One of them in `r`: its mark and its name at the beginning, and at the end how many there are.
+fn App.draw_side_tab(mut a: App, p: Pen, tab: u64, r: Rect, ink: u32, lit: bool) needs { Sys } {
+    let t = a.look.theme
+    let one = a.tabs[tab].clone()
+    let mid = r.y + r.h / 2.0
+    let failed = one.state == .Failed
+    let color = if failed { t.telling(.Warning).danger } else { ink }
+    let mark = if one.mark != "" { one.mark.clone() } else { a.tab_mark(tab) }
+    let at = rect(r.x + 12.0, mid - 9.0, 18.0, 18.0)
+    if mark == "" { p.letter(one.name, at, color) } else { p.mark(mut a.look.icons, mark, at, color) }
+    let says = if one.state == .Waits { "…" } else if failed { "" } else { one.says.clone() }
+    let n = p.lay(says, Type { px: 13.0, weight: 500, color: if lit { ink } else { t.muted } }, [])
+    p.show(n, r.x + r.w - 12.0 - n.w, mid - n.h / 2.0)
+    let l = p.lay(one.name, Type { px: 14.0, weight: if lit { 600 } else { 500 }, color }.within(std.num.max(r.w - 40.0 - 24.0 - n.w, 20.0), 1), [])
+    p.show(l, r.x + 40.0, mid - l.h / 2.0)
+    n.drop()
+    l.drop()
+}
+/// The button for the settings, which is there with the list of sources.
+const LAUNCH_SET: f64 = 40.0
+
+// The end of a row.
+
+/// Three dots for what else can be done, in `r`.
+fn Pen.dots(p: Pen, r: Rect, ground: Option<u32>, ink: u32) needs { Cairo } {
+    if ground is .Some(c) { p.fill(r, round(8.0), c) }
+    for i in 0..3 { p.fill(rect(r.x + r.w / 2.0 - 8.0 + i.to_f64() * 6.5, r.y + r.h / 2.0 - 1.5, 3.0, 3.0), round(1.5), ink) }
+}
+fn App.draw_dots(mut a: App, mut n: Node, id: str) needs { Sys } fails { std.os.Errno } {
+    let t = a.look.theme
+    let on = if a.hand.at is .Acts(i) { a.id_at(i) == id } else { false }
+    let k = a.s.sketch(DOTS, DOTS, a.scale)?
+    k.pen.dots(rect(0.0, 0.0, DOTS, DOTS), if on { .Some(mix(a.row_ground(true), t.accent, 0.2)) } else { .None }, if on { t.text } else { t.soft })
+    a.s.finish(k, mut n, DOTS, DOTS)
+}
+/// Where they are in the box of a row.
+fn App.dots_in(a: App) -> Rect { rect(a.spot.card_w - a.spot.inside + 2.0 - DOTS, (a.spot.card_h - DOTS) / 2.0, DOTS, DOTS) }
+/// What a click on the row below the pointer does, and the dots.
+fn App.draw_offered(mut a: App, item: yobu.base.Item) needs { Sys } fails { std.os.Errno } {
+    a.bar = []
+    if a.has_more(item.id) {
+        a.bar.push(MORE.clone())
+        let n = a.parts.bar
+        a.draw_dots(mut n, item.id)?
+        a.parts.bar = n
+    }
+    a.hinted = !item.placeholder
+    if !a.hinted { return }
+    let s = if item.kind == APP { a.app_strip(item, false) } else if item.kind == THREAD { a.thread_strip(item, false) } else { a.strip_for(item) }
+    let t = a.look.theme.telling(.Change)
+    if item.kind != APP && item.kind != THREAD {
+        s.mark = ""
+        s.ground = t.changed()
+        let l = s.does
+        l.color = t.accent_text
+        s.does = l
+        s.w -= 20.0
+        s.chip -= 20.0
+    }
+    s.t.card = a.row_ground(item.id == a.ring.id)
+    s.w = a.even(s.w)
+    let w = s.w + a.past_key()
+    let k = a.s.sketch(w, KEY, a.scale)?
+    k.pen.strip(mut a.look.icons, s, 1.0, 1.0)
+    k.pen.fill(rect(s.w, 0.0, w - s.w, KEY), round(0.0), s.t.card)
+    let n = a.parts.hint
+    a.s.finish(k, mut n, w, KEY)
+    a.parts.hint = n
+    s.drop()
+}
+
+// What else can be done with a result.
+
+/// The names of what can be done with a clip as they stand in its menu, and their keys.
+fn deed_words(name: str) -> (str, str) {
+    match name {
+        "copy" => ("Copy", "Ctrl+C"), "show" => ("Show", "Ctrl+H"), "hide" => ("Hide", "Ctrl+H"), "scan" => ("What is in the picture", "")
+        "open" => ("Open the link", "Ctrl+Enter"), "star" => ("Add to favorites", "Ctrl+S"), "starred" => ("Remove from favorites", "Ctrl+S")
+        "delete" => ("Delete", "Del"), _ => (name.clone(), "")
+    }
+}
+/// What stands in the menu of `id`. That of an application comes from its file, all others are what Yobu can do.
+fn App.acts_there(a: App, id: str) -> Vec<yobu.base.AppAct> {
+    if a.app_drawn(id) is .Some(c) { return c.acts.clone() }
+    if !a.spot.launches() || a.card_kind(id) == .Thread || a.card_kind(id) == .App { return [] }
+    let .Some(at) = a.item_at(a.place_of(id)) else { return [] }
+    [yobu.base.AppAct { id: x.clone(), title: deed_words(x).0 } for x in deeds(a.items[at], a.look.peek, a.cfg.image_search())]
+}
+fn App.has_more(a: App, id: str) -> bool { id != "" && !a.starts(id) && !a.acts_there(id).is_empty() }
+/// Does the one that stood at place `at`: for a clip `App.deed`, for an application what its file says.
+fn App.do_act(mut a: App, id: str, name: str) needs { Sys } fails { std.os.Errno } {
+    a.close_acts()
+    let i = a.place_of(id)
+    if i != AWAY { a.pick(i, true); a.deed(i, name)? }
+}

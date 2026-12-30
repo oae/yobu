@@ -189,8 +189,8 @@ const HIGH: f64 = 680.0
 /// Whether the shelf, which lies above every window, leaves the settings free.
 fn App.has_room(a: App) -> bool {
     let .Some(i) = a.target() else { return true }
-    // The small one would come up wherever the pointer is.
-    if form_of(a.conf().shape) == .Beside { return false }
+    // The small one would come up wherever the pointer is, and the launcher in the middle of them.
+    if form_of(a.conf().shape) != .Along { return false }
     let x = a.s.screens[i]
     let edge = edge_of(a.conf().edge)
     (if edge is .Top | .Bottom { x.h - HIGH } else { x.w - WIDE }) / 2.0 >= depth_of(a.conf().size, edge, x.w, x.h)
@@ -249,7 +249,7 @@ fn App.wear(mut a: App, move draft: Option<yobu.base.Config>) needs { Sys } fail
     let was = a.conf()
     a.draft = draft
     let now = a.conf()
-    let there = was.shape != now.shape || was.edge != now.edge || was.follow_focused_monitor != now.follow_focused_monitor || was.monitor != now.monitor
+    let there = was.shape != now.shape || was.rows != now.rows || was.edge != now.edge || was.follow_focused_monitor != now.follow_focused_monitor || was.monitor != now.monitor
     if there && a.prefs.root != 0 { if a.has_room() { a.show("", std.sys.Clock.now())? } else { a.hide() } }
     if there || was.theme_source != now.theme_source || was.theme != now.theme || was.url_preview != now.url_preview { a.dress()? }
 }
@@ -895,7 +895,7 @@ fn App.click_line(mut a: App, i: u64, cell: u64) needs { Sys } fails { std.os.Er
             if line.key == "tone" { a.choose_tone(cell); return }
             let value = a.choices(line.key).get_cloned(cell) ?? ""
             // The first one is there without a word in the file.
-            if line.key == "opens" && a.source_named(value) == .Some(a.first_source()) { value = "" }
+            if line.key == "opens" && value == a.usual_opening() { value = "" }
             let _ = word(mut a.prefs.conf, line.key, .Some(value))
         }
         .Shapes | .Edges => { let _ = word(mut a.prefs.conf, line.key, .Some(a.choices(line.key).get_cloned(cell) ?? "")) }
@@ -914,10 +914,17 @@ fn App.toggle(mut a: App, key: str) needs { Sys } fails { std.os.Errno } {
     let _ = flag(mut a.prefs.conf, key, .Some(on))
     a.try_on()?
 }
+/// Where it opens when the settings do not say it.
+fn App.usual_opening(a: App) -> str {
+    let c = a.prefs.conf.clone()
+    c.opens_with = ""
+    let i = a.source_named(opens_name(c)) ?? a.first_source()
+    if i < a.sources.len() { a.sources[i].card.name.clone() } else { "" }
+}
 fn App.choices(a: App, key: str) -> Vec<str> {
     match key {
         "tone" => ["0", "1", "2", "3", "4", "5"]
-        "shape" => ["edge", "cursor"]
+        "shape" => ["edge", "cursor", "launcher"]
         "edge" => ["top", "right", "bottom", "left"]
         "mode" => ["desktop", "light", "dark"]
         "motion" => ["theme", "yobu"]
@@ -1045,7 +1052,7 @@ fn App.says(mut a: App, piece: u64) -> str {
         .Shapes | .Edges | .Choice => {
             if line.key == "tone" { return "${if a.row_named(EMOJI) is .Some(x) { x.tone } else { 0 }}" }
             let now = word(mut a.prefs.conf, line.key, .None)
-            if line.key == "opens" { return a.sources[a.source_named(now) ?? a.first_source()].card.name.clone() }
+            if line.key == "opens" { return a.sources[a.source_named(opens_name(a.prefs.conf)) ?? a.first_source()].card.name.clone() }
             if now == "" { a.choices(line.key).get_cloned(0) ?? "" } else { now }
         }
         .Tiles => a.tiles_say(line.first)

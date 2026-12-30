@@ -1,0 +1,96 @@
+/// The preview beside the list of the launcher: the chosen result as large as there is room.
+namespace yobu.shelf
+
+/// The size of the card whose inside it shows: what a card has above and below that is not to see here.
+fn Spot.side_card(s: Spot) -> (f64, f64) { (s.aside.w + SIDE_OUT * 2.0, s.aside.h + HEAD + FOOT + SIDE_OUT) }
+/// What stands on a card begins so far from its edge.
+const SIDE_OUT: f64 = 10.0
+
+/// What it was drawn for.
+fn App.side_of(a: App) -> str needs { Sys } {
+    let .Some(at) = a.item_at(a.sel) else { return "" }
+    let item = a.items[at]
+    let got = if covers(item, a.look.peek) { "covered" } else if a.preview_of(item) is .Some(x) { "${x.picture is .Some(_)} ${x.link is .Some(_)}" } else { "" }
+    let fresh = if item.kind == APP { if a.app_drawn(item.id) is .Some(c) { "${c.windows} ${c.note}" } else { "" } } else if item.kind == THREAD { item.preview.clone() } else { "" }
+    "${item.id} ${item.title} $got ${a.look.words} $fresh"
+}
+fn App.lay_side(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { std.os.Errno } {
+    if a.spot.aside.w <= 0.0 { return }
+    let n = a.parts.side
+    let there = a.item_at(a.sel) is .Some(_) && a.filled
+    if there && a.open && !a.is_low() {
+        let of = a.side_of()
+        if a.stale.side || of != a.side_was || n.pixels_w == 0 {
+            let .Some(at) = a.item_at(a.sel) else { return }
+            a.stale.side = false
+            a.side_was = of
+            a.side_id = a.items[at].id.clone()
+            a.draw_side(mut n, at)?
+        }
+    }
+    let r = a.spot.aside
+    let _ = a.put(mut n, r.x - SIDE_OUT + dx, r.y + dy, if there { fade } else { 0.0 })
+    a.parts.side = n
+}
+fn App.draw_side(mut a: App, mut n: Node, at: u64) needs { Sys } fails { std.os.Errno } {
+    let item = a.items[at].clone()
+    let (w, h) = a.spot.side_card()
+    let high = h - HEAD - FOOT
+    let k = a.s.sketch(w, high, a.scale)?
+    let p = k.pen
+    p.save()
+    p.move_by(0.0, -HEAD)
+    if item.kind == APP { a.draw_app_side(p, item, w, h) } else if item.kind == THREAD { a.draw_thread_side(p, item, w, h) } else {
+        item.sensitive = covers(item, a.look.peek)
+        let extra: Option<Extra> = if item.sensitive { .None } else { a.preview_of(item) }
+        let theme = std.mem.replace(mut a.look.theme, a.look.worn_by(item))
+        if a.look.theme.card != theme.card { p.fill(rect(SIDE_OUT, HEAD, w - SIDE_OUT * 2.0, high), round(14.0), a.look.theme.card) }
+        let folder = if extra is .Some(x) { x.preview.preview_kind == "directory" } else { false }
+        let words = item.preview.trim().clone()
+        // On a card they stand in its middle; here all words begin at the top.
+        if item.kind == "text" && !item.sensitive && !item.placeholder && !is_entry(item) && item.metadata.theme is .None && brief(words) {
+            let l = p.lay(words, Type { px: 24.0, weight: 500, color: a.look.theme.text, width: w - 36.0, tall: high - 20.0, leading: 0.98 }, a.look.marks(words).view_of())
+            p.show(l, 18.0, HEAD + 10.0)
+            l.drop()
+        } else { p.body(mut a.look, item, w, h, if extra is .Some(x) { .Some(x) } else { .None }, folder, language_of(item)) }
+        a.look.theme = theme
+    }
+    p.restore()
+    a.s.finish(k, mut n, w, high)
+}
+/// Whether all that an entry pastes stands in its preview.
+fn App.in_side(a: App, item: yobu.base.Item) -> bool needs { Cairo, std.Unsafe } {
+    if a.spot.aside.w <= 0.0 || !is_entry(item) { return false }
+    let (w, h) = a.spot.side_card()
+    let .Some(l) = on_card(a.s.fonts, item, w, h, 0) else { return false }
+    l.drop()
+    true
+}
+/// An application: its picture, its name and what it is.
+fn App.draw_app_side(mut a: App, p: Pen, item: yobu.base.Item, w: f64, h: f64) needs { Sys } {
+    let t = a.look.theme.telling(.Change)
+    let extra = a.preview_of(item)
+    let note = if a.app_drawn(item.id) is .Some(c) { if c.note != item.title { c.note.clone() } else { "" } } else { "" }
+    let l = p.lay(item.title, Type { px: 20.0, weight: 600, color: t.text, align: .Centre }.within(w - 48.0, 2), [])
+    let b = p.lay(note, Type { px: 14.0, color: t.soft, align: .Centre }.within(w - 48.0, 3), [])
+    let under = if note == "" { 0.0 } else { b.h + 6.0 }
+    let y = (HEAD + (h - HEAD - FOOT - SIDE_ICON - 16.0 - l.h - under) / 2.0).round()
+    p.app_picture(mut a.look.icons, t, item.title, if extra is .Some(x) { .Some(x) } else { .None }, rect(((w - SIDE_ICON) / 2.0).round(), y, SIDE_ICON, SIDE_ICON), SIDE_ICON)
+    p.show(l, 24.0, y + SIDE_ICON + 16.0)
+    if note != "" { p.show(b, 24.0, y + SIDE_ICON + 16.0 + l.h + 6.0) }
+    l.drop()
+    b.drop()
+}
+const SIDE_ICON: f64 = 96.0
+/// A thread: its whole title, and what its agent asks or where the words were found.
+fn App.draw_thread_side(mut a: App, p: Pen, item: yobu.base.Item, w: f64, h: f64) needs { Sys } {
+    let t = a.look.theme.telling(.Change)
+    let .Ok(c) = try std.json.decode<yobu.base.ThreadCard>(item.preview) else { return }
+    let box = rect(18.0, HEAD + 4.0, w - 36.0, h - HEAD - FOOT - 8.0)
+    let l = p.lay(item.title, LEAD.in_color(t.text).within(box.w, 4), found_marks(item.title, a.query.text, t).view_of())
+    p.show(l, box.x, box.y)
+    let y = box.y + l.h + 10.0
+    l.drop()
+    let says = if c.asks is .Some(q) { std.text.join([x.text.clone() for x in q.questions], "\n") } else { c.piece.clone() }
+    if says != "" { p.flow(says, rect(box.x, y, box.w, std.num.max(box.y + box.h - y, 20.0)), Type { px: 15.0, color: t.soft }, found_marks(says, a.query.text, t).view_of(), t.card) }
+}

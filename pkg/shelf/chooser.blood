@@ -53,7 +53,7 @@ fn App.leave_text(mut a: App) needs { Sys } {
 }
 
 pub fn App.open_chooser(mut a: App) needs { Sys } {
-    if a.chooser.open || a.report.open || a.full.open || a.quiz.open || a.sources.len() < 2 { return }
+    if a.chooser.open || a.report.open || a.full.open || a.quiz.open || a.sources.len() < 2 && !a.spot.launches() { return }
     a.chooser = Chooser { open: true, show: a.chooser.show, node: a.chooser.node, back: a.typing, turn: a.chooser.turn + 1 }
     a.chooser.show.to = 1.0
     // Most lists have letters of other fonts. Those are there before a row is chosen, and its cards need not wait for them.
@@ -97,7 +97,7 @@ fn App.found(a: App) -> Vec<i64> {
 fn App.renew_chooser(mut a: App) needs { Sys } {
     // On its way out with the shelf it stays as it is.
     if !a.chooser.open || !a.open { return }
-    if a.sources.len() < 2 { a.close_chooser(); return }
+    if a.sources.len() < 2 && !a.spot.launches() { a.close_chooser(); return }
     a.quiet_hand()
     a.chooser.rows = a.found()
     if a.chosen_row() is .None { a.chooser.on = NOBODY }
@@ -142,13 +142,13 @@ fn App.chooser_blink(mut a: App) needs { std.sys.Clock } {
 /// there to be read: it stands below that, unless two rows have no room there.
 fn App.chooser_box(a: App) -> Rect {
     let s = a.spot
-    let y = s.head.y + s.bar + 8.0
-    let end = s.body.y + s.body.h - 20.0 - ROWS_AT
+    let y = if s.launches() { s.tabs.y } else { s.head.y + s.bar + 8.0 }
+    let end = s.body.y + s.body.h - (if s.launches() { LAUNCH_IN } else { 20.0 }) - ROWS_AT
     if a.warning != "" && s.lined && !s.floats() && end - s.list.y - CLEAR >= ROW * 2.0 { y = s.list.y + CLEAR }
     let room = end - y
     let all = std.num.max(a.chooser.rows.len(), 1).to_f64() * ROW + CHOOSER_IN
     let part = std.num.max(((room - PEEK) / ROW).floor() * ROW + PEEK, ROW + CHOOSER_IN)
-    rect(s.head.x, y, std.num.min(CHOOSER, s.head.w), ROWS_AT + if all <= room { all } else { std.num.min(all, part) })
+    rect(s.head.x, y, if s.launches() { s.card_w } else { std.num.min(CHOOSER, s.head.w) }, ROWS_AT + if all <= room { all } else { std.num.min(all, part) })
 }
 /// How much is there of what stands on the field's line and below it. On a side edge the panel covers that, and its ends would look
 /// out from below.
@@ -157,6 +157,13 @@ fn App.chooser_field(a: App) -> Rect { rect(CHOOSER_IN, CHOOSER_IN, a.chooser_bo
 /// What is under the pointer while it is open.
 fn App.chooser_at(a: App, x: f64, y: f64) -> Spotted {
     let b = a.chooser_box()
+    if a.spot.launches() {
+        let (bx, by) = a.buttons_at()
+        let r = a.button_rect(.Settings)
+        if rect(bx + r.x, by + r.y, r.w, r.h).has(x, y) { return .Settings }
+        let (tx, ty) = a.tabs_at()
+        if a.spot.aside.w > 0.0 { for i in 0..a.tab_at.len() { let r = a.tab_at[i]; if rect(tx + r.x, ty + r.y, r.w, r.h).has(x, y) { return .Tab(i) } } }
+    }
     if !b.has(x, y) { return .Choose(OUTSIDE) }
     if a.chooser_field().has(x - b.x, y - b.y) { return .Choose(SEEK) }
     let down = y - b.y - ROWS_AT

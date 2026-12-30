@@ -60,6 +60,7 @@ fn App.draw_bar(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale.bar = false
     let .Some(index) = a.hot else { return }
     let .Some(at) = a.item_at(index) else { return }
+    if a.spot.launches() { a.draw_offered(a.items[at].clone())?; return }
     if says_itself(a.items[at]) { a.draw_pointed(a.items[at].clone(), index)?; return }
     let near = a.spot.floats()
     a.hinted = false
@@ -92,7 +93,7 @@ struct Strip { age: Text, does: Text, w: f64, chip: f64, t: yobu.base.Colors, ma
 fn Strip.drop(s: Strip) needs { Cairo } { s.age.drop(); s.does.drop(); if s.rest is .Some(l) { l.drop() } }
 /// Those words. What is on the card ends before it, so nothing has to fade below it.
 fn App.with_rest(a: App, move s: Strip, does: str, ink: u32) -> Strip needs { Sys } {
-    if !a.at_all() { return s }
+    if !a.at_all() || a.spot.launches() { return s }
     s.rest = .Some(lay(a.s.fonts, does, BUTTON.in_color(ink), []))
     s.w = (9.0 + s.dot + s.age.w + 9.0 + s.chip).ceil()
     s
@@ -103,7 +104,7 @@ fn App.strip_for(a: App, item: yobu.base.Item) -> Strip needs { Sys } {
     let t = a.look.worn_by(item)
     // Beside the name of its source a card of the least width has no room for it.
     let near = a.spot.floats()
-    let says = if near && a.at_all() { a.short_there(item) } else if is_entry(item) || a.at_all() && a.spot.card_w < 280.0 { "" } else if near && secret(item) && covers(item, a.look.peek) { "Private" } else { ago(std.num.max(a.look.now - item.created_at, 0)) }
+    let says = if a.spot.launches() { "" } else if near && a.at_all() { a.short_there(item) } else if is_entry(item) || a.at_all() && a.spot.card_w < 280.0 { "" } else if near && secret(item) && covers(item, a.look.peek) { "Private" } else { ago(std.num.max(a.look.now - item.created_at, 0)) }
     let age = lay(a.s.fonts, says, if near { SMALL_AGE.within(THERE_W, 1).in_color(t.muted) } else { Type { px: 13.0, weight: 500, color: t.muted } }, [])
     if near { t.card = a.row_ground(true) }
     let does = if a.look.offer.asks == item.id { ANSWERS[a.look.offer.mark].clone() } else if !a.stands_whole(item) { "Show all" } else if a.conf().direct_paste { "Paste" } else { "Copy" }
@@ -142,22 +143,28 @@ fn App.draw_key(mut a: App, mut r: Ring) needs { Sys } fails { std.os.Errno } {
     let .Some(at) = a.item_at(a.place_of(r.id)) else { return }
     let s = a.strip_for(a.items[at])
     s.w = a.even(s.w)
-    let k = a.s.sketch(s.w, KEY, a.scale)?
+    let w = s.w + a.past_key()
+    let k = a.s.sketch(w, KEY, a.scale)?
     k.pen.strip(mut a.look.icons, s, ease(r.age), ease(r.chip))
-    a.s.finish(k, mut r.key, s.w, KEY)
+    if w > s.w { k.pen.fill(rect(s.w, 0.0, w - s.w, KEY), round(0.0), s.t.card) }
+    a.s.finish(k, mut r.key, w, KEY)
     r.wide = s.chip
     s.drop()
 }
+/// What a row of the launcher has behind that: "…" with its gap. The words end before both.
+fn App.past_key(a: App) -> f64 { if a.spot.launches() { DOTS + 4.0 } else { 0.0 } }
 /// Where the bar of buttons, `wide`, stands on a card.
 fn App.foot_at(a: App, i: u64, wide: f64) -> (f64, f64) {
     let (x, y) = a.card_at(i)
+    if a.spot.launches() { let r = a.dots_in(); return (x + r.x, y + r.y) }
     if a.spot.floats() { return (x + a.spot.card_w - a.tail(i) - wide, y + (a.spot.card_h - DEED_NEAR) / 2.0) }
     (x + a.spot.card_w - 7.0 - wide, y + a.spot.card_h - FOOT + 3.5)
 }
 /// How far from the right end and the top of a card its age and what Enter does are.
-fn App.key_in(a: App) -> (f64, f64) { if a.spot.floats() { (LINE_IN, (a.spot.card_h - KEY) / 2.0) } else { (16.0, 10.0) } }
+fn App.key_in(a: App) -> (f64, f64) { if a.spot.launches() { (a.spot.inside - 2.0, (a.spot.card_h - KEY) / 2.0) } else if a.spot.floats() { (LINE_IN, (a.spot.card_h - KEY) / 2.0) } else { (16.0, 10.0) } }
 /// Where the right end and the top of what the pointer brings there are, when the bar ends at `end` and begins at `y`.
 fn App.hint_at(a: App, end: f64, y: f64) -> (f64, f64) {
+    if a.spot.launches() { return (a.spot.list.x + CLEAR + a.spot.card_w - a.key_in().0, y - a.dots_in().y + a.key_in().1) }
     if a.spot.floats() { return (a.spot.head.x + a.spot.card_w - LINE_IN, y - (a.spot.card_h - DEED_NEAR) / 2.0 + a.key_in().1) }
     (end - 9.0, y - a.spot.card_h + FOOT + 6.5)
 }
@@ -170,7 +177,7 @@ fn App.deed_at(a: App, x: f64, y: f64) -> Option<u64> {
 /// Whether `x`, `y` is where the card at place `index`, of the clip `id`, has its buttons, also while they do not show.
 fn App.by_deeds(a: App, id: str, index: u64, x: f64, y: f64) -> bool {
     let .Some(at) = a.item_at(a.place_of(id)) else { return false }
-    if says_itself(a.items[at]) { return false }
+    if says_itself(a.items[at]) || a.spot.launches() { return false }
     let box = a.box_of(index)
     let wide = a.bar_wide(deeds(a.items[at], a.look.peek, a.cfg.image_search()).len()) - SOFT
     if a.spot.floats() { return if a.slot_of(id) is .Some(i) { rect(box.x + box.w - a.tail(i) - wide, box.y, wide, box.h).has(x, y) } else { false } }
@@ -258,10 +265,11 @@ fn App.measure_tabs(mut a: App, keep: bool) needs { Sys } {
 fn App.tabs_wide(a: App) -> f64 { let n = a.tab_at.len(); if n == 0 { 0.0 } else { a.tab_at[n - 1].x + a.tab_at[n - 1].w } }
 
 /// What stands before the search field, with its gap: the mark of Yobu, or an icon for each source there is to choose from.
-fn App.lead(a: App) -> f64 { if a.spot.floats() { a.icons_wide() + 6.0 } else if a.spot.side { 0.0 } else if a.icons.is_empty() { LEAD_IN } else { a.places().to_f64() * TAB_LINE + 4.0 } }
+fn App.lead(a: App) -> f64 { if a.spot.launches() { 0.0 } else if a.spot.floats() { a.icons_wide() + 6.0 } else if a.spot.side { 0.0 } else if a.icons.is_empty() { LEAD_IN } else { a.places().to_f64() * TAB_LINE + 4.0 } }
 /// The search field. It never moves and never changes its size. On a side edge it ends where the cards do.
 fn App.field_at(a: App) -> Rect {
     let h = a.spot.head
+    if a.spot.launches() { return rect(h.x + 8.0, h.y, a.field_w, a.spot.bar) }
     if a.spot.floats() { return rect(h.x + a.lead(), h.y, h.w - a.lead() - 6.0 - SMALL_TOOLS, a.spot.bar) }
     rect(h.x + a.lead(), a.spot.field_y, if a.spot.side { h.w } else if a.at_all() || a.at_threads() && a.field_there > 0.0 { a.field_there } else { a.field_w }, BAR)
 }
@@ -271,9 +279,10 @@ fn App.tabs_at(a: App) -> (f64, f64) {
     (f.x + f.w + 20.0, a.spot.head.y)
 }
 /// Settings and close, in the corner.
-fn App.buttons_at(a: App) -> (f64, f64) { let h = a.spot.head; (h.x + h.w - a.tools_wide(), h.y) }
-fn App.tools_wide(a: App) -> f64 { if a.spot.floats() { SMALL_TOOLS } else { TOOLS } }
+fn App.buttons_at(a: App) -> (f64, f64) { let h = a.spot.head; if a.spot.launches() { return (h.x + 8.0 + a.field_w + 8.0, h.y) }; (h.x + h.w - a.tools_wide(), h.y) }
+fn App.tools_wide(a: App) -> f64 { if a.spot.launches() { LAUNCH_SET } else if a.spot.floats() { SMALL_TOOLS } else { TOOLS } }
 fn App.button_rect(a: App, which: Spotted) -> Rect {
+    if a.spot.launches() { return if which == .Settings { rect(0.0, (LAUNCH_HEAD - LAUNCH_SET) / 2.0, LAUNCH_SET, LAUNCH_SET) } else { rect(0.0, 0.0, 0.0, 0.0) } }
     if a.spot.floats() { return rect(if which == .Settings { 0.0 } else { SMALL_TOOLS - SMALL_TOOL }, (a.spot.bar - SMALL_TOOL) / 2.0, SMALL_TOOL, SMALL_TOOL) }
     rect(if which == .Settings { TOOLS - 92.0 } else { TOOLS - BAR }, 0.0, BAR, BAR)
 }
@@ -298,8 +307,8 @@ const WORDS: Type = Type { px: 16.0 }
 /// From the field's left end to its text.
 const FIELD_IN: f64 = 45.0
 /// The same in a field so high, and how its words are written.
-fn field_in(high: f64) -> f64 { if high < BAR { 40.0 } else { FIELD_IN } }
-fn field_words(high: f64) -> Type { let t = WORDS; if high < BAR { t.px = 15.0 }; t }
+fn field_in(high: f64) -> f64 { if high >= LAUNCH_HEAD { 48.0 } else if high < BAR { 40.0 } else { FIELD_IN } }
+fn field_words(high: f64) -> Type { let t = WORDS; if high >= LAUNCH_HEAD { t.px = 22.0 } else if high < BAR { t.px = 15.0 }; t }
 
 fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.stale.search = false
@@ -316,7 +325,7 @@ fn App.draw_search(mut a: App) needs { Sys } fails { std.os.Errno } {
     let end: f64 = 15.0
     let count: Option<Text> = .None
     // At "Search all" the tabs say it.
-    if a.query.text != "" && a.shown.len() > 0 && !a.at_all() {
+    if a.query.text != "" && a.shown.len() > 0 && !a.at_all() && !a.spot.launches() {
         let l = p.lay("${if a.asks_history() { a.shown.len() } else { a.hits.len() }}${if a.talk.more { "+" } else { "" }}", Type { px: 13.0, weight: 500, color: t.muted }, [])
         end += l.w + 12.0
         count = .Some(l)
@@ -343,10 +352,12 @@ fn Pen.search_field(p: Pen, mut icons: Icons, t: yobu.base.Colors, mut f: Field,
     let corner = if small { 13.0 } else { 16.0 }
     let inside = field_in(r.h)
     let words = field_words(r.h)
-    // A small shelf has the colour of a card itself.
-    p.fill(box, round(corner), if small { t.well } else { t.card })
-    if typing { p.outline(box, corner, t.accent, 2.0) } else { p.outline(box, corner, t.line, 1.0) }
-    p.mark(mut icons, "do-search", rect(r.x + if small { 12.0 } else { 15.0 }, r.y + (r.h - 20.0) / 2.0, 20.0, 20.0), if typing { t.accent_text } else { t.muted })
+    if r.h >= LAUNCH_HEAD { p.mark(mut icons, "do-search", rect(r.x, r.y + (r.h - 24.0) / 2.0, 24.0, 24.0), t.accent_text) } else {
+        // A small shelf has the colour of a card itself.
+        p.fill(box, round(corner), if small { t.well } else { t.card })
+        if typing { p.outline(box, corner, t.accent, 2.0) } else { p.outline(box, corner, t.line, 1.0) }
+        p.mark(mut icons, "do-search", rect(r.x + if small { 12.0 } else { 15.0 }, r.y + (r.h - 20.0) / 2.0, 20.0, 20.0), if typing { t.accent_text } else { t.muted })
+    }
     let inner = rect(r.x + inside, r.y + (if under == "" { 3.0 } else { 2.0 }), r.w - inside - end, if under == "" { r.h - 6.0 } else { r.h / 2.0 + 1.0 })
     if under != "" { let l = p.lay(under, UNDER_FIELD.in_color(t.muted), []); p.show(l, inner.x, r.y + r.h - 12.5 - l.h / 2.0); l.drop() }
     if f.text == "" && f.half == "" {
@@ -379,6 +390,7 @@ fn App.place_in(a: App, f: Field, x: f64, high: f64) -> u64 needs { Cairo, std.U
 
 /// One tab's mark and name in the middle of `r`.
 fn App.draw_tab(mut a: App, p: Pen, tab: u64, r: Rect, color: u32, weight: i32) needs { Sys } {
+    if a.spot.launches() { a.draw_side_tab(p, tab, r, color, weight == 600); return }
     if a.at_all() { a.draw_count_tab(p, tab, r, color, weight == 600); return }
     let size: f64 = if a.spot.side { 16.0 } else { 18.0 }
     let (l, mark) = a.tab_words(tab, color, weight)
@@ -399,7 +411,7 @@ fn App.draw_tabs(mut a: App) needs { Sys } fails { std.os.Errno } {
     for i in 0..a.tabs.len() {
         let r = a.tab_at[i]
         let near = a.hand.at == .Tab(i) && i != a.tab
-        if near { k.pen.fill(rect(a.whole(r.x), a.whole(r.y), a.whole(r.w), a.whole(r.h)), round(std.num.min(r.w, r.h) / 2.0), t.raised) }
+        if near { k.pen.fill(rect(a.whole(r.x), a.whole(r.y), a.whole(r.w), a.whole(r.h)), round(if a.spot.launches() { 10.0 } else { std.num.min(r.w, r.h) / 2.0 }), t.raised) }
         a.draw_tab(k.pen, i, r, if near { t.text } else { t.soft }, 500)
     }
     let n = a.parts.tabs
@@ -457,7 +469,7 @@ fn App.draw_glow(mut a: App) needs { Sys } fails { std.os.Errno } {
     let t = a.look.theme
     let k = a.sketch_part(w, high)?
     let (wide, tall) = (a.whole(w), a.whole(high))
-    k.pen.clip(rect(0.0, 0.0, wide, tall), round(std.num.min(wide, tall) / 2.0))
+    k.pen.clip(rect(0.0, 0.0, wide, tall), round(if a.spot.launches() { 10.0 } else { std.num.min(wide, tall) / 2.0 }))
     k.pen.fill(rect(0.0, 0.0, wide, tall), round(0.0), t.accent)
     for i in 0..a.tab_at.len() {
         let r = a.tab_at[i]
@@ -531,6 +543,7 @@ fn App.draw_buttons(mut a: App) needs { Sys } fails { std.os.Errno } {
     let (wide, high) = (a.tools_wide(), a.spot.bar)
     let k = a.sketch_part(wide, high)?
     for (name, at) in [("do-settings", Spotted.Settings), ("do-close", Spotted.Close)] {
+        if a.spot.launches() && at == .Close { break }
         let r = a.button_rect(at)
         let on = a.hand.at == at
         // The settings lead to another theme.
@@ -553,7 +566,7 @@ fn App.lay_head(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
     if a.src_glow.new && a.src_glow.on < a.icon_at.len() { a.src_glow.new = false; a.draw_light()? }
     let search = a.parts.search
     let (sx, sy) = a.search_at()
-    let under = fade * a.below_chooser()
+    let under = if a.spot.launches() { 1.0 } else { fade * a.below_chooser() }
     // Nothing can be typed there while a question is open.
     let asked = std.num.clamp(a.quiz.show.at, 0.0, 1.0)
     // On a small shelf the panel of all sources begins below it.
@@ -562,14 +575,15 @@ fn App.lay_head(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
     a.parts.search = search
     let some = if a.icons.is_empty() { 0.0 } else { fade }
     let icons = a.parts.icons
-    let _ = a.put(mut icons, head.x + dx, head.y + dy, if a.yobu_in() > 0.0 { 0.0 } else { fade })
+    let from = if a.spot.launches() && !a.icon_at.is_empty() { a.icon_at[0] } else { rect(0.0, 0.0, 0.0, 0.0) }
+    let _ = a.put(mut icons, head.x + from.x + dx, head.y + from.y + dy, if a.yobu_in() > 0.0 { 0.0 } else { fade })
     a.parts.icons = icons
     let light = a.parts.light
     let _ = a.put(mut light, head.x + a.src_glow.x.at + dx, head.y + dy, some * ease(a.src_glow.show.at))
     a.parts.light = light
     let (tx, ty) = a.tabs_at()
     // Those of another source come in with its cards.
-    let lit = if a.tabs.is_empty() { 0.0 } else { under * ease(a.tabs_in.at) * if a.spot.floats() { 1.0 - asked } else { 1.0 } }
+    let lit = if a.tabs.is_empty() { 0.0 } else { under * ease(a.tabs_in.at) * if a.spot.launches() { a.chooser.show.at } else if a.spot.floats() { 1.0 - asked } else { 1.0 } }
     let glow = a.parts.glow
     let high = if a.glow.on < a.tab_at.len() { a.tab_at[a.glow.on].y } else { 0.0 }
     let _ = a.put(mut glow, tx + a.glow.x.at + dx, ty + high + dy, lit * ease(a.glow.show.at))
@@ -579,18 +593,19 @@ fn App.lay_head(mut a: App, dx: f64, dy: f64, fade: f64) needs { Sys } fails { s
     a.parts.tabs = tabs
     let (bx, by) = a.buttons_at()
     let buttons = a.parts.buttons
-    let _ = a.put(mut buttons, bx + dx, by + dy, fade)
+    let _ = a.put(mut buttons, bx + dx, by + dy, if a.spot.launches() { a.chooser.show.at } else { fade })
     a.parts.buttons = buttons
+    let long = if a.spot.launches() { 26.0 } else { 20.0 }
     if a.parts.caret.w == 0.0 {
-        let k = a.s.sketch(2.0, 20.0, a.scale)?
-        k.pen.fill(rect(0.0, 0.0, 2.0, 20.0), round(1.0), a.look.theme.accent)
+        let k = a.s.sketch(2.0, long, a.scale)?
+        k.pen.fill(rect(0.0, 0.0, 2.0, long), round(1.0), a.look.theme.accent)
         let n = a.parts.caret
-        a.s.finish(k, mut n, 2.0, 20.0)
+        a.s.finish(k, mut n, 2.0, long)
         a.parts.caret = n
     }
     let caret = a.parts.caret
     let show = a.typing && a.caret_on
-    let _ = a.put(mut caret, sx + a.caret_at.x + dx, sy + a.caret_at.y + (a.caret_at.h - 20.0) / 2.0 + dy, if show { fade } else { 0.0 })
+    let _ = a.put(mut caret, sx + a.caret_at.x + dx, sy + a.caret_at.y + (a.caret_at.h - long) / 2.0 + dy, if show { fade } else { 0.0 })
     a.parts.caret = caret
 }
 
@@ -608,6 +623,8 @@ const RESTS: u64 = 350000000
 fn App.tip_over(mut a: App, at: Spotted) needs { std.sys.Clock } {
     a.tip.show.to = 0.0
     a.tip.at = .None
+    // The button of the launcher says what it is for.
+    if a.spot.launches() { return }
     let of: Option<u64> = match at { .Source(i) => .Some(i), .More => .Some(AWAY), .Size => .Some(EDGE_TIP), _ => .None }
     if of is .Some(i) && a.hand.down != .Size { a.tip.of = i; a.tip.tab = .None; a.tip.at = .Some(std.sys.Clock.now() + RESTS) }
     if at is .Tab(i) && a.tab_tip(i) != "" { a.tip.tab = .Some(i); a.tip.at = .Some(std.sys.Clock.now() + RESTS) }
@@ -671,7 +688,7 @@ fn App.pill(mut a: App, mut n: Node, words: str, key: str, most: f64, lines: i32
     let l = lay(a.s.fonts, words, SAYS.in_color(if bad { t.danger } else { t.text }).within(std.num.max(most - 32.0 - extra, 60.0), lines), [])
     let w = (l.w + 32.0 + extra).ceil()
     // A note stands in the bar, and everything there has one height.
-    let h = if over { 36.0 } else if a.spot.floats() && a.ready { NOTE_NEAR } else { BAR }
+    let h = if over { 36.0 } else if a.spot.floats() && a.ready { std.num.max(NOTE_NEAR, (l.h + 10.0).ceil()) } else { BAR }
     let k = a.sketch_part(w, h)?
     let p = k.pen
     let all = rect(0.0, 0.0, a.whole(w), a.whole(h))
@@ -710,6 +727,7 @@ const APART: f64 = 14.0
 /// take that it is over the end of the field.
 fn App.beside(a: App) -> Rect {
     let h = a.spot.head
+    if a.spot.launches() { let r = a.spot.tabs; return rect(r.x, r.y + r.h - UNDER_SIDE + (UNDER_SIDE - NOTE_NEAR) / 2.0, r.w, NOTE_NEAR) }
     if a.spot.floats() { let f = a.spot.foot; return rect(h.x, f.y + (f.h - NOTE_NEAR) / 2.0, h.w, NOTE_NEAR) }
     if a.note_over() { return rect(h.x + h.w - a.parts.note.w, a.spot.field_y, a.parts.note.w, BAR) }
     let x = APART + if a.spot.side { h.x + a.icons_wide() } else { a.tabs_at().0 + a.tabs_wide() }
@@ -773,7 +791,7 @@ pub fn App.end_note(mut a: App) {
 fn App.draw_note(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.note_w = wide_as(a.s.fonts, a.note, a.note_key) - if a.note_key == "" { 28.0 } else { 0.0 }
     let after = a.after_banner()
-    let most = if a.spot.floats() { a.spot.head.w } else if a.note_over() { NOTE_MOST } else { std.num.clamp(a.note_at().w - after, a.undo_w, NOTE_MOST) }
+    let most = if a.spot.launches() { a.spot.tabs.w } else if a.spot.floats() { a.spot.head.w } else if a.note_over() { NOTE_MOST } else { std.num.clamp(a.note_at().w - after, a.undo_w, NOTE_MOST) }
     while after == 0.0 && most < NOTE_MOST {
         let l = lay(a.s.fonts, a.note, SAYS.within(most - 32.0, 3), [])
         l.drop()
@@ -799,14 +817,14 @@ fn App.lay_rest(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno
     }
     a.parts.banner = banner
 
-    a.lay_empty(dx, dy, (1.0 - std.num.max(a.report.show.at, a.full.show.at)) * (1.0 - 0.6 * a.chooser.show.at))?
+    a.lay_empty(dx, dy, (1.0 - std.num.max(a.report.show.at, a.full.show.at)) * (1.0 - (if a.spot.launches() { 1.0 } else { 0.6 }) * a.chooser.show.at))?
 
     let note = a.parts.note
     let free = a.note_at()
     // It stays where it is when a tab goes.
     a.note_x = if free.x < a.beside().x { free.x } else { std.num.max(if a.note_show.at == 0.0 { 0.0 } else { a.note_x }, free.x + a.after_banner()) }
     let there = ease(a.note_show.at)
-    let _ = a.put(mut note, std.num.min(a.note_x, free.x + free.w - note.w) - a.note_from * (1.0 - there) + dx, free.y + dy, if free.y > a.spot.head.y && !a.spot.floats() { there * a.below_chooser() } else { there })
+    let _ = a.put(mut note, std.num.min(a.note_x, free.x + free.w - note.w) - a.note_from * (1.0 - there) + dx, free.y - (if a.spot.floats() { std.num.max((note.h - NOTE_NEAR) / 2.0, 0.0).round() } else { 0.0 }) + dy, if free.y > a.spot.head.y && !a.spot.floats() { there * a.below_chooser() } else { there })
     a.parts.note = note
     a.lay_report(dx, dy)?
 }
