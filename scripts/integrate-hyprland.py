@@ -54,6 +54,8 @@ def replace_block(source: str, install: bool, block: str = BLOCK) -> str:
 
 
 def write_atomic(path: Path, text: str) -> None:
+    # A link into a folder of dotfiles stays one.
+    path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
