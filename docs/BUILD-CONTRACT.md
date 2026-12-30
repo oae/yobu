@@ -726,8 +726,7 @@ every part that a link lost, 16 at most, so it can be long: whoever draws it cut
 is more. Of several changes it shows one or two and counts the others, and all are in `places`.
 
 At worst `changes` takes 2 ms for 1 KB, 3 ms for 4 KB, 8 ms for 64 KB, 40 ms for 1 MB and 0.2 s for an answer of 4 MB, so
-it must not run while something moves: the shelf compares two texts of more than 16 KB together once the menu is gone (`MENU_GONE`), and
-shorter ones at once. `let_in` takes up to 0.15 s for a hostile answer of 4 MB and `new_hosts` the
+it must not run while something moves: the shelf does it when the result comes, while the menu stands still and waits for that. `let_in` takes up to 0.15 s for a hostile answer of 4 MB and `new_hosts` the
 same: never on the thread that serves clips.
 
 ## `yobu.store`: what the daemon calls

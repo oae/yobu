@@ -81,6 +81,32 @@ pub fn next_address(t: str, at: u64) -> Option<Address> {
     while to < t.len() && t.byte(to) > 32 && t.byte(to) != 127 { to += 1 }
     .Some(Address { from, to })
 }
+/// Where somebody may take the address to end who copies it out of its text, the last one first. At a sign that no address has it ends for
+/// everybody (`"` in JSON, `<` in HTML). Some may have others or not, like a bracket or a comma, and the signs of a sentence behind
+/// it are left out or not. One that is longer than any address has only its end.
+pub fn address_ends(t: str, l: Address) -> Vec<u64> {
+    let to = l.from
+    while to < l.to && !among(t.byte(to), "\"<>\\^`{|}") { to += 1 }
+    let ends: Vec<u64> = [to]
+    // Behind the scheme, or the word that it begins is all of it.
+    let first = l.from + 8
+    // From the end: whether nothing but signs of a sentence come up to the next place where it may end.
+    let idle = true
+    let i = to
+    while i > first && to - l.from <= LONGEST {
+        i -= 1
+        let c = t.byte(i)
+        let soft = among(c, "'()[],;*") || c >= 0xc0 && mark(std.text.decode_char_bounded(t, i, t.len()).c) || c == '&' && (t[i..to].starts_with("&quot;") || t[i..to].starts_with("&gt;") || t[i..to].starts_with("&lt;") || t[i..to].starts_with("&#"))
+        let end = soft || idle && among(c, ".:!?_~")
+        if end { ends.push(i) }
+        // The rest of a sign with more bytes says nothing.
+        if c < 0x80 || c >= 0xc0 { idle = end }
+    }
+    ends
+}
+const LONGEST: u64 = 8192
+/// The quotes, brackets and dots of other scripts.
+fn mark(c: u32) -> bool { c >= 0xa0 && c <= 0xbf || c >= 0x2010 && c <= 0x205e || c >= 0x3000 && c <= 0x301f || c >= 0xff00 && c <= 0xff0f || c >= 0xff1a && c <= 0xff20 || c >= 0xff3b && c <= 0xff40 || c >= 0xff5b && c <= 0xff65 }
 /// Where the next `http://` or `https://` begins.
 fn next_scheme(t: str, at: u64) -> Option<u64> {
     let i = at

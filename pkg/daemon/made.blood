@@ -8,6 +8,8 @@ const AT_MADE: u64 = 9
 /// So many addresses an answer may have, and so many are stored, or links looked at, in one go.
 const ADDRESSES: u64 = 4096
 const SOME: u64 = 512
+/// So many bytes of addresses are read in one go.
+const PLENTY: u64 = 1048576
 
 const NO_CLIP: str = "This clip is not there any more."
 const COVERED_CLIP: str = "This clip is hidden, so no plugin gets it."
@@ -43,9 +45,11 @@ struct Made {
     original: str = ""
     text: str = ""
     sensitive: bool = false
-    /// Where the next piece begins, and how many addresses there were before it.
+    /// Where the next piece begins, how many addresses there were before it, in how many ways, and how many bytes these had.
     at: u64 = 0
     links: u64 = 0
+    keys: u64 = 0
+    read: u64 = 0
     hunt: yobu.base.HostHunt = yobu.base.HostHunt.new()
     hosts: Vec<str> = []
 }
@@ -63,6 +67,15 @@ fn App.made_drop(mut a: App) needs { Sys } {
     if a.made.is == .None { return }
     a.moved += a.made.original.len() + a.made.text.len()
     a.made = Made { run: a.made.run }
+    a.made_halt()
+}
+/// The same for a shelf that still waits for it: it hears why. What has failed keeps its own sentence.
+fn App.made_stop(mut a: App, why: str) needs { Sys } {
+    if a.made.is == .None || a.made.is == .Done && a.made.why != "" { return }
+    a.made_halt()
+    a.made_ends(why)
+}
+fn App.made_halt(mut a: App) needs { Sys } {
     a.timers.set(AT_MADE, .None)
     a.runner.waiting.retain(|w| !(w.1 is .Text(_)))
     let .Some((run, errand)) = std.mem.take(mut a.runner.now) else { return }
@@ -81,7 +94,8 @@ fn App.made_start(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails { 
     std.json.encode(yobu.base.RunStart { run: a.made.run })
 }
 
-/// The plugin, its action and the text, if it may have that now. Asked before each step: any of it may be another by then.
+/// The plugin, its action and the text, if it may have that now. Asked at the click, when the plugin starts, and before anybody gets the
+/// answer: any of it may be another by then.
 fn App.made_fits(mut a: App, p: yobu.base.Params, clip: i64) -> (yobu.store.Plugin, Button, str) needs { Sys } fails { yobu.base.Fault } {
     let one = a.source_meant(p, .Actions)?
     let .Some(face) = a.face(one) else { fail fault(CHANGED_PLUGIN) }
@@ -132,21 +146,26 @@ fn App.make_on(mut a: App) needs { Sys } fails { yobu.base.Fault } {
     a.timers.set(AT_MADE, .Some(0))
 }
 
-/// Stores the next addresses, before anybody gets to see them. True when there are no more.
+/// Stores the next addresses, before anybody gets to see them, each in all the ways somebody may copy it out of its text. True when
+/// there are no more.
 fn App.made_links(mut a: App) -> bool needs { Sys } fails { yobu.base.Fault } {
     let some: Vec<([u8; 16], str)> = []
     let over = false
-    while some.len() < SOME {
+    let until = a.made.read + PLENTY
+    while some.len() < SOME && a.made.read < until {
         let .Some(l) = yobu.base.next_address(a.made.text, a.made.at) else { over = true; break }
-        a.made.at = l.to
+        let ends = yobu.base.address_ends(a.made.text, l)
+        // One may have another in it, or right behind it.
+        a.made.at = l.from + 7
         a.made.links += 1
-        if a.made.links > ADDRESSES { fail fault("The answer has too many links.") }
-        let url: str = a.made.text[l.from..l.to].clone()
-        some.push((yobu.base.link_key(url), yobu.base.url_host(url) ?? ""))
-        // Whoever copies it out of a text leaves the signs behind it.
-        let end = url.len()
-        while end > 0 && std.bytes.find_byte(b"\"'),.;:!?]}>", 0, 12, url.byte(end - 1)) < 12 { end -= 1 }
-        if end < url.len() { let bare: str = url[0..end].clone(); some.push((yobu.base.link_key(bare), yobu.base.url_host(bare) ?? "")) }
+        a.made.keys += ends.len()
+        for end in ends {
+            let url: str = a.made.text[l.from..end].clone()
+            a.made.read += url.len()
+            some.push((yobu.base.link_key(url), yobu.base.url_host(url) ?? ""))
+        }
+        a.made.read += l.to - l.from
+        if a.made.links > ADDRESSES || a.made.keys > ADDRESSES * 4 || a.made.read > PLENTY * 128 { fail fault("The answer has too many links.") }
     }
     if !some.is_empty() { a.store.remember(some)? }
     over
@@ -161,6 +180,14 @@ fn App.made_run(mut a: App) needs { Sys } fails { yobu.base.Fault } {
     a.send(ask, .Text(a.made.run))
 }
 
+/// Whether the plugin may still get the text, right before it starts: it may have waited for another one. If not, the run is over.
+fn App.made_goes(mut a: App) -> bool needs { Sys } {
+    if a.made.is != .Run { return false }
+    let may = try a.made_fits(a.made.install(), a.made.clip)
+    if may is .Err(f) { a.made_ends(f.why); return false }
+    true
+}
+
 /// The tool has answered, or has not.
 fn App.made_done(mut a: App, run: u64, reply: Reply) needs { Sys } {
     if run != a.made.run || a.made.is != .Run { return }
@@ -171,13 +198,25 @@ fn App.made_done(mut a: App, run: u64, reply: Reply) needs { Sys } {
             a.timers.set(AT_MADE, .Some(0))
         }
         .Failed(why) => {
-            let install = a.made.install()
-            a.made_ends(why)
-            // Neither what this system lacks nor a text that the tool is not for is its fault.
-            if !yobu.base.one_of([NOTHING, NO_START, OTHER, OLD_CPU], why) { a.plugin_failed(install) catch { yobu.base.Fault { why } => say(why) } }
+            a.made.is = .Done
+            a.made.why = why.clone()
+            // Neither what this system lacks nor a text that the tool is not for is its fault, nor what it only left where it was.
+            let says = why.clone()
+            let kept = why == TURNS && turns(a.made.original)
+            if !kept && !yobu.base.one_of([NOTHING, NO_START, OTHER, OLD_CPU], why) {
+                let install = a.made.install()
+                a.plugin_failed(install) catch { yobu.base.Fault { why } => say(why) }
+                if (try a.source_meant(install, .Actions)) is .Err(_) { says = "$why It is switched off now." }
+            }
+            a.made_ends(says)
         }
         _ => a.made_ends(BROKEN)
     }
+}
+
+fn turns(text: str) -> bool {
+    for c in text.chars() { let k: u32 = c; if yobu.base.turning(k) { return true } }
+    false
 }
 
 /// It can be fetched now, or nothing comes of it. The shelf is told either way.
@@ -218,6 +257,13 @@ fn App.made_end(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys }
         let from = yobu.base.Source { id: "yobu", name: a.made.title.clone(), confidence: 1.0 }
         let .Some(c) = capture_of(TEXT, bytes, yobu.base.PLUG_ANSWER, a.made.sensitive, from) else { fail fault(BROKEN) }
         id = a.take_in(c, wall_seconds(), .Some(a.made.title.clone()))?
+        // A long one would count as a secret until it is judged. This one is.
+        if !a.made.sensitive {
+            let created = a.store.harmless(id)?
+            if created != 0 { a.guess(id, created) }
+            a.fresh.retain(|f| f.0 != id)
+            a.changed = true
+        }
     }
     let out = a.action(i, yobu.base.Params { id: .Some("$id"), action: p.action.clone() })?
     a.made_drop()

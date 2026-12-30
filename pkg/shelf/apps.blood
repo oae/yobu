@@ -104,11 +104,10 @@ fn App.note_apps(a: App, mut s: Sight) {
         } else { for x in a.sight.apps { if x.id == id { s.apps.push(x.clone()) } } }
     }
     // In a box of its own.
-    if s.offers != "" || a.acts.id == "" || !a.acts_apart() || a.menu_of != a.acts.id || a.menu_show.at < 0.5 || a.stale.menu { return }
-    let acts = a.acts_there(a.acts.id)
-    let m = a.menu()
+    if s.offers != "" || a.acts.id == "" || !a.acts_apart() || a.menu_of != a.acts.id || a.menu_show.at < 0.5 { return }
     s.offers = a.acts.id.clone()
-    for n in 0..acts.len() { s.rows.push((m.row_at(n, a.acts.top) ?? NO_RECT, acts[n].id.clone())) }
+    // As they were drawn: what is known of the clip by now may be more.
+    s.rows = a.menu_rows.clone()
 }
 
 /// Where the picture of an application is kept: those with the same word have the same one. "" when it has none.
@@ -579,7 +578,7 @@ fn App.on_acts(a: App, x: f64, y: f64) -> Spotted {
     let .Some(i) = a.slot_at(index) else { return .Nothing }
     let clip = a.slots[i].app is .None
     let apart = a.acts_apart()
-    let box = if apart { a.menu().box } else { a.box_of(index) }
+    let box = if apart { a.menu_at } else { a.box_of(index) }
     if !box.has(x, y) || !apart && !a.spot.list.has(x, y) { return .Nothing }
     if !clip && !a.slots[i].offers || a.acts_wait() { return .Shut }
     let r = a.slots[i].button
@@ -660,6 +659,7 @@ fn App.open_acts(mut a: App, id: str) needs { Sys } fails { std.os.Errno } {
     a.type_on(false)
     a.turn_app(id)
     a.stale.menu = true
+    a.menu_of = ""
     a.look_under()
 }
 /// The card shows the application again, and the caret is where it was.
@@ -730,7 +730,7 @@ fn App.press_acts(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         END => a.mark_act(many)
         RETURN | ENTER => {
             if k.again { return }
-            if k.ctrl { if a.meant(a.acts.id) is .Some(m) { a.start_app(m.anew())? }; return }
+            if k.ctrl { if a.meant(a.acts.id) is .Some(m) { a.start_app(m.anew())? } else { a.key_act(["open"])? }; return }
             // Rolled out of sight, it is shown first.
             let (fit, rolls) = a.acts_view()
             if a.acts.at < rolls && (a.acts.at < a.acts.top || a.acts.at >= a.acts.top + fit) { a.mark_act(a.acts.at); return }
@@ -738,8 +738,19 @@ fn App.press_acts(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
             if deed != "" { let id = a.acts.id.clone(); a.do_act(id, deed)?; return }
             if a.act_meant(a.acts.at) is .Some(m) { a.start_app(m)? }
         }
+        DELETE if !k.ctrl && !k.again => a.key_act(["delete"])?
+        0x63 if k.ctrl && !k.alt && !k.logo && !k.again => a.key_act(["copy"])?
+        0x73 if k.ctrl && !k.alt && !k.logo && !k.again => a.key_act(["star", "starred"])?
+        0x68 if k.ctrl && !k.alt && !k.logo && !k.again => a.key_act(if k.shift { ["back"] } else { ["away", "show", "hide"] })?
         _ => {}
     }
+}
+/// The keys that stand behind the rows of the menu of a clip do what the row does, if it was there to see.
+fn App.key_act(mut a: App, names: Vec<str>) needs { Sys } fails { std.os.Errno } {
+    if a.acts.id == "" || a.card_kind(a.acts.id) == .App || a.seen().offers != a.acts.id { return }
+    let name = ""
+    for row in a.seen().rows { if yobu.base.one_of(names, row.1) { name = row.1.clone() } }
+    if name != "" { let id = a.acts.id.clone(); a.do_act(id, name)? }
 }
 
 /// Enter on the card `id`: what it said. One that has been scrolled away comes back first: nobody knows what it says now.

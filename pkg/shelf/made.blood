@@ -13,6 +13,8 @@ pub struct Made {
     priv run: u64 = 0
     /// How many times `run` was asked whose answer has not come. Only the last one counts.
     priv asked: u64 = 0
+    /// The same for `run_result`: one that failed does not say which run it was.
+    priv fetches: u64 = 0
     /// When to say that it takes a while, and whether that was said.
     priv next: Option<u64> = .None
     priv said: bool = false
@@ -42,7 +44,7 @@ fn App.tools_for(a: App, item: yobu.base.Item) -> Vec<yobu.base.Tool> {
     let language = if item.kind == "code" { language_of(item) } else { "" }
     let goes_on = item.preview.ends_with("…") && item.size > 1200
     // The card lays out JSON itself, so that lines on it may be none.
-    let text = if language == "json" && item.preview.len().to_i64() > item.size { "" } else { item.preview.clone() }
+    let text = if language == "json" && item.preview.len().to_i64() > item.size { "" } else { item.preview[0..item.preview.len() - if goes_on { "…".len() } else { 0 }].clone() }
     [t.clone() for t in a.tools if yobu.base.suits(t.kinds, item.kind, language, text, goes_on)]
 }
 
@@ -57,7 +59,7 @@ fn App.use_tool(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
         a.stale.menu = true
         a.dirty = true
         a.look_under()
-        a.made = Made { of: id, asked: a.made.asked + 1, next: .Some(std.sys.Clock.now() + SLOW_RUN), title: t.title.clone(), label: t.label.clone() }
+        a.made = Made { of: id, asked: a.made.asked + 1, fetches: a.made.fetches, next: .Some(std.sys.Clock.now() + SLOW_RUN), title: t.title.clone(), label: t.label.clone() }
         return
     }
     // It was switched off, or its clip was covered, after the menu was drawn.
@@ -75,7 +77,7 @@ pub fn App.tend_made(mut a: App) {
 /// Lets go of the result, or of the run that goes on, and tells the daemon.
 pub fn App.drop_made(mut a: App) needs { Sys } {
     if a.made.of == "" { return }
-    let was = std.mem.replace(mut a.made, Made { asked: a.made.asked })
+    let was = std.mem.replace(mut a.made, Made { asked: a.made.asked, fetches: a.made.fetches })
     if was.run != 0 { let _ = a.send("run_end", yobu.base.Params { run: .Some(was.run), action: "drop" }, .Nothing) }
     a.stale.menu = true
     a.dirty = true
@@ -85,6 +87,7 @@ pub fn App.drop_made(mut a: App) needs { Sys } {
 fn App.lose_made(mut a: App) needs { Sys } {
     a.drop_made()
     a.made.asked = 0
+    a.made.fetches = 0
 }
 
 /// The answer to `run`: `yobu.base.RunStart`.
@@ -100,11 +103,12 @@ pub fn App.made_began(mut a: App, r: yobu.base.Reply) needs { Sys } fails { std.
 /// The tool has answered, or has not: the event `ran`.
 pub fn App.made_ran(mut a: App, run: u64) needs { Sys } fails { std.os.Errno } {
     if a.made.of == "" || a.made.run != run || a.made.asked > 0 || a.made.shown { return }
-    let _ = a.send("run_result", yobu.base.Params { run: .Some(run) }, .Result)
+    if a.send("run_result", yobu.base.Params { run: .Some(run) }, .Result) { a.made.fetches += 1 }
 }
 /// The answer to `run_result`: `yobu.base.RunResult`, and the text of the clip with that of the tool behind it.
 pub fn App.made_came(mut a: App, r: yobu.base.Reply, texts: std.bytes.Bytes) needs { Sys } fails { std.os.Errno } {
-    if a.made.of == "" || a.made.shown { return }
+    if a.made.fetches > 0 { a.made.fetches -= 1 }
+    if a.made.of == "" || a.made.shown || a.made.fetches > 0 { return }
     if !r.ok { a.made_failed(r.error ?? "")?; return }
     let x = std.json.decode<yobu.base.RunResult>(r.data) catch { std.json.Bad { .. } => { a.drop_made(); return } }
     if x.run != a.made.run { return }

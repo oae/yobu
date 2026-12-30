@@ -77,6 +77,48 @@ fn menu_on_an_edge(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { st
     d.press(Key { sym: 0x6b, ctrl: true })?
     assert d.a.acts.id == "" && d.a.buttons(clip("text", false)).contains(ALL_ACTS)
 }
+/// What Yobu learns of a clip while its menu is open changes no row that somebody looks at: a key and a click do what was drawn, or
+/// nothing.
+fn menu_of_another(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_tools(dir)?
+    for (kind, covered) in [("code", false), ("text", true)] {
+        d.a.open_acts(PLAIN_ONE)?
+        let _ = d.rest()?
+        let rows = d.a.menu_rows.clone()
+        assert rows[0].1 == "tool/5/1/tidy" && rows[1].1 == "tool/6/1/any" && rows[2].1 == "copy"
+        let at = d.a.item_at(d.a.place_of(PLAIN_ONE)) ?? 0
+        let was = d.a.items[at].clone()
+        let it = was.clone()
+        it.kind = kind.clone()
+        if kind == "code" { it.metadata.language = .Some("json") }
+        it.sensitive = covered
+        d.a.items[at] = it
+        // No frame has shown it yet.
+        assert d.a.deed_meant(0) == "tool/5/1/tidy" && d.a.deed_meant(1) == "tool/6/1/any"
+        d.press(Key { sym: RETURN })?
+        assert d.runs() == "" && d.a.look.peek == "" && d.a.note == "This tool cannot be used any more" && d.a.acts.id == PLAIN_ONE
+        d.a.dirty = true
+        d.pass(0.5)?
+        // The one that was chosen is not there any more.
+        let now = [r.1.clone() for r in d.a.menu_rows]
+        assert now[0] == (if covered { "copy" } else { "tool/6/1/json" }) && now[d.a.acts.at] == "copy" && d.a.deed_meant(d.a.acts.at) == "copy" && d.a.seen().rows.len() == now.len()
+        d.press(Key { sym: ESCAPE })?
+        d.a.items[at] = was
+        let _ = d.rest()?
+        let _ = d.runs()
+    }
+    // The keys behind its rows do what these do, once they were to see.
+    for (key, there) in [(Key { sym: 0x73, ctrl: true }, true), (Key { sym: 0x63, ctrl: true }, true), (Key { sym: RETURN, ctrl: true }, false), (Key { sym: 0x68, ctrl: true, shift: true }, false), (Key { sym: 0x68, ctrl: true }, true)] {
+        d.a.open_acts(PLAIN_ONE)?
+        d.press(key.clone())?
+        assert d.a.acts.id == PLAIN_ONE
+        let _ = d.rest()?
+        d.press(key.clone())?
+        assert d.a.acts.id == (if there { "" } else { PLAIN_ONE })
+        d.a.close_acts()
+        let _ = d.rest()?
+    }
+}
 /// Nothing of the line about the changes is left out, however long a name in it is.
 fn says_all(line: Vec<yobu.base.Bit>, most: u64) {
     let all = ""
@@ -99,11 +141,14 @@ fn with_menu(which: u64) needs { Sys } fails { std.sys.IoError, std.os.Errno, st
     defer t.close_quiet()
     let dir = t.path()
     let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone()), ("XDG_CONFIG_HOME", "$dir/.config"), ("XDG_STATE_HOME", "$dir/.local/state"), ("XDG_DATA_HOME", "$dir/.local/share")])?
-    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { if which == 0 { menus(dir)? } else { menu_on_an_edge(dir)? } }
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { match which { 0 => menus(dir)?, 1 => menu_on_an_edge(dir)?, _ => menu_of_another(dir)? } }
 }
 test "the menu of a clip has room for its rows in every shape" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_menu(0)? }
 }
 test "the menu of a clip on an edge" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_menu(1)? }
+}
+test "the menu of a clip that becomes another one" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_menu(2)? }
 }

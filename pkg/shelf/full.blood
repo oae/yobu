@@ -18,6 +18,8 @@ pub struct Full {
     /// How far it has been rolled, and can be.
     priv roll: Spring = Spring { pull: 40.0, near: 0.4 }
     priv most: f64 = 0.0
+    /// How many lines the text has.
+    priv lines: u64 = 1
     /// Whether its end stood in the frame drawn last, or in one that was shown, and when that was.
     priv end: Stood = .No
     priv end_at: u64 = 0
@@ -151,14 +153,19 @@ pub fn App.lay_full(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.E
     a.parts.full = n
     // On its way in, and under a shelf that still moves, it can be seen but not read.
     if a.full.end == .Drawn && !(a.full.show.at == 1.0 && a.reveal.still()) { a.full.end = .No }
-    if a.full.end == .No && a.full.open && a.full.show.at == 1.0 && a.reveal.still() && a.full.most - a.full.roll.at < 0.5 { a.full.end = .Drawn }
+    if a.full.end == .No && !a.full.stale && a.full.open && a.full.show.at == 1.0 && a.reveal.still() && a.full.most - a.full.roll.at < 0.5 { a.full.end = .Drawn }
 }
 
+fn line_count(text: str) -> u64 {
+    let n: u64 = 1
+    for c in std.bytes.of_str(text) { if c == 10 { n += 1 } }
+    n
+}
 fn App.draw_full(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.full.made { a.draw_made()?; return }
     let .Some(item) = a.full.item else { return }
     // Drawn when the fonts have come, which makes a frame of its own.
-    if a.s.fonts.await(item.preview, LETTERS) || a.s.fonts.await(item.title, LEAD) { a.full.stale = true; return }
+    if a.full.rows.wide <= 0.0 && a.s.fonts.await(item.preview, LETTERS) || a.s.fonts.await(item.title, LEAD) { a.full.stale = true; return }
     a.full.stale = false
     let t = a.look.theme.telling(.Allow)
     let b = a.full_box()
@@ -168,6 +175,7 @@ fn App.draw_full(mut a: App) needs { Sys } fails { std.os.Errno } {
     if a.full.rows.wide != inner.w - LINE_END || a.full.ink != t.text {
         a.full.rows = Rows.of(a.s.fonts, item.preview, LETTERS.in_color(t.text), inner.w - LINE_END)
         a.full.rows.ends = t.muted
+        a.full.lines = line_count(item.preview)
         a.full.ink = t.text
         a.full.most = std.num.max(a.full.rows.tall() - inner.h, 0.0)
         a.full.roll.to = std.num.min(a.full.roll.to, a.full.most)
@@ -206,9 +214,7 @@ fn App.draw_full(mut a: App) needs { Sys } fails { std.os.Errno } {
     p.mark(mut a.look.icons, "enter", rect(x, q.y + (q.h - 16.0) / 2.0, 16.0, 16.0), t.on_accent)
     p.show(l, x + 23.0, q.y + (q.h - l.h) / 2.0)
     l.drop()
-    let lines: u64 = 1
-    for c in std.bytes.of_str(item.preview) { if c == 10 { lines += 1 } }
-    let size = p.lay("${plural(lines, "line", "lines")} · ${bytes_text(item.preview.len().to_i64())}", SMALL.in_color(t.muted), [])
+    let size = p.lay("${plural(a.full.lines, "line", "lines")} · ${bytes_text(item.preview.len().to_i64())}", SMALL.in_color(t.muted), [])
     p.show(size, b.w - edge - size.w, q.y + (q.h - size.h) / 2.0)
     size.drop()
     let n = a.parts.full

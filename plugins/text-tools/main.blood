@@ -112,8 +112,8 @@ fn ended(text: str, all: str) -> str { if text.ends_with("\n") { "$all\n" } else
 /// `%20` and the like as what they stand for, or the text that a piece of Base64 holds.
 pub fn decode(text: str) -> str fails { Failed } {
     if text.contains("%") {
-        let out = ""
-        if (try std.enc.push_percent_decode(mut out, text)) is .Ok(_) && out != text { return out }
+        let out = named(text)?
+        if out != text { return out }
     }
     let packed = std.bytes.Bytes.new()
     let web = false
@@ -124,4 +124,38 @@ pub fn decode(text: str) -> str fails { Failed } {
     // Any word of four letters is Base64 of something. A text has no signs that steer a terminal.
     for c in bytes { if c < 32 && !blank(c) || c == 127 { fail Failed {} } }
     plain
+}
+
+/// `text` with the signs that a `%` names. One that nobody could see stays as it is written.
+fn named(text: str) -> str fails { Failed } {
+    let b = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < b.len() {
+        let from = i
+        let row = std.bytes.Bytes.new()
+        while i + 2 < b.len() && b[i] == '%' && digit(b[i + 1]) < 16 && digit(b[i + 2]) < 16 { row.push_byte(digit(b[i + 1]) * 16 + digit(b[i + 2])); i += 3 }
+        if i == from {
+            // A lone one is a percent sign of a text, and of no address.
+            if b[i] == '%' { fail Failed {} }
+            out.push_byte(b[i])
+            i += 1
+            continue
+        }
+        let signs = std.text.from_utf8_slice(row.view_of()) catch { std.Malformed { .. } => fail Failed {} }
+        let at = from
+        for c in signs.chars() {
+            let k: u32 = c
+            let n: u64 = if k < 0x80 { 3 } else if k < 0x800 { 6 } else if k < 0x10000 { 9 } else { 12 }
+            if hidden(c) { out.push_bytes(b[at..at + n]) } else { let _ = out.push_scalar(c) }
+            at += n
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+fn digit(c: u8) -> u8 { if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 99 } }
+/// What steers a terminal, looks like a blank and is none, or turns the direction of writing.
+fn hidden(k: u32) -> bool {
+    k < 32 && k != '\n' && k != '\t' || k >= 127 && k <= 160 || k == 0xad || k == 0x34f || k == 0x61c || k == 0x1680 || k >= 0x115f && k <= 0x1160 || k >= 0x17b4 && k <= 0x17b5 || k >= 0x180b && k <= 0x180f
+        || k >= 0x2000 && k <= 0x200f || k >= 0x2028 && k <= 0x202f || k >= 0x205f && k <= 0x206f || k == 0x2800 || k == 0x3000 || k == 0x3164 || k >= 0xfe00 && k <= 0xfe0f || k == 0xfeff || k == 0xffa0 || k >= 0xfff0 && k <= 0xfffb || k >= 0xe000 && k <= 0xf8ff || k >= 0xe0000
 }

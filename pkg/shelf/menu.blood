@@ -99,9 +99,19 @@ fn App.acts_wait(a: App) -> bool { a.acts.id != "" && a.made.of == a.acts.id && 
 fn App.lay_menu(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno } {
     let n = a.parts.acts
     let open = a.acts.id != "" && a.acts_apart()
+    // Its clip may have become another kind, or a secret, and a tool been switched off.
+    if open {
+        let acts = a.acts_there(a.acts.id)
+        if a.menu_of != a.acts.id || a.other_rows(acts) {
+            if a.menu_of == a.acts.id { a.keep_marked(acts) }
+            a.stale.menu = true
+        }
+    }
     if open && a.stale.menu {
         a.stale.menu = false
         let m = a.menu()
+        let acts = a.acts_there(a.acts.id)
+        a.menu_rows = [(m.row_at(i, a.acts.top) ?? NO_RECT, acts[i].id.clone()) for i in 0..acts.len()]
         a.draw_menu(mut n, m)?
         a.menu_at = m.box
         a.menu_of = a.acts.id.clone()
@@ -111,6 +121,21 @@ fn App.lay_menu(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno
     let _ = a.put(mut n, a.menu_at.x - AROUND + dx + ix, a.menu_at.y - AROUND + dy + iy, a.menu_show.at)
     if !open && a.menu_show.at <= 0.0 { a.s.bare(mut n) }
     a.parts.acts = n
+}
+fn App.other_rows(a: App, acts: Vec<yobu.base.AppAct>) -> bool {
+    if a.menu_rows.len() != acts.len() { return true }
+    for i in 0..acts.len() { if a.menu_rows[i].1 != acts[i].id { return true } }
+    false
+}
+/// The rows are other ones: the chosen one stays what it was, or is what every clip has.
+fn App.keep_marked(mut a: App, acts: Vec<yobu.base.AppAct>) {
+    let was = if a.acts.at < a.menu_rows.len() { a.menu_rows[a.acts.at].1.clone() } else { "" }
+    let at = acts.find_index(|x| x.id == was) ?? acts.find_index(|x| x.id == "copy") ?? 0
+    a.acts.at = at
+    a.acts.top = 0
+    a.acts.roll = 0.0
+    let (fit, rolls) = a.acts_view()
+    if at < rolls && at >= fit { a.acts.top = at + 1 - fit; a.acts.roll = a.acts.top.to_f64() }
 }
 fn App.draw_menu(mut a: App, mut n: Node, m: Menu) needs { Sys } fails { std.os.Errno } {
     let acts = a.acts_there(a.acts.id)

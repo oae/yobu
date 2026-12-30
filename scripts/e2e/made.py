@@ -91,6 +91,11 @@ def tools(t, shelf, ours, odd, daemon):
     t.ok("copied, it is a clip that says who made it", t.pasted() == text.encode() and str(got["activated"]) == mine["id"] != note["id"] and mine["metadata"]["made"] == "Text tools" and mine["source"]["name"] == "Text tools", mine)
     t.ok("and the one it was made of is as it was", shelf.bytes(note["id"])[1] == b"pear\nApple\n\nfig")
     t.ok("nobody can use it twice", shelf.refused("run_end", run=run, action="copy") == GONE and shelf.refused("run_result", run=run) == GONE)
+    long = copied(t, shelf, "a lantern by the pier\n" * 3000)
+    run, head, text = made(shelf, ours, long, "large")
+    shelf.ask("run_end", run=run, action="copy")
+    now = shelf.items(limit=1)[0]
+    t.ok("a long one is a clip like any other, at once", now["sensitive"] is False and now["id"] != long["id"] and t.KEEP_OUT not in t.offered() and t.pasted() == text.encode(), (now, t.offered()))
     code = copied(t, shelf, '{"b": [1.50, 2],"a":{}}', kind="code")
     t.ok("JSON is laid out, and every number stays as it is written", made(shelf, ours, code, "json_lines")[2] == '{\n  "b": [\n    1.50,\n    2\n  ],\n  "a": {}\n}')
     run, head, text = made(shelf, ours, code, "json_short")
@@ -165,6 +170,7 @@ def answers(t, shelf, ours, odd, daemon):
         time.sleep(0.01)
     t.ok("a tool that hangs holds up nobody", max(slow) < 0.1, max(slow))
     over(shelf, run)
+    t.ok("the third failure says what it was, and what came of it", (got := shelf.refused("run_result", run=run)).endswith(" It is switched off now.") and len(got) > 30, got)
     plain.close()
     t.until("a tool that fails three times a day is switched off", lambda: allow.rows(shelf)["Odd"]["state"] == "off")
     t.ok("and does nothing then", shelf.refused("run", plugin=odd["plugin"], turn=odd["turn"], id=note["id"], action="same") in ("This plugin cannot do that.", "This plugin changed. Look again."))
@@ -185,6 +191,12 @@ def links(t, shelf, ours, odd, daemon):
     shelf.act(mine["id"], "delete")
     again = copied(t, shelf, "https://page.test/made?day=sunday", kind="url")
     t.ok("nor when somebody copies the same address again", again["metadata"].get("quiet") is True and "made" not in again["metadata"] and shelf.refused("url_source", id=again["id"]) != "", again)
+    # An address inside another text is one as well, however somebody copies it out of there.
+    code = copied(t, shelf, '{"a":"https://page.test/inside","b":["https://page.test/list"]}', kind="code")
+    made(shelf, ours, code, "json_lines")
+    for inside in ("https://page.test/inside", "https://page.test/list"):
+        got = copied(t, shelf, inside, kind="url")
+        t.ok("nor one that stood inside a result", got["metadata"].get("quiet") is True and "open" not in [a["id"] for a in got["actions"]], got)
     # A site that the text did not have is kept as such.
     note = copied(t, shelf, "https%3A%2F%2Fnew-site.test%2Fa")
     run, head, text = made(shelf, ours, note, "decode")

@@ -87,8 +87,10 @@ or copies it, or goes back; the clip stays as it was. The same text as before is
 
 - A tool never gets a clip that is hidden or looks like a secret, a picture, a file, or more than 1 MB. It gets the text and nothing
   else: not where it was copied, not what other clips there are.
-- An answer with a character that cannot be seen, or that turns the direction of writing, is refused unless the text had it. So is one with
-  links to more than 16 new sites.
+- An answer with a character that cannot be seen is refused unless the text had just as many of it, and one that turns the direction of
+  writing always. So is one with links to more than 16 new sites.
+- A tool that cannot do anything with a text fails with `Failed`. Any other failure counts, also an answer that is refused: after three in a day
+  Yobu switches the plugin off.
 - Yobu never looks up a link that a plugin wrote, and does not open it.
 - [`plugins/text-tools`](../plugins/text-tools) is the one that comes with Yobu.
 
