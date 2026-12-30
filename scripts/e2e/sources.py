@@ -155,7 +155,7 @@ def locked(t):
     t.start_keyring()
     stars = lambda: [i["title"] for i in shelf.items() if i["favorite"]]
     t.until("they are in the file", lambda: not shelf.ask("status")["memoryOnly"])
-    t.ok("and in the file as well", stars() == order, stars())
+    t.ok("and in the file as well, before the older one there", stars() == order + ["My needle"], stars())
     for i in shelf.items("lantern"):
         shelf.act(i["id"], "delete")
     t.stop(daemon)
