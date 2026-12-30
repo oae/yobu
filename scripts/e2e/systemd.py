@@ -190,7 +190,7 @@ def test(t):
         names.add(unit)
         t.ok("with a unit of its own", unit.startswith(f"yobu-shelf-{daemon.pid}-") and unit.endswith(".service") and mode == "replace", systemd.asked)
         t.ok("that is gone when the shelf is, takes nothing along, and never lies on a disk", given == {
-            "Description": "Yobu clipboard shelf", "CollectMode": "inactive-or-failed", "KillMode": "process", "MemorySwapMax": 0,
+            "Description": "Yobu shelf", "CollectMode": "inactive-or-failed", "KillMode": "process", "MemorySwapMax": 0,
             "PartOf": ["graphical-session.target"], "After": ["graphical-session.target", "yobu.service"],
             "ExecStart": [(t.BIN + "/yobu-shelf", ["yobu-shelf"], False)], "StandardInputFileDescriptor": 0, "others": []}, given)
         shelf = t.Shelf(end=systemd.channel())

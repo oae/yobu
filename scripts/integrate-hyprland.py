@@ -11,7 +11,7 @@ import tempfile
 START = "-- BEGIN yobu (managed)"
 END = "-- END yobu (managed)"
 BLOCK = """-- BEGIN yobu (managed)
--- Open Yobu's clipboard shelf on the focused monitor. The key goes straight to the daemon, which is 10 ms sooner
+-- Open Yobu on the focused monitor. The key goes straight to the daemon, which is 10 ms sooner
 -- than starting a shell and a program; hl.dsp.exec_cmd("yobu toggle") does the same.
 -- Yobu's settings can name other keys: those it has checked stand in this file, and nothing else counts.
 do

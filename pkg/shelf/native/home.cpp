@@ -58,7 +58,7 @@ extern "C" int yobu_home_add(const char *version, u64 n) {
     DWORD one = 1; RegSetValueExW(k, L"NoModify", 0, REG_DWORD, (BYTE *)&one, 4); RegSetValueExW(k, L"NoRepair", 0, REG_DWORD, (BYTE *)&one, 4); RegCloseKey(k);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); IShellLinkW *s = nullptr; IPersistFile *f = nullptr; int ok = 0;
     if (link_path(at) && SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IShellLinkW), (void **)&s))) {
-        swprintf(line, MAX_PATH + 40, L"%ls\\yobu-shelf.exe", dir); s->SetPath(line); s->SetArguments(L"open"); s->SetWorkingDirectory(dir); s->SetDescription(L"Clipboard history");
+        swprintf(line, MAX_PATH + 40, L"%ls\\yobu-shelf.exe", dir); s->SetPath(line); s->SetArguments(L"open"); s->SetWorkingDirectory(dir); s->SetDescription(L"Launcher and clipboard history");
         if (SUCCEEDED(s->QueryInterface(__uuidof(IPersistFile), (void **)&f))) { ok = SUCCEEDED(f->Save(at, TRUE)); f->Release(); }
         s->Release();
     }
