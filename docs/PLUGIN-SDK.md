@@ -91,7 +91,7 @@ or copies it, or goes back; the clip stays as it was. The same text as before is
   writing always. So is one with links to more than 16 new sites.
 - A tool that cannot do anything with a text fails with `Failed`. Any other failure counts, also an answer that is refused: after three in a day
   Yobu switches the plugin off.
-- Yobu never looks up a link that a plugin wrote, and does not open it.
+- Yobu never looks up a link that a plugin wrote, and does not open it, unless it is the link that it got with less in it.
 - [`plugins/text-tools`](../plugins/text-tools) is the one that comes with Yobu.
 
 - A text has at most 1 MB, an answer 4 MB, and an action one second. A mistake that Blood finds, too little memory or too much time
@@ -162,6 +162,7 @@ The result is not used, and the person reads why:
 
 An address in an answer is never looked up and has no "open", and neither has one at a site that the text did not name. That is
 not about your plugin: a text could be carried away in an address. If your tool makes links, people have to paste them.
+Only when the text is a link, and the answer is that link without some of the parts between its `?` and its `#`, it can be opened.
 
 ## What people see
 

@@ -237,17 +237,25 @@ fn Store.add_marks(s: Store, mut items: Vec<yobu.base.Item>) needs { Sqlite } fa
     let made = s.related(items, "SELECT clip_id,name FROM clip_made WHERE clip_id", "clip_id")?
     defer Stmt.close(move made)
     while made.step()? { items[place(items, made)].metadata.made = .Some(made.text_at(1)) }
+    let own: Vec<u64> = []
+    if items.any(|it| it.kind == "url" && it.metadata.made is .Some(_)) && !s.no_shorter() {
+        let shorter = s.related(items, "SELECT clip_id FROM clip_shorter WHERE clip_id", "clip_id")?
+        defer Stmt.close(move shorter)
+        while shorter.step()? { own.push(place(items, shorter)) }
+    }
     let asked = s.quiet_asked()?
     defer Stmt.close(move asked)
-    for it in mut items {
+    for at in 0..items.len() {
+        let it = items[at]
         if it.kind != "url" { continue }
-        if it.metadata.made is .Some(_) { it.hush(); continue }
+        let made = it.metadata.made is .Some(_)
+        if made && !own.contains(at) { items[at].hush(); continue }
         // A card has the first 1200 letters: enough for the site of a longer one, not for its address. The longest that is
         // ever looked up or opened has 16 KB.
         let host = yobu.base.url_host(it.preview.trim()) ?? ""
         let cut = it.preview.ends_with("…") || it.size != it.preview.len().to_i64()
         let url = if cut && it.size <= 16384 { s.whole_link(std.num.parse_i64(it.id) ?? 0)? } else { it.preview.clone() }
-        if asked.quiet(url, host)? { it.hush() }
+        if asked.quiet(url, host)? { items[at].hush() } else if made { items[at].metadata.quiet = .Some(true) }
     }
 }
 /// A link that is longer than its card. One that lost its content has only that.

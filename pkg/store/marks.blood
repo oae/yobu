@@ -61,12 +61,21 @@ fn Stmt.quiet(st: Stmt, address: str, host: str) -> bool needs { Sqlite } fails 
     st.step()? && st.int_at(0) != 0
 }
 
-/// Whether the link `url` that the clip `id` holds is a plugin's, so that it is neither looked up nor opened.
+/// Whether the link `url` that the clip `id` holds is a plugin's, so that it is not looked up.
 pub fn Store.silent(s: Store, id: i64, url: str) -> bool needs { Sqlite } fails { yobu.base.Fault } {
     if !s.marked()? { return false }
     if !s.db.numbers("SELECT clip_id FROM clip_made WHERE clip_id=$id")?.is_empty() { return true }
     s.quiet(url, yobu.base.url_host(url.trim()) ?? "")?
 }
+
+/// Whether it is not opened either. One that is the person's own link without some of its parts is, unless a plugin wrote it elsewhere.
+pub fn Store.shut(s: Store, id: i64, url: str) -> bool needs { Sqlite } fails { yobu.base.Fault } {
+    s.silent(id, url)? && (s.no_shorter() || s.db.numbers("SELECT clip_id FROM clip_shorter WHERE clip_id=$id")?.is_empty() || s.quiet(url, yobu.base.url_host(url.trim()) ?? "")?)
+}
+/// Notes that a clip which a plugin made is such a link: `yobu.base.is_shorter` says so, and the link it was made of is nobody's but the person's.
+pub fn Store.note_shorter(s: Store, id: i64) needs { Sqlite } fails { yobu.base.Fault } { let _ = s.db.run("INSERT OR IGNORE INTO clip_shorter(clip_id) VALUES(?1)", [id])? }
+/// An older file that could not get this table has none of them.
+fn Store.no_shorter(s: Store) -> bool needs { Sqlite } { s.db.lacks && s.db.older_than("clip_shorter") }
 
 /// The sites that are not looked up, the last one first.
 pub fn Store.hosts(s: Store) -> Vec<yobu.base.Host> needs { Sqlite } fails { yobu.base.Fault } {

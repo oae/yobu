@@ -104,7 +104,10 @@ These rules hold for whoever builds them:
   alone. The turn goes up before its processes are ended. What a late answer,
   key, timer or paste was meant for is checked when it comes, not assumed.
 - What a plugin made is marked for good. An address or a new host from it is
-  never looked up or opened by itself.
+  never looked up or opened by itself. One exception: the person's own link with
+  nothing but whole parts between its `?` and its `#` left out, as Yobu itself
+  finds (`yobu.base.is_shorter`), has an "open" for a click. It is not looked up,
+  and a link that a plugin wrote before does not become the person's this way.
 - Abilities are listed in `pkg/daemon/abilities.blood`; a new one touches no
   other. Yobu's own code does the powerful part.
 - Do not let a plugin draw. Yobu lays out and draws, all cards have one size.

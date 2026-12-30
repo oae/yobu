@@ -224,6 +224,9 @@ that only look like one you know, and compromised plugins are all plausible.
     have seen its end. If it looks like a password it stays covered until you uncover it.
   - It is in memory until you paste or copy it, or close the shelf. Then it becomes a clip that stays marked as written by a plugin, and
     so does every link in it: Yobu never looks one up and does not open it, also when you copy it from somewhere else later.
+  - One kind of link can be opened: your own with less in it, as "Remove tracking" makes it. Yobu checks that itself: the same letters, with nothing but
+    whole parts between the `?` and the `#` left out. A plugin cannot put anything into it that your link did not have. What it can do is
+    leave out a part that mattered, so look at the result. Yobu does not look it up for a preview.
   - What is not promised: that the answer is right. A tool can change a number or a letter. The line below the result says what is
     another, and the places are marked.
 - What you type in the search stays in Yobu, also at "Search all": the daemon looks through your clips for it, and Yobu's own window

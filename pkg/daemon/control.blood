@@ -213,7 +213,7 @@ fn App.dispatch(mut a: App, i: u64, method: str, p: yobu.base.Params, line: str)
         }
         "url_source" => {
             let id = clip_id(p)?
-            let url = a.known_link(id)?
+            let url = a.known_link(id, false)?
             if !a.store.plain(id)? { fail yobu.base.Fault { why: "the page of a hidden link is not looked up" } }
             if !std.text.eq_ignore_ascii_case(url[0..url.floor_char_boundary(8)], "https://") { fail yobu.base.Fault { why: "only HTTPS URL previews are supported" } }
             "{\"url\":${std.json.encode(url)}}"
@@ -290,11 +290,12 @@ fn App.link(a: App, id: i64) -> str needs { Sys } fails { yobu.base.Fault } {
 }
 
 /// The same for whoever is about to look it up or to open it. Not when a plugin made or wrote it: such an address could carry what the
-/// plugin has read. Only the history file knows, so while that is out of reach no link is known.
-fn App.known_link(a: App, id: i64) -> str needs { Sys } fails { yobu.base.Fault } {
+/// plugin has read. The person's own link with less in it cannot, so it is opened. Only the history file knows, so while that is out of reach no link is known.
+fn App.known_link(a: App, id: i64, open: bool) -> str needs { Sys } fails { yobu.base.Fault } {
     let url = a.link(id)?
     if a.out_of_reach() { fail yobu.base.Fault { why: "The history file cannot be opened, so it is not known who wrote this link." } }
-    if a.store.silent(id, url)? { fail yobu.base.Fault { why: "A plugin wrote this link. Yobu does not open it or look it up." } }
+    if open && a.store.shut(id, url)? { fail yobu.base.Fault { why: "A plugin wrote this link. Yobu does not open it." } }
+    if !open && a.store.silent(id, url)? { fail yobu.base.Fault { why: "A plugin wrote this link. Yobu does not look it up." } }
     url
 }
 
@@ -322,7 +323,7 @@ fn App.action(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } f
             }
         }
         "open" => {
-            let url = a.known_link(id)?
+            let url = a.known_link(id, true)?
             let _ = a.take_out(id, "")?
             a.used(id)
             // The shelf has it opened. A command gets the address and opens it itself, in its own terminal.

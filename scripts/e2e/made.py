@@ -196,11 +196,18 @@ def links(t, shelf, ours, odd, daemon):
     t.ok("the link without what follows people", text == "https://page.test/made?day=sunday" and head["hosts"] == [], (text, head))
     shelf.ask("run_end", run=run, action="copy")
     mine = shelf.items(limit=1)[0]
-    t.ok("one that a plugin wrote is never opened", mine["kind"] == "url" and mine["metadata"]["quiet"] is True and "open" not in [a["id"] for a in mine["actions"]] and "A plugin wrote this link" in shelf.refused("action", id=mine["id"], action="open"), mine)
+    t.ok("one's own link with less in it can be opened, and is not looked up", mine["kind"] == "url" and (mine["metadata"]["quiet"], mine["metadata"]["made"]) == (True, "Text tools") and "open" in [a["id"] for a in mine["actions"]]
+         and shelf.act(mine["id"], "open")["url"] == text and "A plugin wrote this link" in shelf.refused("url_source", id=mine["id"]), mine)
     shelf.act(mine["id"], "delete")
     again = copied(t, shelf, "https://page.test/made?day=sunday", kind="url")
-    t.ok("nor when somebody copies the same address again", again["metadata"].get("quiet") is True and "made" not in again["metadata"] and shelf.refused("url_source", id=again["id"]) != "", again)
+    t.ok("copied by somebody, the same address is like any other", "quiet" not in again["metadata"] and "made" not in again["metadata"] and "open" in [a["id"] for a in again["actions"]], again)
+    # Any other change makes it the link of the plugin.
+    link = copied(t, shelf, "https://page.test/Large?Day=Sunday", kind="url")
     # An address inside another text is one as well, however somebody copies it out of there.
+    run, head, text = made(shelf, odd, link, "twice")
+    shelf.ask("run_end", run=run, action="copy")
+    mine = shelf.items(limit=1)[0]
+    t.ok("one that a plugin wrote is never opened", mine["kind"] == "url" and mine["metadata"]["quiet"] is True and "open" not in [a["id"] for a in mine["actions"]] and "A plugin wrote this link" in shelf.refused("action", id=mine["id"], action="open"), mine)
     code = copied(t, shelf, '{"a":"https://page.test/inside","b":["https://page.test/list"]}', kind="code")
     made(shelf, ours, code, "json_lines")
     for inside in ("https://page.test/inside", "https://page.test/list"):

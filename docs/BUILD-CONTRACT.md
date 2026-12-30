@@ -47,7 +47,8 @@ Same as today, same shapes: `query`, `action`, `url_source`, `settings_get`,
 same second the newest comes first. The shelf's own connection also gets `has`, the kinds there are clips of (`favorite`
 first), and nobody else does. With `"count":true` the answer has `total`, how many clips there are for these words and this kind; 1000 is
 "1000 or more". An item has `metadata.made`, the name of the plugin that made it ("" when a damaged page took
-the name), and `metadata.quiet` when its link is a plugin's: `open` is not in its `actions` then, and it is not looked up.
+the name), and `metadata.quiet` when its link is a plugin's: it is not looked up then, and has no `open` in its `actions` unless it is the person's own link
+with less in it (`yobu.base.is_shorter`, table `clip_shorter`).
 While there is a history file that cannot be opened nobody knows which links are, so all of them are quiet.
 `ingest`, `thumbnail`, `file_preview` and the hidden CLI commands for them are gone: capture is in the daemon, previews come
 from `yobu-lens`.
@@ -786,7 +787,8 @@ Store.marked(s) -> bool                             // false until a plugin made
 Store.insert_made(mut s, c, config, now, by: str) -> Inserted        // the clip and its mark in one change
 Store.remember(mut s, addresses: Vec<([u8; 16], str)>), Store.remember_hosts(mut s, hosts, name, now)     // `yobu.base.link_key` of each, and its host
 Store.quiet(s, address, host) -> bool, Store.hosts(s) -> Vec<Host>, Store.forget_host(s, host)            // with the host go its addresses
-Store.silent(s, id, url) -> bool                    // whether the link of this clip is a plugin's: ask before it is looked up or opened
+Store.silent(s, id, url) -> bool                    // whether the link of this clip is a plugin's: ask before it is looked up
+Store.shut(s, id, url) -> bool                      // whether it is not opened either; Store.note_shorter(s, id) for one that is
 Store.learn(mut s, from: Store)                     // the hosts and addresses of another history too
 ```
 

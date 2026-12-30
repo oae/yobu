@@ -75,6 +75,31 @@ test "marks: links that a plugin wrote are neither looked up nor opened, however
     }
 }
 
+test "marks: a link of the person that a plugin made shorter is opened, and not looked up" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let url = "https://known.test/a?day=sunday"
+        let short = made(mut s, a_link(url), 1)?
+        let other = made(mut s, a_link("https://known.test/b"), 2)?
+        assert told_of(s)? == ["JSON tools quiet", "JSON tools quiet"] && s.shut(short, url)?
+        s.note_shorter(short)?
+        s.note_shorter(short)?
+        assert told_of(s)? == ["JSON tools quiet", "JSON tools quiet open"] && !s.shut(short, url)? && s.silent(short, url)? && s.shut(other, "https://known.test/b")?
+        // The same when somebody copies it again. One that a plugin wrote elsewhere, or its site, is not opened.
+        let _ = add(mut s, a_link(url), 3)?
+        assert told_of(s)? == ["JSON tools quiet open", "JSON tools quiet"]
+        s.remember([(yobu.base.link_key(url), "known.test")])?
+        assert told_of(s)? == ["JSON tools quiet", "JSON tools quiet"] && s.shut(short, url)?
+        s.forget_host("known.test")?
+        assert !s.shut(short, url)?
+        s.remember_hosts(["known.test"], "Other tools", 5)?
+        assert s.shut(short, url)?
+        s.delete(short)?
+        assert s.db.numbers("SELECT count(*) FROM clip_shorter")? == [0]
+    }
+}
+
 test "marks: another history learns the sites and addresses of this one" {
     provide { Sqlite } {
         let (a, b) = (Store.memory("")?, Store.memory("")?)

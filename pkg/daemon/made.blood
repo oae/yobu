@@ -52,6 +52,8 @@ struct Made {
     read: u64 = 0
     hunt: yobu.base.HostHunt = yobu.base.HostHunt.new()
     hosts: Vec<str> = []
+    /// It is the person's own link with less in it, so it can be opened.
+    shorter: bool = false
 }
 fn Made.install(m: Made) -> yobu.base.Params { yobu.base.Params { plugin: .Some(m.plugin), turn: .Some(m.turn), action: m.action.clone() } }
 
@@ -136,6 +138,9 @@ fn App.make_on(mut a: App) needs { Sys } fails { yobu.base.Fault } {
                 if hosts.len() > yobu.base.NEW_HOSTS { fail fault("The answer has links to too many new sites.") }
                 if !hosts.is_empty() { a.store.remember_hosts(hosts, a.made.title, wall_seconds())? }
                 a.made.hosts = hosts
+                let (own, now) = (a.made.original.trim(), a.made.text.trim())
+                a.made.shorter = yobu.base.is_shorter(own, now) && !a.out_of_reach() && !a.store.silent(a.made.clip, own)?
+                if a.made.shorter { a.made_ends(""); return }
                 a.made.is = .Links
             }
             .Links => if a.made_links()? { a.made_ends(""); return }
@@ -257,6 +262,7 @@ fn App.made_end(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys }
         let from = yobu.base.Source { id: "yobu", name: a.made.title.clone(), confidence: 1.0 }
         let .Some(c) = capture_of(TEXT, bytes, yobu.base.PLUG_ANSWER, a.made.sensitive, from) else { fail fault(BROKEN) }
         id = a.take_in(c, wall_seconds(), .Some(a.made.title.clone()))?
+        if a.made.shorter { a.store.note_shorter(id)? }
         // A long one would count as a secret until it is judged. This one is.
         if !a.made.sensitive {
             let created = a.store.harmless(id)?
