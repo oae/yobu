@@ -1,0 +1,39 @@
+namespace tool
+
+test "clean_link: what only follows people goes, all else stays as it was" {
+    assert clean_link("https://wander.example/map?day=sunday&utm_source=mail&UTM_Medium=x&fbclid=1#top")? == "https://wander.example/map?day=sunday#top"
+    assert clean_link("https://wander.example/map?utm_source=mail")? == "https://wander.example/map"
+    assert clean_link("https://wander.example/map?a=%20b&&c")? == "https://wander.example/map?a=%20b&&c"
+    assert clean_link("https://wander.example/map#a?utm_source=mail")? == "https://wander.example/map#a?utm_source=mail"
+    assert clean_link("https://wander.example/map")? == "https://wander.example/map"
+    // The sign of one site is a page of another.
+    assert clean_link("https://youtu.be/abc?si=who&t=4")? == "https://youtu.be/abc?t=4"
+    assert clean_link("https://wander.example/?si=units")? == "https://wander.example/?si=units"
+    assert (try clean_link("no link")) is .Err(_)
+}
+
+test "json: only the room between the signs changes" {
+    let j = "{\"b\": [1.50, true,{} , [ ]],\"a\":\"x: {\\\"y\\\", z}\"}"
+    assert json_lines(j)? == "{\n  \"b\": [\n    1.50,\n    true,\n    {},\n    []\n  ],\n  \"a\": \"x: {\\\"y\\\", z}\"\n}"
+    assert json_short(json_lines(j)?)? == "{\"b\":[1.50,true,{},[]],\"a\":\"x: {\\\"y\\\", z}\"}"
+    assert json_lines("  [ ]\n")? == "[]"
+    assert json_lines("\"é\"")? == "\"é\""
+    for bad in ["{\"a\":1", "{a:1}", "", "[1] [2]", "[1,]", "{\"a\\\""] { assert (try json_lines(bad)) is .Err(_) }
+}
+
+test "letters and lines" {
+    assert large("Çay, émile")? == "ÇAY, ÉMILE"
+    assert small("ÇAY 7")? == "çay 7"
+    assert join("One line\nand the next.\n\n\nAnother\none.\n")? == "One line and the next.\n\nAnother one.\n"
+    assert sort("pear\nApple\nfig")? == "Apple\nfig\npear"
+    assert sort("b\na\n")? == "a\nb\n"
+    assert (try sort("one")) is .Err(_)
+    assert no_empty("a\n\n  \n b\n")? == "a\n b\n"
+}
+
+test "decode: signs of an address, and Base64 only when a text is in it" {
+    assert decode("https://wander.example/old%20pier?q=caf%C3%A9")? == "https://wander.example/old pier?q=café"
+    assert decode("TWVldCBtZSBhdCBuaW5lLg==")? == "Meet me at nine."
+    assert decode("TWVldCBtZSBh\ndCBuaW5lLg")? == "Meet me at nine."
+    for bad in ["50 %", "Meet me at nine.", "word", "%FF", ""] { assert (try decode(bad)) is .Err(_) }
+}

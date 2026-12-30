@@ -25,8 +25,8 @@ done
 if [[ ${1:-} != measure ]]; then
   ours() {
     local of
-    [[ ! -L $bin/plugins ]] && diff -r --exclude=apps --exclude=t3-threads "$root/assets/plugins" "$bin/plugins" || return 1
-    for of in apps t3-threads; do cmp "$root/plugins/$of/plugin.json" "$bin/plugins/$of/plugin.json" && [[ $(ls "$bin/plugins/$of") =~ ^plugin.json$'\n'(x64|arm64).img$ ]] || return 1; done
+    [[ ! -L $bin/plugins ]] && diff -r --exclude=apps --exclude=t3-threads --exclude=text-tools "$root/assets/plugins" "$bin/plugins" || return 1
+    for of in apps t3-threads text-tools; do cmp "$root/plugins/$of/plugin.json" "$bin/plugins/$of/plugin.json" && [[ $(ls "$bin/plugins/$of") =~ ^plugin.json$'\n'(x64|arm64).img$ ]] || return 1; done
   }
   ours || { echo "$bin/plugins is not what comes with Yobu: run scripts/build.sh" >&2; exit 1; }
   [[ -f $root/build/test-plugins/first/x64.img ]] || { echo "build/test-plugins is missing: run scripts/build-test-plugins.sh" >&2; exit 1; }

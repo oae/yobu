@@ -100,13 +100,23 @@ pub const NEW_HOSTS: u64 = 16
 /// changes names them, the door counts them and the daemon keeps them, so all three ask here.
 pub fn new_hosts(original: str, answer: str) -> Vec<str> {
     if next_scheme(answer, 0) is .None { return [] }
-    let had = Hosts { most: std.u64.MAX }
-    had.all(original)
-    had.found.sort_unstable()
-    had.found.dedup()
-    let new = Hosts { known: move had.found, most: NEW_HOSTS + 1 }
-    new.all(answer)
-    move new.found
+    let h = HostHunt.new()
+    loop { if h.turn(original, answer, std.u64.MAX) is .Some(found) { return found } }
+}
+/// The same in pieces, for the daemon, which has to do other things meanwhile.
+pub struct HostHunt { priv hosts: Hosts, priv at: u64, priv knows: bool }
+pub fn HostHunt.new() -> HostHunt { HostHunt { hosts: Hosts { most: std.u64.MAX }, at: 0, knows: false } }
+/// Looks at so many more links of both, which are the same at each turn. They are found once all are seen.
+pub fn HostHunt.turn(mut h: HostHunt, original: str, answer: str, links: u64) -> Option<Vec<str>> {
+    if !h.knows {
+        if !h.hosts.some(original, mut h.at, links) { return .None }
+        h.hosts.found.sort_unstable()
+        h.hosts.found.dedup()
+        h.hosts = Hosts { known: std.mem.take(mut h.hosts.found), most: NEW_HOSTS + 1 }
+        h.at = 0
+        h.knows = true
+    }
+    if h.hosts.some(answer, mut h.at, links) { .Some(std.mem.take(mut h.hosts.found)) } else { .None }
 }
 struct Hosts {
     known: Vec<str> = []
@@ -117,14 +127,19 @@ struct Hosts {
 }
 /// Every host that the links of `t` have and `known`, which is sorted, has not. Also what is left when only a part of a
 /// link is copied: up to an `@`, or without the signs that stand behind it in a text. Where the whole leads comes first.
-priv fn Hosts.all(mut h: Hosts, t: str) {
-    let at: u64 = 0
-    while next_scheme(t, at) is .Some(link) {
+///
+/// Goes on at `at` and stops after so many links. True when there are no more, or these are enough.
+priv fn Hosts.some(mut h: Hosts, t: str, mut at: u64, links: u64) -> bool {
+    let n: u64 = 0
+    while n < links {
+        let .Some(link) = next_scheme(t, at) else { return true }
         let from = scheme(t, link)
         at = from
         let to = host_end(t, from)
-        if !h.link(joined(t, from, to)) || !h.link(t[from..to]) { return }
+        if !h.link(joined(t, from, to)) || !h.link(t[from..to]) { return true }
+        n += 1
     }
+    false
 }
 /// The hosts of what stands between the scheme and the path of one link. False: these are enough.
 priv fn Hosts.link(mut h: Hosts, link: str) -> bool {

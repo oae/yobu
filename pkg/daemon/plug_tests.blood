@@ -103,7 +103,7 @@ fn at_door(original: str, answer: str) -> str {
         let got = d.turn() catch { yobu.base.Fault { why } => return why }
         // Never far in one turn.
         assert d.at + d.counted < before + LOOK + 4
-        if move got is .Some((text, hosts)) { assert text == answer && hosts.is_empty(); return "" }
+        if move got is .Some(text) { assert text == answer; return "" }
     }
 }
 
@@ -177,10 +177,10 @@ test "a plugin: only one whole answer and a clean end count" {
         let long = "The answer is too long."
         let slow = "The plugin took too long."
         for (script, reply) in [
-            ("printf '\\004\\000\\000\\000Tabc'", Reply.Text("abc", []))
+            ("printf '\\004\\000\\000\\000Tabc'", Reply.Text("abc"))
             // It comes in pieces.
-            ("printf '\\004\\000'; /usr/bin/sleep 0.02; printf '\\000\\000T'; /usr/bin/sleep 0.02; printf ab; /usr/bin/sleep 0.02; printf c", Reply.Text("abc", []))
-            ("printf '\\001\\000\\000\\000F'", failed("The plugin failed."))
+            ("printf '\\004\\000'; /usr/bin/sleep 0.02; printf '\\000\\000T'; /usr/bin/sleep 0.02; printf ab; /usr/bin/sleep 0.02; printf c", Reply.Text("abc"))
+            ("printf '\\001\\000\\000\\000F'", failed(NOTHING))
             // Cut.
             ("", failed(ENDED)), ("printf '\\004\\000'", failed(ENDED)), ("printf '\\004\\000\\000\\000Tab'", failed(ENDED))
             // Broken: no length, an unknown kind or one that only a plugin.json has, bytes that are no text.
@@ -262,8 +262,8 @@ test "a plugin: the real program, with an image" {
     provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, yobu.wire.Sock, Win32 } {
         std.sys.Process.ignore_sigpipe()
         for (action, text, reply) in [
-            ("same", "ü", Reply.Text("ü", [])), ("same", "fail", failed("The plugin failed.")), ("nothing", "a", failed("The plugin failed."))
-            ("same", "", failed(EMPTY)), ("same", "a\u{200d}b", Reply.Text("a\u{200d}b", []))
+            ("same", "ü", Reply.Text("ü")), ("same", "fail", failed(NOTHING)), ("nothing", "a", failed(NOTHING))
+            ("same", "", failed(EMPTY)), ("same", "a\u{200d}b", Reply.Text("a\u{200d}b"))
             ("twice", "a\u{200d}b", failed(NEW)), ("hidden", "a", failed(NEW))
             // What goes wrong in a plugin ends it, and is never taken for an answer.
             ("hang", "a", failed(ENDED)), ("deep", "a", failed(ENDED)), ("full", "a", failed(ENDED)), ("trap", "a", failed(ENDED))
@@ -273,12 +273,12 @@ test "a plugin: the real program, with an image" {
             assert w.reply == reply
         }
         let large = "ü".repeat(yobu.base.PLUG_TEXT / 2)
-        assert went(REAL, real(ODD, "same", large)?, 5 * SECOND)?.reply == .Text(large, [])
+        assert went(REAL, real(ODD, "same", large)?, 5 * SECOND)?.reply == .Text(large)
         // No answer holds up the loop, whatever is in it, and once it is stopped nothing wakes that again and again.
         let hidden = "a${"\u{1}".repeat(yobu.base.PLUG_TEXT - 1)}"
         for (action, text, reply) in [
-            ("blind", "a", failed(NEW)), ("blinds", "a", failed(NEW)), ("same", hidden.clone(), Reply.Text(hidden.clone(), [])), ("twice", hidden, failed(NEW))
-            ("wide", "a", Reply.Text("ü".repeat(yobu.base.PLUG_ANSWER / 2), [])), ("heavy", "a".repeat(yobu.base.PLUG_TEXT), failed("The answer is too long."))
+            ("blind", "a", failed(NEW)), ("blinds", "a", failed(NEW)), ("same", hidden.clone(), Reply.Text(hidden.clone())), ("twice", hidden, failed(NEW))
+            ("wide", "a", Reply.Text("ü".repeat(yobu.base.PLUG_ANSWER / 2))), ("heavy", "a".repeat(yobu.base.PLUG_TEXT), failed("The answer is too long."))
         ] {
             let w = went(REAL, real(ODD, action, text)?, 5 * SECOND)?
             assert w.reply == reply
@@ -335,7 +335,7 @@ test "a plugin: only the file that was allowed is run" {
         let good = std.sys.Fs.read(ask.image)?
         let changed = good.clone()
         changed[good.len() - 1] = changed[good.len() - 1] ^ 1
-        for (bytes, reply) in [(good.clone(), Reply.Text("a", [])), (changed, failed(OTHER)), (good.view_range(0, good.len() - 1).to_vec(), failed(OTHER)), ([], failed(OTHER))] {
+        for (bytes, reply) in [(good.clone(), Reply.Text("a")), (changed, failed(OTHER)), (good.view_range(0, good.len() - 1).to_vec(), failed(OTHER)), ([], failed(OTHER))] {
             std.sys.Fs.write(copy, bytes)?
             ask.image = copy.clone()
             let w = went(REAL, ask.clone(), 5 * SECOND)?
@@ -410,7 +410,7 @@ test "plugin.json: read by the real program, judged by the daemon" {
             ("JSON tools", ""), ("JSON tools", " JSON"), ("JSON tools", "a".repeat(25)), ("JSON tools", "a\\u200bb"), ("JSON tools", "a\\nb"), ("JSON tools", "a\\u202eb"), ("Sample", "")
             ("1.0.12", "1.0"), ("1.0.12", "1.0.0.0"), ("1.0.12", "1.0.01"), ("1.0.12", "1.0.x"), ("1.0.12", "1..0"), ("1.0.12", "1.0.1234567"), ("1.0.12", "-1.0.0")
             ("Formats and minifies JSON.", ""), ("Format JSON", "a".repeat(25)), ("Format JSON", ""), ("Format JSON", "Minify"), ("format", "min_2"), ("format", "2a"), ("format", "a-b"), ("format", "")
-            ("[\"code\", \"text\"]", "[]"), ("[\"code\", \"text\"]", "[\"file\"]"), ("[\"code\", \"text\"]", "[\"code/json\"]"), ("[\"code\", \"text\"]", "[\"text\", \"text\"]")
+            ("[\"code\", \"text\"]", "[]"), ("[\"code\", \"text\"]", "[\"file\"]"), ("[\"code\", \"text\"]", "[\"text/json\"]"), ("[\"code\", \"text\"]", "[\"code/\"]"), ("[\"code\", \"text\"]", "[\"text\", \"text\"]")
         ] {
             let reply = read(SAMPLE.replace(from, to))?
             assert reply is .Failed(why) && why.starts_with("plugin.json has")
@@ -484,7 +484,7 @@ test "sealed plugins: the least plugin there is says its text, and what the doct
         let path = "${dir.path()}/least.img"
         std.sys.Fs.write(path, image.clone())?
         let ask = Ask.run(path, yobu.base.hex(std.hash.blake3(image)), "echo", "made up")?
-        assert went(REAL, ask, PLUG_TIME)?.reply == .Text("made up", [])
+        assert went(REAL, ask, PLUG_TIME)?.reply == .Text("made up")
         for (script, setting, says) in [
             ("exit 9", "0\n", "no: this system cannot seal them"), ("exit 9", "2\n", "no: this system forbids code in memory files"), ("exit 9", "", "no: this system cannot seal them")
             ("exit 7", "2\n", "no: this processor lacks what plugins are built for")
@@ -492,7 +492,7 @@ test "sealed plugins: the least plugin there is says its text, and what the doct
             let ask = Ask.run(path, ANY, "echo", "made up")?
             assert sealed_by(lies(dir.path().clone(), script, ask, PLUG_TIME)?.reply, setting) == says
         }
-        assert sealed_by(.Text("made up", []), "2\n") == "yes" && sealed_by(.Text("else", []), "0\n") == "no: this system cannot seal them"
+        assert sealed_by(.Text("made up"), "2\n") == "yes" && sealed_by(.Text("else"), "0\n") == "no: this system cannot seal them"
     }
 }
 

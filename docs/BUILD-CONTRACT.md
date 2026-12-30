@@ -679,7 +679,7 @@ is changed there as well.
 - Toolchain is pinned to 0.0.26. Every gate uses `BLOOD_QUERY_V2_COLD=1` (all from the source, nothing remembered) and
   `BLOOD_TOOLCHAIN_AUTO=0`: `blood check`, `blood lint` of `pkg`, `kit` and `plugins`, `blood test`, `blood build`. The tests of the
   daemon and of `yobu.looks` start the real `build/yobu-plug` with the plugins in `build/test-plugins`: `scripts/build.sh` and
-  `scripts/build-test-plugins.sh` come first.
+  `scripts/build-test-plugins.sh` come first. `scripts/test-plugins.sh` runs the tests of the plugins that are no part of the workspace.
 - `main` has no `fails`: handle every failure. An uncaught failure prints the name of its type to the journal.
   Never put clipboard text, search text, paths, titles or keys in a failure value or a log line.
 - A trap ends the process. Bound every size and index that comes from outside; use `.get`, `std.num.clamp`,

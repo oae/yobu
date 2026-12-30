@@ -1,0 +1,127 @@
+/// Text tools: what people often do to a copied text before they paste it. Each function is an action of plugin.json. A text that is
+/// fine as it is comes back the same; one that an action is not for fails.
+namespace tool
+
+// Links.
+
+/// Parts of an address that only say where somebody came from.
+const TRACKS: [str; 38] = [
+    "fbclid", "gclid", "dclid", "gbraid", "wbraid", "gclsrc", "gad_source", "gad_campaignid", "msclkid", "yclid", "ttclid", "twclid", "igsh", "igshid"
+    "li_fat_id", "srsltid", "epik", "mc_cid", "mc_eid", "_hsenc", "_hsmi", "__hstc", "__hssc", "hsctatracking", "mkt_tok", "vero_id", "vero_conv", "oly_anon_id"
+    "oly_enc_id", "wickedid", "rb_clickid", "s_cid", "ref_src", "ref_url", "_ga", "_gl", "spm", "cmpid"
+]
+/// These sites say with `si` who shared the link. Elsewhere it may be anything.
+const SHARED: [str; 5] = ["youtu.be", "youtube.com", "www.youtube.com", "music.youtube.com", "open.spotify.com"]
+
+/// The link without the parts that only follow people. All that stays is byte for byte as it was.
+pub fn clean_link(text: str) -> str fails { Failed } {
+    let scheme = text.find("://") ?? return fail Failed {}
+    let hash = text.find("#") ?? text.len()
+    let ask = text.find("?") ?? return text.clone()
+    if ask > hash { return text.clone() }
+    let host: str = text[scheme + 3..ask].clone()
+    host = host[0..host.find("/") ?? host.len()].clone()
+    let shared = has(SHARED, host.lower())
+    let kept: Vec<str> = []
+    for part in text[ask + 1..hash].clone().split("&") {
+        let name = part[0..part.find("=") ?? part.len()].clone().lower()
+        if !(name.starts_with("utm_") || has(TRACKS, name) || shared && name == "si") { kept.push(part.clone()) }
+    }
+    let all = std.text.join(kept, "&")
+    "${text[0..ask]}${if all == "" { "" } else { "?$all" }}${text[hash..]}"
+}
+fn has(names: [str], name: str) -> bool { for n in names { if n == name { return true } }; false }
+
+// JSON.
+
+/// JSON with a line for each value. Only what stands between the signs changes: names, numbers and texts stay as they are written.
+pub fn json_lines(text: str) -> str fails { Failed } { laid(text, true)? }
+/// JSON without a space that is not needed.
+pub fn json_short(text: str) -> str fails { Failed } { laid(text, false)? }
+
+fn blank(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+fn laid(text: str, open: bool) -> str fails { Failed } {
+    let t = std.bytes.of_str(text)
+    let whole = std.json.Cursor.new(t)
+    if (try whole.skip_value()) is .Err(_) || !whole.at_end() { fail Failed {} }
+    let out = std.bytes.Bytes.with_capacity(t.len() + t.len() / 2)
+    let deep: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t[i]
+        i += 1
+        if blank(c) { continue }
+        if c == '"' {
+            let from = i - 1
+            while t[i] != '"' { i += if t[i] == '\\' { 2u64 } else { 1u64 } }
+            i += 1
+            out.push_bytes(t[from..i])
+            continue
+        }
+        if c == '}' || c == ']' { deep -= 1; if open { line(mut out, deep) } }
+        out.push_byte(c)
+        if c == '{' || c == '[' {
+            let k = i
+            while blank(t[k]) { k += 1 }
+            // Nothing in it: it stays together.
+            if t[k] == '}' || t[k] == ']' { out.push_byte(t[k]); i = k + 1; continue }
+            deep += 1
+            if open { line(mut out, deep) }
+        }
+        if c == ',' && open { line(mut out, deep) }
+        if c == ':' && open { out.push_byte(' ') }
+    }
+    std.text.from_utf8_slice(out.view_of()) catch { std.Malformed { .. } => fail Failed {} }
+}
+fn line(mut out: std.bytes.Bytes, deep: u64) { out.push_byte('\n'); for _ in 0..2 * deep { out.push_byte(' ') } }
+
+// Letters and lines.
+
+pub fn large(text: str) -> str fails { Failed } { text.upper() }
+pub fn small(text: str) -> str fails { Failed } { text.lower() }
+
+/// The lines of each paragraph as one line, as for a text out of a PDF. An empty line stays one.
+pub fn join(text: str) -> str fails { Failed } {
+    let out: Vec<str> = []
+    let now: Vec<str> = []
+    for l in text.lines() {
+        let words = l.trim()
+        if words != "" { now.push(words); continue }
+        if !now.is_empty() { out.push(std.text.join(now, " ")); now.clear() }
+    }
+    if !now.is_empty() { out.push(std.text.join(now, " ")) }
+    ended(text, std.text.join(out, "\n\n"))
+}
+
+/// In the order of the alphabet, and large and small letters are the same for that.
+pub fn sort(text: str) -> str fails { Failed } {
+    let lines = text.lines()
+    if lines.len() < 2 { fail Failed {} }
+    let keyed: Vec<(str, str)> = [(l.lower(), l.clone()) for l in lines]
+    keyed.sort()
+    ended(text, std.text.join([k.1.clone() for k in keyed], "\n"))
+}
+
+pub fn no_empty(text: str) -> str fails { Failed } { ended(text, std.text.join([l.clone() for l in text.lines() if l.trim() != ""], "\n")) }
+
+/// With the break at the end that `text` has.
+fn ended(text: str, all: str) -> str { if text.ends_with("\n") { "$all\n" } else { all.clone() } }
+
+// Signs that stand for others.
+
+/// `%20` and the like as what they stand for, or the text that a piece of Base64 holds.
+pub fn decode(text: str) -> str fails { Failed } {
+    if text.contains("%") {
+        let out = ""
+        if (try std.enc.push_percent_decode(mut out, text)) is .Ok(_) && out != text { return out }
+    }
+    let packed = std.bytes.Bytes.new()
+    let web = false
+    for c in std.bytes.of_str(text) { if !blank(c) { packed.push_byte(c); if c == '-' || c == '_' { web = true } } }
+    if packed.len() < 4 { fail Failed {} }
+    let bytes = std.enc.base64_decode_vec_with(packed.view_of(), if web { .Url } else { .Standard }, .Lenient) catch { std.Malformed { .. } => fail Failed {} }
+    let plain = std.text.from_utf8_slice(bytes.view_of()) catch { std.Malformed { .. } => fail Failed {} }
+    // Any word of four letters is Base64 of something. A text has no signs that steer a terminal.
+    for c in bytes { if c < 32 && !blank(c) || c == 127 { fail Failed {} } }
+    plain
+}

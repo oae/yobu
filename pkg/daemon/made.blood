@@ -1,26 +1,227 @@
-/// Text tools: one run from the click to the clip that comes of it.
+/// Text tools: one run from the click to the clip that comes of it. The text is looked through for secrets before a plugin gets it, and
+/// what it makes of it after that, for secrets and for links; all of it in pieces, so that nothing else waits.
 namespace yobu.daemon
 
-/// A deadline of its own: the next piece of the check of an answer, or its end.
+/// A deadline of its own: the next piece of a check.
 const AT_MADE: u64 = 9
 
-/// Whether this deadline is one of a run's.
-fn App.made_deadline(mut _a: App, slot: u64) -> bool needs { Sys } { slot == AT_MADE }
+/// So many addresses an answer may have, and so many are stored, or links looked at, in one go.
+const ADDRESSES: u64 = 4096
+const SOME: u64 = 512
 
-/// The number of the last run.
-struct Made { run: u64 = 0 }
+const NO_CLIP: str = "This clip is not there any more."
+const COVERED_CLIP: str = "This clip is hidden, so no plugin gets it."
+const NOT_FOR: str = "This tool is not for this clip."
+
+/// How far a run is.
+@derive(Copy, Eq)
+enum Making {
+    None
+    /// The text of the clip is looked through for a secret.
+    Judged
+    /// The plugin has it.
+    Run
+    /// The same look at the answer, then for hosts that the text did not have, then its addresses.
+    Secrets
+    Hosts
+    Links
+    /// It can be fetched, or `why` says why there is nothing.
+    Done
+}
+
+/// The run there is, and the number of the last one.
+struct Made {
+    run: u64 = 0
+    is: Making = .None
+    why: str = ""
+    clip: i64 = 0
+    plugin: i64 = 0
+    turn: i64 = 0
+    action: str = ""
+    title: str = ""
+    label: str = ""
+    original: str = ""
+    text: str = ""
+    sensitive: bool = false
+    /// Where the next piece begins, and how many addresses there were before it.
+    at: u64 = 0
+    links: u64 = 0
+    hunt: yobu.base.HostHunt = yobu.base.HostHunt.new()
+    hosts: Vec<str> = []
+}
+fn Made.install(m: Made) -> yobu.base.Params { yobu.base.Params { plugin: .Some(m.plugin), turn: .Some(m.turn), action: m.action.clone() } }
+
+/// Whether this deadline is one of a run's.
+fn App.made_deadline(mut a: App, slot: u64) -> bool needs { Sys } {
+    if slot != AT_MADE { return false }
+    a.make_on() catch { yobu.base.Fault { why } => a.made_ends(why) }
+    true
+}
 
 /// Forgets the answer that waits, and ends the run that goes on.
-fn App.made_drop(mut _a: App) needs { Sys } {}
+fn App.made_drop(mut a: App) needs { Sys } {
+    if a.made.is == .None { return }
+    a.moved += a.made.original.len() + a.made.text.len()
+    a.made = Made { run: a.made.run }
+    a.timers.set(AT_MADE, .None)
+    a.runner.waiting.retain(|w| !(w.1 is .Text(_)))
+    let .Some((run, errand)) = std.mem.take(mut a.runner.now) else { return }
+    if errand is .Text(_) { run.stop(ENDED) }
+    a.runner.now = .Some((run, errand))
+    if errand is .Text(_) { a.runner.at = 0; a.plug_due() }
+}
 
 /// `run`: starts a tool on a clip and answers `yobu.base.RunStart` at once.
-fn App.made_start(mut _a: App, _p: yobu.base.Params) -> str needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+fn App.made_start(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails { yobu.base.Fault } {
+    a.made_drop()
+    let clip = clip_id(p)?
+    let (one, button, original) = a.made_fits(p, clip)?
+    a.made = Made { run: a.made.run + 1, is: .Judged, clip, plugin: one.plugin, turn: one.turn, action: button.id, title: (a.face(one) ?? return fail fault(CHANGED_PLUGIN)).name, label: button.label, original }
+    a.timers.set(AT_MADE, .Some(0))
+    std.json.encode(yobu.base.RunStart { run: a.made.run })
+}
+
+/// The plugin, its action and the text, if it may have that now. Asked before each step: any of it may be another by then.
+fn App.made_fits(mut a: App, p: yobu.base.Params, clip: i64) -> (yobu.store.Plugin, Button, str) needs { Sys } fails { yobu.base.Fault } {
+    let one = a.source_meant(p, .Actions)?
+    let .Some(face) = a.face(one) else { fail fault(CHANGED_PLUGIN) }
+    let .Some(at) = face.actions.find_index(|b| b.id == p.action) else { fail fault(CHANGED_PLUGIN) }
+    a.refresh()
+    if !a.config.clipboard.enabled { fail fault(OFF) }
+    if a.store.widen(clip)? > yobu.base.PLUG_TEXT { fail fault("The text is too long for a plugin.") }
+    let .Some(st) = a.store.payload(clip)? else { fail fault(NO_CLIP) }
+    // Also one that is not judged to its end yet.
+    if st.sensitive || a.unjudged.contains(clip) || a.judging.id == clip { fail fault(COVERED_CLIP) }
+    let kinds = face.actions[at].kinds.clone()
+    if !yobu.base.is_text_kind(st.kind) || !for_kind(kinds, st.kind, if st.kind == "code" { a.store.language(clip)? } else { "" }) { fail fault(NOT_FOR) }
+    let text = std.text.from_utf8_slice(st.bytes) catch { std.Malformed { .. } => fail fault(NOT_FOR) }
+    (one, face.actions[at].clone(), text)
+}
+/// Whether one of `kinds` is this kind. The shelf guesses a language that nobody has told yet, so that one is believed.
+fn for_kind(kinds: Vec<str>, kind: str, language: str) -> bool {
+    kinds.any(|k| k == kind || kind == "code" && k.starts_with("code/") && (language == "" || k == "code/$language"))
+}
+
+/// The next piece of what is to be looked at, and when all of it is, the next step.
+fn App.make_on(mut a: App) needs { Sys } fails { yobu.base.Fault } {
+    let until = std.sys.Clock.now() + MS
+    loop {
+        match a.made.is {
+            .Judged | .Secrets => {
+                let answer = a.made.is == .Secrets
+                let t = std.bytes.of_str(if answer { a.made.text } else { a.made.original })
+                let to = std.num.min(t.len(), a.made.at + yobu.base.piece_at(a.made.at))
+                let piece = t[a.made.at..to]
+                let found = yobu.base.piece_sensitive(piece, a.made.at)
+                if found && !answer { fail fault("This clip has something that looks like a secret, so no plugin gets it.") }
+                if found { a.made.sensitive = true }
+                if found || to == t.len() {
+                    a.made.at = 0
+                    if answer { a.made.is = .Hosts } else { a.made_run()?; return }
+                } else { a.made.at += yobu.base.next_piece(piece) }
+            }
+            .Hosts => if a.made.hunt.turn(a.made.original, a.made.text, SOME) is .Some(hosts) {
+                if hosts.len() > yobu.base.NEW_HOSTS { fail fault("The answer has links to too many new sites.") }
+                if !hosts.is_empty() { a.store.remember_hosts(hosts, a.made.title, wall_seconds())? }
+                a.made.hosts = hosts
+                a.made.is = .Links
+            }
+            .Links => if a.made_links()? { a.made_ends(""); return }
+            .None | .Run | .Done => return
+        }
+        if std.sys.Clock.now() >= until { break }
+    }
+    a.timers.set(AT_MADE, .Some(0))
+}
+
+/// Stores the next addresses, before anybody gets to see them. True when there are no more.
+fn App.made_links(mut a: App) -> bool needs { Sys } fails { yobu.base.Fault } {
+    let some: Vec<([u8; 16], str)> = []
+    let over = false
+    while some.len() < SOME {
+        let .Some(l) = yobu.base.next_address(a.made.text, a.made.at) else { over = true; break }
+        a.made.at = l.to
+        a.made.links += 1
+        if a.made.links > ADDRESSES { fail fault("The answer has too many links.") }
+        let url: str = a.made.text[l.from..l.to].clone()
+        some.push((yobu.base.link_key(url), yobu.base.url_host(url) ?? ""))
+        // Whoever copies it out of a text leaves the signs behind it.
+        let end = url.len()
+        while end > 0 && std.bytes.find_byte(b"\"'),.;:!?]}>", 0, 12, url.byte(end - 1)) < 12 { end -= 1 }
+        if end < url.len() { let bare: str = url[0..end].clone(); some.push((yobu.base.link_key(bare), yobu.base.url_host(bare) ?? "")) }
+    }
+    if !some.is_empty() { a.store.remember(some)? }
+    over
+}
+
+/// Gives the text to the plugin.
+fn App.made_run(mut a: App) needs { Sys } fails { yobu.base.Fault } {
+    let one = a.source_meant(a.made.install(), .Actions)?
+    let (image, digest) = a.image_of(one)?
+    let ask = Ask.run(image, digest, a.made.action, a.made.original)?
+    a.made.is = .Run
+    a.send(ask, .Text(a.made.run))
+}
 
 /// The tool has answered, or has not.
-fn App.made_done(mut _a: App, _run: u64, _reply: Reply) needs { Sys } {}
+fn App.made_done(mut a: App, run: u64, reply: Reply) needs { Sys } {
+    if run != a.made.run || a.made.is != .Run { return }
+    match reply {
+        .Text(text) => {
+            a.made.text = text.clone()
+            a.made.is = .Secrets
+            a.timers.set(AT_MADE, .Some(0))
+        }
+        .Failed(why) => {
+            let install = a.made.install()
+            a.made_ends(why)
+            // Neither what this system lacks nor a text that the tool is not for is its fault.
+            if !yobu.base.one_of([NOTHING, NO_START, OTHER, OLD_CPU], why) { a.plugin_failed(install) catch { yobu.base.Fault { why } => say(why) } }
+        }
+        _ => a.made_ends(BROKEN)
+    }
+}
+
+/// It can be fetched now, or nothing comes of it. The shelf is told either way.
+fn App.made_ends(mut a: App, why: str) needs { Sys } {
+    a.made.is = .Done
+    if why != "" { a.moved += a.made.text.len(); a.made.text = ""; a.made.why = why.clone() }
+    if !a.tell(yobu.base.Event { event: "ran", run: .Some(a.made.run) }) { a.made_drop() }
+}
+
+/// The run that the shelf means, if it is over and all of it is as it was.
+fn App.made_meant(mut a: App, p: yobu.base.Params) needs { Sys } fails { yobu.base.Fault } {
+    if a.made.is != .Done || p.run != .Some(a.made.run) { fail fault("This result is not there any more.") }
+    if a.made.why != "" { fail fault(a.made.why) }
+    let _ = a.made_fits(a.made.install(), a.made.clip)?
+}
 
 /// `run_result`: `yobu.base.RunResult` and both texts.
-fn App.made_result(mut _a: App, _p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+fn App.made_result(mut a: App, p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } {
+    a.made_meant(p)?
+    let m = a.made
+    let head = yobu.base.RunResult { run: m.run, title: m.title.clone(), label: m.label.clone(), original: m.original.len(), size: m.text.len(), sensitive: m.sensitive, hosts: m.hosts.clone() }
+    let both = std.bytes.Bytes.with_capacity(m.original.len() + m.text.len())
+    both.push_str(m.original)
+    both.push_str(m.text)
+    .Raw(std.json.encode(head), both.into_vec())
+}
 
-/// `run_end`: pastes or copies the answer, or drops it.
-fn App.made_end(mut _a: App, _i: u64, _p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } { fail yobu.base.not_built() }
+/// `run_end`: pastes or copies the answer, or drops it. It becomes a clip with the name of the plugin on it, unless it is the text it
+/// was made from. `active`: the person has uncovered it.
+fn App.made_end(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } {
+    if p.action == "drop" { if p.run == .Some(a.made.run) { a.made_drop() }; return .Data("null") }
+    if p.action != "paste" && p.action != "copy" { fail fault("invalid request") }
+    a.made_meant(p)?
+    if a.made.sensitive && p.active != .Some(true) { fail fault("This result looks like a secret. Show it first.") }
+    let id = a.made.clip
+    if a.made.text != a.made.original {
+        let bytes = std.bytes.of_str(a.made.text).view_of().to_vec()
+        let from = yobu.base.Source { id: "yobu", name: a.made.title.clone(), confidence: 1.0 }
+        let .Some(c) = capture_of(TEXT, bytes, yobu.base.PLUG_ANSWER, a.made.sensitive, from) else { fail fault(BROKEN) }
+        id = a.take_in(c, wall_seconds(), .Some(a.made.title.clone()))?
+    }
+    let out = a.action(i, yobu.base.Params { id: .Some("$id"), action: p.action.clone() })?
+    a.made_drop()
+    out
+}

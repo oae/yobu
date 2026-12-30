@@ -122,6 +122,7 @@ rtk proxy blood lint plugins
 rtk proxy scripts/build.sh
 rtk proxy scripts/build-test-plugins.sh
 rtk proxy blood test --timeout=20
+rtk proxy scripts/test-plugins.sh
 rtk proxy scripts/e2e.sh
 rtk bash -n install.sh uninstall.sh scripts/*.sh
 rtk git diff --check
