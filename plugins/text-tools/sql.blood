@@ -28,7 +28,7 @@ fn key_of(w: str) -> Key {
         "case" => .Case, "when" => .When, "else" => .Else, "end" => .Over, "with" => .With, "recursive" => .Recursive, "as" => .As, "create" => .Create, "table" => .Table
         "distinct" => .Distinct, "all" => .All, "top" => .Top, "grant" | "revoke" => .Grant, "begin" => .Begin, "into" => .Into
         "use" => .Use, "drop" => .Drop, "alter" => .Alter, "if" | "while" | "explain" | "describe" => .If
-        "declare" | "exec" | "execute" | "print" | "truncate" | "call" | "commit" | "rollback" | "raiserror" | "deallocate" | "waitfor" | "dbcc" => .Starts
+        "declare" | "exec" | "execute" | "print" | "truncate" | "call" | "commit" | "rollback" | "raiserror" | "deallocate" | "waitfor" | "dbcc" | "return" => .Starts
         "transaction" | "tran" | "work" | "isolation" | "read" | "deferred" | "immediate" | "exclusive" | "concurrent" => .Plain, "delimiter" | "stdin" => .Bad
         _ => .No
     }
@@ -57,6 +57,8 @@ struct Cursor {
     starts: bool = true, lines: bool = false
     /// So many lists are open, which are read sign by sign.
     lists: u64 = 0
+    /// Where the line that it is on ends.
+    line: u64 = 0
 }
 @derive(Copy)
 enum Read {
@@ -73,6 +75,7 @@ fn Sql.next(s: Sql, mut c: Cursor) -> Read {
     // What stands between two pieces.
     while c.i < s.t.len() && blank(s.t[c.i]) { if s.t[c.i] == '\n' { c.gap = if c.gap >= 2 && c.any { 3 } else { 2 } } else { c.gap = std.num.max(c.gap, 1) }; c.i += 1 }
     if c.i >= s.t.len() { return .Done }
+    if c.i >= c.line { c.line = s.line_end(c.i) }
     let got = s.take(c)
     let .One(p) = got else { return got }
     c.i = if p.sort == .Note { s.line_end(p.to) } else { p.to }
@@ -133,12 +136,23 @@ fn Sql.take(s: Sql, at: Cursor) -> Read {
     // A comment to the end of its line. `#` begins one, is a part of a name, or a sign.
     let note = c == '-' && next == '-'
     if c == '#' {
-        if gap >= 2 || next == 0 || blank(next) || next == '!' || next == '#' && !wordy(s.at(from + 2)) || next == '-' && s.at(from + 2) == '-' { note = true }
-        else if wordy(next) || next == '#' {
+        if gap >= 2 || next == 0 || blank(next) || next == '!' || next == '#' && !wordy(s.at(from + 2)) || next == '-' && s.at(from + 2) == '-' {
+            note = true
+            // `5 # ascii('a` is no comment for some, and a text goes on in the next line.
+            if gap < 2 && s.is_torn(from, at.line) { return .Refused }
+        } else if wordy(next) || next == '#' {
             let key = s.meant(last)
             if key != .From && key != .Join && key != .Into && key != .Table && key != .Update { return .Refused }
             while wordy(s.at(i)) || s.at(i) == '#' { i += 1 }
+            if key != .Table && s.is_comment(i, at.line) { return .Refused }
             return .One(Piece { sort: .Word, from, to: i, gap })
+        } else {
+            // `a#>>'{b}'` takes something out of `a`. Else it is a comment for some and a sign for others.
+            while s.at(i) == '>' || s.at(i) == '-' { i += 1 }
+            let k = i
+            while blank(s.at(k)) { k += 1 }
+            if i == from + 1 || s.at(k) != '\'' && s.at(k) != '$' || last.sort != .Word && last.sort != .Text && last.sort != .Close { return .Refused }
+            return .One(Piece { sort: .Sign, from, to: i, gap })
         }
     }
     if note {
@@ -168,14 +182,14 @@ fn Sql.take(s: Sql, at: Cursor) -> Read {
         let takes = c != '`' && (at.slashes || last.sort == .Word && gap == 0 && last.to - last.from == 1 && (s.t[last.from] | 32) == 'e')
         while i < s.t.len() {
             if s.t[i] == '\\' && takes { i += 2; continue }
-            if s.t[i] == c { if s.at(i + 1) != c { return .One(Piece { sort: .Text, from, to: i + 1, gap }) }; i += 1 }
+            if s.t[i] == c { if s.at(i + 1) != c { return if s.is_thrice(from, i + 1) { .One(Piece { sort: .Text, from, to: i + 1, gap }) } else { .Refused } }; i += 1 }
             i += 1
         }
         return .Open
     }
     if c == '$' {
         // `$tag$ any text $tag$`
-        while std.text.is_ascii_alnum(s.at(i)) || s.at(i) == '_' { i += 1 }
+        while std.text.is_ascii_alnum(s.at(i)) || s.at(i) == '_' || s.at(i) >= 0x80 { i += 1 }
         if s.at(i) == '$' && !std.text.is_ascii_digit(next) {
             let n = i + 1 - from
             i += 1
@@ -195,8 +209,15 @@ fn Sql.take(s: Sql, at: Cursor) -> Read {
     if c == ';' { return .One(Piece { sort: .End, from, to: i, gap }) }
     // Commands of the program that sends it, which go to the end of their line.
     if c == '\\' || gap >= 2 && c == '.' && std.text.is_ascii_alpha(next) || at.starts && (c == '@' || c == '!' || c == ':') { return .Refused }
+    if gap >= 2 && c == ':' && std.text.is_ascii_alpha(next) && s.is_colon(from, at.line) { return .Refused }
     // `[a name]`, `list[1]` or `[1, 2]`: nothing in it changes.
     if c == '[' {
+        // Behind a dot it is a name, whatever is in it.
+        if gap == 0 && last.sort == .Word && s.t[from - 1] == '.' {
+            while i < at.line && s.t[i] != ']' { i += 1 }
+            if i >= at.line || s.at(i + 1) == ']' { return .Refused }
+            return .One(Piece { sort: .Text, from, to: i + 1, gap })
+        }
         let first = i
         while blank(s.at(first)) { first += 1 }
         let quoted = false
@@ -207,18 +228,27 @@ fn Sql.take(s: Sql, at: Cursor) -> Read {
         return .One(Piece { sort: .Text, from, to: i + 1, gap })
     }
     if wordy(c) || c == '@' && (wordy(next) || next == '@') {
-        while wordy(s.at(i)) || s.at(i) == '@' || s.at(i) == '#' && s.at(i - 1) == '.' { i += 1 }
+        while wordy(s.at(i)) || s.at(i) == '@' && (wordy(s.at(i + 1)) || s.at(i + 1) == '@') || s.at(i) == '#' && s.at(i - 1) == '.' { i += 1 }
         // `a#` is a name for some, and for others a comment begins there.
         if s.at(i) == '#' && s.at(i + 1) != '>' { return .Refused }
-        if gap >= 2 && i - from == 2 && (c | 32) == 'g' && (s.t[from + 1] | 32) == 'o' && s.goes(i) {
+        if gap >= 2 && i - from == 2 && (c | 32) == 'g' && (s.t[from + 1] | 32) == 'o' && s.goes(i, at.line) {
             i = s.line_end(from)
             while blank(s.t[i - 1]) { i -= 1 }
+            // It has no end there.
+            if s.t[i - 1] != '/' && s.is_begun(from, i) { return .Refused }
             return .One(Piece { sort: .Alone, from, to: i, gap })
         }
-        if gap >= 2 && (at.starts || at.lines) && i - from < 10 && is_command(std.text.ascii_lower_str(std.text.from_utf8_lossy(s.t[from..i]))) { return .Refused }
+        if gap >= 2 && i - from < 10 {
+            let word = std.text.ascii_lower_str(std.text.from_utf8_lossy(s.t[from..i]))
+            if (at.starts || at.lines) && (is_command(word) || is_client(word)) { return .Refused }
+            // Many leave the end of a statement out. Behind a word that wants another one it is a name.
+            if is_command(word) && i < at.line && blank(s.t[i]) && (last.sort == .Text || last.sort == .Close || last.sort == .Word && (s.meant(last) is .No | .Starts)) { return .Refused }
+        }
         return .One(Piece { sort: .Word, from, to: i, gap })
     }
     if c == '/' && gap >= 2 && s.ends_line(i) { return .One(Piece { sort: .Alone, from, to: i, gap }) }
+    // A `-` at the end of a line only tells one program that the line goes on.
+    if c == '-' && (last.sort == .Comma || last.sort == .Open || last.sort == .Sign) && s.ends_line(i) { return .Refused }
     if c != ']' && c != '{' && c != '}' {
         while i < s.t.len() && among(s.t[i], "+-*/<>=~!%^&|?:#@") {
             let x = s.t[i]
@@ -232,18 +262,58 @@ fn Sql.take(s: Sql, at: Cursor) -> Read {
     .One(Piece { sort: .Sign, from, to: i, gap })
 }
 fn quotes(c: u8) -> bool { c == '\'' || c == '"' || c == '`' }
+/// Whether a text in three quotes, which some know, ends where one in single ones does.
+fn Sql.is_thrice(s: Sql, from: u64, to: u64) -> bool {
+    let c = s.t[from]
+    if to - from < 4 || s.t[from + 1] != c || s.t[from + 2] != c { return true }
+    // `''''` is a quote.
+    if to - from == 4 { return c == '\'' && !wordy(s.at(to)) }
+    let k = from + 3
+    while k + 3 <= to { if s.t[k] == c && s.t[k + 1] == c && s.t[k + 2] == c { return k + 3 == to }; k += 1 }
+    false
+}
+/// Whether a text or a comment that begins in this line goes on in the next one.
+fn Sql.is_torn(s: Sql, from: u64, to: u64) -> bool {
+    let (one, two) = (false, false)
+    for i in from..to { if s.t[i] == '\'' { one = !one } else if s.t[i] == '"' { two = !two } }
+    one || two || s.is_begun(from, to)
+}
+fn Sql.is_begun(s: Sql, from: u64, to: u64) -> bool { for i in from + 1..to { if s.t[i - 1] == '/' && s.t[i] == '*' { return true } }; false }
+/// Whether what stands from a `#` to the end of its line could be a comment: only then the next line goes on with a name.
+fn Sql.is_comment(s: Sql, from: u64, to: u64) -> bool {
+    let i = to
+    while i > from && blank(s.t[i - 1]) { i -= 1 }
+    if s.t[i - 1] == '(' { return false }
+    i = to
+    while blank(s.at(i)) { i += 1 }
+    let c = s.at(i)
+    if quotes(c) || c == '[' || c == '#' { return true }
+    if !wordy(c) { return false }
+    let k = i
+    while k < i + 14 && wordy(s.at(k)) { k += 1 }
+    let w = Piece { sort: .Word, from: i, to: k, gap: 0 }
+    !s.says(w, "go") && s.meant(w) == .No
+}
+/// `:r a.sql` and the like.
+fn Sql.is_colon(s: Sql, from: u64, line: u64) -> bool {
+    let i = from + 1
+    while i < line && std.text.is_ascii_alpha(s.t[i]) { i += 1 }
+    if i - from > 11 || i < line && !blank(s.t[i]) { return false }
+    match std.text.ascii_lower_str(std.text.from_utf8_lossy(s.t[from + 1..i])) { "r" | "setvar" | "connect" | "on" | "out" | "error" | "perftrace" | "listvar" | "serverlist" | "xml" | "exit" | "quit" | "reset" | "ed" | "help" => true, _ => false }
+}
+/// Other words that are one only where a statement begins.
+fn is_client(w: str) -> bool { match w { "clear" | "source" | "connect" | "conn" | "host" | "pause" | "exit" | "quit" => true, _ => false } }
 /// The first word of a line that a program for databases keeps for itself.
 fn is_command(w: str) -> bool {
     match w { "prompt" | "spool" | "rem" | "remark" | "whenever" | "define" | "undefine" | "column" | "accept" | "variable" | "ttitle" | "btitle" => true, _ => false }
 }
 /// Whether nothing stands behind a `go` but how often, and a comment.
-fn Sql.goes(s: Sql, from: u64) -> bool {
-    let end = s.line_end(from)
+fn Sql.goes(s: Sql, from: u64, end: u64) -> bool {
     let i = from
     while i < end && blank(s.t[i]) { i += 1 }
     while i < end && std.text.is_ascii_digit(s.t[i]) { i += 1 }
     while i < end && blank(s.t[i]) { i += 1 }
-    i >= end || s.t[i] == '-' && s.at(i + 1) == '-'
+    i >= end || s.t[i] == '-' && s.at(i + 1) == '-' || s.t[i] == '/' && s.at(i + 1) == '*'
 }
 fn Sql.ends_line(s: Sql, from: u64) -> bool { for i in from..s.line_end(from) { if !blank(s.t[i]) { return false } }; true }
 /// Whether this is `=` or one like it, which has a blank on both sides.
@@ -257,6 +327,8 @@ fn Sql.is_order(s: Sql, i: u64) -> bool {
     if i >= s.all.len() { return false }
     let p = s.piece(i)
     p.sort == .Sign && p.to - p.from == 1 && (s.t[p.from] == '<' || s.t[p.from] == '>') && !s.types
+        // `a<@b` is less than `@b`, or in `b`.
+        && s.at(p.to) != '@'
 }
 /// Whether this names a type that has others in `< >`.
 fn Sql.is_type(s: Sql, p: Piece) -> bool {
@@ -313,6 +385,7 @@ struct Room {
 @derive(Copy, Eq)
 enum Fresh { No, New, Under }
 const WIDE: u64 = 72
+const LONGEST: u64 = 4_000_000
 
 fn Sql.key(s: Sql, i: u64) -> Key { if i < s.all.len() { s.all[i].key } else { .No } }
 fn Sql.sort(s: Sql, i: u64) -> Sort { if i < s.all.len() { s.all[i].sort } else { .End } }
@@ -446,6 +519,8 @@ fn Sql.lay(s: Sql) -> std.bytes.Bytes {
     let apart = false
     let own: u64 = 0
     for i in 0..s.all.len() {
+        // No answer may be as long. Many lines deep in brackets are.
+        if out.len() > LONGEST { return out }
         let p = s.piece(i)
         let was = if i > 0 { s.piece(i - 1) } else { Piece { sort: .Open, from: 0, to: 0, gap: 0 } }
         let r = rooms[rooms.len() - 1]
@@ -568,6 +643,7 @@ pub fn sql_lines(text: str) -> str fails { Failed } {
     }
     if !(plain is .Done) || !s.all.any(|p| p.sort == .Word) || !s.pair() { fail Failed {} }
     let made = s.lay()
+    if made.len() > LONGEST { fail Failed {} }
     if !(s.same(Sql { t: made.view_of().to_vec() }, slashes) is .Done) { fail Failed {} }
     let out = std.text.from_utf8_slice(made.view_of()) catch { std.Malformed { .. } => fail Failed {} }
     ended(text, out)
