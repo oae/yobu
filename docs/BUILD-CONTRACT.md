@@ -862,6 +862,11 @@ open a new one comes in at the end where there is room for it, else with the nex
   (`App.foot_says`); a click there means the item that was drawn. What an application offers has a box of its own (`App.lay_menu`), and a
   sheet or a question has all below the field (`Spot.over_rows`). Two things have to be read before Enter, and nothing lies over them
   here: where the entry of an application is from (`App.app_strip`), and all of what somebody else wrote (`App.line_whole`), else Enter shows it whole first.
+- The small shelf can be carried (`carry.blood`): with the button down on its upper edge, or on anything above its rows and in its last line
+  once the pointer has gone 6 px with it. Rows are pulled to roll, and what is written in the field to mark it. Only the margins of its
+  window change, once in a frame (`Stage.carry`). Where the pointer is in a window that moves means nothing by itself, so it is counted
+  from where the window was when the compositor said so: `Stage.present` asks after each such frame, and until the answer comes the old
+  place counts. It stays on its screen as a whole. Esc takes it back, and the next time it opens beside the pointer again.
 - `shape = "launcher"` makes it a search field of 816 by 72 in the middle of the screen (`Form.Centre`, `centre.blood`, `side.blood`), over all
   sources unless `opens_with` names one. The first letter, the key down or another source opens it downwards to `rows` rows (4 to 10, 6 by
   itself, fewer on a low screen) with a preview of the chosen one beside them, and it stays so until it closes (`App.tall`,

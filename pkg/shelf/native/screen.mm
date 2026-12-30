@@ -278,10 +278,12 @@ static void end_win(Win *w) {
 // ---------------------------------------------------------------------------------------------------------------- the mouse
 
 static u32 hand;
-static NSCursor *cursor() { return hand == 4 ? NSCursor.pointingHandCursor : hand == 9 ? NSCursor.IBeamCursor : hand == 26 ? NSCursor.resizeLeftRightCursor : hand == 27 ? NSCursor.resizeUpDownCursor : NSCursor.arrowCursor; }
+static NSCursor *cursor() { return hand == 4 ? NSCursor.pointingHandCursor : hand == 9 ? NSCursor.IBeamCursor : hand == 26 ? NSCursor.resizeLeftRightCursor : hand == 27 ? NSCursor.resizeUpDownCursor : hand == 16 ? NSCursor.openHandCursor : hand == 17 ? NSCursor.closedHandCursor : NSCursor.arrowCursor; }
 static void moved(Win *w, NSEvent *e) {
     u32 p = first(POINTER); if (!p) return;
-    NSPoint q = [w->view convertPoint:e.locationInWindow fromView:nil]; double x = q.x - w->left, y = q.y - w->top;
+    // An event may be from before the window went to where it is now. Only where the pointer was on the screen counts.
+    CGPoint g = e.CGEvent ? CGEventGetLocation(e.CGEvent) : CGPointMake(e.locationInWindow.x + w->h.frame.origin.x, ground() - e.locationInWindow.y - w->h.frame.origin.y);
+    NSPoint q = [w->view convertPoint:NSMakePoint(g.x - w->h.frame.origin.x, ground() - g.y - w->h.frame.origin.y) fromView:nil]; double x = q.x - w->left, y = q.y - w->top;
     if (!w->hover) { w->hover = true; Say(p, 0).n(++count).n(w->s->id).f(x).f(y); } else Say(p, 2).n(ms(e.timestamp)).f(x).f(y);
     Say(p, 5);
 }

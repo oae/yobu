@@ -160,7 +160,7 @@ fn App.end_pull(mut a: App, deep: f64) needs { Sys } fails { std.os.Errno } {
 }
 /// Before a frame: the window grows with the first one, so that what is pulled out of the edge has a place.
 fn App.step_size(mut a: App, now: u64, dt: f64) needs { Sys } fails { std.os.Errno } {
-    let to = if a.hand.at == .Size || a.hand.down == .Size || a.size.on { 1.0 } else { 0.0 }
+    let to = if a.hand.at == .Size || a.hand.down == .Size || a.size.on || a.on_grip(a.hand.x, a.hand.y) && !a.hand.quiet || a.hand.down == .Carry { 1.0 } else { 0.0 }
     a.size.lit.to = to
     a.size.lit.step(dt)
     if !a.size.on { return }
@@ -224,14 +224,15 @@ fn App.draw_corners(mut a: App) needs { Sys } fails { std.os.Errno } {
     }
 }
 
-/// The mark on the strip, and while the pointer is there a line along the edge. While it is pulled the field says how deep it is.
+/// The mark on the strip, also on that where a small shelf is held, and while the pointer is there a line along the edge. While it is pulled the field says how deep it is.
 fn App.lay_size(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno } {
-    if a.unasked || a.spot.floats() { return }
+    if a.unasked || a.spot.launches() { return }
+    let small = a.spot.floats()
     let s = a.spot
     let b = s.body
     let t = a.look.theme
     let lit = a.size.lit.at
-    let (w, h) = if s.side { (MARK_H, MARK_W) } else { (MARK_W, MARK_H) }
+    let (w, h) = if s.side && !small { (MARK_H, MARK_W) } else { (MARK_W, MARK_H) }
     let mark = a.size.mark
     // Whole parts of the way only: each is a drawing.
     let share = (lit * 8.0).round() / 8.0
@@ -242,7 +243,7 @@ fn App.lay_size(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno
         a.s.finish(k, mut mark, w, h)
         a.size.painted = color
     }
-    let in_edge = 5.0
+    let in_edge = if small { 4.0 } else { 5.0 }
     let (x, y): (f64, f64) = match s.edge {
         .Bottom => (b.x + (b.w - w) / 2.0, b.y + in_edge)
         .Top => (b.x + (b.w - w) / 2.0, b.y + b.h - in_edge - h)
@@ -250,9 +251,10 @@ fn App.lay_size(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno
         .Left => (b.x + b.w - in_edge - w, b.y + (b.h - h) / 2.0)
     }
     let over = std.num.max(std.num.max(a.report.show.at, a.full.show.at), a.chooser.show.at)
-    let shows = if a.limits() is .Some(d) && d.least < d.most { 1.0 - over } else { 0.0 }
+    let shows = if small { 1.0 } else if a.limits() is .Some(d) && d.least < d.most { 1.0 - over } else { 0.0 }
     let _ = a.put(mut mark, x + dx, y + dy, shows)
     a.size.mark = mark
+    if small { return }
 
     let line = a.size.line
     if lit > 0.0 {

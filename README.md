@@ -88,7 +88,8 @@ computer only, and [can do no more than you allow](#threads-of-t3-code).
 ## Make it yours
 
 **Three shapes**: a shelf at any edge of the screen, a small list beside the mouse, or a launcher in the middle. Drag its edge to make it
-larger or smaller, and choose what it opens with, which shortcut opens it, and on which screen.
+larger or smaller, pull the small list to where it is not in the way, and choose what it opens with, which shortcut opens it, and on which
+screen.
 
 | At the right edge | Settings | Every part can be switched off |
 |---|---|---|

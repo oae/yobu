@@ -528,7 +528,7 @@ static void heard(u32 id, u32 op, const u32 *a, u32 n) {
         case SCALING: if (op == 1) obj(arg(0)) = { SCALER, obj(arg(1)).p }; break;
         case SCALER: if (op == 0) gone(id); break;
         case SHAPES: if (op == 1) obj(arg(0)) = { SHAPE, nullptr }; break;
-        case SHAPE: if (op == 1) { hand = arg(1); cursor = LoadCursorW(nullptr, hand == 4 ? IDC_HAND : hand == 9 ? IDC_IBEAM : hand == 26 ? IDC_SIZEWE : hand == 27 ? IDC_SIZENS : IDC_ARROW); POINT p; HWND h; if (GetCursorPos(&p) && (h = WindowFromPoint(p)) && GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId()) SetCursor(cursor); } break;
+        case SHAPE: if (op == 1) { hand = arg(1); cursor = LoadCursorW(nullptr, hand == 4 ? IDC_HAND : hand == 9 ? IDC_IBEAM : hand == 26 ? IDC_SIZEWE : hand == 27 ? IDC_SIZENS : hand == 16 || hand == 17 ? IDC_SIZEALL : IDC_ARROW); POINT p; HWND h; if (GetCursorPos(&p) && (h = WindowFromPoint(p)) && GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId()) SetCursor(cursor); } break;
         case GRABS: if (op == 0) obj(arg(0)) = { GRAB, nullptr }; break;
         case GRAB:
             if (op == 0) obj(id).p = obj(arg(0)).p;

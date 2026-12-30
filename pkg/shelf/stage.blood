@@ -18,6 +18,8 @@ pub enum Input {
     Commit { text: str }
     Preedit { text: str }
     Move { root: u32, x: f64, y: f64 }
+    /// The same while the window goes along with the pointer (`Stage.follow`): where that is on the screen.
+    Carry { root: u32, x: f64, y: f64 }
     Leave { root: u32 }
     Down { root: u32, button: u32, x: f64, y: f64 }
     Up { root: u32, button: u32, x: f64, y: f64 }
@@ -32,7 +34,7 @@ pub enum Input {
 }
 
 @derive(Copy)
-enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, Buffer, Scale, Grab, WmBase, XdgSurface, Toplevel, Feedback, Device, Offer, Source, Heard, Token, Extent }
+enum Obj { Registry, Output, Seat, Pointer, Keyboard, Ime, Shell, Layer, Frame, Buffer, Scale, Grab, WmBase, XdgSurface, Toplevel, Feedback, Device, Offer, Source, Heard, Token, Extent, Went }
 
 /// Its size is in the units of the windows, which are larger than its pixels where everything is scaled.
 pub struct Screen { pub id: u32, priv global: u32, priv extent: u32 = 0, pub name: str = "", pub hz: f64 = 60.0, pub w: f64 = 1920.0, pub h: f64 = 1080.0 }
@@ -65,6 +67,12 @@ pub struct Sheet {
     priv thick: f64 = 0.0
     priv room: f64 = 0.0
     priv side: bool = false
+    /// Where a floating window is on its screen, by what the compositor has done so far.
+    pub at_x: f64 = 0.0
+    pub at_y: f64 = 0.0
+    /// Its place goes to the compositor with the next frame, and the pointer is told by the screen meanwhile.
+    priv goes: bool = false
+    priv follows: bool = false
     pub scale: f64 = 1.0
     /// How often the screen it is on shows a frame.
     pub hz: f64 = 60.0
@@ -108,6 +116,8 @@ pub struct Sketch { pub pen: Pen, priv slab: u64, priv w: i32, priv h: i32 }
 pub struct Stage {
     pub c: yobu.wire.Conn
     priv registry: u32 = 0
+    /// Where a window was sent, each with what the compositor answers when it is there.
+    priv trips: Vec<(u32, f64, f64)> = []
     priv kinds: Map<u32, Obj> = Map.new()
     /// The window an object belongs to.
     priv owner: Map<u32, u32> = Map.new()
@@ -370,6 +380,17 @@ fn Stage.handle(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) needs { yobu
             if s.sheet_at(root) is .Some(i) { s.sheets[i].waiting = false; s.sheets[i].asked = (if age < 100 { now - age } else { now }) * 1000000; out.push(.Frame { root }) }
         }
         .Heard => { s.forget(e.obj); out.push(.Heard) }
+        .Went => {
+            s.forget(e.obj)
+            // What it says of the pointer from now on is counted from there.
+            for n in 0..s.trips.len() {
+                let (mark, x, y) = s.trips[n]
+                if mark != e.obj { continue }
+                if s.sheet_at(root) is .Some(i) { s.sheets[i].at_x = x; s.sheets[i].at_y = y }
+                s.trips.retain(|t| t.0 != mark)
+                break
+            }
+        }
         .Token => if e.op == 0 { s.token = s.c.arg_text(e, 0); s.c.plain(e.obj, 4); s.forget(e.obj) }
         .Buffer => {
             if s.slab_of(e.obj) is .Some(i) { s.slabs[i].lent = false }
@@ -445,7 +466,7 @@ fn Stage.devices(mut s: Stage, caps: u32) {
     }
 }
 
-/// 1 the arrow, 4 the hand, 9 the text bar.
+/// 1 the arrow, 4 the hand, 9 the text bar, 16 and 17 the hand that takes and holds.
 pub fn Stage.point_with(mut s: Stage, shape: u32) {
     if s.cursor == shape || s.shape == 0 || s.hover == 0 { return }
     s.cursor = shape
@@ -474,7 +495,7 @@ fn Stage.point(mut s: Stage, e: yobu.wire.Ev, mut out: Vec<Input>) {
     } else if e.op == 2 {
         s.px = s.c.arg_fixed(e, 1)
         s.py = s.c.arg_fixed(e, 2)
-        out.push(.Move { root: s.hover, x: s.px, y: s.py })
+        if s.sheet(s.hover) is .Some(w) && w.follows { out.push(.Carry { root: s.hover, x: w.at_x + s.px, y: w.at_y + s.py }) } else { out.push(.Move { root: s.hover, x: s.px, y: s.py }) }
     } else if e.op == 3 {
         s.clips.serial = s.c.arg(e, 0)
         let button = s.c.arg(e, 2)
@@ -679,9 +700,22 @@ pub fn Stage.float(mut s: Stage, screen: u32, r: Rect, body: Rect) -> u32 {
     s.c.u32(2)
     s.c.end()
     s.take_area(root, body)
-    s.adopt(Sheet { root, role })
+    s.adopt(Sheet { root, role, at_x: r.x, at_y: r.y })
     root
 }
+
+/// The floating window goes to another place with the next frame.
+pub fn Stage.carry(mut s: Stage, root: u32, x: f64, y: f64) {
+    let .Some(i) = s.sheet_at(root) else { return }
+    s.c.begin(s.sheets[i].role, 3)
+    let margins: [f64; 4] = [y, 0.0, 0.0, x]
+    for m in margins { s.c.i32(m.to_i32()) }
+    s.c.end()
+    s.trips.push((0, x, y))
+    s.sheets[i].goes = true
+}
+/// Whether the pointer is told by its place on the screen. In the window it means nothing while that moves.
+pub fn Stage.follow(mut s: Stage, root: u32, on: bool) { if s.sheet_at(root) is .Some(i) { s.sheets[i].follows = on } }
 
 /// The docked window gets another size with the next frame, together with everything that is placed for that: `deep` for the shelf, and
 /// room for one of `most`. For the lower and the right edge that room comes before the shelf, and what is placed counts from there.
@@ -1169,4 +1203,13 @@ pub fn Stage.present(mut s: Stage, root: u32) {
     s.sheets[i].unseen = 0
     for n in std.mem.take(mut s.going) { s.unmake(n) }
     s.c.plain(root, 6)
+    // Its answer comes when the window is there.
+    if s.sheets[i].goes {
+        s.sheets[i].goes = false
+        let mark = s.c.sync()
+        s.kinds.insert(mark, .Went)
+        s.owner.insert(mark, root)
+        let last = s.trips.len() - 1
+        s.trips[last].0 = mark
+    }
 }

@@ -1,0 +1,77 @@
+/// The small shelf is carried to another place: held anywhere above its rows or in its last line. Only its window moves, once in a frame,
+/// and nothing on it is drawn again. The next time it opens beside the pointer as always.
+namespace yobu.shelf
+
+const UNHELD: (f64, f64) = (0.0, 0.0)
+pub struct Carry {
+    /// It has left its place. Before that the hand may shake.
+    pub on: bool = false
+    /// Where the pointer took it, and where its window was then, both on the screen.
+    from: (f64, f64) = UNHELD
+    start: (f64, f64) = UNHELD
+    /// Where its window goes with the next frame.
+    pub to: Option<(f64, f64)> = .None
+}
+
+fn App.can_carry(a: App) -> bool { a.open && a.ready && !a.unasked && a.spot.form == .Beside && !a.launch.busy }
+/// Whether that place is on its upper edge, above everything else.
+fn App.on_grip(a: App, x: f64, y: f64) -> bool {
+    let b = a.spot.body
+    a.can_carry() && rect(b.x, b.y, b.w, SMALL_IN).has(x, y)
+}
+/// Whether it can be held there as well: all above the rows and all of the last line. The rows are pulled to roll, and what is written in
+/// the field to mark it.
+fn App.is_hold(a: App, x: f64, y: f64) -> bool {
+    if !a.can_carry() || a.report.open || a.full.open || a.chooser.open || a.quiz.open || a.acts.id != "" || !a.spot.body.has(x, y) { return false }
+    if a.query.text != "" && a.field_at().has(x, y) { return false }
+    y < a.spot.list.y || y >= a.spot.foot.y
+}
+/// A button there is a click until the pointer has gone so far with it.
+const PULLS: f64 = 6.0
+/// The pointer moved with the button down on something else than the edge. True when that carries the shelf now.
+fn App.begins_carry(mut a: App) -> bool {
+    if a.hand.down == .Nothing || a.hand.down is .Card(_) || (a.hand.x - a.hand.from_x).abs() <= PULLS && (a.hand.y - a.hand.from_y).abs() <= PULLS || !a.is_hold(a.hand.from_x, a.hand.from_y) { return false }
+    let (x, y) = (a.hand.x, a.hand.y)
+    a.hand.x = a.hand.from_x
+    a.hand.y = a.hand.from_y
+    a.hand.down = .Carry
+    a.hand.at = .Carry
+    // What was pressed is no click any more.
+    a.held = Held {}
+    a.down_carry()
+    a.carried(a.carry.start.0 + x, a.carry.start.1 + y)
+    true
+}
+
+fn App.down_carry(mut a: App) {
+    let .Some(w) = a.s.sheet(a.root) else { return }
+    a.carry = Carry { from: (w.at_x + a.hand.x, w.at_y + a.hand.y), start: (w.at_x, w.at_y) }
+    a.s.follow(a.root, true)
+}
+/// The pointer is at `x`, `y` of the screen. All of the shelf stays on it.
+fn App.carried(mut a: App, x: f64, y: f64) {
+    if a.hand.down != .Carry { return }
+    let (dx, dy) = (x - a.carry.from.0, y - a.carry.from.1)
+    if !a.carry.on && dx.abs() <= STARTS && dy.abs() <= STARTS { return }
+    if !a.carry.on { a.carry.on = true; a.s.point_with(17) }
+    a.carry_to(a.carry.start.0 + dx, a.carry.start.1 + dy)
+}
+fn App.carry_to(mut a: App, x: f64, y: f64) {
+    let b = a.spot.body
+    for s in a.s.screens { if s.name == a.screen {
+        a.carry.to = .Some((std.num.clamp(x.round(), -b.x, std.num.max(s.w - b.x - b.w, -b.x)), std.num.clamp(y.round(), -b.y, std.num.max(s.h - b.y - b.h, -b.y))))
+        a.dirty = true
+    } }
+}
+/// It is let go. `back`: Esc, or the button was lost, and it is where it was.
+fn App.end_carry(mut a: App, back: bool) {
+    if a.hand.down != .Carry { return }
+    a.hand.down = .Nothing
+    if back && a.carry.on { a.carry_to(a.carry.start.0, a.carry.start.1) }
+    a.carry.on = false
+    a.s.follow(a.root, false)
+}
+/// Before a frame.
+fn App.step_carry(mut a: App) {
+    if std.mem.take(mut a.carry.to) is .Some(p) { a.s.carry(a.root, p.0, p.1) }
+}
