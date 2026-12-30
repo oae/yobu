@@ -1,6 +1,6 @@
 # Yobu on Windows
 
-For Windows 10 and 11 on a PC with a 64-bit Intel or AMD processor of the last ten years (AVX2). `Yobu-Setup.exe` is all
+Yobu finds what you copied, starts applications and picks emoji, from one shortcut: [what it can do](../README.md). For Windows 10 and 11 on a PC with a 64-bit Intel or AMD processor of the last ten years (AVX2). `Yobu-Setup.exe` is all
 you need. It wants no administrator and no other program. There is no release yet: until then it is with the newest run of
 [CI](https://github.com/oae/yobu/actions/workflows/ci.yml?query=branch%3Amain), as the artifact `Yobu-Setup`, for whoever is signed in to GitHub.
 

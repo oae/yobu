@@ -1,6 +1,6 @@
 # Themes for Yobu
 
-A theme changes the colours of the shelf and of the settings window. You need two colours to make one: the ground, and
+A theme changes the colours of Yobu: of the shelf, the list beside the mouse, the launcher and the settings window. You need two colours to make one: the ground, and
 the colour of what is chosen. Yobu works out all the others, so that everything can be read.
 
 You do not have to know anything about programming. A theme is a small text file, and this guide shows every step.
@@ -695,7 +695,7 @@ Copy this text to your assistant and write what you want in the first line. Then
 shelf shows a card with **Use this theme**.
 
 ```text
-Make a theme for the clipboard program Yobu. What I want: WRITE IT HERE, for example "a
+Make a theme for the launcher and clipboard history Yobu. What I want: WRITE IT HERE, for example "a
 rainy forest at dawn".
 
 Answer with one JSON object in a code block and nothing else. The rules:

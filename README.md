@@ -1,57 +1,108 @@
-# Yobu
+<p align="center"><img src="assets/yobu.svg" width="88" alt=""></p>
+<h1 align="center">Yobu</h1>
+<p align="center"><b>One shortcut for what you copied, what you want to start, and what your agents ask.</b><br>
+Linux · Windows · Mac</p>
 
-Yobu is a fast, secure clipboard shelf for Hyprland. It is written in [Blood](https://github.com/anomalyco/blood),
-a pre-alpha language, and builds with exactly version 0.0.26 of its compiler. Expect rough edges there, not in how
-your clipboard is stored: that is SQLCipher.
+![Typing "mail" finds a copied text, an emoji and an application, and Enter starts it. Typing "sunset" finds a picture by the words in it.](docs/media/launcher.webp)
 
-![The shelf at the bottom edge](assets/shelf.webp)
+Press the shortcut and type. Yobu searches everything you copied, your applications, every emoji and your own lists at once, shows what it
+found, and Enter does the right thing: a text is pasted into the window you came from, an application starts, an emoji lands where you
+were writing. It opens in about 5 milliseconds and takes 8.5 MB while it waits.
 
-| Search, also in the text of images | At the right edge | Settings |
+What you copy is encrypted and stays on your computer. Yobu goes online for nothing unless you switch it on.
+
+All films here are the program itself, with made-up clips and applications.
+
+- [Find what you copied](#find-what-you-copied)
+- [Start applications](#start-applications)
+- [Write with emoji](#write-with-emoji-and-your-own-lists)
+- [Keep secrets covered](#keep-secrets-covered)
+- [Answer your agents](#answer-your-agents)
+- [Make it yours](#make-it-yours)
+- [How fast it is](#how-fast-it-is)
+- [Install](#install) and [Keys](#keys)
+
+## Find what you copied
+
+![The shelf at the bottom edge: typing "sunset" finds a screenshot of a timetable by its text, and Enter pastes it into a note.](docs/media/shelf.webp)
+
+Text, links, pictures, code, colours, files, rich text, e-mail addresses and phone numbers, each on a card that shows what it is.
+
+- **Search reads your pictures.** The text and the things in them are recognised on your computer, by models inside the program.
+  `ocr:query` and `object:query` search only those.
+- **Code looks like code**: its language is recognised, and it is coloured.
+- **Paste goes straight back** to the window you came from, `Ctrl+1` to `9` for the first nine. Favourites stay for good.
+- **You see where it came from**: the application, never the title of a window or document. A screenshot that comes through swappy or
+  satty is called one, and carries the application below that tool.
+- **Links can show their title and picture**, if you allow it.
+- Something too large leaves a placeholder that goes after 24 hours.
+
+## Start applications
+
+![Typing "atlas" finds the application Little Atlas, Ctrl+K shows what else it offers, and Enter opens "Plan a journey".](docs/media/apps.webp)
+
+The ones you use most stand first. Say once in the settings, under Plugins, that Yobu may show them. `Ctrl+K` shows what else an application offers, a new window or a new message for example, and starts
+it right there. On Linux you also see which ones were changed by you or lie only in your own folder, so nothing slips in unseen.
+
+## Write with emoji and your own lists
+
+![The small shelf beside the mouse: one Enter pastes a text, then ":" and "sun" find an emoji.](docs/media/cursor.webp)
+
+`:` as the first letter goes to the emoji, all of them, found by name in English and Turkish.
+Signs, snippets, whatever you paste often comes as a [list of your own](docs/LISTS.md): a plain file with one entry a line. Yobu shows
+it to you before it is used, and nothing in it runs.
+
+## Keep secrets covered
+
+![Ctrl+H hides a clip, and shows it again. A password was covered by itself.](docs/media/hide.webp)
+
+- What a password manager marks is **never stored**, as the apps of KeePassXC, 1Password and Bitwarden do. The same goes for every
+  copy from a private window of Firefox or Chromium.
+- What looks like a password, a key or a card number is **covered by itself**. A search does not find it.
+- `Ctrl+H` **hides anything else** you would rather not have on the screen.
+- The history is **encrypted**, with SQLCipher and a key that your system keeps. Without that key it stays in memory only, and Yobu says so:
+  it never writes a plain file.
+
+[Security](docs/SECURITY.md) has all of it, also what Yobu cannot do.
+
+## Answer your agents
+
+![Threads of T3 Code that wait for an answer. One is opened, an option chosen and sent.](docs/media/answer.webp)
+
+If you work with coding agents in [T3 Code](https://github.com/pingdotgg/t3code), their threads are here too: which ones wait for you, which
+ones work, and what they ask. Answer on the card and get back to what you were doing. It is off until you sign in, talks to T3 Code on this
+computer only, and [can do no more than you allow](#threads-of-t3-code).
+
+## Make it yours
+
+**Three shapes**: a shelf at any edge of the screen, a small list beside the mouse, or a launcher in the middle. Drag its edge to make it
+larger or smaller, and choose what it opens with, which shortcut opens it, and on which screen.
+
+| At the right edge | Settings | Every part can be switched off |
 |---|---|---|
-| ![Searching for a word](assets/search.webp) | ![The shelf at the right edge](assets/right.webp) | ![The settings window](assets/settings.webp) |
+| ![The shelf at the right edge](docs/media/right.webp) | ![The page General of the settings](docs/media/settings.webp) | ![The page Plugins of the settings](docs/media/plugins.webp) |
 
-These are screenshots of the program itself in Hyprland, with made-up clips.
+**Seven themes that also move in their own way**, Ocean like a tide and Ember like a glow:
 
-## What it does
+![The shelf opens and closes in each of the seven themes](docs/media/themes.webp)
 
-- Keeps text, links, images, code, colours, emoji, files, rich text, e-mail addresses and phone numbers in an
-  encrypted history, and shows them as cards on a shelf at any edge of the screen,
-  in a small list next to the mouse cursor, or as a launcher in the middle of the screen: one field that searches
-  clips, applications and emoji together, with a preview of the chosen result.
-- Searches everything but covered clips, including text and objects found inside images. `ocr:query` and
-  `object:query` search only those.
-- Copies, pastes straight into the window you came from, opens links, and keeps favourites for good.
-- Recognises code languages, reads text in images and finds objects offline, with models inside the program.
-- Shows which application a copy came from, never a window or document title. A screenshot that comes through swappy
-  or satty is called one and carries the application below that tool.
-- Skips password managers, and whatever a program marks as not to be stored, as KeePassXC, 1Password and Bitwarden do
-  with passwords, and Firefox and Chromium with those and with every copy from a private window.
-- Hides what looks like a secret and what you hide yourself: covered on the shelf, and not found by a search.
-- Turns anything too large into a placeholder that expires after 24 hours.
-- Has every emoji beside the clipboard, found by name in English and Turkish (the cards show the English one), and takes
-  [lists of your own](docs/LISTS.md): signs, snippets, whatever you paste often. Yobu asks before it uses one, and nothing
-  in a list runs.
-- Searches all of them at once in a place of its own, "Search all": the clipboard, the emoji, your lists and applications take turns,
-  in the order you choose in the settings.
-- Lets you switch each part off: the clipboard, the emoji, reading pictures, looking links up.
-- Without a key from the Secret Service it keeps history in memory only and says so. It never writes a plain database.
+Each has a light and a dark side, and the shelf can follow the desktop, or the wallpaper's colours where Caelestia makes them. **Quiet** in the
+settings gives all of them the plain motion of Yobu. To use another theme, made for Yobu, T3 Code or VS Code, copy it anywhere: its card has a
+button for that.
 
-## Five small programs
+Your own needs two colours, and Yobu works out the rest so that everything can be read:
 
-| Program | Runs | Job |
-|---|---|---|
-| `yobu` | always, and as the command line tool | capture, encrypted history, search, tray |
-| `yobu-shelf` | from opening until a minute after closing | draws the shelf and the settings window |
-| `yobu-lens` | while there is an image or code to look at | decodes images, runs the models |
-| `yobu-link` | for one link, or while the shelf shows your threads, and only if you allow it | fetches a link's title and picture, or asks T3 Code on this computer |
-| `yobu-plug` | for one plugin | runs its code on what it is given, without files, network or anything else |
+```json
+{ "yobu": 1, "name": "Midnight Lemon", "dark": { "canvas": "#15151f", "accent": "#ffd24a" } }
+```
 
-See [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md) and the [plugin SDK](docs/PLUGIN-SDK.md).
+[The guide](docs/THEMES.md) shows how to make one, step by step, and [the specification](docs/THEME-SPEC.md) has every
+rule.
 
-## Compared with the first version
+## How fast it is
 
-Yobu began as a Rust daemon with a Quickshell interface. Medians of both versions in the same test setup (Ryzen
-desktop, nested Hyprland at 5120x2160 and 165 Hz, made-up history of 1000 clips unless noted):
+Yobu began as a clipboard shelf in Rust, with a Quickshell interface. Today it does more, in less. Medians of both versions in the same test setup
+(Ryzen desktop, nested Hyprland at 5120x2160 and 165 Hz, made-up history of 1000 clips unless noted):
 
 | | Rust and Quickshell | Blood |
 |---|---|---|
@@ -73,9 +124,21 @@ When the shelf program is not running yet, which is the case a minute after the 
 about 28 ms. Reading takes longer the more text there is: about 15 s for a 4K screen full of small letters, which has five
 times as much.
 
+`yobu smooth` counts how smooth it is on your computer while you use it, and says where the time went.
+
 ## Install
 
-Arch Linux packages, for building and for running:
+| | |
+|---|---|
+| **Linux** | Made for Hyprland. `./install.sh`, see below. |
+| **Windows 10 and 11** | One file, `Yobu-Setup.exe`, without administrator rights: [Yobu on Windows](docs/WINDOWS.md). |
+| **Mac** with Apple's chip, macOS 14 or later | An application like any other: [Yobu on a Mac](docs/MAC.md). |
+
+There is no release yet, so it is built from here, or taken from the newest run of
+[CI](https://github.com/oae/yobu/actions/workflows/ci.yml?query=branch%3Amain). Yobu is written in [Blood](https://github.com/anomalyco/blood), a
+pre-alpha language, and builds with exactly version 0.0.26 of its compiler. Expect rough edges there, not in how your history is stored.
+
+On Linux it takes these packages (their names on Arch), for building and for running:
 
 ```text
 base-devel git clang lld cmake ninja curl python openssl cairo pango libxkbcommon xdg-utils
@@ -90,9 +153,6 @@ and a Secret Service such as `gnome-keyring`. Then:
 If Blood 0.0.26 is missing, the installer says how to get it. The first build also downloads and builds
 [ncnn](https://github.com/Tencent/ncnn), pinned by checksum. [Installation](docs/INSTALL.md) lists every file it
 touches, how it replaces the older Rust version, and how to remove it.
-
-On Windows 10 and 11 one file installs it: [Yobu on Windows](docs/WINDOWS.md). On a Mac with Apple's chip it is an application like any
-other: [Yobu on a Mac](docs/MAC.md).
 
 Useful commands:
 
@@ -110,39 +170,37 @@ yobu vision status
 
 ## Keys
 
-`Super+Shift+V` opens the shelf, and the settings take other keys for it (General, Shortcut). It is Hyprland's global
-shortcut `yobu:toggle`, and `yobu toggle` does the same from a script or in another desktop. Arrows move across cards, typing searches, Enter or a click pastes, Tab
-switches between cards and search, Ctrl+Tab cycles types, Ctrl+S toggles favourite, Ctrl+H hides the chosen clip and shows a hidden one
-(Ctrl+Shift+H then shows it for good),
-Ctrl+C copies the chosen card, Alt switches favourites and all, Delete removes the item (while a search is typed, only
-with the cursor at its end) and Ctrl+Z brings it back within five seconds, Ctrl+1 to 9 pastes one of the first nine
-cards, Ctrl+Enter or Ctrl+click opens a link, or uses a theme. The icons before the search are what can fill the
-shelf: the clipboard, the emoji, lists. Alt+1 to 9 goes to one of them and takes along what you typed, and `:` as the
-first letter goes to the emoji. Alt+A goes to Search all, and each card there does what it does in its own place: a clip is
-pasted, an application starts. Alt+0 shows all of them, with a field to find one by its name; when there are more
-than six, a click on "…" behind the icons does too. An entry of a list that does not fit on its card opens with Enter,
-and is pasted by one more once you have seen its end. Where the card of an entry that somebody else wrote is not wholly
-in view, Ctrl and its number first bring it there, and the next press pastes it. What counts is the card you saw when the
-key went down, also when a new clip has just moved the row. If another program takes the clipboard before the paste,
-nothing is pasted and the shelf comes back for a few seconds to say so, while what you type still goes to your window.
+| | Opens and closes Yobu |
+|---|---|
+| Linux | `Super+Shift+V` |
+| Windows | `Win+Alt+V` |
+| Mac | `⌘⇧V` |
 
-## Themes
+Choose others in the settings under General, Shortcut. On Linux it is Hyprland's global shortcut `yobu:toggle`, and `yobu toggle` does the same
+from a script or in another desktop. On a Mac `⌘` does what `Ctrl` does here:
 
-![One shelf, cut into the dark sides of the seven themes](assets/theme-bands.webp)
+| Keys | |
+|---|---|
+| Letters | search |
+| Arrows, `Tab` | go through the cards; between cards and search |
+| `Enter`, or a click | paste, start or open what is chosen |
+| `Ctrl+1` to `9` | paste one of the first nine |
+| `Ctrl+Enter`, or `Ctrl` and a click | open a link, use a theme |
+| `Ctrl+C` | copy without pasting |
+| `Ctrl+K` | what else an application offers; in the launcher, what else can be done with anything |
+| `Ctrl+S` | favourite, or not any more |
+| `Ctrl+H` | hide a clip, or show a hidden one; `Ctrl+Shift+H` then shows it for good |
+| `Delete`, `Ctrl+Z` | remove a clip, and bring it back within five seconds |
+| `Ctrl+Tab`, `Alt` | the next kind of clip; favourites or all |
+| `Alt+A` | Search all: everything at once |
+| `Alt+1` to `9`, `Alt+0` | go to the clipboard, the emoji, the applications or a list, and take along what you typed; show all of them |
+| `:` as the first letter | the emoji |
 
-Seven come with Yobu, each for light and dark, and there are the wallpaper's colours where Caelestia makes them. Choose
-one on the page Themes of the settings, or let the shelf follow the desktop. Each of the seven also moves in a way of its
-own, Ocean like a tide and Ember like a glow; **Quiet** on that page gives all of them the plain motion of Yobu. To use
-another theme, made for Yobu, T3 Code or VS Code, copy it anywhere: its card has a button for that.
-
-Your own needs two colours, and Yobu works out the rest so that everything can be read:
-
-```json
-{ "yobu": 1, "name": "Midnight Lemon", "dark": { "canvas": "#15151f", "accent": "#ffd24a" } }
-```
-
-[The guide](docs/THEMES.md) shows how to make one, step by step, and [the specification](docs/THEME-SPEC.md) has every
-rule.
+While a search is typed, `Delete` removes a clip only with the cursor at the end of it. An entry of a list that does not fit on its card opens
+with `Enter`, and is pasted by one more once you have seen its end. Where the card of an entry that somebody else wrote is not wholly in view,
+`Ctrl` and its number first bring it there, and the next press pastes it. What counts is the card you saw when the key went down, also when a new
+clip has just moved the row. If another program takes the clipboard before the paste, nothing is pasted and the shelf comes back for a few
+seconds to say so, while what you type still goes to your window.
 
 ## Configuration
 
@@ -170,6 +228,8 @@ service that is not part of X. It learns which post it is and your internet addr
 network = true
 ```
 
+### Threads of T3 Code
+
 The plugin **T3 Code threads** shows what your agents work on: which ones wait for you, which ones work, and what they ask. Allow it in the
 settings and sign in once: on the page that T3 Code opens, paste a code from its settings (Sharing & access), and after that choose
 "Read only", because it goes to "Auto" when a code is typed. Yobu then talks to T3 Code on this computer, nowhere else, and
@@ -178,6 +238,18 @@ only while the shelf is open. Enter opens the chosen thread in T3 Code.
 You can also answer an agent's question on its card. That is off until you sign in a second time, under "Answer agents from Yobu". T3 Code has
 no sign-in for answers alone: this one could also start, message and stop agents, and with "Full access" change T3 Code's settings. Yobu only
 sends the answer you gave. T3 Code lets it answer agents that can do no more than the sign-in, so those with full access need "Full access".
+
+## Five small programs
+
+| Program | Runs | Job |
+|---|---|---|
+| `yobu` | always, and as the command line tool | capture, encrypted history, search, tray |
+| `yobu-shelf` | from opening until a minute after closing | draws the shelf and the settings window |
+| `yobu-lens` | while there is an image or code to look at | decodes images, runs the models |
+| `yobu-link` | for one link, or while the shelf shows your threads, and only if you allow it | fetches a link's title and picture, or asks T3 Code on this computer |
+| `yobu-plug` | for one plugin | runs its code on what it is given, without files, network or anything else |
+
+See [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md) and the [plugin SDK](docs/PLUGIN-SDK.md).
 
 ## Development
 

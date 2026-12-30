@@ -1,7 +1,9 @@
 # Yobu agent handoff
 
-Yobu is a standalone, provider-driven desktop command surface. It deliberately
-does not modify or fork Caelestia Shell. It is five Blood programs: the daemon
+Yobu is a launcher that remembers what was copied: one surface that searches
+clips, applications, emoji, lists and the threads of agents, and pastes, starts
+or answers. It runs on Linux, Windows and Macs, and stands alone: it does not
+modify or fork Caelestia Shell. It is five Blood programs: the daemon
 `yobu` owns capture, encrypted storage, search, provider actions, and what
 plugins are allowed; `yobu-shelf` owns only the presentation layer; `yobu-lens`
 decodes images and runs the models; `yobu-link` is the only one that uses the

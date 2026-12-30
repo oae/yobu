@@ -1,7 +1,7 @@
 # Lists: plugins without code
 
 A list is a plugin that offers things to choose from: symbols, kaomoji, HTTP codes, your own snippets. You open it, type
-a word and get what you chose. It is data and nothing in it runs, so it is two files in one folder.
+a word and get what you chose. In *Search all* its entries stand beside your clips and applications. It is data and nothing in it runs, so it is two files in one folder.
 
 Put the folder into `~/.config/yobu/plugins`, or run `yobu plugin add FOLDER`, which looks through it first. Then open Settings,
 Plugins: the page of the list shows all of its lines, and there you allow it. Yobu keeps its own copy of what you allowed. When you

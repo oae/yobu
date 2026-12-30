@@ -1,4 +1,6 @@
-# Build contract (Blood rewrite)
+# Build contract
+
+How Yobu, a launcher with a clipboard history, is built: its programs, the protocol between them and the rules for the code.
 
 The rule for every part: only what Yobu uses, nothing more. No community Blood packages. Blood's own
 `std` and `pkg/*` are fine. C libraries: SQLCipher (`store`), ncnn (`lens`), and the desktop's own

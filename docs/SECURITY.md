@@ -1,8 +1,9 @@
 # Security model
 
-Clipboard data is hostile input. Yobu assumes malformed images, deceptive MIME
-types, enormous streams, malicious file URIs, secret material, and compromised
-plugins are all plausible.
+Yobu holds what was copied, starts applications, runs plugins and can answer
+agents. What it is handed is hostile input: it assumes malformed images, deceptive
+MIME types, enormous streams, malicious file URIs, secret material, applications
+that only look like one you know, and compromised plugins are all plausible.
 
 ## Guarantees
 

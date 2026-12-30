@@ -1,6 +1,7 @@
 # Architecture
 
-Yobu is five programs with one job each. [The build contract](BUILD-CONTRACT.md) has the exact socket protocol, store
+Yobu is a launcher that remembers what was copied. It searches clips, applications, emoji, lists and the threads of agents, and pastes,
+starts or answers what is chosen. It is five programs with one job each. [The build contract](BUILD-CONTRACT.md) has the exact socket protocol, store
 interface and code rules.
 
 1. `yobu daemon` owns the encrypted store, search, clipboard capture, retention, the tray item and the private control
@@ -28,7 +29,7 @@ actions. `provider` is `clipboard`, or the name of the plugin that an entry come
 
 ## Sources and plugins
 
-A **source** fills the row of cards. The clipboard is the first one and part of Yobu; a plugin can be another, as a list or by putting
+A **source** fills the row of cards. The clipboard is one of them and built in; every other is a plugin, as a list or by putting
 the applications of this computer or the threads of T3 Code in order. Plugins that bring tools, a text in and a text out, are still to come. Sources of all kinds use the same tabs, cards, keys and search
 field. The shelf searches a list itself; the daemon hands it over once and counts what was used. Entries of a list never enter
 the history.

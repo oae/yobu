@@ -1,6 +1,6 @@
 # Installation and rollback
 
-This is about Linux. For Windows see [Yobu on Windows](WINDOWS.md), for a Mac [Yobu on a Mac](MAC.md).
+This is about Yobu on Linux. For Windows see [Yobu on Windows](WINDOWS.md), for a Mac [Yobu on a Mac](MAC.md).
 
 `./install.sh` builds Yobu, unless it is in a release archive, and installs it for the current user. It can be run
 again at any time. Nothing is changed until the programs are there and can start on this machine. All files are then written

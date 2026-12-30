@@ -1,6 +1,6 @@
 # Plugin SDK
 
-A plugin adds one thing to Yobu. What Yobu uses today is a **list** of things to choose from, which has no code and is
+Everything in Yobu but the clipboard is a plugin, also what comes with it. A plugin adds one thing. What Yobu uses today is a **list** of things to choose from, which has no code and is
 described in [LISTS.md](LISTS.md). This page is about plugins with code: **text tools**, a text goes in and a text comes out,
 looks for cards, **applications**, which puts the applications of the computer in order, and **threads**, which does the same with the
 threads of T3 Code.
