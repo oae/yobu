@@ -30,6 +30,8 @@ pub struct Hand {
     pub ctrl: bool = false
     /// The keys are in use: a pointer that only lies there marks nothing.
     pub quiet: bool = false
+    /// It is on the upper edge of a small shelf, which is lit then.
+    pub grip: bool = false
 }
 
 /// What stands in the head of the shelf after a clip was hidden, with the keys that show it behind.
@@ -143,7 +145,11 @@ fn App.moved(mut a: App, x: f64, y: f64) needs { Cairo, std.Unsafe, std.sys.Cloc
     a.hand.y = y
     if dx != 0.0 || dy != 0.0 { a.hand.quiet = false }
     if a.hand.down == .Size { a.pull_size(x, y); return }
-    if a.hand.down == .Lifted { a.dirty = true; return }
+    if a.hand.down == .Lifted {
+        if (x - a.hand.from_x).abs() > PULLS || (y - a.hand.from_y).abs() > PULLS { a.shuffle.click = 0 }
+        a.dirty = true
+        return
+    }
     if a.hand.down == .Carry || x >= 0.0 && a.begins_carry() { return }
     if a.hand.down == .Search && x >= 0.0 { a.stale.search = true; a.dirty = true; return }
     if a.hand.down == .Quiz(WRITTEN) && x >= 0.0 { a.quiz_point(true); return }
@@ -178,6 +184,8 @@ pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     }
     a.hand.at = at
     a.light_offer()
+    let grip = at == .Carry && a.on_grip(a.hand.x, a.hand.y)
+    if grip != a.hand.grip { a.hand.grip = grip; if at == was { a.tip_over(at); a.dirty = true } }
     if at == was { return }
     if at is .Deed(_) || was is .Deed(_) { a.stale.bar = true }
     a.light_app(was)
@@ -252,7 +260,7 @@ fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
     let began = a.hand.down
     if began == .Carry { a.end_carry(false); a.look_under(); return }
     a.shuffle.due = .None
-    if began == .Lifted { a.drop_star(true)?; a.look_under(); return }
+    if began == .Lifted { a.up_star()?; return }
     a.hand.down = .Nothing
     if began == .Size { a.up_size()?; a.look_under(); return }
     if began is .Card(_) { for s in mut a.slots { s.press.to = 1.0 }; a.dirty = true }
@@ -319,7 +327,8 @@ fn App.wheel(mut a: App, x: f64, y: f64, steps: f64) needs { Cairo, std.sys.Cloc
     if a.acts.id != "" { a.roll_acts(if steps != 0.0 { steps } else { by / ROW_STEP }); return }
     if a.chooser.open { a.roll_chooser_to(a.chooser.roll.to + if steps != 0.0 { steps * ROW * 2.0 } else { by }); return }
     if a.quiz.open { a.roll_quiz(if steps != 0.0 { steps * 60.0 } else { by }); return }
-    if a.is_low() { return }
+    // The row rolls by itself for a card that is held.
+    if a.is_low() || a.hand.down == .Lifted { return }
     if steps == 0.0 { a.pull(by); return }
     // About one card a notch, from where the row is going already.
     a.roll_to(a.scroll.to + steps * a.spot.pitch())

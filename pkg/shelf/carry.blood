@@ -9,8 +9,9 @@ pub struct Carry {
     /// Where the pointer took it, and where its window was then, both on the screen.
     from: (f64, f64) = UNHELD
     start: (f64, f64) = UNHELD
-    /// Where its window goes with the next frame.
+    /// Where its window goes with the next frame, and where it was sent last.
     pub to: Option<(f64, f64)> = .None
+    sent: (f64, f64) = UNHELD
 }
 
 fn App.can_carry(a: App) -> bool { a.open && a.ready && !a.unasked && a.spot.form == .Beside && !a.launch.busy }
@@ -39,13 +40,14 @@ fn App.begins_carry(mut a: App) -> bool {
     // What was pressed is no click any more.
     a.held = Held {}
     a.down_carry()
-    a.carried(a.carry.start.0 + x, a.carry.start.1 + y)
+    a.carried(a.carry.from.0 + x - a.hand.x, a.carry.from.1 + y - a.hand.y)
     true
 }
 
 fn App.down_carry(mut a: App) {
     let .Some(w) = a.s.sheet(a.root) else { return }
-    a.carry = Carry { from: (w.at_x + a.hand.x, w.at_y + a.hand.y), start: (w.at_x, w.at_y) }
+    let (x, y) = w.seen()
+    a.carry = Carry { from: (x + a.hand.x, y + a.hand.y), start: (w.at_x, w.at_y), sent: (w.at_x, w.at_y) }
     a.s.follow(a.root, true)
 }
 /// The pointer is at `x`, `y` of the screen. All of the shelf stays on it.
@@ -59,7 +61,11 @@ fn App.carried(mut a: App, x: f64, y: f64) {
 fn App.carry_to(mut a: App, x: f64, y: f64) {
     let b = a.spot.body
     for s in a.s.screens { if s.name == a.screen {
-        a.carry.to = .Some((std.num.clamp(x.round(), -b.x, std.num.max(s.w - b.x - b.w, -b.x)), std.num.clamp(y.round(), -b.y, std.num.max(s.h - b.y - b.h, -b.y))))
+        let (x, y) = (std.num.clamp(x.round(), -b.x, std.num.max(s.w - b.x - b.w, -b.x)), std.num.clamp(y.round(), -b.y, std.num.max(s.h - b.y - b.h, -b.y)))
+        // Some systems tell of a pointer that lies still whenever the window below it moves.
+        if (x, y) == a.carry.sent { return }
+        a.carry.sent = (x, y)
+        a.carry.to = .Some((x, y))
         a.dirty = true
     } }
 }

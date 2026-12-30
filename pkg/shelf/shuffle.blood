@@ -5,6 +5,8 @@ namespace yobu.shelf
 
 /// A card is pulled to roll the row, so it has to be held still for so long before it is lifted.
 const HOLDS: u64 = 280000000
+/// Who presses a little longer than that and does not move it has clicked.
+const CLICKS: u64 = 350000000
 /// Lifted it is a little larger, where there is room for that.
 const RAISED: f64 = 1.02
 
@@ -17,6 +19,8 @@ pub struct Shuffle {
     held: bool = false
     grab: f64 = 0.0
     behind: str = ""
+    /// Let go before then it was a click. Once the pointer has gone away it is none.
+    click: u64 = 0
     fade: Clock = Clock { time: 0.09 }
     /// Its ground with the bright line, and the card itself.
     under: Node = Node {}
@@ -105,6 +109,7 @@ fn App.hold_star(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.hand.down = .Lifted
     a.hand.at = .Lifted
     a.shuffle.held = true
+    a.shuffle.click = std.sys.Clock.now() + CLICKS
     a.shuffle.behind = if i == 0 { "" } else { a.id_at(i - 1) }
     a.shuffle.grab = a.hand_along() - a.start(i)
     if a.slot_at(i) is .Some(s) { a.shuffle.grab -= a.slots[s].off.at; a.slots[s].press.to = if a.spot.floats() { 1.0 } else { RAISED } }
@@ -125,6 +130,16 @@ fn App.shuffle_rolls(a: App) -> f64 {
     let fast = std.num.max(RUN, a.spot.pitch() * 3.0)
     let most = std.num.min(a.start(a.stars()) + CLEAR * 2.0 - a.spot.gap - a.spot.reach(), a.most())
     if at < BRINK && a.scroll.at > 0.0 { -fast } else if at > a.spot.reach() - BRINK && a.scroll.at < most { fast } else { 0.0 }
+}
+/// The button goes up on the card that is held.
+fn App.up_star(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let id = a.shuffle.id.clone()
+    let click = a.open && a.shuffle.held && std.sys.Clock.now() < a.shuffle.click
+    a.drop_star(true)?
+    a.look_under()
+    if !click || a.place_of(id) == AWAY { return }
+    a.held = Held { box: rect(a.hand.x - 20.0, a.hand.y - 20.0, 40.0, 40.0), until: std.sys.Clock.now() + TWICE }
+    a.use_card(id, a.s.pressed_ctrl())?
 }
 /// The card that is held is let go where it is. Without `keep` it goes back.
 fn App.drop_star(mut a: App, keep: bool) needs { Sys } fails { std.os.Errno } {
