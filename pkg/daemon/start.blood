@@ -27,7 +27,7 @@ struct Start {
 }
 
 /// What is to run: a whole path and words, never a line. `id` is for the name of the unit.
-struct Program { id: str, title: str, path: str, words: Vec<str>, dir: str = "", token: str = "" }
+struct Program { id: str, title: str, path: str, words: Vec<str>, dir: str = "", token: str = "", env: Vec<str> = [] }
 
 /// As systemd wants such a name: `app-ID@RANDOM.service`, whatever is no letter, digit or one of `_ : .` written as `\x2d`.
 fn unit_name(id: str, random: str) -> str {
@@ -68,7 +68,9 @@ fn app_unit(unit: str, x: Program) -> std.bytes.Bytes {
     put_number_prop(mut b, "LogLevelMax", "i", 5)
     put_number_prop(mut b, "SyslogLevel", "i", 5)
     if x.dir.starts_with("/") { put_text_prop(mut b, "WorkingDirectory", x.dir) }
-    if x.token != "" { put_units_prop(mut b, "Environment", ["XDG_ACTIVATION_TOKEN=${x.token}", "DESKTOP_STARTUP_ID=${x.token}"]) }
+    let env = x.env.clone()
+    if x.token != "" { env.push("XDG_ACTIVATION_TOKEN=${x.token}"); env.push("DESKTOP_STARTUP_ID=${x.token}") }
+    if !env.is_empty() { put_units_prop(mut b, "Environment", env) }
     put_prop_head(mut b, "ExecStartEx", "a(sasas)")
     let starts = begin_array(mut b, 8)
     put_str(mut b, x.path)
@@ -304,5 +306,8 @@ fn App.start_url(mut a: App, who: u64, url: str, data: str, token: str) needs { 
         return
     }
     let .Some(path) = program_at(here().path, "xdg-open") else { fail no }
-    a.launch(Program { id: "xdg-open", title: "Link opened from Yobu", path, words: ["xdg-open", url.clone()], token: token_of(token) }, Start { who, data: data.clone(), why: NO_LINK.clone() })?
+    // T3 Code is an AppImage for most. When it does not run yet, AppImageLauncher, where there is one, asks what to do with it first and the
+    // thread waits. T3 Code's own way for links does not tell it not to.
+    let env: Vec<str> = if url.starts_with("t3code://") { ["APPIMAGELAUNCHER_DISABLE=1"] } else { [] }
+    a.launch(Program { id: "xdg-open", title: "Link opened from Yobu", path, words: ["xdg-open", url.clone()], token: token_of(token), env }, Start { who, data: data.clone(), why: NO_LINK.clone() })?
 }

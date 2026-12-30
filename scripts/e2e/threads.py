@@ -464,6 +464,7 @@ def opening(t, shelf, one, t3):
     shelf.ask("thread_open", name="run", value="made-up-token", **who(one))
     t.ok("and its window may come to the front", "XDG_ACTIVATION_TOKEN=made-up-token" in systemd.here.apps[-1][2]["Environment"], systemd.here.apps[-1])
     systemd.here.apps.pop()
+    t.ok("and nobody asks what to do with its AppImage first", systemd.here.apps[-1][2]["Environment"] == ["APPIMAGELAUNCHER_DISABLE=1"], systemd.here.apps[-1])
     t.ok("a thread opens in the app", systemd.here.apps[-1][2]["ExecStartEx"][0][1] == ["xdg-open", "t3code://threads/env-1/run"], systemd.here.apps)
     t.ok("one that is gone does not", shelf.refused("thread_open", name="nothing", **who(one)) == "This thread is no longer there.")
     t3.threads.append(thread("bad", "Bad link", "running", link="https://app.t3.codes/threads/env-1/x?y=z"))

@@ -388,7 +388,7 @@ def links(t, shelf, one, hypr):
     plain.close()
     got = shelf.act(clip["id"], "open", value="start")
     name, _, given = systemd.here.apps[0]
-    t.ok("the shelf has it opened", got == {"action": "open", "activated": int(clip["id"])} and given["ExecStartEx"] == [(BIN + "/xdg-open", ["xdg-open", address], ["no-env-expand"])], (got, given))
+    t.ok("the shelf has it opened", got == {"action": "open", "activated": int(clip["id"])} and given["ExecStartEx"] == [(BIN + "/xdg-open", ["xdg-open", address], ["no-env-expand"])] and "Environment" not in given, (got, given))
     t.ok("and the address stands in no name", given["Description"] == "Link opened from Yobu" and name.startswith("app-xdg\\x2dopen@"), (name, given))
     systemd.here.job = "failed"
     t.ok("a browser that does not come is told", shelf.refused("action", id=clip["id"], action="open", value="start") == "Couldn’t open this link.")
