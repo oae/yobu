@@ -81,7 +81,6 @@ test "sql: a comment swallows nothing, and a text stays as it is" {
         assert is_laid("select 1 from t where a>1 and b< 2 and c<=3 and d>>1", "select 1\nfrom t\nwhere a > 1\n  and b < 2\n  and c <= 3\n  and d>>1")
         assert is_laid("create table t (a array<int>, b map<int,array<text>>)", "create table t (\n  a array<int>,\n  b map<int, array<text>>\n)")
         assert is_laid("merge into a using b on a.id=b.id when matched then update set n=1, m=2 when not matched then insert (id) values (1)", "merge into a\nusing b on a.id = b.id\nwhen matched then update set n = 1, m = 2\nwhen not matched then insert (id) values (1)")
-        assert is_laid("select 'a\\' or 'b\\' from t", "select 'a\\' or 'b\\'\nfrom t")
     }
 }
 
@@ -94,9 +93,42 @@ test "sql: several statements" {
     }
 }
 
+test "sql: names and texts of the other kinds stay as they are" {
+    provide { std.sys.Host } {
+        assert is_laid("select q'[it's  a, b]', nq'!a'b!' , q'aba' from dual", "select\n  q'[it's  a, b]',\n  nq'!a'b!',\n  q'aba'\nfrom dual")
+        assert is_laid("select [1st  one],[ a ],x.[%  b],t[c  d], b=[c  d] from[e  f]", "select\n  [1st  one],\n  [ a ],\n  x.[%  b],\n  t[c  d],\n  b = [c  d]\nfrom[e  f]")
+        assert is_laid("select array[1,2],[ 'a','b' ], array[a,'b  c'], [[1,2],[3,4]], a['b'] from t", "select\n  array[1,2],\n  [ 'a', 'b' ],\n  array[a, 'b  c'],\n  [[1,2], [3,4]],\n  a['b']\nfrom t")
+        assert is_laid("select top 5 percent a, b from t", "select top 5 percent\n  a,\n  b\nfrom t")
+        assert is_laid("select top (5) with ties a, b from t", "select top (5) with ties\n  a,\n  b\nfrom t")
+        assert is_laid("select 1 from t where case when a between 1 and 2 then 1 end = 1 and b and c between 1 and 2 and d", "select 1\nfrom t\nwhere case when a between 1 and 2 then 1 end = 1\n  and b\n  and c between 1 and 2\n  and d")
+    }
+}
+
+test "sql: what leaves the end of a statement out" {
+    provide { std.sys.Host } {
+        for same in ["insert into t\nvalues (1)\nGO 100\n\ninsert into t\nvalues (2)\ngo -- done\n\nselect 1", "use harbour\nset nocount on\nset xact_abort on\ninsert into t\nvalues (1)\nupdate t\nset a = 1\nset @b = 2\nprint 'done'"
+            "declare @a int = 1\n\n-- the first\nupdate t\nset a = @a\n\n-- the other\ndelete from t\nexec sp_x 1, 2\ndrop table t\ndrop table u\ncreate table u (a int)\ninsert into u\nselect 1"
+            "alter table t drop column a\nalter table u alter column b int\nupdate t\nset b = 1", "begin tran\nupdate t\nset a = 1\ncommit\nselect 1"
+            "if exists (\n  select 1\n  from t\n)\n  drop table t\ncreate table t (a int)", "if @a = 1\n  print 'one'\nelse\n  print 'two'\nprint 'all'", "explain analyze\n  update t\n  set a = 1"
+        ] { assert is_laid(same, same) }
+        // These begin none.
+        assert is_laid("alter table t\n  drop column a,\n  alter column b int", "alter table t drop column a, alter column b int")
+        assert is_laid("insert into t values (1) on duplicate key\nupdate a=1", "insert into t\nvalues (1)\non duplicate key update a = 1")
+        assert is_laid("insert into t values (1) on conflict do\nupdate set a=1", "insert into t\nvalues (1)\non conflict do update\nset a = 1")
+        assert is_laid("create trigger x before\nupdate on t for each row\nexecute function f()", "create trigger x before update on t for each row execute function f()")
+        assert is_laid("create table t (a int references u on delete\nset null)", "create table t (a int references u on delete set null)")
+        assert is_laid("merge into a using b on a.id=b.id when matched then\nupdate set n=1 when not matched then\ninsert (id) values (1)", "merge into a\nusing b on a.id = b.id\nwhen matched then update set n = 1\nwhen not matched then insert (id) values (1)")
+        assert is_laid("select 1 from t for\nupdate", "select 1\nfrom t\nfor update")
+        assert is_laid("with x as (select 1)\nupdate t set a=1", "with x as (\n  select 1\n)\nupdate t\nset a = 1")
+        assert is_laid("create temp table t (a int) on commit\ndrop", "create temp table t (a int) on commit drop")
+        assert is_laid("drop table\nif exists t", "drop table if exists t")
+    }
+}
+
 test "sql: what could mean something else is left alone" {
-    for bad in ["", "  ", "-- a", "select 'a", "select (1", "select 1)", "/* a", "/* /* */ */ select 1", "select 'a\\' or '' from t --'", "select a#b", "select a, #b\n c", "\\d t", "delimiter //", "copy t from stdin;\n1\t2\n"
-        "create function f() begin select 1; end", "select $$a$$ 1"] { assert (try sql_lines(bad)) is .Err(_) }
+    for bad in ["", "  ", "-- a", "select 'a", "select (1", "select 1)", "/* a", "/* /* */ */ select 1", "select 'a\\' or '' from t --'", "select 'a\\' or 'b\\' from t", "select a#b", "select a, #b\n c", "\\d t", "delimiter //", "copy t from stdin;\n1\t2\n"
+        "create function f() begin select 1; end", ".mode csv\nselect 1", "select 1;\n.quit", "prompt It is  here\nselect 1", "set echo on\nspool a.txt", "@a.sql\n@b.sql", ":r a.sql", "select [a]]b  c]", "select [it's  so] from t", "select [a\nb]", "select q'[a", "select q' a '"
+        "select $$a$$ 1"] { assert (try sql_lines(bad)) is .Err(_) }
 }
 
 test "sql: it is quick, and nothing in it is lost" {
@@ -105,6 +137,14 @@ test "sql: it is quick, and nothing in it is lost" {
     assert big.len() > 900000
     let made = sql_lines(big)?
     assert made.replace("\n", "").replace(" ", "") == big.replace(" ", "")
+    // As many pieces as there can be, and as many comments below each other.
+    let dense = "select ${"1,".repeat(249000)}1"
+    assert sql_lines(dense)?.len() == 7 + 249001 * 5 - 2
+    assert (try sql_lines("select ${"1,".repeat(300000)}1")) is .Err(_)
+    let lists = "select a${"[a".repeat(400000)}"
+    assert (try sql_lines(lists)) is .Err(_)
+    let notes = "select a\n${"--\n".repeat(300000)}from t"
+    assert sql_lines(notes)? == notes
     let deep = "select ${"(".repeat(150)}1${")".repeat(150)}"
     assert sql_lines(deep)? == deep && (try sql_lines("select ${"(".repeat(300)}1${")".repeat(300)}")) is .Err(_)
 }
