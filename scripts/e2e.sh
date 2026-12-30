@@ -43,6 +43,7 @@ if [[ ${1:-} != measure ]]; then
   # What Windows has on its clipboard is taken apart by code that needs nothing of Windows.
   c++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -o "$work/dib" "$here/e2e/dib.cpp"
   "$work/dib"
+  python3 -I "$here/e2e/jump.py"
 fi
 [[ $work/wall -nt $here/e2e/wall.c ]] || cc -O2 -Wall -Wextra -o "$work/wall" "$here/e2e/wall.c"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=made-up \

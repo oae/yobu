@@ -6,7 +6,8 @@
 #   processor does that.
 # And on x86 no instruction may have the bytes of another one in it that asks the system for something (`syscall`, `sysenter`, `int 0x2d` and `0x2e`),
 # also not by chance, as a distance of 5 behind a register: Yobu on Windows does not run a plugin with these bytes. So clang writes each
-# instruction with its bytes first, and the few of that kind get another form with the same meaning.
+# instruction with its bytes first, and the few of that kind get another form with the same meaning. How far a jump goes stands only in what
+# comes out: if one has such bytes in it, all is done again with a `nop` in a few places, until none has.
 for last; do :; done
 case $last in
     *.ll) sed -E -i \
@@ -31,16 +32,18 @@ out=
 for x; do [ "$out" = -o ] && { out=$x; break; }; [ "$x" = -o ] && out=-o; done
 "$clang" --no-default-config -S -Wno-unused-command-line-argument "$@" && mv "$out" "$last.s" || exit
 "$clang" -cc1as -triple x86_64-unknown-linux-gnu -filetype asm -show-encoding -o "$last.b.s" "$last.s" || exit
-awk '
+for try in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+awk -v try="$try" '
     # Whether these two bytes, one behind the other, are the beginning of such a call.
     function asks(a, b) { return a == "0x0f" && (b == "0x05" || b == "0x34") || a == "0xcd" && (b == "0x2d" || b == "0x2e") }
     {
         at = index($0, "# encoding: [")
-        if (!at) { print; next }
+        if (!at) { print; if (try && /^\.LBB/ && ++blocks % 16 == try - 1) { print "\tnop"; before = "" }; next }
         list = substr($0, at + 13); sub(/\].*/, "", list)
         n = split(list, byte, ",")
         line = substr($0, 1, at - 1)
-        if (asks(before, byte[1])) print "\tnop"
+        # The end of a distance that is not known yet, a letter here, may become the first of the two.
+        if (asks(before, byte[1]) || before ~ /^[A-Z]/ && (asks("0x0f", byte[1]) || asks("0xcd", byte[1]))) print "\tnop"
         for (i = 1; i < n; i++) if (asks(byte[i], byte[i + 1])) {
             # Two registers with nothing times one change places; one alone gets a distance of 0 that is written down.
             if (match(line, /\(%r[a-z0-9]+,%r[a-z0-9]+\)/)) {
@@ -52,4 +55,6 @@ awk '
         before = byte[n]
         print line
     }' "$last.b.s" >"$last.S.s" || exit
-exec "$clang" --no-default-config -c --target=x86_64-unknown-linux-gnu -march=x86-64-v3 -o "$out" "$last.S.s"
+"$clang" --no-default-config -c --target=x86_64-unknown-linux-gnu -march=x86-64-v3 -o "$out" "$last.S.s" || exit
+od -An -v -tx1 "$out" | tr -d '\n' | grep -qE '( 0f 8.| e[89]) (0f (05|34)|cd 2[de]) (00 00|ff ff)' || exit 0
+done
