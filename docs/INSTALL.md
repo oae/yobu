@@ -85,16 +85,16 @@ beside an archive is for `sha256sum --check`.
 
 ### Making a release
 
-1. Set `VERSION` in `pkg/daemon/main.blood`, commit and push.
+1. Set `VERSION` in `pkg/daemon/main.blood` and `RELEASE` in `pkg/base/paths.blood`, commit and push.
 2. Tag that commit and say what is new. The message becomes the text of the release:
 
    ```bash
-   git tag -a v0.2.0 -m 'Yobu 0.2.0' -m '- What is new'
-   git push origin v0.2.0
+   git tag -a v0.3.0 -m 'Yobu 0.3.0' -m '- What is new'
+   git push origin v0.3.0
    ```
 
 3. When it is published, put the new version into the download links of `README.md`, `docs/WINDOWS.md` and `docs/MAC.md`. They name it
-   because GitHub's links to the latest release leave out pre-releases, and 0.1.0 is one.
+   because GitHub's links to the latest release leave out pre-releases, and every 0.x is one.
 
 `.github/workflows/release.yml` builds and tests both architectures, the installer for Windows and the application for the
 Mac, installs the archives on Arch, Debian and Fedora,
