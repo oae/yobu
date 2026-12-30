@@ -154,6 +154,13 @@ are, whether they show yet or not, nor for the second click of two on what has c
 whether that was on a card or on a button of the empty shelf. A button of the mouse that is let go after the shelf has
 closed was no click: the compositor does that by itself.
 
+## Pictures on the clipboard of Windows
+
+The daemon decodes no picture there either. What another program copied as a DIB is read by `pkg/daemon/native/dib.h`, which believes
+none of its numbers and is tried with odd ones by `scripts/e2e/dib.cpp`; Windows only writes the PNG. For a program that knows nothing
+but a DIB, `yobu-lens pixels` takes a kept picture apart: its length in four bytes and the picture go in, width, height and the pixels
+come out, blue first, from the highest row down, or nothing when it is none.
+
 ## Previews: `yobu-lens preview`, started by the shelf
 
 One JSON line in, one out: `{"id":"12","kind":"image"|"file","w":680,"h":556}` gives

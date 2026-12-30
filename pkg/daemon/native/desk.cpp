@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "dib.h"
 
 typedef unsigned int u32;
 typedef unsigned char u8;
@@ -31,6 +32,10 @@ int yobu_shut(int fd);
 int yobu_dial(const char *path, u64 n);
 long long yobu_send(int fd, const char *b, u64 n);
 long long yobu_recv(int fd, char *b, u64 n, int now);
+struct Waits { int fd; short events, revents; };
+int yobu_wait(Waits *all, u64 n, int ms);
+int yobu_start(const char *words, u64 size, int end);
+void yobu_leave(int process, int now);
 void *yobu_icon(int little);
 void yobu_apps_look(void);
 }
@@ -281,39 +286,44 @@ static void tell_clipboard() {
     Say(device, 1).n(offer);
 }
 
-/// A picture of Windows, packed as a DIB, as a PNG.
+/// A picture of Windows, packed as a DIB, as a PNG. Its pixels are read by `dib.h`; Windows only writes the file.
 static void png_of(const u8 *dib, size_t n, Out &o) {
-    const BITMAPINFOHEADER *h = (const BITMAPINFOHEADER *)dib; if (n < sizeof *h || h->biSize < sizeof *h || h->biSize > n) return;
-    size_t head = h->biSize; if (h->biSize == sizeof *h && (h->biCompression == BI_BITFIELDS)) head += 12;
-    if (h->biBitCount <= 8) head += (h->biClrUsed ? h->biClrUsed : 1u << h->biBitCount) * 4;
-    if (head >= n) return;
-    // It is a file of its own with fourteen bytes before it.
-    Out file = {}; BITMAPFILEHEADER f = {}; f.bfType = 0x4d42; f.bfSize = (DWORD)(n + sizeof f); f.bfOffBits = (DWORD)(sizeof f + head); put(file, &f, sizeof f); put(file, dib, n);
-    IWICImagingFactory *w = nullptr; IWICStream *in = nullptr, *to = nullptr; IWICBitmapDecoder *d = nullptr; IWICBitmapFrameDecode *p = nullptr; IWICBitmapEncoder *e = nullptr; IWICBitmapFrameEncode *q = nullptr; IStream *mem = nullptr; IWICBitmapSource *px = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&w))) && SUCCEEDED(w->CreateStream(&in)) && SUCCEEDED(in->InitializeFromMemory((BYTE *)file.b, (DWORD)file.n))
-        && SUCCEEDED(w->CreateDecoderFromStream(in, nullptr, WICDecodeMetadataCacheOnDemand, &d)) && SUCCEEDED(d->GetFrame(0, &p)) && SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &mem))
-        && SUCCEEDED(w->CreateEncoder(GUID_ContainerFormatPng, nullptr, &e)) && SUCCEEDED(e->Initialize(mem, WICBitmapEncoderNoCache)) && SUCCEEDED(e->CreateNewFrame(&q, nullptr)) && SUCCEEDED(q->Initialize(nullptr))) {
-        // Thirty-two bits say nothing of whether the last eight are anything: mostly they are zeros, and the picture has none.
-        bool clear = h->biBitCount == 32; if (clear) for (size_t i = head + 3; i < n; i += 4) if (dib[i]) { clear = false; break; }
-        WICPixelFormatGUID as = h->biBitCount == 32 && !clear ? GUID_WICPixelFormat32bppBGRA : GUID_WICPixelFormat24bppBGR;
-        STATSTG s = {}; HGLOBAL g = nullptr;
-        if (SUCCEEDED(WICConvertBitmapSource(as, p, &px)) && SUCCEEDED(q->SetPixelFormat(&as)) && SUCCEEDED(q->WriteSource(px, nullptr)) && SUCCEEDED(q->Commit()) && SUCCEEDED(e->Commit()) && SUCCEEDED(mem->Stat(&s, STATFLAG_NONAME)) && SUCCEEDED(GetHGlobalFromStream(mem, &g))) { put(o, GlobalLock(g), (size_t)s.cbSize.QuadPart); GlobalUnlock(g); }
+    Pixels p; if (!dib_read(dib, n, p)) return;
+    // Three bytes a pixel where the fourth says nothing.
+    UINT each = p.clear ? 4 : 3; if (!p.clear) for (size_t i = 1, all = (size_t)p.w * p.h; i < all; i++) memmove(p.px + i * 3, p.px + i * 4, 3);
+    IWICImagingFactory *w = nullptr; IWICBitmapEncoder *e = nullptr; IWICBitmapFrameEncode *q = nullptr; IStream *mem = nullptr;
+    WICPixelFormatGUID as = p.clear ? GUID_WICPixelFormat32bppBGRA : GUID_WICPixelFormat24bppBGR, want = as; STATSTG s = {}; HGLOBAL g = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&w))) && SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &mem))
+        && SUCCEEDED(w->CreateEncoder(GUID_ContainerFormatPng, nullptr, &e)) && SUCCEEDED(e->Initialize(mem, WICBitmapEncoderNoCache)) && SUCCEEDED(e->CreateNewFrame(&q, nullptr)) && SUCCEEDED(q->Initialize(nullptr))
+        && SUCCEEDED(q->SetSize(p.w, p.h)) && SUCCEEDED(q->SetPixelFormat(&as)) && as == want) {
+        bool ok = true; UINT row = p.w * each;
+        for (u32 y = 0; y < p.h && ok; y++) ok = SUCCEEDED(q->WritePixels(1, row, row, p.px + (size_t)y * row));
+        if (ok && SUCCEEDED(q->Commit()) && SUCCEEDED(e->Commit()) && SUCCEEDED(mem->Stat(&s, STATFLAG_NONAME)) && SUCCEEDED(GetHGlobalFromStream(mem, &g))) { put(o, GlobalLock(g), (size_t)s.cbSize.QuadPart); GlobalUnlock(g); }
     }
-    if (px) px->Release(); if (q) q->Release(); if (e) e->Release(); if (mem) mem->Release(); if (p) p->Release(); if (d) d->Release(); if (in) in->Release(); if (to) to->Release(); if (w) w->Release(); free(file.b);
+    if (q) q->Release(); if (e) e->Release(); if (mem) mem->Release(); if (w) w->Release(); SecureZeroMemory(p.px, (size_t)p.w * p.h * 4); free(p.px);
 }
-/// A PNG or JPEG or WebP as a DIB, for the programs that know nothing else.
+/// Reads `n` bytes, and waits no longer than ten seconds for any of them.
+static bool hear_all(int fd, void *to, size_t n) {
+    for (size_t at = 0; at < n;) { Waits one = { fd, 1, 0 }; if (yobu_wait(&one, 1, 10000) <= 0) return false; long long k = yobu_recv(fd, (char *)to + at, n - at, 0); if (k <= 0) return false; at += (size_t)k; }
+    return true;
+}
+/// A PNG or JPEG or WebP as a DIB, for the programs that know nothing else. `yobu-lens` takes it apart: what it is made of came from
+/// anywhere, and no decoder runs in this program.
 static HGLOBAL dib_of(const char *b, size_t n) {
-    IWICImagingFactory *w = nullptr; IWICStream *in = nullptr; IWICBitmapDecoder *d = nullptr; IWICBitmapFrameDecode *p = nullptr; IWICBitmapSource *px = nullptr; HGLOBAL g = nullptr; UINT x = 0, y = 0;
-    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&w))) && SUCCEEDED(w->CreateStream(&in)) && SUCCEEDED(in->InitializeFromMemory((BYTE *)b, (DWORD)n)) && SUCCEEDED(w->CreateDecoderFromStream(in, nullptr, WICDecodeMetadataCacheOnDemand, &d))
-        && SUCCEEDED(d->GetFrame(0, &p)) && SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppBGRA, p, &px)) && SUCCEEDED(px->GetSize(&x, &y)) && x && y && (u64)x * y <= 1u << 28 && (g = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPV5HEADER) + (size_t)x * y * 4))) {
-        BITMAPV5HEADER *h = (BITMAPV5HEADER *)GlobalLock(g); memset(h, 0, sizeof *h); h->bV5Size = sizeof *h; h->bV5Width = (LONG)x; h->bV5Height = (LONG)y; h->bV5Planes = 1; h->bV5BitCount = 32; h->bV5Compression = BI_BITFIELDS; h->bV5SizeImage = x * y * 4;
+    Exe me; char lens[1900]; HGLOBAL g = nullptr; int e[2]; u32 long_ = (u32)n, size[2];
+    if (n > 1u << 26 || !exe_of(GetCurrentProcessId(), me)) return nullptr;
+    *(wchar_t *)last_of(me.path) = 0; int k = WideCharToMultiByte(CP_UTF8, 0, me.path, -1, lens, 1800, nullptr, nullptr); if (!k) return nullptr;
+    memcpy(lens + k - 1, "yobu-lens.exe\0pixels", 21); if (yobu_pair(e)) return nullptr;
+    int p = yobu_start(lens, k - 1 + 21, e[1]); yobu_shut(e[1]); if (p < 0) { yobu_shut(e[0]); return nullptr; }
+    if (all_of(e[0], (char *)&long_, 4) && all_of(e[0], b, n) && hear_all(e[0], size, 8) && size[0] && size[1] && (u64)size[0] * size[1] <= 1u << 26
+        && (g = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPV5HEADER) + (size_t)size[0] * size[1] * 4))) {
+        u32 x = size[0], y = size[1]; BITMAPV5HEADER *h = (BITMAPV5HEADER *)GlobalLock(g); memset(h, 0, sizeof *h); h->bV5Size = sizeof *h; h->bV5Width = (LONG)x; h->bV5Height = (LONG)y; h->bV5Planes = 1; h->bV5BitCount = 32; h->bV5Compression = BI_BITFIELDS; h->bV5SizeImage = x * y * 4;
         h->bV5RedMask = 0xff0000; h->bV5GreenMask = 0xff00; h->bV5BlueMask = 0xff; h->bV5AlphaMask = 0xff000000; h->bV5CSType = LCS_sRGB; h->bV5Intent = LCS_GM_IMAGES;
-        u8 *to = (u8 *)(h + 1); bool ok = true;
         // From the lowest line up.
-        for (UINT i = 0; i < y && ok; i++) { WICRect r = { 0, (INT)i, (INT)x, 1 }; ok = SUCCEEDED(px->CopyPixels(&r, x * 4, x * 4, to + (size_t)(y - 1 - i) * x * 4)); }
+        u8 *to = (u8 *)(h + 1); bool ok = true; for (u32 i = 0; i < y && ok; i++) ok = hear_all(e[0], to + (size_t)(y - 1 - i) * x * 4, (size_t)x * 4);
         GlobalUnlock(g); if (!ok) { GlobalFree(g); g = nullptr; }
     }
-    if (px) px->Release(); if (p) p->Release(); if (d) d->Release(); if (in) in->Release(); if (w) w->Release(); return g;
+    yobu_shut(e[0]); yobu_leave(p, 1); return g;
 }
 static void put_uri(Out &o, const wchar_t *path) {
     Out p = {}; put16(p, path, -1); size_t n = strlen(p.b); put(o, "file://"); if (n > 1 && p.b[1] == ':') put(o, "/");

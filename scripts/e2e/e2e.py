@@ -886,6 +886,12 @@ def test():
         k = min(full if whole >= full * 0.8 else whole, 2)
         fits = abs(got["w"] - got["width"] * k) <= 1 and abs(got["h"] - got["height"] * k) <= 1
         ok(f"a preview of the {item['kind']}", fits and facts.st_size == got["w"] * got["h"] * 4 and facts.st_mode & 0o777 == 0o600 and got["previewKind"] == "image", got)
+    # The same helper for a program of Windows that knows pictures only as pixels.
+    whole = written("Seven krill")
+    def apart(what): return subprocess.run([BIN + "/yobu-lens", "pixels"], input=len(what).to_bytes(4, "little") + what, stdout=subprocess.PIPE).stdout
+    got = apart(whole); size = [int.from_bytes(got[n:n + 4], "little") for n in (0, 4)]
+    ok("a picture is taken apart", size == [int.from_bytes(whole[n:n + 4], "big") for n in (16, 20)] and len(got) == 8 + size[0] * size[1] * 4, size)
+    ok("and what is none is not", apart(b"BM" + bytes(200)) == b"" and apart(whole[:len(whole) // 2]) == b"" and apart(b"") == b"")
     shelf.act(image["id"], "delete")
     left = sorted(os.listdir(RUN + "/yobu/previews"))
     ok("a deleted picture takes its preview along", [n.split("-")[0] for n in left] == sorted([file["id"], *others]), left)

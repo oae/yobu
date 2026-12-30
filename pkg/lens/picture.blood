@@ -29,6 +29,40 @@ pub fn decode(bytes: [u8]) -> image.Image fails { Failed } {
     image.decode(yobu.base.png_alone(bytes), CAPS) catch { e => fail code_of(e) }
 }
 
+/// A whole picture for the clipboard: nothing is drawn with it here, so it may be wider than what a card shows.
+const ENTIRE: image.Caps = image.Caps { max_pixels: 67_108_864, max_chunks: 100_000 }
+/// Its size and its rows from the highest down, four bytes a pixel, blue first, not premultiplied.
+fn apart(bytes: [u8]) -> image.Image fails { Failed } {
+    if !is_picture(bytes) { fail Failed { code: "unsupported_image" } }
+    let pic = image.decode(yobu.base.png_alone(bytes), ENTIRE) catch { e => fail code_of(e) }
+    for i in 0..pic.pixels.len() / 4 { let r = pic.pixels[i * 4]; pic.pixels[i * 4] = pic.pixels[i * 4 + 2]; pic.pixels[i * 4 + 2] = r }
+    pic
+}
+fn four(n: u32) -> [u8; 4] { [(n & 255).to_u8(), (n >> 8 & 255).to_u8(), (n >> 16 & 255).to_u8(), (n >> 24).to_u8()] }
+/// Fills `into` with what comes; false when there is less.
+fn all_of(t: yobu.wire.Talk, mut into: Vec<u8>) -> bool needs { yobu.wire.Sock, std.os.Libc } {
+    let at = 0u64
+    let end = into.len()
+    while at < end {
+        let n = t.hear(mut into.slice_mut(at, end))
+        if n == 0 { return false }
+        at += n
+    }
+    true
+}
+/// The daemon says how long a picture is, in four bytes, and hands it over. The answer is its width and height, in four bytes each, and
+/// the pixels; or nothing, when it is no picture. A decoder that goes wrong ends this program and not the daemon.
+pub fn pixels(t: yobu.wire.Talk) -> u8 needs { yobu.wire.Sock, std.os.Libc } {
+    let head: Vec<u8> = Vec.filled(4, 0)
+    if !all_of(t, mut head) { return 1 }
+    let long = head[0].to_u64() + head[1].to_u64() * 256 + head[2].to_u64() * 65536 + head[3].to_u64() * 16777216
+    if long > CLIP_CAP * 2 { return 1 }
+    let got: Vec<u8> = Vec.filled(long, 0)
+    if !all_of(t, mut got) { return 1 }
+    let pic = apart(got) catch { Failed { .. } => return 1 }
+    if t.give(four(pic.w)) && t.give(four(pic.h)) && t.give(pic.pixels) { 0 } else { 1 }
+}
+
 /// A picture as premultiplied BGRA rows.
 struct Shown { w: u32, h: u32, px: Vec<u8> }
 
