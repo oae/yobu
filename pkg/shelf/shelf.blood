@@ -49,9 +49,6 @@ pub struct Parts {
     pub banner: Node = Node {}
     pub note: Node = Node {}
     pub report: Node = Node {}
-    /// The result of a text tool among the cards, its menu, and the full view.
-    pub made: Node = Node {}
-    pub menu: Node = Node {}
     pub full: Node = Node {}
     pub tip: Node = Node {}
     /// The last line of a small shelf.
@@ -256,6 +253,8 @@ pub struct App {
     pub deaf: bool = false
     /// Alt went down, and nothing else since.
     pub alt_alone: bool = false
+    /// What plugins do with the text of a clip.
+    pub tools: Vec<yobu.base.Tool> = []
     /// Plugins that can be used now, which is still to be said, those that this shelf has said, and whether the words that show
     /// say it of the first one.
     pub news: Vec<yobu.base.News> = []
@@ -482,17 +481,17 @@ pub fn App.furnish(mut a: App, w: f64, h: f64) needs { Sys } fails { std.os.Errn
     }
     a.veil.node = a.s.node(root)
     if !floats { a.place_rings() }
-    let made = a.s.node(root)
     a.ring_was.key = a.s.node(root)
     a.ring.key = a.s.node(root)
     a.ring_was.more = a.s.node(root)
     a.ring.more = a.s.node(root)
     a.pin.node = a.s.node(root)
     let side = if a.spot.launches() { a.s.node(root) } else { Node {} }
-    let (foot, acts): (Node, Node) = if floats { (a.s.node(root), a.s.node(root)) } else { (Node {}, Node {}) }
+    let foot = if floats { a.s.node(root) } else { Node {} }
+    let acts = a.s.node(root)
     a.parts = Parts {
-        lip, made, flash: a.s.node(root), hint: a.s.node(root), bar: a.s.node(root), quiz: a.s.node(root), icons: a.s.node(root), light: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
-        buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), menu: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
+        lip, flash: a.s.node(root), hint: a.s.node(root), bar: a.s.node(root), quiz: a.s.node(root), icons: a.s.node(root), light: a.s.node(root), search: a.s.node(root), tabs: a.s.node(root), glow: a.s.node(root)
+        buttons: a.s.node(root), caret: a.s.node(root), banner: a.s.node(root), note: a.s.node(root), report: a.s.node(root)
         full: a.s.node(root), tip: a.s.node(root), foot, acts, end, side
     }
     a.size.mark = a.s.node(root)
@@ -601,7 +600,7 @@ fn App.drop_parts(mut a: App) needs { Cairo } {
     let panel = a.panel
     if panel.sub != 0 { a.s.leave(mut panel) }
     a.panel = panel
-    for n in [p.lip, p.made, p.flash, p.hint, p.bar, p.quiz, p.icons, p.light, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.menu, p.note, p.report, p.full, p.tip, p.foot, p.acts, p.end, p.side] { a.s.drop_node(n) }
+    for n in [p.lip, p.flash, p.hint, p.bar, p.quiz, p.icons, p.light, p.search, p.glow, p.tabs, p.buttons, p.caret, p.banner, p.note, p.report, p.full, p.tip, p.foot, p.acts, p.end, p.side] { a.s.drop_node(n) }
     a.slots = []
     a.tab_at.clear()
     a.lift_chooser()
@@ -650,7 +649,7 @@ fn App.forget(mut a: App) needs { Sys } {
     a.note_show.jump(0.0)
     a.report = Report {}
     a.full = Full {}
-    a.made = Made {}
+    a.made = Made { asked: a.made.asked }
     a.chooser = Chooser { turn: a.chooser.turn }
     a.launch = Launch { turn: a.launch.turn }
     a.quiz = Quiz { kept: std.mem.take(mut a.quiz.kept), flying: std.mem.take(mut a.quiz.flying), turns: a.quiz.turns }
@@ -672,7 +671,7 @@ fn App.still(a: App) -> bool {
     for s in [a.reveal, a.scroll, a.hot_show, a.menu_show, a.report.show, a.tip.show] { if !s.still() { return false } }
     if !a.lip.still() || !a.note_show.still() || !a.glow.still() || !a.src_glow.still() || !a.tabs_in.still() || !a.ring.still() || !a.ring_was.still() || a.veil.id != "" || a.pin.id != "" { return false }
     for s in a.slots { if !s.still() { return false } }
-    a.empty.still() && a.full.still() && a.made.still() && a.chooser.still() && a.quiz.still()
+    a.empty.still() && a.full.still() && a.chooser.still() && a.quiz.still()
 }
 
 /// So much of a frame may go to the cards of another source or list, about half of one at 165 Hz: the light and the tabs are on
@@ -732,7 +731,6 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     a.report.show.step(dt)
     a.tip.show.step(dt)
     a.step_full(dt)
-    a.step_made(dt)
     a.step_chooser(dt)
     a.step_quiz(dt)
     let going = false
@@ -835,7 +833,6 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
         a.lay_menu(dx, dy)?
     } else if a.spot.floats() { a.lay_foot(dx, dy, fade)?; a.lay_menu(dx, dy)? }
     a.lay_quiz(dx, dy, fade, row)?
-    a.lay_made(dx, dy, fade, row)?
     a.lay_head(dx, dy, steady)?
     a.lay_rest(dx, dy)?
     a.lay_tip(dx, dy)

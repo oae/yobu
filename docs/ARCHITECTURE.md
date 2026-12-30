@@ -30,9 +30,13 @@ actions. `provider` is `clipboard`, or the name of the plugin that an entry come
 ## Sources and plugins
 
 A **source** fills the row of cards. The clipboard is one of them and built in; every other is a plugin, as a list or by putting
-the applications of this computer or the threads of T3 Code in order. Plugins that bring tools, a text in and a text out, are still to come. Sources of all kinds use the same tabs, cards, keys and search
+the applications of this computer or the threads of T3 Code in order. Sources of all kinds use the same tabs, cards, keys and search
 field. The shelf searches a list itself; the daemon hands it over once and counts what was used. Entries of a list never enter
 the history.
+
+**Text tools** are no source: they stand in the menu of a clip. The daemon looks through the text for secrets, runs the tool, looks through
+the answer, and keeps both until the person pastes, copies or leaves it. The shelf compares them and shows what is another. Only what
+was pasted or copied becomes a clip, and it is marked for good.
 
 **Applications** are read, counted and started by the daemon; the plugin only says in which order they stand and under which headings.
 The daemon asks the person's systemd for a service for each start, so nothing that was started belongs to Yobu.

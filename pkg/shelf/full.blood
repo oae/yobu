@@ -43,13 +43,14 @@ pub fn App.open_full(mut a: App, move item: yobu.base.Item) needs { Sys } fails 
     a.look_under()
     a.dirty = true
 }
-pub fn App.close_full(mut a: App) needs { std.sys.Clock } {
+pub fn App.close_full(mut a: App) needs { Sys } {
     if !a.full.open { return }
     a.full.open = false
     a.full.show.to = 0.0
     a.full.end = .No
     a.look_under()
     a.dirty = true
+    if a.made.shown { a.drop_made() }
 }
 
 fn App.full_box(a: App) -> Rect { a.sheet_box(a.full.from) }
@@ -61,7 +62,7 @@ fn App.full_button(a: App, which: u64) -> Rect {
     if which == CLOSE_PAGE { rect(b.w - 58.0, 14.0, 44.0, 44.0) } else { rect(a.full_edge(), b.h - 56.0, 136.0, 38.0) }
 }
 /// Its end was to see long enough: what is asked for now is meant.
-fn App.was_read(a: App) -> bool needs { std.sys.Clock } { a.full.open && a.full.end == .Shown && std.sys.Clock.now() >= a.full.end_at + TWICE }
+fn App.was_read(a: App) -> bool needs { std.sys.Clock } { a.full.open && !a.made.covered && a.full.end == .Shown && std.sys.Clock.now() >= a.full.end_at + TWICE }
 /// How far a screen goes on: whole rows, and the last one stays to see.
 fn App.full_screen(a: App) -> f64 {
     let row = std.num.max(a.full.rows.row, 1.0)
@@ -70,9 +71,11 @@ fn App.full_screen(a: App) -> f64 {
 /// The compositor has shown the last frame.
 fn App.full_seen(mut a: App) needs { std.sys.Clock } { if a.full.end == .Drawn { a.full.end = .Shown; a.full.end_at = std.sys.Clock.now() } }
 
-/// Pastes or copies it once it was read, and before that goes on by a screen.
+/// Pastes or copies it once it was read, and before that goes on by a screen. What is covered shows first.
 fn App.go_on(mut a: App, name: str) needs { Sys } fails { std.os.Errno } {
+    if a.made.covered && a.made.shown { a.uncover_made(); return }
     if !a.was_read() { a.roll_full(a.full_screen()); return }
+    if a.made.shown { a.give_made(name)?; return }
     let .Some(item) = a.full.item else { return }
     if a.give_entry(item.clone(), name)? { a.close_full() }
 }
@@ -83,6 +86,7 @@ pub fn App.press_full(mut a: App, k: Key) -> bool needs { Sys } fails { std.os.E
         ESCAPE => a.close_full()
         RETURN | ENTER => if !k.again { a.go_on("paste")? }
         0x63 if k.ctrl && !k.alt && !k.logo => if !k.again { a.go_on("copy")? }
+        0x68 if k.ctrl && !k.alt && !k.logo => a.uncover_made()
         DOWN | RIGHT => a.roll_full(3.0 * a.full.rows.row)
         UP | LEFT => a.roll_full(-3.0 * a.full.rows.row)
         PAGE_DOWN => a.roll_full(a.full_screen())

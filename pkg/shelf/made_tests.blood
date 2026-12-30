@@ -1,0 +1,220 @@
+namespace yobu.shelf
+
+const TIDY: str = "Tidy up"
+fn tidy(plugin: i64, action: str, label: str, kinds: Vec<str>) -> yobu.base.Tool { yobu.base.Tool { plugin, turn: 1, title: "Made-up tools", action: action.clone(), label: label.clone(), kinds: kinds.clone() } }
+
+/// The shelf with four tools, and the plain clip chosen.
+fn Desk.with_tools(dir: str) -> Desk needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    let tools: Vec<yobu.base.Tool> = [tidy(5, "tidy", TIDY, ["text"]), tidy(5, "short", "Shorter", ["url"]), tidy(6, "json", "Format JSON", ["code/json"]), tidy(6, "any", "Any code", ["code", "text"])]
+    d.a.answer(.Sources, yobu.base.Reply { ok: true, data: std.json.encode(yobu.base.Sources { sources: switched_on(1), tools, looks: [], news: [] }) })?
+    d.a.cfg.direct_paste = false
+    d.a.pick(d.a.place_of(PLAIN_ONE), true)
+    let _ = d.rest()?
+    let _ = d.runs()
+    d
+}
+/// What the shelf has asked the daemon about runs since the last time.
+fn Desk.runs(mut d: Desk) -> str needs { Sys } {
+    let part: [u8; 65536] = [0; 65536]
+    let n = std.num.max(yobu.wire.hear(d.ends[1], mut part) ?? 0, 0).to_u64()
+    let out: Vec<str> = []
+    for line in std.text.from_utf8_lossy(part[0..n]).split("\n") {
+        let r = std.json.decode<yobu.base.Request>(line) catch { std.json.Bad { .. } => continue }
+        let .Some(p) = r.params else { continue }
+        match r.method {
+            "run" => out.push("run ${p.action} ${p.id ?? ""}")
+            "run_result" => out.push("result ${p.run ?? 0}")
+            "run_end" => out.push("${p.action} ${p.run ?? 0}${if p.active == .Some(true) { " shown" } else { "" }}")
+            _ => {}
+        }
+    }
+    std.text.join(out, ", ")
+}
+fn Desk.began(mut d: Desk, run: u64) needs { Sys } fails { std.os.Errno } { d.a.answer(.Run, yobu.base.Reply { ok: true, data: std.json.encode(yobu.base.RunStart { run }) })? }
+fn Desk.ran(mut d: Desk, run: u64) needs { Sys } fails { std.os.Errno } { d.a.obey(yobu.base.Event { event: "ran", run: .Some(run) })? }
+fn Desk.made(mut d: Desk, run: u64, original: str, text: str, sensitive: bool) needs { Sys } fails { std.os.Errno } {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str(original)
+    raw.push_str(text)
+    let data = std.json.encode(yobu.base.RunResult { run, title: "Made-up tools", label: TIDY, original: original.len(), size: text.len(), sensitive, hosts: [] })
+    d.a.answer_bytes(.Result, yobu.base.Reply { ok: true, data }, raw)?
+}
+/// Chooses the tool in the menu of the chosen clip.
+fn Desk.tool(mut d: Desk, action: str) -> str needs { Sys } fails { std.os.Errno } {
+    let id = d.a.id_at(d.a.sel)
+    for x in d.a.acts_there(id) { if x.id.ends_with("/$action") { d.a.do_act(id, x.id)?; return d.runs() } }
+    "no such tool"
+}
+
+fn Desk.fitting(d: Desk, x: yobu.base.Item) -> str { std.text.join([t.label.clone() for t in d.a.tools_for(x)], ", ") }
+fn what_fits(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_tools(dir)?
+    let x = clip("text", false)
+    assert d.fitting(x) == "$TIDY, Any code"
+    for (kind, language, says) in [("url", "", "Shorter"), ("code", "json", "Format JSON, Any code"), ("code", "yaml", "Any code"), ("image", "", ""), ("file", "", "")] {
+        x.kind = kind.clone()
+        x.metadata.language = if language == "" { .None } else { .Some(language.clone()) }
+        assert d.fitting(x) == says
+    }
+    x.kind = "text"
+    x.size = yobu.base.PLUG_TEXT.to_i64() + 1
+    assert d.fitting(x) == ""
+    x.size = 5
+    x.placeholder = true
+    assert d.fitting(x) == ""
+    x.placeholder = false
+    // Also while it shows.
+    x.sensitive = true
+    d.a.peek_at(x.id)
+    assert d.fitting(x) == ""
+    // Those of Yobu come with it, and the name of a tool is that of the install that was drawn.
+    assert std.text.join([x.title.clone() for x in d.a.acts_there(PLAIN_ONE)], ", ") .contains(TIDY) && tool_name(d.a.tools[0]) == "tool/5/1/tidy"
+    d.a.tools[0].turn = 2
+    d.a.do_act(PLAIN_ONE, "tool/5/1/tidy")?
+    assert d.runs() == "" && d.a.note == "This tool cannot be used any more" && d.a.made.of == ""
+}
+
+/// From the menu to the clipboard.
+fn from_menu_to_paste(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_tools(dir)?
+    for (key, does) in [(Key { sym: RETURN }, "paste"), (Key { sym: 0x63, ctrl: true }, "copy")] {
+        assert d.tool("tidy")? == "run tidy $PLAIN_ONE"
+        d.began(3)?
+        d.pass(0.05)?
+        // Nothing is said of what is quick.
+        assert d.a.note != "Working…" && !d.a.full.open
+        d.ran(3)?
+        assert d.runs() == "result 3"
+        d.made(3, "a  b", "a b", false)?
+        assert d.a.full.open && d.a.made.shown
+        // No key means what nobody has seen yet.
+        d.press(key.clone())?
+        assert d.runs() == ""
+        d.pass(1.0)?
+        assert d.a.was_read()
+        d.press(key.clone())?
+        assert d.runs() == "$does 3" && !d.a.full.open && d.a.made.of == "" && d.a.note == "Copied"
+        let _ = d.rest()?
+    }
+    // Escape goes back to the clip and tells the daemon, and so does whatever takes the row away.
+    for how in ["escape", "hide", "tab"] {
+        assert d.tool("tidy")? == "run tidy $PLAIN_ONE"
+        d.began(4)?
+        d.ran(4)?
+        d.made(4, "a", "b", false)?
+        d.pass(0.5)?
+        let _ = d.runs()
+        match how { "escape" => d.press(Key { sym: ESCAPE })?, "hide" => d.a.hide(), _ => d.a.choose_tab(1) }
+        assert d.runs() == "drop 4" && !d.a.full.open && d.a.made.of == "" && d.a.open == (how != "hide")
+        if how == "hide" { d.a.show("made-up", std.sys.Clock.now())?; d.say(dozen())?; d.a.pick(d.a.place_of(PLAIN_ONE), true) }
+        let _ = d.rest()?
+        let _ = d.runs()
+    }
+}
+
+fn slow_and_late(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_tools(dir)?
+    // It takes a while.
+    let _ = d.tool("tidy")?
+    d.began(1)?
+    d.pass(0.2)?
+    assert d.a.note == "Working…"
+    d.ran(1)?
+    d.made(1, "a", "b", false)?
+    d.pass(0.6)?
+    assert d.a.full.open && d.a.note_show.at == 0.0
+    d.press(Key { sym: ESCAPE })?
+    let _ = d.rest()?
+    let _ = d.runs()
+    // A second one before the first has begun: only that counts, whatever comes of the other.
+    let _ = d.tool("tidy")?
+    assert d.tool("any")? == "run any $PLAIN_ONE"
+    d.began(2)?
+    d.ran(2)?
+    assert d.runs() == "" && d.a.made.label == "Any code"
+    d.began(3)?
+    d.ran(3)?
+    assert d.runs() == "result 3"
+    d.a.drop_made()
+    let _ = d.runs()
+    d.made(3, "a", "b", false)?
+    assert !d.a.full.open
+    // Let go of before it has a number: the daemon is told once it has one.
+    let _ = d.tool("tidy")?
+    d.a.drop_made()
+    assert d.runs() == ""
+    d.began(4)?
+    assert d.runs() == "drop 4"
+    // What went wrong is said, and nothing opens. So is a result that is as it was.
+    let _ = d.tool("tidy")?
+    d.a.answer(.Run, yobu.base.Reply { ok: false, error: .Some("this clip is not there any more.") })?
+    assert d.a.note == "This clip is not there any more." && d.a.made.of == ""
+    let _ = d.tool("tidy")?
+    d.began(5)?
+    d.ran(5)?
+    d.a.answer_bytes(.Result, yobu.base.Reply { ok: false, error: .Some("Nothing can be done with this text.") }, std.bytes.Bytes.new())?
+    assert d.a.note == "Nothing can be done with this text." && !d.a.full.open
+    let _ = d.tool("tidy")?
+    d.began(6)?
+    d.ran(6)?
+    d.made(6, "same", "same", false)?
+    assert d.a.note == "Nothing changed" && !d.a.full.open
+    // Two long texts are compared when the menu is gone.
+    let _ = d.tool("tidy")?
+    d.began(7)?
+    d.ran(7)?
+    let long = "words and more words\n".repeat(1000)
+    d.made(7, long, long.replace("more", "MORE"), false)?
+    assert !d.a.full.open
+    d.pass(0.3)?
+    assert d.a.full.open && !d.a.was_read() && d.a.made.changes.places.len() == 1000
+    // The daemon goes: so does the result.
+    d.a.lose_made()
+    assert !d.a.full.open && d.a.made.asked == 0
+}
+
+/// What looks like a secret is covered, and is pasted by nothing before it was shown and read.
+fn covered_result(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_tools(dir)?
+    for show in [Key { sym: RETURN }, Key { sym: 0x68, ctrl: true }] {
+        let _ = d.tool("tidy")?
+        d.began(1)?
+        d.ran(1)?
+        d.made(1, "made up", "password=harbour-otter", true)?
+        d.pass(1.0)?
+        let _ = d.runs()
+        assert d.a.full.open && d.a.made.covered && !d.a.was_read()
+        d.press(Key { sym: 0x63, ctrl: true, again: true })?
+        assert d.a.made.covered && d.runs() == ""
+        d.press(show.clone())?
+        assert !d.a.made.covered && !d.a.was_read() && d.runs() == ""
+        d.press(Key { sym: RETURN })?
+        assert d.runs() == "" && d.a.full.open
+        d.pass(1.0)?
+        d.press(Key { sym: RETURN })?
+        assert d.runs() == "paste 1 shown" && !d.a.full.open
+        let _ = d.rest()?
+    }
+}
+
+enum Tried { Fits, Way, Slow, Covered }
+fn with_the_tools(which: Tried) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone()), ("XDG_CONFIG_HOME", "$dir/.config"), ("XDG_STATE_HOME", "$dir/.local/state"), ("XDG_DATA_HOME", "$dir/.local/share")])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { match which { .Fits => what_fits(dir)?, .Way => from_menu_to_paste(dir)?, .Slow => slow_and_late(dir)?, .Covered => covered_result(dir)? } }
+}
+test "a tool stands in the menu of the clips that it is for, and never of a covered one" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_the_tools(.Fits)? }
+}
+test "a tool's result is pasted or copied once it was read, and else let go of" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_the_tools(.Way)? }
+}
+test "a tool that is slow, late or fails" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_the_tools(.Slow)? }
+}
+test "a tool's result that looks like a secret is covered until somebody shows it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_the_tools(.Covered)? }
+}

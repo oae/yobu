@@ -1,13 +1,11 @@
 # Plugin SDK
 
-Everything in Yobu but the clipboard is a plugin, also what comes with it. A plugin adds one thing. What Yobu uses today is a **list** of things to choose from, which has no code and is
-described in [LISTS.md](LISTS.md). This page is about plugins with code: **text tools**, a text goes in and a text comes out,
+Everything in Yobu but the clipboard is a plugin, also what comes with it. A plugin adds one thing. The simplest is a **list** of things to
+choose from, which has no code and is described in [LISTS.md](LISTS.md). This page is about plugins with code: **text tools**, a text goes in and a text comes out,
 looks for cards, **applications**, which puts the applications of the computer in order, and **threads**, which does the same with the
 threads of T3 Code.
 
-**Of these Yobu uses only the last two yet.** The kit builds and tests the others, and the wall that they will run behind is there, but
-no card has a button of a tool so far, and no plugin gets a clip. What stands here in the present tense about buttons, answers and
-results is what a tool can count on once they are there.
+**Yobu does not use looks for cards yet.** The kit builds and tests them, and the wall that they will run behind is there.
 
 All are written in Blood. They run as fast as Yobu's own code, and behind a wall: they have no files, no network, no clock and
 no memory of what they saw before. Yobu does the rest: it draws, checks the answer, shows what changed, pastes and starts.
@@ -61,7 +59,7 @@ At most 4 KB. All fields are needed but `icon`, and one that Yobu does not know 
 | `icon` | may be left out. `text`, or one of the languages that have a mark: `c`, `cpp`, `csharp`, `css`, `dart`, `docker`, `go`, `html`, `java`, `javascript`, `json`, `kotlin`, `lua`, `php`, `powershell`, `python`, `ruby`, `rust`, `shell`, `solidity`, `sql`, `swift`, `typescript`, `vue`, `zig` |
 | `apps` | `true`, in place of `actions`: it puts the applications in order, see below |
 | `threads` | `"t3code"`, in place of `actions`: it puts the threads of T3 Code in order, see below |
-| `actions` | at most 16. `id` is the name of a function, `label` stands on the button and has at most 24 letters, `for` says which clips get it: `text`, `code`, `url`, `color`, `emoji`, `html`, `email`, `phone`, `data-url` |
+| `actions` | at most 16. `id` is the name of a function, `label` stands in the menu of a clip (`Ctrl+K`) and has at most 24 letters, `for` says which clips get it: `text`, `code`, `code/json` or another language, `url`, `color`, `emoji`, `html`, `email`, `phone`, `data-url` |
 
 What is there to be read must be readable: no characters that cannot be seen or that turn the direction of writing, no `id` or
 `label` twice. A `name`, `by` or `label` that sounds like Yobu's own words is refused, look-alike letters included: "Yobu",
@@ -83,6 +81,16 @@ pub fn sort(text: str) -> str fails { Failed } {
 ```
 
 `fail Failed {}` tells the person that nothing can be done with this text. Do that rather than give back something odd.
+
+What it gives back is shown before anything happens with it, together with what Yobu found to be another than before. The person pastes
+or copies it, or goes back; the clip stays as it was. The same text as before is told as "Nothing changed".
+
+- A tool never gets a clip that is hidden or looks like a secret, a picture, a file, or more than 1 MB. It gets the text and nothing
+  else: not where it was copied, not what other clips there are.
+- An answer with a character that cannot be seen, or that turns the direction of writing, is refused unless the text had it. So is one with
+  links to more than 16 new sites.
+- Yobu never looks up a link that a plugin wrote, and does not open it.
+- [`plugins/text-tools`](../plugins/text-tools) is the one that comes with Yobu.
 
 - A text has at most 1 MB, an answer 4 MB, and an action one second. A mistake that Blood finds, too little memory or too much time
   end the plugin, and nothing of its answer counts.

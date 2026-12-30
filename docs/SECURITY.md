@@ -215,8 +215,17 @@ that only look like one you know, and compromised plugins are all plausible.
   processor's core with other programs, as every program does. A plugin for cards answers with numbers only, so it cannot
   change what a card says; it may remember the cards it saw until the shelf closes, and has nobody to tell but that log.
   Between a hostile plugin and you stand the kernel and the processor alone.
-  No plugin gets a clip yet. What starts `yobu-plug` so far are Yobu's tests, `yobu doctor`, `yobu plugin build`, and the
-  daemon when it reads a `plugin.json` or has your applications or threads put in order.
+  What starts `yobu-plug` are Yobu's tests, `yobu doctor`, `yobu plugin build`, and the daemon when it reads a `plugin.json`, has your
+  applications or threads put in order, or runs a text tool that you chose.
+- **Text tools** are off until you have allowed them, also the ones that come with Yobu. A tool gets the text of one clip, after you chose it in the
+  menu of that clip, and nothing else: no title, no application, no other clip. It never gets one that is hidden, that Yobu has not looked through
+  yet, or in which it finds something like a password, wherever that stands in the text.
+  - What the tool answers is shown to you with what is another than before, worked out by Yobu and not by the tool. It is pasted only once you
+    have seen its end. If it looks like a password it stays covered until you uncover it.
+  - It is in memory until you paste or copy it, or close the shelf. Then it becomes a clip that stays marked as written by a plugin, and
+    so does every link in it: Yobu never looks one up and does not open it, also when you copy it from somewhere else later.
+  - What is not promised: that the answer is right. A tool can change a number or a letter. The line below the result says what is
+    another, and the places are marked.
 - What you type in the search stays in Yobu, also at "Search all": the daemon looks through your clips for it, and Yobu's own window
   through your lists, applications and the titles of your threads. No plugin gets a word of it, none is started for it, and it stands in no
   log. One place is different and says so in its search field: what you type at **T3 Code threads** goes to T3 Code on this computer,

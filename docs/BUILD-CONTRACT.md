@@ -381,6 +381,13 @@ scheme_path(), scheme_text(), scheme_colors(scheme) -> Option<Colors>   // Caele
   the address back as before: `yobu open` opens it in the terminal of whoever typed it.
 - `entry {plugin, turn, value, action:"copy"|"paste", digest}` makes `value` the clipboard (`App.give`) without a clip, and counts it. Counts go by
   the first 16 bytes of the BLAKE3 of the entry's text; `digest` has them when `value` is one of its skin tones.
+- `run {id, plugin, turn, action}` starts a text tool on a clip and answers `yobu.base.RunStart` at once; the event `ran {run}` says that it
+  is over, whatever came of it. There is one run at a time, and a new one ends the last (`made_drop`). `App.make_on` goes on by a millisecond in
+  each round of the loop: the text is looked through for secrets, then the tool has it, then its answer is looked through for secrets, new
+  hosts and addresses, and all of these are stored before anybody sees them. `App.made_fits` is asked before each step: any of the clip,
+  the plugin and its action may be another by then. `run_result {run}`: `yobu.base.RunResult`, then the text of the clip and the answer, or the
+  sentence that says why there is none. `run_end {run, action: "paste"|"copy"|"drop", active}`: only now it becomes a clip, unless it
+  is the text it was made from; `active` says that the person has uncovered an answer that looks like a secret.
 - `plugin_switch {plugin, turn, active}`, `plugin_remove {plugin, turn}` (never what comes with Yobu), `plugin_option {plugin, turn, "action":"tone",
   "value":"0" to "5"}`, `plugin_forget {plugin, turn}` (the counts), `plugin_failed {plugin, turn}` (three in a day switch it off),
   `host_forget {"value":"page.test"}`.
@@ -719,7 +726,8 @@ every part that a link lost, 16 at most, so it can be long: whoever draws it cut
 is more. Of several changes it shows one or two and counts the others, and all are in `places`.
 
 At worst `changes` takes 2 ms for 1 KB, 3 ms for 4 KB, 8 ms for 64 KB, 40 ms for 1 MB and 0.2 s for an answer of 4 MB, so
-from 4 KB on it belongs on a second thread. `let_in` takes up to 0.15 s for a hostile answer of 4 MB and `new_hosts` the
+it must not run while something moves: the shelf compares two texts of more than 16 KB together once the menu is gone (`MENU_GONE`), and
+shorter ones at once. `let_in` takes up to 0.15 s for a hostile answer of 4 MB and `new_hosts` the
 same: never on the thread that serves clips.
 
 ## `yobu.store`: what the daemon calls
@@ -920,6 +928,9 @@ open a new one comes in at the end where there is room for it, else with the nex
   Then Enter opens the full view (`full.blood`), and so it does for an entry of somebody else's list whose card was not whole on the
   screen. There a key pastes only when its end was in a frame that the compositor has shown, 0.4 s ago or more
   (`App.was_read`), and only when it was pressed anew. Whatever draws an entry keeps to these two.
+- **The result of a text tool** (`made.blood`) stands in the same full view, with its places marked (`Rows.mark`) and the line of `changes`. `Made.asked` counts
+  the `run`s whose answer has not come: only the last one counts, and a run that nobody waits for is dropped. The name of a tool in a menu has
+  the turn of its plugin in it (`tool_name`), so a click means the one that was drawn.
 - **While the settings are open the keyboard is theirs**, and the shelf only shows. But when it is called while another program has the
   keyboard, it is as if they were not there: it takes the keys and pastes (`App.hears`), until their window gets the keyboard back.
   Where there is room it stands beside them all the time, and is called there just the same (`App.step_in`).
