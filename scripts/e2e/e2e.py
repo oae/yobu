@@ -383,11 +383,15 @@ def shortcut(shelf):
     shelf.refused("settings_update", config=now["config"], base_revision="0" * 64)
     ok("also when only the file cannot be written", ours() == [(12, "Page_Up")], there)
     edit = open(CONFIG).read().replace('"Ctrl+Alt+PageUp"', '"super + f7"')
-    with open(CONFIG, "w") as f:
-        f.write(edit)
+
+    def written(text):
+        # At once: an empty file in between would ask for the usual keys.
+        with open(CONFIG + ".new", "w") as f:
+            f.write(text)
+        os.replace(CONFIG + ".new", CONFIG)
+    written(edit)
     until("keys that are written into the file work as well", lambda: ours() == [(64, "F7")])
-    with open(CONFIG, "w") as f:
-        f.write(edit.replace('"super + f7"', '"Alt+F9"'))
+    written(edit.replace('"super + f7"', '"Alt+F9"'))
     EXPECTED.append(("yobu: warning: Alt+F9 is taken by something else in Hyprland. Choose other keys.", 1))
     time.sleep(1)
     ok("but none that somebody has, and Hyprland will not hear of them", ours() == [(64, "F7")] and open(accepted).read() == "Super + F7\n", (there, open(accepted).read()))
