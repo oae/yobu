@@ -1244,6 +1244,41 @@ fn the_sign_closes_it(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
     }
 }
 
+/// The compositor's own words: where the pointer comes in and goes out, and where it moves.
+fn Desk.point_says(mut d: Desk, op: u32, words: Vec<u32>) needs { Sys } fails { std.os.Errno } {
+    let m = std.bytes.Bytes.new()
+    m.push_u32_le(MOUSE)
+    m.push_u32_le((8 + words.len() * 4).to_u32() << 16 | op)
+    for w in words { m.push_u32_le(w) }
+    let _ = yobu.wire.write(d.ends[0], m.view_of())?
+}
+const MOUSE: u32 = 4000
+/// What came of it: the window, and where in it, or that it was left.
+fn Desk.pointed(mut d: Desk) -> Vec<(u32, f64)> needs { Sys } fails { std.os.Errno } {
+    let got: Vec<Input> = []
+    d.a.s.pump(mut got)?
+    let out: Vec<(u32, f64)> = []
+    for e in got { match e { .Move { root, x, y: _ } => out.push((root, x)), .Leave { root } => out.push((root, -1.0)), _ => {} } }
+    out
+}
+/// From one of Yobu's windows into another. Windows and macOS say that the first was left after the second was entered.
+fn between_two_windows(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.a.s.kinds.insert(MOUSE, .Pointer)
+    let other: u32 = 3999
+    let root = d.a.root
+    for late in [false, true] {
+        d.point_says(0, [1, other, 512, 512])?
+        if !late { d.point_says(1, [2, other])? }
+        d.point_says(0, [3, root, 768, 512])?
+        if late { d.point_says(1, [4, other])? }
+        d.point_says(2, [5, 1024, 512])?
+        assert d.pointed()? == [(other, 2.0), (other, -1.0), (root, 3.0), (root, 4.0)]
+        d.point_says(1, [6, root])?
+        assert d.pointed()? == [(root, -1.0)]
+    }
+}
+
 /// A paste was refused after the shelf had closed.
 fn it_says_so_and_goes(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.open(dir)?
@@ -1351,7 +1386,7 @@ fn heard(end: i32) -> str needs { yobu.wire.Sock, Posix } {
     std.text.from_utf8_lossy(part[0..n])
 }
 
-enum Trial { Leaves, Bytes, Anew, Again, Goes, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Soon, Late, Button, Refused, Bare, Theme, Asked, Leave, Sign }
+enum Trial { Leaves, Bytes, Anew, Again, Goes, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Soon, Late, Button, Refused, Bare, Theme, Asked, Leave, Sign, Two }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     // The path of a socket has at most 107 bytes.
@@ -1381,6 +1416,7 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Asked => a_question_on_a_card(dir)?
             .Leave => asked_before_it_goes_out(dir)?
             .Sign => the_sign_closes_it(dir)?
+            .Two => between_two_windows(dir)?
             .Keys => keys_mean_what_was_drawn(dir)?
             .Click => a_click_means_what_was_drawn(dir)?
             .Far => far_places_follow_the_list(dir)?
@@ -1415,6 +1451,9 @@ test "Delete in a search deletes the chosen card, until it is copied again" {
 }
 test "a click on Yobu's sign closes the shelf that is open" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Sign)? }
+}
+test "the pointer goes from one of Yobu's windows into another, in whichever order that is told" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Two)? }
 }
 test "deleted cards fade out as they were" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Gone)? }
