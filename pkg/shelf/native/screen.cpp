@@ -126,14 +126,14 @@ static void screens_changed() {
 
 // ---------------------------------------------------------------------------------------------------------------- drawing
 
-static ID3D11Device *d3d; static ID3D11DeviceContext *d3c; static IDCompositionDesktopDevice *comp; static bool dirty;
+static ID3D11Device *d3d; static ID3D11DeviceContext *d3c; static IDCompositionDesktopDevice *comp; static bool dirty, software;
 static bool start_drawing() {
     const D3D_DRIVER_TYPE kinds[] = { D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP };
     for (D3D_DRIVER_TYPE t : kinds) {
         if (FAILED(D3D11CreateDevice(nullptr, t, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, &d3c))) continue;
         IDXGIDevice *x = nullptr; d3d->QueryInterface(&x);
         HRESULT h = DCompositionCreateDevice2(x, __uuidof(IDCompositionDesktopDevice), (void **)&comp); drop(x);
-        if (SUCCEEDED(h)) return true;
+        if (SUCCEEDED(h)) { software = t == D3D_DRIVER_TYPE_WARP; return true; }
         drop(d3c); drop(d3d);
     }
     return false;
@@ -580,6 +580,9 @@ static void said() {
     for (Surface *s = surfaces; s; s = s->more) if (s->win && s->win->resized) { if (!waited) { waited = true; DwmFlush(); } s->win->resized = false; place(s->win); dirty = true; }
     if (dirty) { comp->Commit(); dirty = false; }
 }
+/// For `yobu smooth`: how long this thread has worked, in nanoseconds. Only it writes that.
+static volatile long long worked;
+static long long nanos() { static LARGE_INTEGER f; if (!f.QuadPart) QueryPerformanceFrequency(&f); LARGE_INTEGER t; QueryPerformanceCounter(&t); return (long long)((double)t.QuadPart * 1e9 / (double)f.QuadPart); }
 static DWORD WINAPI run(void *) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -591,7 +594,7 @@ static DWORD WINAPI run(void *) {
     size_t n = 0, room = 1 << 18; u8 *in = (u8 *)malloc(room); if (!in) abort();
     HANDLE all[2] = { told_us, tick };
     for (;;) {
-        DWORD r = MsgWaitForMultipleObjectsEx(2, all, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        DWORD r = MsgWaitForMultipleObjectsEx(2, all, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE); long long woke = nanos();
         if (r == WAIT_OBJECT_0 + 1) for (Surface *s = surfaces; s; s = s->more) if (s->frame) { u32 f = s->frame; s->frame = 0; Say(f, 0).n(now_ms()); Say(1, 1).n(f); }
         if (r == WAIT_OBJECT_0) {
             WSANETWORKEVENTS e; WSAEnumNetworkEvents((SOCKET)line, told_us, &e);
@@ -611,8 +614,25 @@ static DWORD WINAPI run(void *) {
             said();
         }
         MSG m; while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) return 0; DispatchMessageW(&m); }
-        said(); flush();
+        said(); flush(); InterlockedExchange64(&worked, worked + nanos() - woke);
     }
+}
+extern "C" unsigned long long yobu_screen_worked(void) { return (unsigned long long)InterlockedCompareExchange64(&worked, 0, 0); }
+/// What makes a difference to how smooth it is, and nothing that says whose computer it is. Called when the counting begins too, for
+/// the load since then.
+extern "C" int yobu_screen_machine(char *to, unsigned long long cap) {
+    static unsigned long long idle0, all0; FILETIME a, b, c; unsigned long long idle = 0, all_ = 0;
+    if (GetSystemTimes(&a, &b, &c)) { auto n = [](FILETIME t) { return (unsigned long long)t.dwHighDateTime << 32 | t.dwLowDateTime; }; idle = n(a); all_ = n(b) + n(c); }
+    int load = idle0 && all_ > all0 ? (int)(100 - (idle - idle0) * 100 / (all_ - all0)) : -1; idle0 = idle; all0 = all_;
+    OSVERSIONINFOW v = { sizeof v }; typedef LONG(WINAPI * Ask)(OSVERSIONINFOW *); Ask ask = (Ask)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"); if (ask) ask(&v);
+    char card[256] = "?"; IDXGIDevice *x = nullptr; IDXGIAdapter *d = nullptr; DXGI_ADAPTER_DESC i;
+    if (d3d && SUCCEEDED(d3d->QueryInterface(&x)) && SUCCEEDED(x->GetAdapter(&d)) && SUCCEEDED(d->GetDesc(&i))) { WideCharToMultiByte(CP_UTF8, 0, i.Description, -1, card, sizeof card - 1, 0, 0); if (i.VendorId == 0x1414) software = true; }
+    drop(d); drop(x);
+    SYSTEM_POWER_STATUS p = {}; GetSystemPowerStatus(&p); BOOL moves = TRUE; SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &moves, 0);
+    char busy[48] = ""; if (load >= 0) snprintf(busy, sizeof busy, ", all programs together %d %% busy", load);
+    int k = snprintf(to, cap, "Windows %d (build %lu), %lu processors%s\nDrawn by %s%s\n%s%s%s%s", v.dwBuildNumber >= 22000 ? 11 : v.dwMajorVersion, v.dwBuildNumber, GetActiveProcessorCount(ALL_PROCESSOR_GROUPS), busy,
+        card, software ? ", in software: no graphics card is used" : "", p.ACLineStatus ? "Plugged in" : "On battery", p.SystemStatusFlag & 1 ? ", saving energy" : "", GetSystemMetrics(SM_REMOTESESSION) ? ", seen from another computer (remote desktop)" : "", moves ? "" : ", animations are off in Windows");
+    return k < 0 ? 0 : k < (int)cap ? k : (int)cap - 1;
 }
 
 /// Begins, and answers the end that the shelf talks through.

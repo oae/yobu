@@ -35,6 +35,22 @@ What it puts on the computer, all of it for you alone:
 - Yobu cannot paste into a program that runs as administrator: Windows does not let it. The copy is on the clipboard then, for `Ctrl+V`.
 - `yobu.exe` in the folder of the programs is the same command line tool, `yobu.exe doctor` for example.
 
+## When it is not smooth
+
+Yobu can count what happens while you use it, and say where the time went:
+
+1. Press `Win+R`, paste `%LOCALAPPDATA%\Programs\Yobu\yobu.exe smooth` and press Enter. A window with text comes up.
+2. For half a minute use the shelf the way it was not smooth: open and close it a few times with its shortcut, scroll, search.
+3. The report stands in that window, and is on the clipboard already. Paste it into a message or an
+   [issue](https://github.com/oae/yobu/issues).
+
+It has times and what makes a difference to them: the version of Windows, the graphics card and whether it is used, the size of the
+screen, the power plan, how busy the computer was. Nothing of what you copied, typed or opened is in it, and nothing is sent.
+
+- `Yobu` is the time that the shelf worked for a picture, `window` the time to bring it to Windows, and the rest is waiting for Windows.
+- An opening *whose program had to start* takes longer: the shelf ends itself a minute after its last use, to take no memory. What looks
+  for viruses may look at it each time.
+
 ## Building it
 
 `scripts/build-windows.sh` makes `build/windows/Yobu-Setup.exe`, on Linux or on Windows. It needs Blood, clang, lld, cmake, ninja,

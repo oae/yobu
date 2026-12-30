@@ -1,0 +1,35 @@
+namespace yobu.shelf
+
+/// A picture every 16.6 ms, for which the shelf worked `work` of them; after the tenth one comes late.
+fn counted() -> Smooth {
+    let s = Smooth { anew: true }
+    s.asked_for(1000000)
+    s
+}
+test "what comes too late is counted by what it was because of, and whose time it was" {
+    provide { std.sys.Host, Xkb } {
+        let s = counted()
+        let ms: u64 = 1000000
+        s.pictured(41 * ms)
+        assert s.openings.len() == 1 && s.openings[0].first == 40.0 && s.openings[0].anew && !s.anew && s.moments.is_empty()
+        let at = 41 * ms
+        for i in 1..=20u64 {
+            // It works 4 ms of each, and once 30.
+            let (work, gap) = if i == 10 { (30 * ms, 50 * ms) } else { (4 * ms, 16 * ms) }
+            s.busy = work
+            at += gap
+            s.woke = at
+            s.pictured(at)
+        }
+        assert s.moments.len() == 20 && s.moments.all(|m| m.doing == OPENING) && s.moments[9].gap == 50.0 && s.moments[9].shelf == 30.0
+        // The mouse under the hand is not why a list moves; when nothing else was a while ago it is.
+        s.does(BY_WHEEL, at)
+        s.does(BY_MOUSE, at + 100 * ms)
+        assert s.doing == BY_WHEEL
+        s.does(BY_MOUSE, at + 900 * ms)
+        assert s.doing == BY_MOUSE
+        let says = sums("All", s.moments, 1000.0 / 60.0)
+        assert says.starts_with("All: 20 pictures, 1 late; half within 16.0 ms, 95 % within 50.0 ms; longest 50.0 ms (Yobu 30.0") && says.ends_with("the rest waiting)")
+        assert short(0.04) == "0.0" && short(16.66) == "16.7" && short(99.96) == "100" && short(432.4) == "432" && short(0.0 - 3.0) == "0.0"
+    }
+}

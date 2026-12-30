@@ -1185,6 +1185,26 @@ fn hidden_by_hand(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std
     for _ in 0..3 { d.press(Key { shift: true, ..hide.clone() })?; d.pass(0.6)?; assert d.did() == "" }
     assert d.a.look.peek == SECRET
 }
+/// Somebody asks how smooth it is: the opening and what follows are counted, and the daemon gets the report.
+fn how_smooth(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    d.say(dozen())?
+    d.pass(0.6)?
+    assert !d.a.smooth.on
+    d.a.obey(yobu.base.Event { event: "smooth" })?
+    d.press(Key { sym: RIGHT })?
+    d.pass(0.3)?
+    d.a.count(.Frame { root: d.a.root })
+    d.pass(0.016)?
+    d.a.count(.Frame { root: d.a.root })
+    let says = d.a.smooth_report()
+    assert says.contains("Yobu ${yobu.base.RELEASE}") && says.contains("The shelf was not opened.") && says.contains("All: 1 pictures") && !says.contains("Made-up")
+    d.a.obey(yobu.base.Event { event: "leave" })?
+    assert d.a.leave_at is .None
+    let _ = d.did()
+    d.a.obey(yobu.base.Event { event: "smooth_end" })?
+    assert !d.a.smooth.on
+}
 /// The middle of a button of the third card, a link.
 fn Desk.button(d: Desk, name: str) -> (f64, f64) {
     let list = deeds(d.a.items[2], "", true)
@@ -1435,7 +1455,7 @@ fn heard(end: i32) -> str needs { yobu.wire.Sock, Posix } {
     std.text.from_utf8_lossy(part[0..n])
 }
 
-enum Trial { Leaves, Bytes, Anew, Again, Goes, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Soon, Late, Button, Refused, Bare, Theme, Asked, Leave, Sign, Two, Cross, Hidden }
+enum Trial { Leaves, Bytes, Anew, Again, Goes, Marked, Behind, Back, Quick, Over, Whole, Tabs, Deleted, Gone, Edge, Keys, Click, Far, Soon, Late, Button, Refused, Bare, Theme, Asked, Leave, Sign, Two, Cross, Hidden, Smooth }
 /// With a home and a clock of its own. A function that `needs` something cannot be handed over.
 fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     // The path of a socket has at most 107 bytes.
@@ -1474,9 +1494,14 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
             .Late => colours_change_as_it_goes(dir)?
             .Button => a_button_is_no_card(dir)?
             .Hidden => hidden_by_hand(dir)?
+            .Smooth => how_smooth(dir)?
             .Refused => it_says_so_and_goes(dir)?
         }
     }
+}
+@target(os: "linux")
+test "`yobu smooth` has the shelf count its pictures, and say nothing of what is on them" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Smooth)? }
 }
 @target(os: "linux")
 test "Ctrl+H hides a clip that is no secret, and only what somebody hid can be shown for good" {

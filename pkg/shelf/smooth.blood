@@ -1,0 +1,167 @@
+/// `yobu smooth`: how many pictures come too late while somebody uses the shelf, and whose time that was. Only numbers are kept, and
+/// only while the daemon says that somebody asked for them.
+namespace yobu.shelf
+
+const DOING: [str; 6] = ["opening", "closing", "scrolling", "keys", "mouse", "other"]
+const OPENING: u64 = 0
+const CLOSING: u64 = 1
+const BY_WHEEL: u64 = 2
+const BY_KEYS: u64 = 3
+const BY_MOUSE: u64 = 4
+const OTHER: u64 = 5
+/// For so long after it what moves is taken to be because of it.
+const BECAUSE: u64 = 700000000
+/// Two minutes at 165 pictures a second.
+const MOMENTS: u64 = 20000
+
+/// From one picture to the next, when that was asked for at once: how long it was, and how much of that the shelf and the part that
+/// is its compositor on Windows have worked. In milliseconds.
+@derive(Copy)
+struct Moment { gap: f64, shelf: f64, window: f64, doing: u64 }
+/// Until the first picture, and until it stood still.
+@derive(Copy)
+struct Arrival { first: f64, still: f64, anew: bool }
+
+pub struct Smooth {
+    pub on: bool = false
+    /// This program has only just been started.
+    pub anew: bool = true
+    pub woke: u64 = 0
+    priv asked: Option<u64> = .None
+    priv opens: Option<u64> = .None
+    priv openings: Vec<Arrival> = []
+    priv moments: Vec<Moment> = []
+    priv last: Option<u64> = .None
+    priv busy: u64 = 0
+    priv worked: u64 = 0
+    priv doing: u64 = OTHER
+    priv since: u64 = 0
+    priv was_open: bool = false
+    /// Of the screen it was seen on last.
+    priv scale: f64 = 1.0
+}
+
+fn worked() -> u64 needs { Xkb } { if std.os.target() is .Windows { Xkb.worked() } else { 0 } }
+/// What Windows says about the computer: nothing elsewhere.
+fn machine() -> str needs { Xkb } {
+    if !(std.os.target() is .Windows) { return "" }
+    let out: [u8; 1024] = [0; 1024]
+    let n = std.num.max(Xkb.machine(mut out, 1024), 0).to_u64()
+    std.text.from_utf8_lossy(out[0..n])
+}
+fn millis(ns: u64) -> f64 { ns.to_f64() / 1000000.0 }
+fn micros(ms: f64) -> i64 { (ms * 1000.0).to_i64() }
+/// With one digit behind the point.
+fn short(ms: f64) -> str {
+    let tenths = std.f64.round(std.num.max(ms, 0.0) * 10.0).to_u64()
+    if tenths >= 1000 { "${(tenths + 5) / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
+/// The shelf was asked for at `at`, and somebody counts.
+pub fn Smooth.asked_for(mut s: Smooth, at: u64) {
+    s.on = true
+    s.asked = .Some(at)
+}
+fn Smooth.does(mut s: Smooth, what: u64, now: u64) {
+    // The mouse lies under the hand all the time.
+    if what == BY_MOUSE && s.doing < BY_MOUSE && now < s.since + BECAUSE { return }
+    s.doing = what
+    s.since = now
+}
+
+/// Looks at what happens before the shelf does.
+fn App.count(mut a: App, e: Input) needs { Sys } {
+    let now = std.sys.Clock.now()
+    match e {
+        .Frame { root } => if root == a.root { if a.s.sheet(root) is .Some(w) { a.smooth.scale = w.scale }; a.smooth.pictured(now) }
+        .Wheel { .. } | .Rest { .. } => a.smooth.does(BY_WHEEL, now)
+        .Press { .. } => a.smooth.does(BY_KEYS, now)
+        .Move { .. } | .Down { .. } => a.smooth.does(BY_MOUSE, now)
+        _ => {}
+    }
+}
+/// The last picture is on the screen, and there is time for the next.
+fn Smooth.pictured(mut s: Smooth, now: u64) needs { Xkb } {
+    if s.asked is .Some(at) {
+        // The first one that has something on it.
+        s.openings.push(Arrival { first: millis(now.saturating_sub(at)), still: 0.0, anew: s.anew })
+        s.opens = .Some(at)
+        s.asked = .None
+        s.anew = false
+        s.doing = OPENING
+        s.since = now
+        s.last = .None
+    }
+    let w = worked()
+    if s.last is .Some(then) && s.moments.len() < MOMENTS {
+        s.moments.push(Moment {
+            gap: millis(now - then), shelf: millis(s.busy + (now - std.num.min(s.woke, now))), window: millis(w.saturating_sub(s.worked))
+            doing: if now < s.since + BECAUSE { s.doing } else { OTHER }
+        })
+    }
+    s.worked = w
+    s.busy = 0
+    s.woke = now
+    s.last = .Some(now)
+}
+/// Nothing is to be done until something happens.
+fn App.rests(mut a: App) needs { Sys } {
+    let now = std.sys.Clock.now()
+    let waits = a.s.sheet(a.root) is .Some(w) && w.waiting
+    if a.smooth.was_open && !a.open { a.smooth.does(CLOSING, now) }
+    a.smooth.was_open = a.open
+    a.smooth.busy += now - std.num.min(a.smooth.woke, now)
+    if waits { return }
+    // It stands still: what comes next began by itself.
+    a.smooth.last = .None
+    if a.smooth.opens is .Some(at) && a.smooth.asked is .None {
+        let n = a.smooth.openings.len()
+        if n > 0 { a.smooth.openings[n - 1].still = millis(now - at) }
+        a.smooth.opens = .None
+    }
+}
+
+/// What is there to say about `list`, whose pictures should take `whole` each.
+fn sums(what: str, list: [Moment], whole: f64) -> str {
+    let late: u64 = 0
+    let worst = list[0]
+    let gaps: Vec<f64> = []
+    for m in list {
+        if m.gap > whole * 1.5 { late += 1 }
+        if m.gap > worst.gap { worst = m }
+        gaps.push(m.gap)
+    }
+    gaps.sort_by_key(|x| micros(x))
+    "$what: ${list.len()} pictures, $late late; half within ${short(gaps[gaps.len() / 2])} ms, 95 % within ${short(gaps[gaps.len() * 95 / 100])} ms; longest ${told(worst)}"
+}
+fn told(m: Moment) -> str {
+    let window = if std.os.target() is .Windows { ", window ${short(m.window)}" } else { "" }
+    "${short(m.gap)} ms (Yobu ${short(m.shelf)}$window, the rest waiting)"
+}
+fn App.smooth_report(a: App) -> str needs { Sys } {
+    let hz = 60.0
+    let scale = a.smooth.scale
+    let screen = "a screen"
+    for x in a.s.screens { if x.name == a.screen || screen == "a screen" { screen = "${std.f64.round(x.w * scale).to_u64()}x${std.f64.round(x.h * scale).to_u64()}"; hz = x.hz } }
+    let whole = 1000.0 / hz
+    let out: Vec<str> = ["Yobu ${yobu.base.RELEASE}, how smooth the shelf is"]
+    let about = machine()
+    if about != "" { out.push(about) }
+    out.push("$screen at ${std.f64.round(hz).to_u64()} Hz (a picture every ${short(whole)} ms), scale ${std.f64.round(scale * 100.0).to_u64()} %")
+    if a.smooth.openings.is_empty() { out.push("The shelf was not opened.") }
+    for o in a.smooth.openings {
+        let still = if o.still > 0.0 { ", still after ${short(o.still)} ms" } else { "" }
+        out.push("Opened: first picture after ${short(o.first)} ms$still${if o.anew { " (its program had to start)" } else { "" }}")
+    }
+    let all = a.smooth.moments.clone()
+    if all.is_empty() { return std.text.join(out, "\n") }
+    out.push(sums("All", all, whole))
+    for i in 0..DOING.len() {
+        let some = [m for m in all if m.doing == i]
+        if !some.is_empty() { out.push(sums("  ${DOING[i]}", some, whole)) }
+    }
+    all.sort_by_key(|m| 0 - micros(m.gap))
+    if all[0].gap > whole * 1.5 { out.push("The longest:") }
+    for m in all[0..std.num.min(all.len(), 8)] { if m.gap > whole * 1.5 { out.push("  ${DOING[m.doing]} ${told(m)}") } }
+    std.text.join(out, "\n")
+}

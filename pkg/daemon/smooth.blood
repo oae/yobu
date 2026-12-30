@@ -1,0 +1,54 @@
+/// `yobu smooth`: the shelf counts its pictures while somebody uses it, and says how smooth that was.
+namespace yobu.daemon
+
+const COUNT_MOST: u64 = 120
+const SMOOTH_MOST: u64 = 16384
+
+/// `begin`, for `limit` seconds; `end`; `said` by the shelf, with its answer; and `read` that answer, "" while there is none.
+fn App.count_pictures(mut a: App, i: u64, p: yobu.base.Params) -> str needs { Sys } fails { yobu.base.Fault } {
+    match p.action {
+        "begin" => {
+            a.smooth = ""
+            a.smooth_until = std.sys.Clock.now() + std.num.min(p.limit ?? 30, COUNT_MOST) * SECOND
+            // It leaves if it is closed, and starts anew for the first opening. If it is open it counts from now on.
+            let _ = a.tell(yobu.base.Event { event: "smooth" }) && a.tell(yobu.base.Event { event: "leave" })
+        }
+        "end" => { a.smooth_until = 0; if !a.tell(yobu.base.Event { event: "smooth_end" }) { a.smooth = NOT_OPENED.clone() } }
+        "said" if a.peers[i].own => { let text = p.value ?? ""; a.smooth = text[0..text.floor_char_boundary(std.num.min(text.len(), SMOOTH_MOST))].clone() }
+        "read" => return std.json.encode(a.smooth)
+        // So that it can be pasted to somebody. It is no clip.
+        "copy" if a.smooth != "" => { let _ = a.give(a.smooth, "")? }
+        _ => fail yobu.base.Fault { why: "smooth: begin, end or read" }
+    }
+    "null"
+}
+const NOT_OPENED: str = "The shelf was not opened, so there is nothing to say."
+
+fn about_smooth(action: str, seconds: u64) -> str needs { Sys } fails { yobu.base.Fault } {
+    // The daemon stops by itself if this program is closed before its time.
+    yobu.base.ask("smooth", .Some(yobu.base.Params { action: action.clone(), limit: .Some(seconds + 5) }))?
+}
+/// The command: somebody uses the shelf meanwhile.
+fn count_smooth(seconds: u64) needs { Sys } fails { yobu.base.Fault } {
+    if seconds < 5 || seconds > COUNT_MOST - 5 { fail fault("--seconds takes 5 to ${COUNT_MOST - 5}") }
+    let _ = about_smooth("begin", seconds)?
+    print("Use the shelf now, for $seconds seconds, in the way that is not smooth:\nopen and close it a few times with its shortcut, scroll, type in the search.\nOnly times are counted, nothing of what is in it.")
+    std.sys.Clock.sleep(std.time.Duration { ns: (seconds * SECOND).to_i64() })
+    let _ = about_smooth("end", seconds)?
+    let text = ""
+    for _ in 0..40 {
+        let says = about_smooth("read", seconds)?
+        text = (try std.json.decode<str>(says)).ok() ?? ""
+        if text != "" { break }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50000000 })
+    }
+    if text == "" { fail fault("The shelf said nothing. Try it once more.") }
+    print("\n$text\n")
+    let copied = (try about_smooth("copy", seconds)) is .Ok(_)
+    print(if copied { "This is on the clipboard now, to be pasted into a message." } else { "" })
+    if std.os.windows() {
+        print("Press Enter to close.")
+        let keys = std.io.StdinLineReader.new(.{})
+        let _ = keys.next_line() ?? .None
+    }
+}

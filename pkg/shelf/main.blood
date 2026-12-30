@@ -35,6 +35,7 @@ fn run(move own: Pipe) needs { Sys } fails { std.os.Errno } {
     loop {
         let now = std.sys.Clock.now()
         a.s.repeat(now, mut got)
+        if a.smooth.on { for e in got { a.count(e) } }
         for e in got { if a.prefs.root != 0 { a.take_prefs(e)? }; a.take(e)? }
         got.clear()
         if a.due(mut files_at, now)? { return }
@@ -47,12 +48,14 @@ fn run(move own: Pipe) needs { Sys } fails { std.os.Errno } {
         a.s.leftover(mut got)?
         if got.len() > 0 { continue }
 
+        if a.smooth.on { a.rests() }
         let wait = a.sleep(files_at, std.sys.Clock.now())
         let fds = std.os.poll_batch(a.s.c.sock, std.os.POLLIN)
         let at: u64 = 1
         for fd in [a.talk.daemon.fd, a.talk.lens.fd, files.fd, a.s.clips.inflow, a.prefs.plugins.folder.fd] { fds.items[at] = std.os.PollFd { fd, events: std.os.POLLIN, revents: 0 }; at += 1 }
         for x in a.talk.lookups { fds.items[at] = std.os.PollFd { fd: x.pipe.fd, events: std.os.POLLIN, revents: 0 }; at += 1 }
         let _ = yobu.wire.wait(mut fds, at, wait) catch { std.os.Errno { code } => { if code == std.os.EINTR { continue }; fail std.os.Errno { code } } }
+        if a.smooth.on { a.smooth.woke = std.sys.Clock.now() }
         if fds.items[0].revents != 0 { a.s.pump(mut got)? }
         if fds.items[1].revents != 0 { let _ = a.hear()? }
         if fds.items[2].revents != 0 { a.hear_lens() }

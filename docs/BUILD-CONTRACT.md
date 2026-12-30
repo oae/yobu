@@ -54,6 +54,10 @@ New:
 
 - `vision_command {"action":"copy","id":"12"}`: puts the text read in a picture on the clipboard, as a new item. Refused
   while image search is off.
+- `smooth {"action":"begin","limit":35}`, `end`, `read`, `copy`: what `yobu smooth` does. From `begin` on the shelf counts its pictures
+  (`pkg/shelf/smooth.blood`), at `{"event":"smooth"}` or at an opening that says when it was asked for (`at`); `{"event":"leave"}` has a
+  closed one end first, so that the first opening starts its program. At `{"event":"smooth_end"}` it says its report with the action
+  `said`, which only its own channel may. When nobody counts that costs the shelf one look at a `bool` a round.
 - **The shelf's own channel** (`Peer.own`, `pkg/daemon/own.blood`) has the same lines and is no connection to this socket:
   the daemon makes a pair of sockets without a name and hands one end to the shelf as its standard input when systemd starts
   it (`App.start_shelf`: `StartTransientUnit`, the unit is called `yobu-shelf-PID-N.service`). There is one or none, and

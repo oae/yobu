@@ -102,6 +102,7 @@ yobu query --query 'invoice'
 yobu pause --minutes 10
 yobu status
 yobu doctor
+yobu smooth    # counts how smooth the shelf is while you use it
 yobu settings
 yobu theme list
 yobu vision status
