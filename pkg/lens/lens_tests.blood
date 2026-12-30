@@ -29,14 +29,31 @@ const ALWAYS: u64 = 18_446_744_073_709_551_615
 fn say(job: str) -> str { "{\"ok\":true,\"data\":$job,\"error\":null}\n" }
 
 /// Answers one client with everything at once, and gives back all it was asked.
-fn daemon(listener: std.os.Fd, replies: [u8]) -> str needs { yobu.wire.Sock, std.os.Libc, std.sys.Fs } {
+fn daemon(listener: i32, replies: [u8]) -> str needs { yobu.wire.Sock, std.os.Libc } {
     let got = std.bytes.Bytes.new()
-    let peer = std.os.unix_accept(listener) catch { std.os.Errno { .. } => return "" }
-    std.sys.Fs.write_all(peer, replies) ?? ()
-    while (std.sys.Fs.read_some(peer, mut got) ?? 0) > 0 {}
-    std.sys.Fs.close_quiet(move peer)
+    let peer = yobu.wire.enter(listener) catch { std.os.Errno { .. } => return "" }
+    let talk = yobu.wire.Talk { ear: peer, mouth: peer }
+    let _ = talk.give(replies)
+    let some: Vec<u8> = Vec.filled(4096, 0)
+    while true {
+        let n = talk.hear(mut some[..])
+        if n == 0 { break }
+        got.push_bytes(some[0..n])
+    }
+    yobu.wire.shut(peer)
     got.into_str_lossy()
 }
+
+/// Where a daemon waits that is only played. On Windows the name of a test's own folder is too long for it.
+fn door_at(dir: str) -> str {
+    let at = dir.find(".bt.") ?? 0
+    if !std.os.windows() || at == 0 { return "$dir/s" }
+    let end = at + (dir[at..].find("\\") ?? 0)
+    "${dir[0..end]}/${yobu.base.hex(std.hash.blake3(std.bytes.of_str(dir)))[0..12]}"
+}
+
+/// The link of a file or folder as this system writes it.
+fn link_of(path: str) -> str { if std.os.windows() { "file:///${path.replace("\\", "/")}" } else { "file://$path" } }
 
 fn all_jobs(socket: str) -> bool needs { yobu.wire.Sock, std.os.Libc, std.sys.Fs, std.sys.Clock, yobu.base.Posix, Ncnn } {
     let c = yobu.base.Client.open(socket, 10) catch { yobu.base.Fault { .. } => return false }
@@ -127,15 +144,15 @@ test "files: one handle, no links or devices, and a change while reading is seen
         defer dir.close_quiet()
         let at = dir.path()
         std.sys.Fs.write("$at/note.txt", std.bytes.of_str("hello"))?
-        std.sys.Fs.symlink("$at/note.txt", "$at/link")?
-        let f = Local.open("file://$at/note.txt")?
+        if !std.os.windows() { std.sys.Fs.symlink("$at/note.txt", "$at/link")? }
+        let f = Local.open(link_of("$at/note.txt"))?
         defer Local.close(move f)
         assert f.stat.kind is .File && f.name == .Some("note.txt") && f.head(2)?.len() == 2 && f.all()?.len() == 5
         let same = std.sys.Fs.open("$at/note.txt", .Append)?
         std.sys.Fs.write_all(same, "!") ?? ()
         std.sys.Fs.close_quiet(move same)
         assert why(try f.all()) == "source_changed"
-        for bad in ["file://$at/link", "file://$at/none", "file:///dev/null"] {
+        for bad in [link_of("$at/link"), link_of("$at/none"), "file:///dev/null"] {
             let r = try Local.open(bad)
             match move r { .Ok(l) => { Local.close(move l); assert false }, .Err(e) => { assert e.code == "unsupported_source" } }
         }
@@ -143,7 +160,7 @@ test "files: one handle, no links or devices, and a change while reading is seen
         let big = std.sys.Fs.open("$at/big.png", .CreateNew)?
         std.sys.Fs.truncate(big, FILE_CAP + 1) ?? ()
         std.sys.Fs.close_quiet(move big)
-        let b = Local.open("file://$at/big.png")?
+        let b = Local.open(link_of("$at/big.png"))?
         defer Local.close(move b)
         assert why(try b.all()) == "image_too_large"
     }
@@ -365,27 +382,28 @@ test "cards for files: folder, text, collection, picture, and the same picture a
         std.sys.Fs.write("$at/a b.txt", std.bytes.of_str("hello"))?
         std.sys.Fs.write("$at/raw.bin", [0, 1])?
         std.sys.Fs.write("$at/p.png", image.png_encode(solid(40, 20, [255, 0, 0, 255]))?)?
-        assert file_card(ask, clip, "file://$at", out)?.preview_kind == "directory"
-        let text = file_card(ask, clip, "file://$at/a%20b.txt\n", out)?
+        let here = link_of(at)
+        assert file_card(ask, clip, here, out)?.preview_kind == "directory"
+        let text = file_card(ask, clip, "$here/a%20b.txt\n", out)?
         assert text.preview_kind == "text" && text.excerpt == .Some("hello") && text.name == .Some("a b.txt") && text.size == .Some(5)
-        assert file_card(ask, clip, "file://$at/raw.bin", out)?.preview_kind == "none"
-        assert why(try file_card(ask, clip, "file://$at/gone", out)) == "unsupported_source"
-        let list = "file://$at\nfile://$at/p.png\n${"file:///nowhere/x\n".repeat(70)}"
+        assert file_card(ask, clip, "$here/raw.bin", out)?.preview_kind == "none"
+        assert why(try file_card(ask, clip, "$here/gone", out)) == "unsupported_source"
+        let list = "$here\n$here/p.png\n${"file:///nowhere/x\n".repeat(70)}"
         let all = file_card(ask, clip, list, out)?
         assert all.preview_kind == "collection" && all.total == .Some(72) && all.inspected_count == .Some(64) && all.entry_kinds.len() == 64
         assert all.directory_count == .Some(1) && all.file_count == .Some(1) && all.unknown_count == .Some(62)
-        let one = file_card(ask, clip, "file://$at/p.png", out)?
+        let one = file_card(ask, clip, "$here/p.png", out)?
         let raw = std.sys.Fs.read(one.path)?
         assert one.width == .Some(40) && one.height == .Some(20) && one.w == .Some(4) && one.h == .Some(2) && raw.len() == 32 && raw[2] == 255 && raw[0] == 0
-        assert std.sys.Fs.stat(one.path)?.mode % 512 == 0o600
+        assert std.os.windows() || std.sys.Fs.stat(one.path)?.mode % 512 == 0o600
         // The same clip and size is not drawn again; a link put in its place is not followed.
         let first = std.sys.Fs.stat(one.path)?.inode
-        let _ = file_card(ask, clip, "file://$at/p.png", out)?
+        let _ = file_card(ask, clip, "$here/p.png", out)?
         assert std.sys.Fs.stat(one.path)?.inode == first
         std.sys.Fs.write("$at/victim", raw)?
         std.sys.Fs.remove(one.path)?
-        std.sys.Fs.symlink("$at/victim", one.path)?
-        let _ = file_card(ask, clip, "file://$at/p.png", out)?
+        if !std.os.windows() { std.sys.Fs.symlink("$at/victim", one.path)? }
+        let _ = file_card(ask, clip, "$here/p.png", out)?
         assert std.sys.Fs.stat(one.path)?.kind is .File && std.sys.Fs.read("$at/victim")? == raw
     }
 }
@@ -395,7 +413,7 @@ test "cards: only a plain number is an id, and a clip is asked for by its id" {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let at = dir.path()
-        let places = Places { socket: "$at/s", dir: "$at/previews" }
+        let places = Places { socket: door_at(at), dir: "$at/previews" }
         yobu.base.secure_dir(places.dir)?
         for bad in ["../1", "", "1/2", "12345678901234567890", "-1"] {
             assert why(try answer(yobu.base.PreviewAsk { id: bad.clone(), kind: "image", w: 4, h: 4 }, places)) == "invalid_request"
@@ -409,8 +427,8 @@ test "cards: only a plain number is an id, and a clip is asked for by its id" {
         let replies = std.bytes.Bytes.new()
         replies.push_str("{\"ok\":true,\"data\":{\"mime\":\"image/png\",\"size\":${png.len()},\"created\":99},\"error\":null}\n")
         replies.push_bytes(png)
-        let listener = std.os.unix_listen(places.socket, 4)?
-        defer std.os.close(move listener) ?? ()
+        let listener = yobu.wire.door(places.socket, 4)?
+        defer yobu.wire.shut(listener)
         scope {
             let served = fork { daemon(listener, replies.view_of()) }
             let card = answer_line("{\"id\":\"5\",\"kind\":\"image\",\"w\":2,\"h\":2}", places, icons)
@@ -425,9 +443,9 @@ test "jobs: each is answered in turn, a bad one does not stop the next, and null
     provide { yobu.wire.Sock, std.sys.Host, std.os.Libc, yobu.base.Posix, Shell, Ncnn, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
-        let socket = "${dir.path()}/s"
-        let listener = std.os.unix_listen(socket, 4)?
-        defer std.os.close(move listener) ?? ()
+        let socket = door_at(dir.path())
+        let listener = yobu.wire.door(socket, 4)?
+        defer yobu.wire.shut(listener)
         let ok = "{\"ok\":true,\"data\":true,\"error\":null}\n"
         let code = "#include <stdio.h>\nint main(void) { printf(\"hi\"); return 0; }\n"
         let replies = std.bytes.Bytes.new()
