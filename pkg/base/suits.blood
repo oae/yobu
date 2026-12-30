@@ -1,0 +1,50 @@
+/// Which clips a text tool is offered for. It names kinds and languages, and can say behind one what has to be in the text, or it
+/// would have nothing to do: `text/lines` is a text of more than one line, `url/coded` a link with a `%20` in it.
+namespace yobu.base
+
+const OF_LINES: str = "/lines"
+const OF_SIGNS: str = "/coded"
+
+/// `kind` without what has to be in the text.
+pub fn bare_kind(kind: str) -> str {
+    for need in [OF_LINES, OF_SIGNS] { if kind.ends_with(need) { return kind[0..kind.len() - need.len()].clone() } }
+    kind.clone()
+}
+
+/// Whether one of `kinds` is `kind`, or code in this `language`, whatever has to be in the text.
+pub fn is_for(kinds: Vec<str>, kind: str, language: str) -> bool {
+    kinds.any(|k| names(k, kind, language))
+}
+fn names(k: str, kind: str, language: str) -> bool { let bare = bare_kind(k); bare == kind || kind == "code" && bare == "code/$language" }
+
+/// The same, and that `text` has what the tool needs. Of a text that goes on nobody knows whether a second line comes.
+pub fn suits(kinds: Vec<str>, kind: str, language: str, text: str, goes_on: bool) -> bool {
+    for k in kinds {
+        if names(k, kind, language) && (if k.ends_with(OF_LINES) { goes_on || text.trim().contains("\n") } else { !k.ends_with(OF_SIGNS) || is_coded(text, goes_on) }) { return true }
+    }
+    false
+}
+
+/// Whether signs in it stand for others: `%20`, or all of it is the Base64 of a text.
+fn is_coded(text: str, goes_on: bool) -> bool {
+    let b = std.bytes.of_str(text)
+    for i in 0..b.len() { if b[i] == '%' && i + 2 < b.len() && hex_digit(b[i + 1]) && hex_digit(b[i + 2]) { return true } }
+    let packed = std.bytes.Bytes.new()
+    let web = false
+    for c in b {
+        if c == '-' || c == '_' { web = true }
+        if c == ' ' || c == '\t' { return false }
+        if c != '\n' && c != '\r' { packed.push_byte(c) }
+    }
+    // Four signs are three letters. A shorter one is a word more often.
+    if packed.len() < 8 { return false }
+    let whole = if goes_on { packed.len() / 4 * 4 } else { packed.len() }
+    let plain = std.enc.base64_decode_vec_with(packed.view_range(0, whole), if web { .Url } else { .Standard }, .Lenient) catch { std.Malformed { .. } => return false }
+    for c in plain { if c < 32 && c != '\n' && c != '\r' && c != '\t' || c == 127 { return false } }
+    // The last letter of a piece may be cut in two.
+    let tries: u64 = if goes_on { 4 } else { 1 }
+    for less in 0..tries {
+        if plain.len() > less && (try std.text.from_utf8_slice(plain.view_range(0, plain.len() - less))) is .Ok(_) { return true }
+    }
+    false
+}

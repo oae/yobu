@@ -928,9 +928,15 @@ open a new one comes in at the end where there is room for it, else with the nex
   Then Enter opens the full view (`full.blood`), and so it does for an entry of somebody else's list whose card was not whole on the
   screen. There a key pastes only when its end was in a frame that the compositor has shown, 0.4 s ago or more
   (`App.was_read`), and only when it was pressed anew. Whatever draws an entry keeps to these two.
-- **The result of a text tool** (`made.blood`) stands in the same full view, with its places marked (`Rows.mark`) and the line of `changes`. `Made.asked` counts
-  the `run`s whose answer has not come: only the last one counts, and a run that nobody waits for is dropped. The name of a tool in a menu has
-  the turn of its plugin in it (`tool_name`), so a click means the one that was drawn.
+- **The menu of a card** (`menu.blood`, `App.acts`) is a node of its own above the header, in every shape. `App.menu` says where it stands
+  and which rows it has: the tools for the clip first, then what a clip can do. On a shelf along the screen these are two columns, else one. Only
+  the applications on large cards have their Actions on the card instead. `App.tools_for` picks the tools with `yobu.base.suits`: that
+  looks only at what the card has of the text, and is there to leave out what would do nothing. What a tool may have the daemon decides (`made_fits`).
+- **The result of a text tool** (`made.blood`, drawn by `made_draw.blood`) stands in the full view, with its places marked (`Rows.mark`) and the line of
+  `changes`. `bites` breaks that line and leaves nothing out of it. While a tool works the menu stays and takes no other key; a sentence that
+  says why there is no result stands in the full view as well. `Made.asked` counts the `run`s whose answer has not come: only the last one
+  counts, and a run that nobody waits for is dropped. The name of a tool in a menu has the turn of its plugin in it (`tool_name`), so a click
+  means the one that was drawn.
 - **While the settings are open the keyboard is theirs**, and the shelf only shows. But when it is called while another program has the
   keyboard, it is as if they were not there: it takes the keys and pastes (`App.hears`), until their window gets the keyboard back.
   Where there is room it stands beside them all the time, and is called there just the same (`App.step_in`).

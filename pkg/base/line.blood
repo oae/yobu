@@ -18,6 +18,8 @@ pub struct Changes {
     pub large: bool
     /// How many characters of the result cannot be seen, new or not.
     pub unseen: u64
+    /// It leads somewhere else than the original, or nobody knows what changed.
+    pub warns: bool = false
 }
 /// With these the result has to be looked at in the full view before it is pasted.
 pub fn Changes.full_view(c: Changes) -> bool { c.large || c.unseen > 0 }
@@ -32,8 +34,8 @@ const NAMED: u64 = NEW_HOSTS
 /// 8 ms at 64 KB, 40 ms at 1 MB, and 0.2 s for an answer of 4 MB: from 4 KB on call it on a second thread.
 pub fn changes(original: str, result: str) -> Changes {
     let f = compare(original, result)
-    let line = said(original, result, f)
-    Changes { places: move f.places, line, large: f.large, unseen: count_unseen(result) }
+    let l = said(original, result, f)
+    Changes { places: move f.places, line: move l.bits, large: f.large, unseen: count_unseen(result), warns: l.warns || f.large }
 }
 /// The line as one text, for programs that do not draw.
 pub fn line_text(line: Vec<Bit>) -> str {
@@ -42,7 +44,7 @@ pub fn line_text(line: Vec<Bit>) -> str {
     out
 }
 
-struct Line { bits: Vec<Bit> = [] }
+struct Line { bits: Vec<Bit> = [], warns: bool = false }
 fn Line.put(mut l: Line, voice: Voice, text: str) {
     if text == "" { return }
     let n = l.bits.len()
@@ -55,10 +57,10 @@ fn Line.part(mut l: Line) { if l.bits.len() > 0 { l.say(" · ") } }
 /// What stands before the name `i` of `n`.
 fn Line.next(mut l: Line, i: u64, n: u64) { if i > 0 { l.say(if i + 1 == n { " and " } else { ", " }) } }
 
-fn said(x: str, y: str, f: Found) -> Vec<Bit> {
+fn said(x: str, y: str, f: Found) -> Line {
     let l = Line {}
     l.all(x, y, x, y, f)
-    move l.bits
+    l
 }
 fn Line.all(mut l: Line, x: str, y: str, a: [u8], b: [u8], f: Found) {
     if f.places.len() == 0 && !f.large { l.say("Nothing changed"); return }
@@ -72,6 +74,7 @@ fn Line.all(mut l: Line, x: str, y: str, a: [u8], b: [u8], f: Found) {
     let was = url_host(link) ?? ""
     if to != "" && was != "" && to != was {
         l.part()
+        l.warns = true
         l.say("Leads to another host: ")
         l.host(was)
         l.say(" → ")
@@ -96,6 +99,7 @@ fn Line.all(mut l: Line, x: str, y: str, a: [u8], b: [u8], f: Found) {
     }
     if hosts.len() > 0 {
         l.part()
+        l.warns = true
         l.say("New link to ")
         for i in 0..std.num.min(hosts.len(), NAMED) { l.next(i, hosts.len()); l.host(hosts[i]) }
         if hosts.len() > NAMED { l.say(" and many more") }

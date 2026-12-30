@@ -43,7 +43,7 @@ At most 4 KB. All fields are needed but `icon`, and one that Yobu does not know 
   "version": "1.0.0",
   "about": "Sorts the lines of a text and takes out the ones that are there twice.",
   "actions": [
-    { "id": "sort", "label": "Sort lines", "for": ["text", "code"] }
+    { "id": "sort", "label": "Sort lines", "for": ["text/lines", "code/lines"] }
   ]
 }
 ```
@@ -59,7 +59,7 @@ At most 4 KB. All fields are needed but `icon`, and one that Yobu does not know 
 | `icon` | may be left out. `text`, or one of the languages that have a mark: `c`, `cpp`, `csharp`, `css`, `dart`, `docker`, `go`, `html`, `java`, `javascript`, `json`, `kotlin`, `lua`, `php`, `powershell`, `python`, `ruby`, `rust`, `shell`, `solidity`, `sql`, `swift`, `typescript`, `vue`, `zig` |
 | `apps` | `true`, in place of `actions`: it puts the applications in order, see below |
 | `threads` | `"t3code"`, in place of `actions`: it puts the threads of T3 Code in order, see below |
-| `actions` | at most 16. `id` is the name of a function, `label` stands in the menu of a clip (`Ctrl+K`) and has at most 24 letters, `for` says which clips get it: `text`, `code`, `code/json` or another language, `url`, `color`, `emoji`, `html`, `email`, `phone`, `data-url` |
+| `actions` | at most 16. `id` is the name of a function, `label` stands in the menu of a clip (`Ctrl+K`) and has at most 24 letters, `for` says which clips get it: `text`, `code`, `code/json` or another language, `url`, `color`, `emoji`, `html`, `email`, `phone`, `data-url`. With `/lines` behind it, only one of more than one line, and with `/coded` only one with a `%20` in it or that is the Base64 of a text: `text/lines`, `url/coded` |
 
 What is there to be read must be readable: no characters that cannot be seen or that turn the direction of writing, no `id` or
 `label` twice. A `name`, `by` or `label` that sounds like Yobu's own words is refused, look-alike letters included: "Yobu",

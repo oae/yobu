@@ -34,7 +34,7 @@ the applications of this computer or the threads of T3 Code in order. Sources of
 field. The shelf searches a list itself; the daemon hands it over once and counts what was used. Entries of a list never enter
 the history.
 
-**Text tools** are no source: they stand in the menu of a clip. The daemon looks through the text for secrets, runs the tool, looks through
+**Text tools** are no source: they stand in the menu of a clip, those that can do something with it. The daemon looks through the text for secrets, runs the tool, looks through
 the answer, and keeps both until the person pastes, copies or leaves it. The shelf compares them and shows what is another. Only what
 was pasted or copied becomes a clip, and it is marked for good.
 

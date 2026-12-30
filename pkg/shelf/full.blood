@@ -24,6 +24,14 @@ pub struct Full {
     priv opened_at: u64 = 0
     /// To be drawn again.
     pub stale: bool = false
+    /// It has the face of a result, with these buttons, and so much above the text that is rolled with it.
+    priv made: bool = false
+    priv back: Rect = NO_RECT
+    priv main: Rect = NO_RECT
+    priv copy: Rect = NO_RECT
+    priv lead: f64 = 0.0
+    /// The caret was in the search field before.
+    priv typing: bool = false
 }
 pub fn Full.still(f: Full) -> bool { f.show.still() && f.roll.still() }
 
@@ -36,7 +44,7 @@ const FULL_IN: f64 = 16.0
 /// Shows all of the entry `item`.
 pub fn App.open_full(mut a: App, move item: yobu.base.Item) needs { Sys } fails { std.os.Errno } {
     let at = a.place_of(item.id)
-    a.full = Full { open: true, show: a.full.show, from: if at == AWAY { 0.0 } else { a.start(at) - a.scroll.at }, item: .Some(move item), stale: true, opened_at: std.sys.Clock.now() }
+    a.full = Full { open: true, show: a.full.show, from: if at == AWAY { 0.0 } else { a.start(at) - a.scroll.at }, item: .Some(move item), stale: true, opened_at: std.sys.Clock.now(), made: a.made.shown, typing: a.typing }
     a.full.show.to = 1.0
     // What an input method still writes would land in the search behind it.
     a.type_on(false)
@@ -50,30 +58,33 @@ pub fn App.close_full(mut a: App) needs { Sys } {
     a.full.end = .No
     a.look_under()
     a.dirty = true
+    if a.full.typing { a.type_on(true) }
     if a.made.shown { a.drop_made() }
 }
 
-fn App.full_box(a: App) -> Rect { a.sheet_box(a.full.from) }
+fn App.full_box(a: App) -> Rect { if a.full.made { a.made_box() } else { a.sheet_box(a.full.from) } }
 /// Where its text stands on the sheet, with the ground behind it.
 fn App.full_text(a: App) -> Rect { let b = a.full_box(); let out = a.full_edge(); rect(out, 68.0, b.w - out * 2.0, b.h - 68.0 - 72.0) }
 fn App.full_edge(a: App) -> f64 { if a.spot.side { 10.0 } else { PAD } }
 fn App.full_button(a: App, which: u64) -> Rect {
+    if a.full.made { return if which == CLOSE_PAGE { a.full.back } else if which == COPY_IT { a.full.copy } else { a.full.main } }
     let b = a.full_box()
-    if which == CLOSE_PAGE { rect(b.w - 58.0, 14.0, 44.0, 44.0) } else { rect(a.full_edge(), b.h - 56.0, 136.0, 38.0) }
+    if which == COPY_IT { NO_RECT } else if which == CLOSE_PAGE { rect(b.w - 58.0, 14.0, 44.0, 44.0) } else { rect(a.full_edge(), b.h - 56.0, 136.0, 38.0) }
 }
 /// Its end was to see long enough: what is asked for now is meant.
-fn App.was_read(a: App) -> bool needs { std.sys.Clock } { a.full.open && !a.made.covered && a.full.end == .Shown && std.sys.Clock.now() >= a.full.end_at + TWICE }
+fn App.was_read(a: App) -> bool needs { std.sys.Clock } { a.full.open && !a.made.covered && a.made.fault == "" && a.full.end == .Shown && std.sys.Clock.now() >= a.full.end_at + TWICE }
 /// How far a screen goes on: whole rows, and the last one stays to see.
 fn App.full_screen(a: App) -> f64 {
     let row = std.num.max(a.full.rows.row, 1.0)
-    ((a.full_text().h - FULL_IN * 2.0) / row).floor() * row - row
+    let high = if a.full.made { a.made_room().h - a.spot.face().in_y * 2.0 } else { a.full_text().h - FULL_IN * 2.0 }
+    std.num.max((high / row).floor() - 1.0, 1.0) * row
 }
 /// The compositor has shown the last frame.
 fn App.full_seen(mut a: App) needs { std.sys.Clock } { if a.full.end == .Drawn { a.full.end = .Shown; a.full.end_at = std.sys.Clock.now() } }
 
-/// Pastes or copies it once it was read, and before that goes on by a screen. What is covered shows first.
+/// Pastes or copies it once it was read, and before that goes on by a screen. What is covered has to be shown first.
 fn App.go_on(mut a: App, name: str) needs { Sys } fails { std.os.Errno } {
-    if a.made.covered && a.made.shown { a.uncover_made(); return }
+    if a.made.shown && (a.made.covered || a.made.fault != "") { return }
     if !a.was_read() { a.roll_full(a.full_screen()); return }
     if a.made.shown { a.give_made(name)?; return }
     let .Some(item) = a.full.item else { return }
@@ -101,13 +112,13 @@ pub fn App.press_full(mut a: App, k: Key) -> bool needs { Sys } fails { std.os.E
 pub fn App.full_at(a: App, x: f64, y: f64) -> u64 {
     let b = a.full_box()
     if !b.has(x, y) { return OUTSIDE }
-    for i in [CLOSE_PAGE, GO_ON] { if a.full_button(i).has(x - b.x, y - b.y) { return i } }
+    for i in [CLOSE_PAGE, GO_ON, COPY_IT] { if a.full_button(i).has(x - b.x, y - b.y) { return i } }
     0
 }
 pub fn App.click_full(mut a: App, n: u64) needs { Sys } fails { std.os.Errno } {
     // The second click of the two that opened it.
     if std.sys.Clock.now() < a.full.opened_at + TWICE { return }
-    if n == GO_ON { a.go_on("paste")? } else if n != 0 { a.close_full() }
+    if n == GO_ON && a.made.shown && a.made.covered { a.uncover_made() } else if n == GO_ON { a.go_on("paste")? } else if n == COPY_IT { a.go_on("copy")? } else if n != 0 { a.close_full() }
 }
 pub fn App.roll_full(mut a: App, by: f64) {
     if !a.full.open { return }
@@ -144,6 +155,7 @@ pub fn App.lay_full(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.E
 }
 
 fn App.draw_full(mut a: App) needs { Sys } fails { std.os.Errno } {
+    if a.full.made { a.draw_made()?; return }
     let .Some(item) = a.full.item else { return }
     // Drawn when the fonts have come, which makes a frame of its own.
     if a.s.fonts.await(item.preview, LETTERS) || a.s.fonts.await(item.title, LEAD) { a.full.stale = true; return }

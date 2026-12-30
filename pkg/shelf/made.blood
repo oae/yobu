@@ -1,16 +1,11 @@
 /// Text tools: what a plugin makes of the text of a clip. A tool is chosen in the menu of the clip, and what came of it stands in the
-/// full view (`full.blood`), with the places that are other ones marked and a line that says what changed.
+/// full view (`full.blood`, `made_draw.blood`), with the places that are other ones marked and a line that says what changed.
 ///
 /// The daemon starts the tool, and has both texts until one of them is pasted, copied or let go of. The shelf asks, waits and shows.
 namespace yobu.shelf
 
 /// A run that takes longer is said to go on.
 const SLOW_RUN: u64 = SECOND * 3 / 20
-/// Two texts that are longer together than this are compared when the menu is gone, since that can take as long as some frames.
-const LONG_TEXT: u64 = 16384
-/// The menu is gone by then.
-const MENU_GONE: u64 = SECOND / 5
-
 /// The result is no item: it is here, and gone with the shelf, the search, the tab, the source or its original.
 pub struct Made {
     /// The clip it is made of, "" when there is no result and none is awaited, and the number of the run once the daemon has said it.
@@ -18,14 +13,15 @@ pub struct Made {
     priv run: u64 = 0
     /// How many times `run` was asked whose answer has not come. Only the last one counts.
     priv asked: u64 = 0
-    /// When to say that it takes a while, or to compare the texts that wait for it.
+    /// When to say that it takes a while, and whether that was said.
     priv next: Option<u64> = .None
     priv said: bool = false
     /// The name of the plugin, and of what it did.
     pub title: str = ""
     pub label: str = ""
-    priv original: str = ""
-    priv text: str = ""
+    /// Why there is no result.
+    pub fault: str = ""
+    priv marks: Vec<Mark> = []
     /// It looks like a secret, and nobody has uncovered it.
     pub covered: bool = false
     priv secret: bool = false
@@ -43,8 +39,11 @@ fn tool_name(t: yobu.base.Tool) -> str { "$TOOL${t.plugin}/${t.turn}/${t.action}
 /// The tools for `item`, in the order of the plugins. None gets a clip that is covered, or was.
 fn App.tools_for(a: App, item: yobu.base.Item) -> Vec<yobu.base.Tool> {
     if a.tools.is_empty() || item.sensitive || item.placeholder || !yobu.base.is_text_kind(item.kind) || item.size > yobu.base.PLUG_TEXT.to_i64() || a.card_kind(item.id) != .Clip { return [] }
-    let code = if item.kind == "code" { "code/${language_of(item)}" } else { "" }
-    [t.clone() for t in a.tools if t.kinds.any(|k| k == item.kind || k == code)]
+    let language = if item.kind == "code" { language_of(item) } else { "" }
+    let goes_on = item.preview.ends_with("…") && item.size > 1200
+    // The card lays out JSON itself, so that lines on it may be none.
+    let text = if language == "json" && item.preview.len().to_i64() > item.size { "" } else { item.preview.clone() }
+    [t.clone() for t in a.tools if yobu.base.suits(t.kinds, item.kind, language, text, goes_on)]
 }
 
 /// Has the tool called `name` in the menu work on the clip at `index`.
@@ -55,6 +54,9 @@ fn App.use_tool(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
         if tool_name(t) != name { continue }
         a.drop_made()
         if !a.send("run", yobu.base.Params { id: .Some(id.clone()), plugin: .Some(t.plugin), turn: .Some(t.turn), action: t.action.clone() }, .Run) { a.tell("Unable to connect to the Yobu daemon")?; return }
+        a.stale.menu = true
+        a.dirty = true
+        a.look_under()
         a.made = Made { of: id, asked: a.made.asked + 1, next: .Some(std.sys.Clock.now() + SLOW_RUN), title: t.title.clone(), label: t.label.clone() }
         return
     }
@@ -63,11 +65,11 @@ fn App.use_tool(mut a: App, index: u64, name: str) needs { Sys } fails { std.os.
 }
 
 /// What `wake_at` was for has come.
-pub fn App.tend_made(mut a: App, _now: u64) needs { Sys } fails { std.os.Errno } {
+pub fn App.tend_made(mut a: App) {
     a.made.next = .None
-    if a.made.text != "" { a.show_made()?; return }
-    a.tell("Working…")?
     a.made.said = true
+    a.stale.menu = true
+    a.dirty = true
 }
 
 /// Lets go of the result, or of the run that goes on, and tells the daemon.
@@ -75,7 +77,8 @@ pub fn App.drop_made(mut a: App) needs { Sys } {
     if a.made.of == "" { return }
     let was = std.mem.replace(mut a.made, Made { asked: a.made.asked })
     if was.run != 0 { let _ = a.send("run_end", yobu.base.Params { run: .Some(was.run), action: "drop" }, .Nothing) }
-    if was.said && a.note == "Working…" { a.note_until = .Some(0) }
+    a.stale.menu = true
+    a.dirty = true
     if was.shown { a.close_full() }
 }
 /// The daemon is gone, and what it was asked with it.
@@ -96,12 +99,12 @@ pub fn App.made_began(mut a: App, r: yobu.base.Reply) needs { Sys } fails { std.
 }
 /// The tool has answered, or has not: the event `ran`.
 pub fn App.made_ran(mut a: App, run: u64) needs { Sys } fails { std.os.Errno } {
-    if a.made.of == "" || a.made.run != run || a.made.asked > 0 || a.made.text != "" { return }
+    if a.made.of == "" || a.made.run != run || a.made.asked > 0 || a.made.shown { return }
     let _ = a.send("run_result", yobu.base.Params { run: .Some(run) }, .Result)
 }
 /// The answer to `run_result`: `yobu.base.RunResult`, and the text of the clip with that of the tool behind it.
 pub fn App.made_came(mut a: App, r: yobu.base.Reply, texts: std.bytes.Bytes) needs { Sys } fails { std.os.Errno } {
-    if a.made.of == "" || a.made.text != "" { return }
+    if a.made.of == "" || a.made.shown { return }
     if !r.ok { a.made_failed(r.error ?? "")?; return }
     let x = std.json.decode<yobu.base.RunResult>(r.data) catch { std.json.Bad { .. } => { a.drop_made(); return } }
     if x.run != a.made.run { return }
@@ -112,36 +115,39 @@ pub fn App.made_came(mut a: App, r: yobu.base.Reply, texts: std.bytes.Bytes) nee
     a.made.covered = x.sensitive
     a.made.title = x.title.clone()
     a.made.label = x.label.clone()
-    let long = original.len() + text.len() > LONG_TEXT
-    a.made.original = original
-    a.made.text = text
-    if long { a.made.next = .Some(std.sys.Clock.now() + MENU_GONE) } else { a.show_made()? }
+    a.made.changes = yobu.base.changes(original, text)
+    if !a.made.changes.large {
+        let (was, now) = (std.bytes.of_str(original), std.bytes.of_str(text))
+        a.made.marks = [Mark { from: p.b.to_u64(), to: p.b_to.to_u64(), faint: p.is(was, now) == .Blank && p.b != p.b_to } for p in a.made.changes.places]
+    }
+    a.show_made(text)?
 }
 fn text_in(b: [u8]) -> Option<str> { (try std.text.from_utf8_slice(b)).ok() }
 
-/// Nothing came of it: the sentence says why.
+/// Nothing came of it: the sheet says why.
 fn App.made_failed(mut a: App, why: str) needs { Sys } fails { std.os.Errno } {
-    a.drop_made()
-    a.tell(if why == "" { "The plugin failed." } else { yobu.base.capital(why) })?
+    a.made.fault = if why == "" { "The plugin failed." } else { yobu.base.capital(why) }
+    a.show_made("")?
 }
-/// Compares the two, and opens the full view with the result.
-fn App.show_made(mut a: App) needs { Sys } fails { std.os.Errno } {
+/// Opens the full view with the result, in the place of the menu.
+fn App.show_made(mut a: App, text: str) needs { Sys } fails { std.os.Errno } {
     a.made.next = .None
-    if a.made.text == a.made.original { a.drop_made(); a.tell("Nothing changed")?; return }
-    a.made.changes = yobu.base.changes(a.made.original, a.made.text)
-    // Only the places count from here on.
-    a.made.original = ""
-    if a.made.said && a.note == "Working…" { a.note_until = .Some(0) }
     a.made.shown = true
+    let from = a.acts.from
+    let same = a.acts.id == a.made.of
+    a.close_acts()
     a.open_full(yobu.base.Item {
-        id: a.made.of.clone(), provider: a.made.title.clone(), kind: "text", title: a.made.label.clone(), subtitle: "", size: a.made.text.len().to_i64(), preview: a.made.text.clone()
+        id: a.made.of.clone(), provider: a.made.title.clone(), kind: "text", title: a.made.label.clone(), subtitle: "", size: text.len().to_i64(), preview: text.clone()
         icon: "text", created_at: 0, source: .None, favorite: false, sensitive: a.made.secret, placeholder: false, tags: [], collections: [], actions: [], metadata: yobu.base.Metadata {}
     })?
+    // Where the menu was.
+    if same { a.full.from = from }
 }
 /// Shows what looks like a secret.
 fn App.uncover_made(mut a: App) {
     if !a.made.covered { return }
     a.made.covered = false
+    a.full.rows = Rows {}
     a.full.end = .No
     a.full.stale = true
     a.dirty = true

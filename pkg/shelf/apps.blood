@@ -40,8 +40,8 @@ pub struct Acts {
     roll: f64 = 0.0
     /// The caret was in the field before.
     typing: bool = false
-    /// Where its row stood when they were asked for.
-    row: f64 = 0.0
+    /// Where its card stood along the row.
+    from: f64 = 0.0
 }
 
 /// The headings that have a mark.
@@ -92,29 +92,23 @@ fn App.note_apps(a: App, mut s: Sight) {
         if i is .Some(i) && a.slots[i].drawn && a.slots[i].app is .Some(c) {
             s.apps.push(Meant { id: id.clone(), digest: c.digest.clone(), deed: c.deed() })
             // Half of it is there.
-            let floats = a.spot.floats()
-            if a.slots[i].offers && if floats { a.menu_show.at >= 0.5 } else { (a.slots[i].over_show.at - a.slots[i].over_show.to).abs() <= 0.5 } {
+            if !a.spot.floats() && a.slots[i].offers && (a.slots[i].over_show.at - a.slots[i].over_show.to).abs() <= 0.5 {
                 s.offers = id.clone()
-                s.top = a.slots[i].top
-                let fit = a.acts_fit(c.own > 0, c.acts.len())
-                for n in 0..fit {
-                    if s.top + n >= c.acts.len() { break }
-                    let r = a.act_row(n, fit < c.acts.len())
-                    s.rows.push((rect(r.x, r.y, r.w, if floats { MENU_ROW } else { ROW_STEP }), c.acts[s.top + n].id.clone()))
+                let top = a.slots[i].top
+                let fit = rows_fit(a.spot.card_h, c.own > 0, c.acts.len())
+                for n in 0..c.acts.len() {
+                    let r = if n >= top && n < top + fit { row_rect(a.spot.card_w, a.spot.card_h, n - top, fit < c.acts.len()) } else { NO_RECT }
+                    s.rows.push((rect(r.x, r.y, r.w, if r.h > 0.0 { ROW_STEP } else { 0.0 }), c.acts[n].id.clone()))
                 }
             }
         } else { for x in a.sight.apps { if x.id == id { s.apps.push(x.clone()) } } }
     }
-    // Of a clip, in the launcher.
-    if s.offers != "" || a.acts.id == "" || a.app_drawn(a.acts.id) is .Some(_) || a.menu_of != a.acts.id || a.menu_show.at < 0.5 || a.stale.menu { return }
+    // In a box of its own.
+    if s.offers != "" || a.acts.id == "" || !a.acts_apart() || a.menu_of != a.acts.id || a.menu_show.at < 0.5 || a.stale.menu { return }
     let acts = a.acts_there(a.acts.id)
+    let m = a.menu()
     s.offers = a.acts.id.clone()
-    s.top = a.acts.top
-    let fit = a.acts_fit(false, acts.len())
-    for n in 0..fit {
-        if s.top + n >= acts.len() { break }
-        s.rows.push((a.act_row(n, fit < acts.len()), acts[s.top + n].id.clone()))
-    }
+    for n in 0..acts.len() { s.rows.push((m.row_at(n, a.acts.top) ?? NO_RECT, acts[n].id.clone())) }
 }
 
 /// Where the picture of an application is kept: those with the same word have the same one. "" when it has none.
@@ -464,29 +458,22 @@ fn App.found_by(a: App, id: str, typed: str) -> str {
 /// What it offers, one below the other, and how far that is rolled when not all of it shows.
 /// `lit`: the ground below the pointer. `bar`: where that stands.
 fn App.draw_act_rows(mut a: App, p: Pen, t: yobu.base.Colors, acts: Vec<yobu.base.AppAct>, noted: bool, lit: u32, bar: f64) needs { Sys } {
-    let near = a.spot.floats()
-    let fit = a.acts_fit(noted, acts.len())
+    let fit = rows_fit(a.spot.card_h, noted, acts.len())
     let more = fit < acts.len()
     for n in 0..fit {
         let at = a.acts.top + n
         if at >= acts.len() { break }
-        let r = a.act_row(n, more)
+        let r = row_rect(a.spot.card_w, a.spot.card_h, n, more)
         let marked = at == a.acts.at
         let on = a.hand.at == .Act(at)
-        if marked || on { p.fill(r, round(12.0), if marked { if near { t.changed() } else { t.hover } } else { lit }) }
-        let own = a.card_kind(a.acts.id) != .App
-        let bad = own && acts[at].id == "delete"
-        let ink = if bad { t.telling(.Deleting).danger } else { t.text }
-        p.mark(mut a.look.icons, if own { "do-${acts[at].id}" } else { "arrow" }, rect(r.x + 12.0, r.y + (r.h - 18.0) / 2.0, 18.0, 18.0), if marked || bad { ink } else if acts[at].id == "starred" { t.star } else { t.accent_text })
-        let l = p.lay(acts[at].title, Type { px: 15.0, weight: 500, color: ink, width: r.w - 79.0 }, [])
-        p.show(l, r.x + 40.0, r.y + r.h / 2.0 - l.h / 2.0)
-        l.drop()
-        if own && !marked { let l = p.lay(deed_words(acts[at].id).1, Type { px: 13.0, color: t.muted }, []); p.show(l, r.x + r.w - 12.0 - l.w, r.y + r.h / 2.0 - l.h / 2.0); l.drop() }
+        if marked || on { p.fill(r, round(12.0), if marked { t.hover } else { lit }) }
+        p.mark(mut a.look.icons, "arrow", rect(r.x + 12.0, r.y + (r.h - 18.0) / 2.0, 18.0, 18.0), if marked { t.text } else { t.accent_text })
+        p.title_at(acts[at].title, r.x + 40.0, r.y + r.h / 2.0, Type { px: 15.0, weight: 500, color: t.text }.within(r.w - 79.0, 1))
         if marked { p.mark(mut a.look.icons, "enter", rect(r.x + r.w - 29.0, r.y + (r.h - 17.0) / 2.0, 17.0, 17.0), t.text) }
     }
     if !more { return }
-    let tall = fit.to_f64() * (if near { MENU_ROW } else { ROW_STEP }) - 2.0
-    let y = a.act_row(0, true).y
+    let tall = fit.to_f64() * ROW_STEP - 2.0
+    let y = row_rect(a.spot.card_w, a.spot.card_h, 0, true).y
     let thumb = std.num.max((tall * fit.to_f64() / acts.len().to_f64()).round(), 16.0)
     p.fill(rect(bar, y, 3.0, tall), round(1.5), alpha(t.line, 0.48))
     p.fill(rect(bar, y + ((tall - thumb) * a.acts.top.to_f64() / (acts.len() - fit).to_f64()).round(), 3.0, thumb), round(1.5), t.soft)
@@ -515,9 +502,10 @@ fn App.app_strip(a: App, item: yobu.base.Item, chosen: bool) -> Strip needs { Sy
 fn App.starts(a: App, id: str) -> bool { a.launch.busy && a.launch.id == id }
 /// Whether the card with the bright line says nothing at the end of its first line, and whether it has no use for the button of `Ring.more`.
 fn App.ring_shows(a: App, id: str) -> (bool, bool) {
+    // Enter means a line of the menu then.
+    if a.acts_apart() && a.acts.id == id { return (true, !a.spot.launches()) }
     if a.spot.launches() { return (false, !a.has_more(id)) }
-    if a.card_kind(id) != .App { return (false, true) }
-    if a.spot.floats() { return (false, true) }
+    if a.card_kind(id) != .App || a.spot.floats() { return (false, true) }
     let acts = if a.app_drawn(id) is .Some(c) { !c.acts.is_empty() } else { false }
     (a.acts.id == id, !acts)
 }
@@ -590,17 +578,16 @@ fn App.on_acts(a: App, x: f64, y: f64) -> Spotted {
     let index = a.place_of(a.acts.id)
     let .Some(i) = a.slot_at(index) else { return .Nothing }
     let clip = a.slots[i].app is .None
-    if clip && !a.spot.launches() { return .Nothing }
-    let floats = a.spot.floats()
-    let box = a.acts_box(index)
-    if !box.has(x, y) || !floats && !a.spot.list.has(x, y) { return .Nothing }
-    if !clip && !a.slots[i].offers { return .Shut }
+    let apart = a.acts_apart()
+    let box = if apart { a.menu().box } else { a.box_of(index) }
+    if !box.has(x, y) || !apart && !a.spot.list.has(x, y) { return .Nothing }
+    if !clip && !a.slots[i].offers || a.acts_wait() { return .Shut }
     let r = a.slots[i].button
-    if !floats && rect(box.x + r.x, box.y + r.y, r.w, r.h).has(x, y) { return .Back }
+    if !apart && rect(box.x + r.x, box.y + r.y, r.w, r.h).has(x, y) { return .Back }
     // The rows as they were to see, not as they are rolled since.
     let s = a.seen()
     if s.offers != a.acts.id { return .Shut }
-    for n in 0..s.rows.len() { let r = s.rows[n].0; if rect(box.x + r.x, box.y + r.y, r.w, r.h).has(x, y) { return .Act(s.top + n) } }
+    for n in 0..s.rows.len() { let r = s.rows[n].0; if rect(box.x + r.x, box.y + r.y, r.w, r.h).has(x, y) { return .Act(n) } }
     .Shut
 }
 /// The pointer came to one of these from `was`, or left it.
@@ -609,7 +596,7 @@ fn App.light_app(mut a: App, was: Spotted) {
         match at {
             .Acts(_) => { a.stale.bar = true; a.ring.more_stale = true }
             .Again(i) => { let id = a.id_at(i); a.renew(id, false) }
-            .Act(_) | .Back => { let id = a.acts.id.clone(); a.renew(id, false) }
+            .Act(_) | .Back => a.renew_acts()
             _ => {}
         }
     }
@@ -626,7 +613,7 @@ fn App.down_app(mut a: App, twice: bool) {
 /// What stood in the menu of a clip at place `at`, as `App.act_meant` for an application.
 fn App.deed_meant(a: App, at: u64) -> str {
     let s = a.seen()
-    if a.acts.id == "" || a.card_kind(a.acts.id) == .App || s.offers != a.acts.id || at < s.top || at - s.top >= s.rows.len() { "" } else { s.rows[at - s.top].1.clone() }
+    if a.acts.id == "" || a.card_kind(a.acts.id) == .App || s.offers != a.acts.id { "" } else { s.row(at) ?? "" }
 }
 /// It is let go there. False when it is for somebody else.
 fn App.up_app(mut a: App, began: Spotted, id: str, app: Option<Meant>, deed: str, box: Rect) -> bool needs { Sys } fails { std.os.Errno } {
@@ -647,36 +634,41 @@ fn App.down_right(mut a: App) needs { Sys } fails { std.os.Errno } {
     a.attend()
     if a.acts.id != "" { if a.hand.at == .Nothing { a.close_acts() }; return }
     let id = match a.hand.at { .Card(i) => a.id_at(i), .Acts(i) => a.id_at(i), .Again(i) => a.id_at(i), _ => "" }
-    if a.card_kind(id) == .App || a.spot.launches() && id != "" { a.open_acts(id)? }
+    if a.has_menu(id) { a.open_acts(id)? }
 }
+/// An entry can only be copied, which the launcher alone has no other button for.
+fn App.has_menu(a: App, id: str) -> bool { id != "" && (a.card_kind(id) != .Entry || a.spot.launches()) }
 
 /// The card of `id` fades to what it shows from now on.
 fn App.turn_app(mut a: App, id: str) {
-    // A line of a small shelf stays, and what it offers stands in a box of its own.
-    if a.slot_of(id) is .Some(i) { if a.spot.floats() { a.slots[i].fresh = false } else { a.slots[i].turns = a.slots[i].drawn } }
+    // A line of a small shelf stays, and so does the card of a clip: what they offer stands in a box of its own.
+    if a.slot_of(id) is .Some(i) { if a.spot.floats() || a.card_kind(id) != .App { a.slots[i].fresh = false } else { a.slots[i].turns = a.slots[i].drawn } }
     a.ring.stale = true
     a.ring.more_stale = true
     a.stale.bar = true
     a.dirty = true
 }
-/// Shows what else the application `id` offers, on its card. Without anything nothing happens.
+/// Shows what else `id` offers. Without anything nothing happens.
 fn App.open_acts(mut a: App, id: str) needs { Sys } fails { std.os.Errno } {
     let i = a.place_of(id)
     if i == AWAY || a.launch.busy || a.acts.id == id { return }
     if a.acts_there(id).is_empty() { return }
-    if a.spot.card_h < LOWEST && !a.spot.floats() { a.tell(NO_ROOM)?; return }
+    if a.spot.card_h < LOWEST && !a.spot.floats() && a.card_kind(id) == .App { a.tell(NO_ROOM)?; return }
     a.unsay()
     a.pick(i, true)
-    a.acts = Acts { id: id.clone(), typing: a.typing, row: a.spot.card(a.start(i) - a.scroll.to).1 }
+    a.acts = Acts { id: id.clone(), typing: a.typing, from: a.start(i) - a.scroll.to }
     a.type_on(false)
     a.turn_app(id)
     a.stale.menu = true
     a.look_under()
 }
 /// The card shows the application again, and the caret is where it was.
-fn App.close_acts(mut a: App) needs { std.sys.Clock } {
+fn App.close_acts(mut a: App) needs { Sys } {
+    let waits = a.acts_wait()
     let was = std.mem.replace(mut a.acts, Acts {})
     if was.id == "" { return }
+    // Nobody waits for the tool any more.
+    if waits { a.drop_made() }
     if was.typing { a.type_on(true) }
     a.turn_app(was.id)
     a.look_under()
@@ -689,41 +681,46 @@ fn App.drop_acts(mut a: App) needs { std.sys.Clock } {
 }
 /// Marks action `at`, which comes to be seen.
 fn App.mark_act(mut a: App, at: u64) needs { std.sys.Clock } {
-    let (noted, many) = a.acts_count()
+    let (_, many) = a.acts_count()
     if many == 0 { return }
-    let fit = a.acts_fit(noted, many)
+    let (fit, rolls) = a.acts_view()
     a.acts.at = std.num.min(at, many - 1)
-    a.acts.top = std.num.clamp(a.acts.top, a.acts.at + 1 - std.num.min(fit, a.acts.at + 1), a.acts.at)
+    if a.acts.at < rolls { a.acts.top = std.num.clamp(a.acts.top, a.acts.at + 1 - std.num.min(fit, a.acts.at + 1), a.acts.at) }
     a.acts.roll = a.acts.top.to_f64()
     a.look_under()
-    let id = a.acts.id.clone()
-    a.renew(id, false)
+    a.renew_acts()
+}
+/// What they are drawn on is drawn again.
+fn App.renew_acts(mut a: App) {
+    if a.acts_apart() { a.stale.menu = true; a.dirty = true } else { let id = a.acts.id.clone(); a.renew(id, false) }
 }
 /// The wheel or the fingers roll them by whole ones.
 fn App.roll_acts(mut a: App, by: f64) needs { std.sys.Clock } {
-    let (noted, many) = a.acts_count()
-    if many == 0 { return }
-    a.acts.roll = std.num.clamp(a.acts.roll + by, 0.0, (many - a.acts_fit(noted, many)).to_f64())
+    let (fit, rolls) = a.acts_view()
+    if fit >= rolls || a.acts_wait() { return }
+    a.acts.roll = std.num.clamp(a.acts.roll + by, 0.0, (rolls - fit).to_f64())
     let top = a.acts.roll.round().to_u64()
     if top == a.acts.top { return }
     a.acts.top = top
     a.look_under()
-    let id = a.acts.id.clone()
-    a.renew(id, false)
+    a.renew_acts()
 }
 /// Action `at` as the card had it when it was to see: before that no key and no click means one of them.
 fn App.act_meant(a: App, at: u64) -> Option<Meant> {
     let s = a.seen()
-    if a.acts.id == "" || s.offers != a.acts.id || at < s.top || at - s.top >= s.rows.len() { return .None }
+    if a.acts.id == "" || s.offers != a.acts.id { return .None }
+    let deed = s.row(at)?
     let m = a.meant(a.acts.id)?
-    .Some(Meant { id: m.id, digest: m.digest, deed: .Act(s.rows[at - s.top].1.clone()) })
+    .Some(Meant { id: m.id, digest: m.digest, deed: .Act(deed) })
 }
 /// Whether an application says where it is from on its card, and how many actions there are.
 fn App.acts_count(a: App) -> (bool, u64) { (if a.app_drawn(a.acts.id) is .Some(c) { c.own > 0 } else { false }, a.acts_there(a.acts.id).len()) }
 /// A key while they show. Those that are for the search or the row are for nothing here.
 fn App.press_acts(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
-    let (noted, many) = a.acts_count()
+    let (_, many) = a.acts_count()
     if many == 0 { a.close_acts(); return }
+    // While a tool works there is only the way back.
+    if a.acts_wait() && k.sym != ESCAPE && k.sym != 0x6b { return }
     match k.sym {
         ESCAPE => a.close_acts()
         0x6b if k.ctrl && !k.alt && !k.logo => if !k.again { a.close_acts() }
@@ -735,7 +732,8 @@ fn App.press_acts(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
             if k.again { return }
             if k.ctrl { if a.meant(a.acts.id) is .Some(m) { a.start_app(m.anew())? }; return }
             // Rolled out of sight, it is shown first.
-            if a.acts.at < a.acts.top || a.acts.at >= a.acts.top + a.acts_fit(noted, many) { a.mark_act(a.acts.at); return }
+            let (fit, rolls) = a.acts_view()
+            if a.acts.at < rolls && (a.acts.at < a.acts.top || a.acts.at >= a.acts.top + fit) { a.mark_act(a.acts.at); return }
             let deed = a.deed_meant(a.acts.at)
             if deed != "" { let id = a.acts.id.clone(); a.do_act(id, deed)?; return }
             if a.act_meant(a.acts.at) is .Some(m) { a.start_app(m)? }

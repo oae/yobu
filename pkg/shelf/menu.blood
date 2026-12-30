@@ -1,0 +1,191 @@
+/// The menu of what else can be done, in a box of its own: for a clip in every shape of the shelf, and for an application where its row
+/// has no room for it. The text tools come first, below them what Yobu does itself. On a shelf along the screen both stand beside each
+/// other, next to the card.
+namespace yobu.shelf
+
+const MENU_W: f64 = 348.0
+/// Around the rows: at the sides, and above and below.
+const MENU_IN: f64 = 10.0
+const MENU_TOP: f64 = 8.0
+/// Between the tools and the rest, with a line in the middle.
+const MENU_GAP: f64 = 10.0
+/// The two columns, and what is between them.
+const COLUMN: f64 = 250.0
+const BETWEEN: f64 = 24.0
+/// How near the end of the shelf something beside a card may come.
+const SIDE_IN: f64 = 20.0
+/// The heights of the header and of a row, the first that lets all rows show. The last ones are only for a small shelf.
+const MENU_ROWS: [(f64, f64); 3] = [(40.0, 42.0), (40.0, 36.0), (34.0, 32.0)]
+const LOW_ROWS: [(f64, f64); 2] = [(40.0, 38.0), (34.0, 32.0)]
+
+/// How it stands: `tools` of its `many` rows are text tools, and `fit` rows show of those that can be rolled.
+struct Menu { box: Rect, many: u64, tools: u64, fit: u64, beside: bool, head: f64, row: f64 }
+
+/// Whether the menu that is open has a box of its own. Only an application on a large card shows it there.
+fn App.acts_apart(a: App) -> bool { a.spot.floats() || a.acts.id != "" && a.card_kind(a.acts.id) != .App }
+/// Where it ends at most in a shelf that floats.
+fn App.menu_end(a: App) -> f64 { if a.spot.launches() { a.spot.body.y + a.spot.body.h - LAUNCH_IN } else { a.spot.foot.y - 6.0 } }
+
+fn App.menu(a: App) -> Menu {
+    let acts = a.acts_there(a.acts.id)
+    let many = std.num.max(acts.len(), 1)
+    let tools: u64 = 0
+    for x in acts { if x.id.starts_with(TOOL) { tools += 1 } }
+    let s = a.spot
+    if !s.floats() && !s.side { return a.menu_low(many, tools) }
+    let room = if s.launches() { a.menu_end() - s.tabs.y } else if s.floats() { std.num.min(a.menu_end() - s.tabs.y, MENU_W) } else { s.list.h - CLEAR * 2.0 }
+    let (head, row, fit) = fitting(room, many, tools, if s.floats() && !s.launches() { MENU_ROWS[..] } else { MENU_ROWS[..2] })
+    let h = menu_high(head, row, fit, tools)
+    let w = if s.floats() { std.num.min(MENU_W, s.head.w) } else { s.head.w }
+    let end = s.head.x + s.head.w
+    let box = if s.launches() { rect(if s.aside.w > 0.0 { s.aside.x } else { end - w }, s.tabs.y, w, h) } else if s.floats() { rect(end - w, a.menu_end() - h, w, h) } else { rect(s.head.x, s.list.y + CLEAR, w, h) }
+    Menu { box, many, tools, fit, beside: false, head, row }
+}
+/// On a shelf along the screen: two columns, or one where they have no room or there are no tools.
+fn App.menu_low(a: App, many: u64, tools: u64) -> Menu {
+    let s = a.spot
+    let room = std.num.min(s.body.h - BETWEEN, 246.0)
+    let own = many - tools
+    let wide = MENU_IN * 2.0 + COLUMN * 2.0 + BETWEEN
+    if tools > 0 && wide <= s.body.w - SIDE_IN * 2.0 {
+        for (head, row) in LOW_ROWS {
+            let fit = rows_in(room - MENU_TOP * 2.0 - head, row)
+            if own > fit { continue }
+            let h = MENU_TOP * 2.0 + head + fit.to_f64() * row
+            return Menu { box: a.near_card(a.acts.from, wide, h), many, tools, fit: std.num.min(tools, fit), beside: true, head, row }
+        }
+    }
+    let (head, row, fit) = fitting(room, many, tools, LOW_ROWS)
+    Menu { box: a.near_card(a.acts.from, MENU_W, menu_high(head, row, fit, tools)), many, tools, fit, beside: false, head, row }
+}
+fn rows_in(room: f64, row: f64) -> u64 { std.num.max((room / row).floor(), 1.0).to_u64() }
+fn menu_high(head: f64, row: f64, fit: u64, tools: u64) -> f64 { MENU_TOP * 2.0 + head + fit.to_f64() * row + if tools > 0 { MENU_GAP } else { 0.0 } }
+/// The first of `sizes` that lets all rows show, or as many of the last as there is room for.
+fn fitting(room: f64, many: u64, tools: u64, sizes: [(f64, f64)]) -> (f64, f64, u64) {
+    let last = sizes[sizes.len() - 1]
+    for (head, row) in sizes { if menu_high(head, row, many, tools) <= room { return (head, row, many) } }
+    (last.0, last.1, std.num.min(rows_in(room - menu_high(last.0, last.1, 0, tools), last.1), many))
+}
+/// Where something of this size stands beside the card at `along` of a shelf along the screen: after it, before it, or over it as far
+/// from the ends as it can. In the middle of the panel.
+fn App.near_card(a: App, along: f64, w: f64, h: f64) -> Rect {
+    let b = a.spot.body
+    let x = a.spot.card(along).0
+    let (from, to) = (b.x + SIDE_IN, b.x + b.w - SIDE_IN - w)
+    let (before, after) = (x - a.spot.gap - w, x + a.spot.card_w + a.spot.gap)
+    let x = if after <= to { after } else if before >= from && before <= to { before } else { std.num.max(std.num.min(after, to), from) }
+    rect(x.round(), (b.y + (b.h - h) / 2.0).round(), w, h)
+}
+/// Row `at` of it, while it is not rolled out of sight. `top`: the first that shows of those that can be rolled.
+fn Menu.row_at(m: Menu, at: u64, top: u64) -> Option<Rect> {
+    if at >= m.many { return .None }
+    let y = MENU_TOP + m.head
+    if m.beside && at >= m.tools { return .Some(rect(MENU_IN + COLUMN + BETWEEN, y + (at - m.tools).to_f64() * m.row, COLUMN, m.row)) }
+    if at < top || at >= top + m.fit { return .None }
+    let w = (if m.beside { COLUMN } else { m.box.w - MENU_IN * 2.0 }) - if m.fit < m.rolls() { 8.0 } else { 0.0 }
+    .Some(rect(MENU_IN, y + (at - top).to_f64() * m.row + if m.tools > 0 && at >= m.tools && top < m.tools { MENU_GAP } else { 0.0 }, w, m.row))
+}
+/// How many of its rows can be rolled.
+fn Menu.rolls(m: Menu) -> u64 { if m.beside { m.tools } else { m.many } }
+/// The same for whatever menu is open: how many of the rows that can be rolled show, and how many these are.
+fn App.acts_view(a: App) -> (u64, u64) {
+    if a.acts_apart() { let m = a.menu(); return (m.fit, m.rolls()) }
+    let (noted, many) = a.acts_count()
+    (rows_fit(a.spot.card_h, noted, many), many)
+}
+/// A tool works on the clip whose menu is open. Until it is done nothing else can be chosen there.
+fn App.acts_wait(a: App) -> bool { a.acts.id != "" && a.made.of == a.acts.id && !a.made.shown }
+
+fn App.lay_menu(mut a: App, dx: f64, dy: f64) needs { Sys } fails { std.os.Errno } {
+    let n = a.parts.acts
+    let open = a.acts.id != "" && a.acts_apart()
+    if open && a.stale.menu {
+        a.stale.menu = false
+        let m = a.menu()
+        a.draw_menu(mut n, m)?
+        a.menu_at = m.box
+        a.menu_of = a.acts.id.clone()
+    }
+    a.menu_show.to = if open { 1.0 } else { 0.0 }
+    let (ix, iy) = a.spot.away(a.menu_show.at * 0.03 + 0.97)
+    let _ = a.put(mut n, a.menu_at.x - AROUND + dx + ix, a.menu_at.y - AROUND + dy + iy, a.menu_show.at)
+    if !open && a.menu_show.at <= 0.0 { a.s.bare(mut n) }
+    a.parts.acts = n
+}
+fn App.draw_menu(mut a: App, mut n: Node, m: Menu) needs { Sys } fails { std.os.Errno } {
+    let acts = a.acts_there(a.acts.id)
+    let r = m.box
+    let t = a.look.theme.telling(.Change)
+    let k = a.s.sketch(r.w + AROUND * 2.0, r.h + AROUND * 2.0, a.scale)?
+    let p = k.pen
+    let b = rect(AROUND, AROUND, r.w, r.h)
+    p.shade(rect(b.x, b.y + 4.0, b.w, b.h - 3.0), 19.0, if a.dark { 0.42 } else { 0.2 })
+    p.fill(b, round(19.0), t.raised)
+    p.outline(b, 19.0, t.line, 1.0)
+    p.save()
+    p.move_by(AROUND, AROUND)
+    let mid = MENU_TOP + m.head / 2.0
+    let esc = p.key_at("Esc", r.w - MENU_IN - 8.0, mid, t)
+    let title = Type { px: 14.0, weight: 600, color: t.text }
+    if m.tools > 0 {
+        p.mark(mut a.look.icons, "plugin", rect(MENU_IN + 12.0, mid - 9.0, 18.0, 18.0), t.accent_text)
+        p.title_at("Text tools", MENU_IN + 40.0, mid, title)
+        if m.beside {
+            p.title_at("Clipboard", MENU_IN + COLUMN + BETWEEN + 12.0, mid, title)
+            p.fill(rect(MENU_IN + COLUMN + BETWEEN / 2.0, MENU_TOP + 8.0, 1.0, r.h - MENU_TOP * 2.0 - 16.0), round(0.0), t.line)
+        } else if a.acts.top < m.tools && a.acts.top + m.fit > m.tools {
+            p.fill(rect(MENU_IN + 12.0, MENU_TOP + m.head + (m.tools - a.acts.top).to_f64() * m.row + MENU_GAP / 2.0, r.w - MENU_IN * 2.0 - 24.0, 1.0), round(0.0), t.line)
+        }
+    } else {
+        // A hidden clip says nothing here either.
+        let says = if a.item_at(a.place_of(a.acts.id)) is .Some(i) { if covers(a.items[i], a.look.peek) { "Hidden content" } else { a.items[i].title.clone() } } else { "" }
+        p.title_at(says, MENU_IN + 12.0, mid, title.within(esc - MENU_IN - 24.0, 1))
+    }
+    for i in 0..acts.len() { if m.row_at(i, a.acts.top) is .Some(at) { a.draw_menu_row(p, t, acts[i], i, at, m.beside) } }
+    if m.fit < m.rolls() {
+        let tall = m.fit.to_f64() * m.row - 4.0
+        let thumb = std.num.max((tall * m.fit.to_f64() / m.rolls().to_f64()).round(), 16.0)
+        let (x, y) = ((if m.beside { MENU_IN + COLUMN } else { r.w - MENU_IN }) - 3.0, MENU_TOP + m.head + 2.0)
+        p.fill(rect(x, y, 3.0, tall), round(1.5), alpha(t.line, 0.48))
+        p.fill(rect(x, y + ((tall - thumb) * a.acts.top.to_f64() / (m.rolls() - m.fit).to_f64()).round(), 3.0, thumb), round(1.5), t.soft)
+    }
+    p.restore()
+    a.s.finish(k, mut n, r.w + AROUND * 2.0, r.h + AROUND * 2.0)
+}
+fn Pen.title_at(p: Pen, words: str, x: f64, mid: f64, look: Type) needs { Cairo, std.Unsafe } {
+    let l = p.lay(words, look, [])
+    p.show(l, x, mid - l.h / 2.0)
+    l.drop()
+}
+/// One row: what it does with its mark, and at the end its key, or what Enter does with the marked one.
+fn App.draw_menu_row(mut a: App, p: Pen, t: yobu.base.Colors, act: yobu.base.AppAct, i: u64, r: Rect, low: bool) needs { Sys } {
+    let waits = a.acts_wait()
+    let marked = i == a.acts.at
+    if marked || a.hand.at == .Act(i) && !waits { p.fill(r, round(12.0), if marked { mix(t.raised, t.accent, 0.17) } else { t.hover }) }
+    let tool = act.id.starts_with(TOOL)
+    let own = !tool && a.card_kind(a.acts.id) != .App
+    let bad = own && act.id == "delete"
+    let ink = if bad { t.telling(.Deleting).danger } else { t.text }
+    let mid = r.y + r.h / 2.0
+    if !tool { p.mark(mut a.look.icons, if own { "do-${act.id}" } else { "arrow" }, rect(r.x + 12.0, mid - 9.0, 18.0, 18.0), if bad { ink } else if act.id == "starred" { t.star } else { t.accent_text }) }
+    // What stands at the end has its room before the name has any.
+    let end = r.x + r.w - 12.0
+    let small = Type { px: if low { 12.0 } else { 13.0 }, color: if marked { t.text } else { t.muted } }
+    let key = if own { deed_words(act.id).1 } else { "" }
+    if marked && waits && a.made.said {
+        let l = p.lay("Working…", small, [])
+        p.show(l, end - l.w, mid - l.h / 2.0)
+        end -= l.w + 20.0
+        l.drop()
+        p.mark(mut a.look.icons, "clock", rect(end, mid - 7.5, 15.0, 15.0), t.text)
+    } else if marked && !waits {
+        end -= 17.0
+        p.mark(mut a.look.icons, "enter", rect(end, mid - 8.5, 17.0, 17.0), t.text)
+    } else if key != "" {
+        let l = p.lay(key, small, [])
+        end -= l.w
+        p.show(l, end, mid - l.h / 2.0)
+        l.drop()
+    }
+    p.title_at(act.title, r.x + 40.0, mid, Type { px: if low { 14.0 } else { 15.0 }, weight: 500, color: ink }.within(end - r.x - 50.0, 1))
+}

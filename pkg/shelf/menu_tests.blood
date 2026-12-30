@@ -1,0 +1,109 @@
+namespace yobu.shelf
+
+/// Every row that shows stands in the box, none lies over another, and rolling brings each of them. Answers what is wrong.
+fn wrong_in(m: Menu) -> str {
+    if m.fit < 1 || m.box.w <= 200.0 { return "${m.fit} rows, ${m.box.w} wide" }
+    for top in 0..m.rolls() - m.fit + 1 {
+        let shown: Vec<Rect> = []
+        for i in 0..m.many {
+            let .Some(r) = m.row_at(i, top) else { continue }
+            if r.x < MENU_IN || r.x + r.w > m.box.w - MENU_IN || r.y < MENU_TOP + m.head || r.y + r.h > m.box.h - MENU_TOP + 0.01 { return "row $i of ${m.many} from $top: ${r.y} ${r.h} in ${m.box.h}" }
+            for o in shown { if r.x < o.x + o.w && o.x < r.x + r.w && r.y < o.y + o.h - 0.01 { return "row $i lies over another" } }
+            shown.push(r)
+        }
+        if shown.len() != m.fit + m.many - m.rolls() { return "${shown.len()} rows show" }
+    }
+    ""
+}
+/// In every shape, with and without tools.
+fn menus(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_tools(dir)?
+    let one = d.a.tools[0].clone()
+    for (form, w, h) in [("low", 1380.0f64, 280.0f64), ("low", 1380.0, 208.0), ("low", 560.0, 280.0), ("side", 330.0, 750.0), ("side", 330.0, 420.0), ("cursor", 0.0, 0.0), ("launcher", 0.0, 0.0)] {
+        match form {
+            "low" => d.a.spot = Spot.new(.Bottom, w, h, false, true, 1)
+            "side" => d.a.spot = Spot.new(.Right, w, h, false, true, 1)
+            "cursor" => d.a.spot = Spot.small(526.0, 570.0, false)
+            _ => d.a.spot = Spot.centre(896.0, 495.0, false)
+        }
+        for tools in 0..17 {
+            d.a.tools = [yobu.base.Tool { plugin: 5, turn: 1, title: one.title.clone(), action: "t$i", label: "Tool $i", kinds: ["text"] } for i in 0..tools]
+            for along in [0.0f64, 280.0, 840.0, 1120.0] {
+                d.a.acts = Acts { id: PLAIN_ONE, from: along }
+                let m = d.a.menu()
+                let bad = wrong_in(m)
+                if m.tools != tools || m.many != tools + 4 { bad = "${m.tools} tools of ${m.many}" }
+                let s = d.a.spot
+                if m.box.x < s.body.x || m.box.x + m.box.w > s.body.x + s.body.w || m.box.y < s.body.y || m.box.y + m.box.h > s.body.y + s.body.h { bad = "it reaches out of the shelf" }
+                if form == "low" && w > 1000.0 {
+                    // The card that it is for stays to see where there is room beside it.
+                    if h > 270.0 && m.beside != (tools > 0) { bad = "two columns: ${m.beside}" }
+                    if along < 300.0 && m.box.x < s.card(along).0 + s.card_w { bad = "it lies over its card" }
+                }
+                if bad != "" { bad = "$form $w x $h with $tools tools at $along: $bad" }
+                if bad != "" { std.sys.Stdio.eprintln(bad) }
+                assert bad == ""
+            }
+        }
+    }
+    d.a.acts = Acts {}
+}
+/// Nothing but the menu hears the keys and the pointer, in the shelf along the edge as well.
+fn menu_on_an_edge(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.with_tools(dir)?
+    d.press(Key { sym: 0x6b, ctrl: true })?
+    let _ = d.rest()?
+    assert d.a.acts.id == PLAIN_ONE && d.a.acts.at == 0 && d.a.menu_show.at == 1.0
+    let m = d.a.menu()
+    let .Some(row) = m.row_at(1, 0) else { assert false; return }
+    assert d.a.on_acts(m.box.x + row.x + 20.0, m.box.y + row.y + 10.0) == .Act(1) && d.a.on_acts(m.box.x + 30.0, m.box.y + 12.0) == .Shut
+    // The first is a tool. While it works there is only the way back.
+    d.press(Key { sym: RETURN })?
+    assert d.runs() == "run tidy $PLAIN_ONE" && d.a.acts_wait()
+    d.began(1)?
+    d.pass(0.3)?
+    for k in [Key { sym: DOWN }, Key { sym: RETURN }, Key { sym: DELETE }] { d.press(k.clone())? }
+    assert d.a.acts.at == 0 && d.runs() == "" && d.a.on_acts(m.box.x + row.x + 20.0, m.box.y + row.y + 10.0) == .Shut
+    d.press(Key { sym: ESCAPE })?
+    assert d.runs() == "drop 1" && d.a.acts.id == "" && d.a.open
+    let _ = d.rest()?
+    assert d.a.parts.acts.strength() == 0
+    // With the button on the card, and with the other one of the mouse.
+    d.a.open_acts(PLAIN_ONE)?
+    let _ = d.rest()?
+    d.press(Key { sym: END })?
+    let n = d.a.acts_there(PLAIN_ONE).len()
+    assert d.a.acts.at == n - 1
+    d.press(Key { sym: 0x6b, ctrl: true })?
+    assert d.a.acts.id == "" && d.a.buttons(clip("text", false)).contains(ALL_ACTS)
+}
+/// Nothing of the line about the changes is left out, however long a name in it is.
+fn says_all(line: Vec<yobu.base.Bit>, most: u64) {
+    let all = ""
+    for p in bites(line, most) {
+        let n: u64 = 0
+        for b in p.words { all.push(b.text); for _ in b.text.chars() { n += 1 } }
+        assert !p.chip || n <= most
+    }
+    assert all == yobu.base.line_text(line)
+}
+test "the line about the changes is broken without leaving anything out" {
+    for (was, now) in [("a b", "a c"), ("https://example.com/a?x=1&utm_source=b", "https://example.com/a?x=1"), ("https://example.com/", "https://a-very-long-name-of-a-host-that-nobody-reads.example.org/"), ("a\n\n\nb", "a\nb"), ("one", "\u{200b}one\u{200b}two"), ("say “it”", "say “that”")] {
+        for most in [8u64, 12, 40] { says_all(yobu.base.changes(was, now).line, most) }
+    }
+    assert yobu.base.changes("https://example.com/", "https://evil.test/").warns && !yobu.base.changes("a", "b").warns
+}
+
+fn with_menu(which: u64) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone()), ("XDG_CONFIG_HOME", "$dir/.config"), ("XDG_STATE_HOME", "$dir/.local/state"), ("XDG_DATA_HOME", "$dir/.local/share")])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { if which == 0 { menus(dir)? } else { menu_on_an_edge(dir)? } }
+}
+test "the menu of a clip has room for its rows in every shape" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_menu(0)? }
+}
+test "the menu of a clip on an edge" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { with_menu(1)? }
+}

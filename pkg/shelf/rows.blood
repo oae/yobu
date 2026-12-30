@@ -18,10 +18,14 @@ const LINE_END: f64 = 16.0
 
 /// `from`: where each row begins in `text`. `row` is the height of one. `ends`: the colour of the signs for a tab and for the end of a
 /// line of the text, so that these are told from spaces and from a row that was only full; 0 for none.
-pub struct Rows { priv text: str = "", priv from: Vec<u64> = [], priv look: Type = Type {}, pub wide: f64 = 0.0, pub row: f64 = 0.0, priv base: f64 = 0.0, pub ends: u32 = 0, priv marks: Vec<Mark> = [], priv mark: u32 = 0 }
-/// Bytes of the text that stand on a ground of their own. Without any, a thin line stands where something is gone.
+pub struct Rows { priv text: str = "", priv from: Vec<u64> = [], priv look: Type = Type {}, pub wide: f64 = 0.0, pub row: f64 = 0.0, priv base: f64 = 0.0, pub ends: u32 = 0, priv marks: Vec<Mark> = [], priv inks: Inks = Inks {} }
+/// Bytes of the text that stand on a ground of their own, `faint` when only spaces and line ends are other ones there. Without any,
+/// a notch stands where something is gone.
 @derive(Copy)
-struct Mark { from: u64, to: u64 }
+pub struct Mark { pub from: u64, pub to: u64, pub faint: bool = false }
+/// The two grounds, and what is below the first and shows a notch.
+@derive(Copy)
+pub struct Inks { pub strong: u32 = 0, pub faint: u32 = 0, pub line: u32 = 0 }
 
 /// `look` says the font, its size and its colour, and whether a row may end inside of a word (`anywhere`).
 pub fn Rows.of(fonts: Fonts, text: str, look: Type, wide: f64) -> Rows needs { Cairo, std.Unsafe } {
@@ -133,7 +137,8 @@ fn Rows.bytes(r: Rows, i: u64) -> (u64, u64) {
 /// Draws the rows that are in `box` when the text has been moved up by `push`. True when the last of them stood in it whole.
 pub fn Rows.draw(mut r: Rows, p: Pen, box: Rect, push: f64) -> bool needs { Cairo, std.Unsafe } {
     p.save()
-    p.clip(box, round(0.0))
+    // Half of a notch may stand before the first letter.
+    p.clip(rect(box.x - 6.0, box.y, box.w + 12.0, box.h), round(0.0))
     let i = (std.num.max(push, 0.0) / r.row).floor().to_u64()
     while i < r.from.len() && i.to_f64() * r.row < push + box.h {
         let (from, to) = r.bytes(i)
@@ -156,17 +161,17 @@ pub fn Rows.draw(mut r: Rows, p: Pen, box: Rect, push: f64) -> bool needs { Cair
             l.drop()
         }
         // A new line is seen by the sign at its end.
-        if from == to || i + 1 < r.from.len() && to < r.from[i + 1] { if r.is_marked(to) { p.fill(rect(box.x + end + if end > 0.0 { 1.0 } else { 0.0 }, y + 2.0, LINE_END - 2.0, r.row - 4.0), round(3.0), r.mark) } }
+        if from == to || i + 1 < r.from.len() && to < r.from[i + 1] { if r.mark_at(to) is .Some(m) { p.fill(rect(box.x + end + if end > 0.0 { 1.0 } else { 0.0 }, y + 2.0, LINE_END - 2.0, r.row - 4.0), round(3.0), if m.faint { r.inks.faint } else { r.inks.strong }) } }
         if r.ends != 0 && i + 1 < r.from.len() && to < r.from[i + 1] { p.line_end(box.x + end + 4.0, y + (r.row / 2.0).round(), r.ends) }
         i += 1
     }
     p.restore()
     r.tall() - push <= box.h + 0.5
 }
-/// Marks these places of the text in `color`. They are in its order, and none lies over another.
-pub fn Rows.mark(mut r: Rows, places: Vec<yobu.base.Place>, color: u32) {
-    r.marks = [Mark { from: p.b.to_u64(), to: p.b_to.to_u64() } for p in places]
-    r.mark = color
+/// Marks these places of the text. They are in its order, and none lies over another.
+pub fn Rows.mark(mut r: Rows, places: Vec<Mark>, inks: Inks) {
+    r.marks = places.clone()
+    r.inks = inks
 }
 /// The first mark that ends at `at` or after it.
 fn Rows.mark_from(r: Rows, at: u64) -> u64 {
@@ -174,8 +179,8 @@ fn Rows.mark_from(r: Rows, at: u64) -> u64 {
     while low < high { let mid = (low + high) / 2; if r.marks[mid].to < at { low = mid + 1 } else { high = mid } }
     low
 }
-/// Whether the byte at `at` is marked.
-fn Rows.is_marked(r: Rows, at: u64) -> bool { let i = r.mark_from(at + 1); i < r.marks.len() && r.marks[i].from <= at }
+/// What marks the byte at `at`.
+fn Rows.mark_at(r: Rows, at: u64) -> Option<Mark> { let i = r.mark_from(at + 1); if i < r.marks.len() && r.marks[i].from <= at { .Some(r.marks[i]) } else { .None } }
 /// The grounds in the row with the bytes `from..to`, whose words are `l`.
 fn Rows.lay_marks(r: Rows, p: Pen, l: Text, from: u64, to: u64, x: f64, y: f64) needs { Cairo, std.Unsafe } {
     let i = r.mark_from(from)
@@ -183,9 +188,27 @@ fn Rows.lay_marks(r: Rows, p: Pen, l: Text, from: u64, to: u64, x: f64, y: f64) 
         let m = r.marks[i]
         i += 1
         let (a, b) = (std.num.max(m.from, from), std.num.min(m.to, to))
-        if a < b { let at = l.caret(a - from); p.fill(rect(x + at, y + 2.0, std.num.max(l.caret(b - from) - at, 2.0), r.row - 4.0), round(3.0), r.mark) }
-        else if m.from == m.to { p.fill(rect(x + l.caret(a - from) - 1.0, y + 2.0, 2.0, r.row - 4.0), round(1.0), r.look.color) }
+        if a < b {
+            let at = l.caret(a - from)
+            let box = rect(x + at, y + 2.0, std.num.max(l.caret(b - from) - at, 2.0), r.row - 4.0)
+            p.fill(box, round(3.0), if m.faint { r.inks.faint } else { r.inks.strong })
+            if !m.faint { p.fill(rect(box.x, y + r.row - 2.5, box.w, 1.5), round(0.75), r.inks.line) }
+        } else if m.from == m.to && !(a == from && a > 0 && r.text.byte(a - 1) != 10 && r.text.byte(a - 1) != 13) {
+            // Where a row was only full, it stands at the end of that one.
+            p.notch(x + l.caret(a - from), y, r.row, r.inks.line)
+        }
     }
+}
+/// Where something is gone: it takes no room between the letters.
+fn Pen.notch(p: Pen, x: f64, y: f64, row: f64, color: u32) needs { Cairo } {
+    p.color(color)
+    Cairo.new_path(p.c)
+    Cairo.move_to(p.c, x - 5.0, y + 1.0)
+    Cairo.line_to(p.c, x + 5.0, y + 1.0)
+    Cairo.line_to(p.c, x, y + 8.0)
+    Cairo.close_path(p.c)
+    Cairo.fill(p.c)
+    p.fill(rect(x - 0.75, y + 7.0, 1.5, row - 10.0), round(0.75), color)
 }
 /// A small arrow to the right, as wide as a space.
 fn Pen.tab_sign(p: Pen, x: f64, y: f64, color: u32) needs { Cairo } {

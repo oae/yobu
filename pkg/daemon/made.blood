@@ -93,15 +93,13 @@ fn App.made_fits(mut a: App, p: yobu.base.Params, clip: i64) -> (yobu.store.Plug
     // Also one that is not judged to its end yet.
     if st.sensitive || a.unjudged.contains(clip) || a.judging.id == clip { fail fault(COVERED_CLIP) }
     let kinds = face.actions[at].kinds.clone()
-    if !yobu.base.is_text_kind(st.kind) || !for_kind(kinds, st.kind, if st.kind == "code" { a.store.language(clip)? } else { "" }) { fail fault(NOT_FOR) }
+    let language = if st.kind == "code" { a.store.language(clip)? } else { "" }
+    // The shelf guesses a language that nobody has told yet, so that one is believed. A tool that finds nothing to do says so itself.
+    let guessed = st.kind == "code" && language == "" && kinds.any(|k| k.starts_with("code/"))
+    if !yobu.base.is_text_kind(st.kind) || !guessed && !yobu.base.is_for(kinds, st.kind, language) { fail fault(NOT_FOR) }
     let text = std.text.from_utf8_slice(st.bytes) catch { std.Malformed { .. } => fail fault(NOT_FOR) }
     (one, face.actions[at].clone(), text)
 }
-/// Whether one of `kinds` is this kind. The shelf guesses a language that nobody has told yet, so that one is believed.
-fn for_kind(kinds: Vec<str>, kind: str, language: str) -> bool {
-    kinds.any(|k| k == kind || kind == "code" && k.starts_with("code/") && (language == "" || k == "code/$language"))
-}
-
 /// The next piece of what is to be looked at, and when all of it is, the next step.
 fn App.make_on(mut a: App) needs { Sys } fails { yobu.base.Fault } {
     let until = std.sys.Clock.now() + MS

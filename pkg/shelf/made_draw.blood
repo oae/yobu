@@ -1,0 +1,294 @@
+/// The sheet with the result of a text tool (`made.blood`): its name and that of its plugin, a line that says what changed, the text
+/// with the places that are other ones, and what can be done with it. It is the full view (`full.blood`) with another face.
+namespace yobu.shelf
+
+/// Its measures: the room at the sides, above and below the text, that around the text, and from the end of the sheet to its buttons.
+struct Face { side: f64, head: f64, foot: f64, in_x: f64, in_y: f64, low: f64, gap: f64, title: f64, stacked: bool }
+fn Spot.face(s: Spot) -> Face {
+    if s.launches() { return Face { side: 24.0, head: 60.0, foot: 66.0, in_x: 16.0, in_y: 16.0, low: 14.0, gap: 12.0, title: 20.0, stacked: false } }
+    if s.floats() { return Face { side: 16.0, head: 76.0, foot: 64.0, in_x: 14.0, in_y: 14.0, low: 13.0, gap: 12.0, title: 18.0, stacked: true } }
+    if s.side { return Face { side: 12.0, head: 76.0, foot: 64.0, in_x: 10.0, in_y: 14.0, low: 13.0, gap: 12.0, title: 16.0, stacked: true } }
+    Face { side: 24.0, head: 52.0, foot: 56.0, in_x: 16.0, in_y: 10.0, low: 9.0, gap: 8.0, title: 20.0, stacked: false }
+}
+/// Another button of it. The others are those of the full view.
+const COPY_IT: u64 = 3
+const SUM_ROW: f64 = 26.0
+const WARN_IN: f64 = 26.0
+
+fn App.made_box(a: App) -> Rect {
+    let s = a.spot
+    if s.floats() || s.side { return a.sheet_box(0.0) }
+    // As wide as three cards beside the one it is made of.
+    let w = std.num.min(std.num.clamp(s.card_w * 3.0 + s.gap * 2.0, 640.0, 900.0), s.body.w - SIDE_IN * 2.0)
+    a.near_card(a.full.from, w, std.num.min(420.0, s.body.h - 24.0))
+}
+/// What is between its header and its buttons.
+fn App.made_room(a: App) -> Rect {
+    let (b, f) = (a.made_box(), a.spot.face())
+    rect(f.side, f.head, b.w - f.side * 2.0, b.h - f.head - if a.made.fault == "" { f.foot } else { f.side })
+}
+
+/// A part of the line about the changes: a word of Yobu, or a piece of one of the texts on a ground of its own.
+struct Bite { words: Vec<yobu.base.Bit>, chip: bool = false }
+/// Cuts that line where it may be broken. A piece with more than `most` signs is cut too: nothing of it is left out.
+fn bites(line: Vec<yobu.base.Bit>, most: u64) -> Vec<Bite> {
+    let out: Vec<Bite> = []
+    let chip: Option<Bite> = .None
+    for b in line {
+        if b.voice != .Yobu {
+            let p = std.mem.replace(mut chip, .None) ?? Bite { words: [], chip: true }
+            p.words.push(b.clone())
+            chip = .Some(p)
+            continue
+        }
+        let word = ""
+        for c in b.text.chars() {
+            let k: u32 = c
+            if k == 0x201c {
+                if word != "" { out.push(Bite { words: [yobu.base.Bit { voice: .Yobu, text: std.mem.take(mut word) }] }) }
+                chip = .Some(Bite { words: [yobu.base.Bit { voice: .Yobu, text: "“" }], chip: true })
+                continue
+            }
+            if chip is .Some(_) {
+                let p = std.mem.replace(mut chip, .None) ?? Bite { words: [], chip: true }
+                if k == 0x201d { p.words.push(yobu.base.Bit { voice: .Yobu, text: "”" }) }
+                cut_bite(mut out, p, most)
+                if k == 0x201d { continue }
+            }
+            let _ = word.push_scalar(k)
+            if k == 32 { out.push(Bite { words: [yobu.base.Bit { voice: .Yobu, text: std.mem.take(mut word) }] }) }
+        }
+        if word != "" { out.push(Bite { words: [yobu.base.Bit { voice: .Yobu, text: word }] }) }
+    }
+    if chip is .Some(p) { cut_bite(mut out, p, most) }
+    out
+}
+/// Adds it, in more than one part when it is too long for a row.
+fn cut_bite(mut out: Vec<Bite>, p: Bite, most: u64) {
+    let now = Bite { words: [], chip: true }
+    let n: u64 = 0
+    for b in p.words {
+        let text = ""
+        for c in b.text.chars() {
+            let k: u32 = c
+            let wide: u64 = if k >= 0x1100 && k < 0x2000 || k >= 0x2e80 { 2 } else { 1 }
+            if n + wide > most && n > 0 {
+                if text != "" { now.words.push(yobu.base.Bit { voice: b.voice, text: std.mem.take(mut text) }) }
+                out.push(std.mem.replace(mut now, Bite { words: [], chip: true }))
+                n = 0
+            }
+            let _ = text.push_scalar(k)
+            n += wide
+        }
+        if text != "" { now.words.push(yobu.base.Bit { voice: b.voice, text }) }
+    }
+    if !now.words.is_empty() { out.push(now) }
+}
+
+/// The line about the changes, laid out: where each part of it stands, and how high all of it is.
+struct Summary { parts: Vec<Laid> = [], chips: Vec<Rect> = [], h: f64 = 0.0 }
+struct Laid { l: Text, x: f64, y: f64 }
+fn Summary.drop(s: Summary) needs { Cairo } { for x in s.parts { x.l.drop() } }
+fn App.summary(a: App, t: yobu.base.Colors, wide: f64) -> Summary needs { Sys } {
+    let slim = a.spot.side && !a.spot.floats()
+    let row = if slim { 25.0 } else { SUM_ROW }
+    let (px, air): (f64, f64) = if slim { (12.0, 4.0) } else { (13.0, 6.0) }
+    let words = Type { px: 14.0, weight: 500, color: if a.made.changes.warns { t.danger } else { t.soft } }
+    let code = Type { px, mono: true, exact: true, color: t.text }
+    let from: f64 = if a.made.changes.warns { WARN_IN } else { 0.0 }
+    let out = Summary {}
+    let (x, y) = (from, 0.0f64)
+    for p in bites(a.made.changes.line, std.num.max((wide - from - air * 2.0) / (px * 0.64), 8.0).to_u64()) {
+        let laid: Vec<Text> = []
+        let w: f64 = if p.chip { air * 2.0 } else { 0.0 }
+        for b in p.words {
+            let l = lay(a.s.fonts, b.text, if !p.chip { words } else if b.voice == .Text { code } else { code.in_color(t.muted) }, [])
+            w += l.w
+            laid.push(l)
+        }
+        // The space after a word may stand past the end.
+        let ends = if p.chip { w } else { w - 4.0 }
+        if x + ends > wide && x > from { x = from; y += row }
+        if p.chip { out.chips.push(rect(x, y + 2.0, w, row - 4.0)) }
+        let at = x + if p.chip { air } else { 0.0 }
+        for l in laid { out.parts.push(Laid { l, x: at, y: y + (row - l.h) / 2.0 }); at += l.w }
+        x += w
+    }
+    out.h = y + row
+    out
+}
+
+/// A key on `ground`, from `x` on. Answers how wide that is.
+fn Pen.cap(p: Pen, key: str, x: f64, mid: f64, ground: u32, ink: u32) -> f64 needs { Cairo, std.Unsafe } {
+    let l = p.lay(key, Type { px: 12.0, weight: 550, color: ink }, [])
+    let w = l.w.ceil() + 14.0
+    p.fill(rect(x, mid - 11.0, w, 22.0), round(7.0), ground)
+    p.show(l, x + 7.0, mid - l.h / 2.0)
+    l.drop()
+    w
+}
+fn Pen.wide(p: Pen, words: str, look: Type) -> f64 needs { Cairo, std.Unsafe } { let l = p.lay(words, look, []); l.drop(); l.w.ceil() }
+
+/// Two grounds for what changed, on which the text can still be read.
+fn inks_of(t: yobu.base.Colors) -> Inks {
+    let strong = mix(t.well, t.accent, 0.3)
+    let faint = mix(t.well, t.accent, 0.13)
+    if yobu.base.contrast(t.text, strong) < 4.5 { strong = faint }
+    if yobu.base.contrast(t.text, faint) < 4.5 { strong = t.well; faint = t.well }
+    Inks { strong, faint, line: t.accent_text }
+}
+
+fn App.draw_made(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let .Some(item) = a.full.item else { return }
+    let hidden = a.made.covered || a.made.fault != ""
+    if !hidden && a.s.fonts.await(item.preview, LETTERS) || a.s.fonts.await(item.title, LEAD) || a.s.fonts.await(yobu.base.line_text(a.made.changes.line), LETTERS) { a.full.stale = true; return }
+    a.full.stale = false
+    let t = a.look.theme.telling(.Allow)
+    let (b, f, room) = (a.made_box(), a.spot.face(), a.made_room())
+    let sum = if hidden { Summary {} } else { a.summary(t, room.w) }
+    // Where not even two rows of the text have room below the line about it, both are rolled together.
+    let above = if hidden { 0.0 } else { sum.h + f.gap }
+    let rolls = above + f.in_y * 2.0 + 42.0 > room.h
+    let view = if rolls || hidden { room } else { rect(room.x, room.y + above, room.w, room.h - above) }
+    let lead = if rolls { above } else { 0.0 }
+    let wide = room.w - f.in_x * 2.0 - LINE_END
+    if a.full.rows.wide != wide || a.full.ink != t.text {
+        a.full.rows = Rows.of(a.s.fonts, if hidden { "" } else { item.preview }, LETTERS.in_color(t.text), wide)
+        a.full.rows.ends = t.muted
+        a.full.ink = t.text
+        a.full.rows.mark(a.made.marks, inks_of(t))
+        a.full.end = .No
+    }
+    a.full.lead = lead
+    let most = if hidden { 0.0 } else { std.num.max(lead + a.full.rows.tall() + f.in_y * 2.0 - view.h, 0.0) }
+    if most != a.full.most { a.full.most = most; a.full.end = .No }
+    a.full.roll.to = std.num.min(a.full.roll.to, most)
+    a.full.roll.at = std.num.min(a.full.roll.at, most)
+
+    let k = a.s.sketch(b.w, b.h, a.scale)?
+    let p = k.pen
+    let all = rect(0.0, 0.0, b.w, b.h)
+    p.fill(all, round(26.0), t.card)
+    p.outline(all, 26.0, t.line, 1.0)
+    a.draw_made_head(p, t, item, b, f)
+
+    // The text, and the line about it when both are rolled together.
+    let at = view.y + lead - a.full.roll.at
+    let ground = if hidden { room } else { rect(view.x, std.num.max(at, view.y), view.w, view.y + view.h - std.num.max(at, view.y)) }
+    p.fill(ground, round(14.0), t.well)
+    if hidden { a.draw_made_word(p, t, ground) } else {
+        p.save()
+        p.clip(room, round(0.0))
+        p.move_by(room.x, if rolls { room.y - a.full.roll.at } else { room.y })
+        if a.made.changes.warns { p.mark(mut a.look.icons, "warning", rect(0.0, 4.0, 18.0, 18.0), t.danger) }
+        for r in sum.chips { p.fill(r, round(6.0), t.raised) }
+        for x in sum.parts { p.show(x.l, x.x, x.y) }
+        p.restore()
+        let _ = a.full.rows.draw(p, rect(ground.x + f.in_x, ground.y, ground.w - f.in_x * 2.0, ground.h), ground.y - at - f.in_y)
+        // More rows than were counted, when one turned out too wide.
+        let most = std.num.max(lead + a.full.rows.tall() + f.in_y * 2.0 - view.h, 0.0)
+        if most != a.full.most { a.full.most = most; a.full.end = .No }
+        let inner = rect(ground.x + f.in_x - 6.0, ground.y, ground.w - f.in_x * 2.0 + 12.0, f.in_y)
+        if a.full.roll.at > lead + 0.5 { p.fade_down(inner, [(0.0, t.well), (1.0, t.well & 0xffffff00)]) }
+        if a.full.roll.at < most - 0.5 { p.fade_down(rect(inner.x, view.y + view.h - f.in_y - 8.0, inner.w, f.in_y + 8.0), [(0.0, t.well & 0xffffff00), (1.0, t.well)]) }
+        if most > 0.0 {
+            let tall = view.h - f.in_y * 2.0
+            let thumb = std.num.max((tall * view.h / (view.h + most)).round(), 16.0)
+            let bar = view.x + view.w - (f.in_x / 2.0).floor() - 3.0
+            p.fill(rect(bar, view.y + f.in_y, 3.0, tall), round(1.5), alpha(t.line, 0.48))
+            p.fill(rect(bar, view.y + f.in_y + ((tall - thumb) * a.full.roll.at / most).round(), 3.0, thumb), round(1.5), t.soft)
+        }
+    }
+    sum.drop()
+    a.draw_made_foot(p, t, item, b, f)
+    let n = a.parts.full
+    a.s.finish(k, mut n, b.w, b.h)
+    a.parts.full = n
+}
+/// The name of the tool, that of its plugin, and the way back.
+fn App.draw_made_head(mut a: App, p: Pen, t: yobu.base.Colors, item: yobu.base.Item, b: Rect, f: Face) needs { Sys } {
+    let mid = f.head / 2.0
+    let back = Type { px: 14.0, weight: 550, color: t.soft }
+    let slim = a.spot.side && !a.spot.floats()
+    let words = p.wide("Back", back)
+    let key = if slim { 0.0 } else { p.wide("Esc", Type { px: 12.0, weight: 550 }) + 14.0 + 8.0 }
+    let w = 17.0 + 6.0 + words + key + 16.0
+    let r = rect(b.w - f.side + 6.0 - w, mid - 22.0, w, 44.0)
+    a.full.back = r
+    let on = a.hand.at == .Full(CLOSE_PAGE)
+    if on { p.fill(r, round(13.0), t.raised) }
+    p.mark(mut a.look.icons, "back", rect(r.x + 8.0, mid - 8.5, 17.0, 17.0), if on { t.text } else { t.soft })
+    p.title_at("Back", r.x + 31.0, mid, if on { back.in_color(t.text) } else { back })
+    if !slim { let _ = p.cap("Esc", r.x + 31.0 + words + 8.0, mid, if on { t.card } else { t.raised }, t.soft) }
+
+    let room = r.x - f.side - 12.0
+    let title = p.lay(item.title, Type { px: f.title, weight: 600, color: t.text }.within(room, 1), [])
+    let own = Type { px: 13.0, weight: 500, color: t.muted }
+    let x = f.side
+    let low = if f.stacked { mid + 14.0 } else { mid }
+    p.show(title, x, if f.stacked { mid - 11.5 - title.h / 2.0 } else { mid - title.h / 2.0 })
+    if !f.stacked { x += title.line().1 + 16.0 }
+    title.drop()
+    let left = f.side + room - x - 22.0
+    if left < 24.0 { return }
+    p.mark(mut a.look.icons, "plugin", rect(x, low - 8.0, 16.0, 16.0), t.muted)
+    p.title_at(item.provider, x + 22.0, low, own.within(left, 1))
+}
+/// Why there is no text to see.
+fn App.draw_made_word(mut a: App, p: Pen, t: yobu.base.Colors, r: Rect) needs { Sys } {
+    let bad = a.made.fault != ""
+    let l = p.lay(if bad { a.made.fault } else { "This result may contain a secret." }, Type { px: 15.0, weight: 500, color: t.soft, align: .Centre }.within(r.w - 32.0, 4), [])
+    let y = r.y + (r.h - 24.0 - 12.0 - l.h) / 2.0
+    p.mark(mut a.look.icons, if bad { "warning" } else { "lock" }, rect(r.x + r.w / 2.0 - 12.0, y, 24.0, 24.0), if bad { t.danger } else { t.accent_text })
+    p.show(l, r.x + 16.0, y + 36.0)
+    l.drop()
+}
+/// What can be done with it, and how much it is.
+fn App.draw_made_foot(mut a: App, p: Pen, t: yobu.base.Colors, item: yobu.base.Item, b: Rect, f: Face) needs { Sys } {
+    a.full.main = NO_RECT
+    a.full.copy = NO_RECT
+    if a.made.fault != "" { return }
+    let slim = a.spot.side && !a.spot.floats()
+    let key = yobu.base.here("Ctrl+C")
+    let plain = Type { px: 14.0, weight: 550, color: t.soft }
+    let (copy, cap) = (p.wide("Copy", plain), p.wide(key, Type { px: 12.0, weight: 550 }) + 14.0)
+    // On a slim shelf the first button leaves room for the other.
+    let q = rect(f.side, b.h - f.low - 38.0, if slim { std.num.clamp(b.w - f.side * 2.0 - copy - cap - 36.0, 100.0, 132.0) } else { 136.0 }, 38.0)
+    let mid = q.y + 19.0
+    a.full.main = q
+    p.fill(q, round(13.0), if a.hand.at == .Full(GO_ON) { t.accent_lit() } else { t.accent })
+    let strong = Type { px: 14.0, weight: 600, color: t.on_accent }
+    if a.made.covered {
+        let key = yobu.base.here("Ctrl+H")
+        let (w, cap) = (p.wide("Show", strong), p.wide(key, Type { px: 12.0, weight: 550 }) + 14.0)
+        let x = q.x + (q.w - w - 8.0 - cap) / 2.0
+        p.title_at("Show", x, mid, strong)
+        let _ = p.cap(key, x + w + 8.0, mid, mix(t.accent, t.on_accent, 0.12), t.on_accent)
+        return
+    }
+    let pastes = a.conf().direct_paste
+    let read = a.full.roll.to >= a.full.most - 0.5
+    let does = if !read { "Show more" } else if pastes { "Paste" } else { "Copy" }
+    let w = p.wide(does, strong)
+    let x = q.x + (q.w - w - 23.0) / 2.0
+    p.mark(mut a.look.icons, "enter", rect(x, mid - 8.0, 16.0, 16.0), t.on_accent)
+    p.title_at(does, x + 23.0, mid, strong)
+    let end = q.x + q.w + 8.0
+    // Not before all of it was to see.
+    if read && pastes {
+        let on = a.hand.at == .Full(COPY_IT)
+        let r = rect(end, q.y, copy + cap + if slim { 28.0 } else { 32.0 }, 38.0)
+        a.full.copy = r
+        if on { p.fill(r, round(13.0), t.raised) }
+        p.title_at("Copy", r.x + 12.0, mid, if on { plain.in_color(t.text) } else { plain })
+        let _ = p.cap(key, r.x + 20.0 + copy, mid, if on { t.card } else { t.raised }, t.soft)
+        end = r.x + r.w
+    }
+    if slim { return }
+    let lines: u64 = 1
+    for c in std.bytes.of_str(item.preview) { if c == 10 { lines += 1 } }
+    let l = p.lay("${plural(lines, "line", "lines")} · ${bytes_text(item.preview.len().to_i64())}", SMALL.in_color(t.muted), [])
+    let x = b.w - f.side - l.w
+    if x > end + 8.0 { p.show(l, x, mid - l.h / 2.0) }
+    l.drop()
+}

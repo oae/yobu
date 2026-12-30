@@ -43,6 +43,7 @@ fn Desk.made(mut d: Desk, run: u64, original: str, text: str, sensitive: bool) n
 /// Chooses the tool in the menu of the chosen clip.
 fn Desk.tool(mut d: Desk, action: str) -> str needs { Sys } fails { std.os.Errno } {
     let id = d.a.id_at(d.a.sel)
+    d.a.open_acts(id)?
     for x in d.a.acts_there(id) { if x.id.ends_with("/$action") { d.a.do_act(id, x.id)?; return d.runs() } }
     "no such tool"
 }
@@ -69,7 +70,7 @@ fn what_fits(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.E
     d.a.peek_at(x.id)
     assert d.fitting(x) == ""
     // Those of Yobu come with it, and the name of a tool is that of the install that was drawn.
-    assert std.text.join([x.title.clone() for x in d.a.acts_there(PLAIN_ONE)], ", ") .contains(TIDY) && tool_name(d.a.tools[0]) == "tool/5/1/tidy"
+    assert std.text.join([x.title.clone() for x in d.a.acts_there(PLAIN_ONE)], ", ") == "$TIDY, Any code, Copy, Hide, Add to favorites, Delete" && tool_name(d.a.tools[0]) == "tool/5/1/tidy"
     d.a.tools[0].turn = 2
     d.a.do_act(PLAIN_ONE, "tool/5/1/tidy")?
     assert d.runs() == "" && d.a.note == "This tool cannot be used any more" && d.a.made.of == ""
@@ -83,7 +84,7 @@ fn from_menu_to_paste(dir: str) needs { Sys, std.sys.Clock.TestControl } fails {
         d.began(3)?
         d.pass(0.05)?
         // Nothing is said of what is quick.
-        assert d.a.note != "Working…" && !d.a.full.open
+        assert !d.a.made.said && !d.a.full.open
         d.ran(3)?
         assert d.runs() == "result 3"
         d.made(3, "a  b", "a b", false)?
@@ -119,11 +120,11 @@ fn slow_and_late(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.
     let _ = d.tool("tidy")?
     d.began(1)?
     d.pass(0.2)?
-    assert d.a.note == "Working…"
+    assert d.a.made.said && d.a.acts.id == PLAIN_ONE
     d.ran(1)?
     d.made(1, "a", "b", false)?
     d.pass(0.6)?
-    assert d.a.full.open && d.a.note_show.at == 0.0
+    assert d.a.full.open && d.a.acts.id == "" && d.a.parts.acts.strength() == 0
     d.press(Key { sym: ESCAPE })?
     let _ = d.rest()?
     let _ = d.runs()
@@ -146,38 +147,56 @@ fn slow_and_late(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.
     assert d.runs() == ""
     d.began(4)?
     assert d.runs() == "drop 4"
-    // What went wrong is said, and nothing opens. So is a result that is as it was.
+    // What went wrong is said in the place of the result, and there is only the way back. A result that is as it was is one too.
     let _ = d.tool("tidy")?
     d.a.answer(.Run, yobu.base.Reply { ok: false, error: .Some("this clip is not there any more.") })?
-    assert d.a.note == "This clip is not there any more." && d.a.made.of == ""
+    d.fails_with("This clip is not there any more.")?
     let _ = d.tool("tidy")?
     d.began(5)?
     d.ran(5)?
     d.a.answer_bytes(.Result, yobu.base.Reply { ok: false, error: .Some("Nothing can be done with this text.") }, std.bytes.Bytes.new())?
-    assert d.a.note == "Nothing can be done with this text." && !d.a.full.open
+    d.fails_with("Nothing can be done with this text.")?
     let _ = d.tool("tidy")?
     d.began(6)?
     d.ran(6)?
     d.made(6, "same", "same", false)?
-    assert d.a.note == "Nothing changed" && !d.a.full.open
-    // Two long texts are compared when the menu is gone.
+    d.pass(1.0)?
+    assert d.a.was_read() && yobu.base.line_text(d.a.made.changes.line) == "Nothing changed" && d.a.made.marks.is_empty() && d.a.made.fault == ""
+    d.press(Key { sym: ESCAPE })?
+    // A long one has more than one screen.
     let _ = d.tool("tidy")?
     d.began(7)?
     d.ran(7)?
     let long = "words and more words\n".repeat(1000)
     d.made(7, long, long.replace("more", "MORE"), false)?
-    assert !d.a.full.open
-    d.pass(0.3)?
-    assert d.a.full.open && !d.a.was_read() && d.a.made.changes.places.len() == 1000
+    d.pass(1.0)?
+    assert d.a.full.open && !d.a.was_read() && d.a.made.marks.len() == 1000 && d.a.full.copy.w == 0.0
+    let _ = d.runs()
+    d.press(Key { sym: END })?
+    d.pass(1.0)?
+    assert d.a.was_read() && d.runs() == ""
     // The daemon goes: so does the result.
     d.a.lose_made()
     assert !d.a.full.open && d.a.made.asked == 0
 }
 
+/// The sheet says this, and no key does anything but go back.
+fn Desk.fails_with(mut d: Desk, why: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    d.pass(1.0)?
+    let _ = d.runs()
+    assert d.a.full.open && d.a.made.fault == why && !d.a.was_read() && d.a.full.main.w == 0.0 && d.a.parts.full.strength() == OPAQUE
+    for k in [Key { sym: RETURN }, Key { sym: 0x63, ctrl: true }, Key { sym: 0x68, ctrl: true }] { d.press(k.clone())? }
+    assert d.runs() == "" && d.a.full.open
+    d.press(Key { sym: ESCAPE })?
+    assert !d.a.full.open && d.a.made.of == "" && d.a.open
+    let _ = d.rest()?
+    let _ = d.runs()
+}
+
 /// What looks like a secret is covered, and is pasted by nothing before it was shown and read.
 fn covered_result(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.with_tools(dir)?
-    for show in [Key { sym: RETURN }, Key { sym: 0x68, ctrl: true }] {
+    for by_key in [true, false] {
         let _ = d.tool("tidy")?
         d.began(1)?
         d.ran(1)?
@@ -185,9 +204,11 @@ fn covered_result(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std
         d.pass(1.0)?
         let _ = d.runs()
         assert d.a.full.open && d.a.made.covered && !d.a.was_read()
-        d.press(Key { sym: 0x63, ctrl: true, again: true })?
+        // Nothing of it was even cut into rows.
+        assert d.a.full.rows.text == "" && d.a.full.copy.w == 0.0
+        for k in [Key { sym: 0x63, ctrl: true }, Key { sym: RETURN }, Key { sym: ENTER }] { d.press(k.clone())? }
         assert d.a.made.covered && d.runs() == ""
-        d.press(show.clone())?
+        if by_key { d.press(Key { sym: 0x68, ctrl: true })? } else { d.a.click_full(GO_ON)? }
         assert !d.a.made.covered && !d.a.was_read() && d.runs() == ""
         d.press(Key { sym: RETURN })?
         assert d.runs() == "" && d.a.full.open

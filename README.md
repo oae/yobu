@@ -14,6 +14,7 @@ What you copy is encrypted and stays on your computer. Yobu goes online for noth
 All films here are the program itself, with made-up clips and applications.
 
 - [Find what you copied](#find-what-you-copied)
+- [Change a text before you paste it](#change-a-text-before-you-paste-it)
 - [Start applications](#start-applications)
 - [Write with emoji](#write-with-emoji-and-your-own-lists)
 - [Keep secrets covered](#keep-secrets-covered)
@@ -36,6 +37,15 @@ Text, links, pictures, code, colours, files, rich text, e-mail addresses and pho
   satty is called one, and carries the application below that tool.
 - **Links can show their title and picture**, if you allow it.
 - Something too large leaves a placeholder that goes after 24 hours.
+
+## Change a text before you paste it
+
+`Ctrl+K` on a clip shows what can be done with it: a link without the parts that only track you, JSON laid out or on one line, a text in capitals or
+small letters, lines sorted, joined or without the empty ones, `%20` and Base64 as the words they stand for. You see the result, with every
+change marked, before you paste or copy it. What you copied stays as it was.
+
+These are the **Text tools**, a plugin that you switch on in the settings. A tool runs only when you choose it, gets that one text, and can reach neither
+your files nor the network. A covered clip is never given to one.
 
 ## Start applications
 
@@ -195,7 +205,7 @@ from a script or in another desktop. On a Mac `⌘` does what `Ctrl` does here:
 | `Ctrl+1` to `9` | paste one of the first nine |
 | `Ctrl+Enter`, or `Ctrl` and a click | open a link, use a theme |
 | `Ctrl+C` | copy without pasting |
-| `Ctrl+K` | what else an application offers; in the launcher, what else can be done with anything |
+| `Ctrl+K` | what else can be done with a clip, and what else an application offers |
 | `Ctrl+S` | favourite, or not any more |
 | `Ctrl+H` | hide a clip, or show a hidden one; `Ctrl+Shift+H` then shows it for good |
 | `Delete`, `Ctrl+Z` | remove a clip, and bring it back within five seconds |
