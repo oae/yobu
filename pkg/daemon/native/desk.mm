@@ -228,7 +228,10 @@ static Obj &obj(u32 id) { static Obj none; if (id < 4096) return objs[id]; none 
 static NSPasteboard *board() { return NSPasteboard.generalPasteboard; }
 /// What is there may be asked at any time. What it says is read only when the daemon wants it.
 static void tell_clipboard() {
+    static NSInteger bare = -1; static int looks;
     NSPasteboard *b = board(); NSInteger now = b.changeCount; if (!device || now == seen) return;
+    // It is emptied first and filled some milliseconds later, and only the first counts as a change: what is empty is looked at again.
+    if (!b.types.count) { if (bare != now) { bare = now; looks = 0; } if (++looks < 5) return; }
     seen = now; if (offers == 0xffffffff) offers = 0xff000000;
     NSArray *types = b.types ?: @[]; auto there = [&](NSPasteboardType t) { return (bool)[types containsObject:t]; };
     bool files = there(NSPasteboardTypeFileURL), text = there(NSPasteboardTypeString), picture = !text && !files && (there(NSPasteboardTypePNG) || there(JPEG) || there(NSPasteboardTypeTIFF));
