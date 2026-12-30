@@ -148,7 +148,13 @@ fn menu_of_a_clip(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std
     d.press(Key { sym: KEY_K, ctrl: true })?
     let _ = d.rest()?
     let _ = d.done()
-    for _ in 0..2 { assert d.key(Key { sym: DOWN })? == "" }
+    for _ in 0..2 {
+        // What is chosen is to see before Enter means it: the menu says whose it is when it is drawn.
+        d.a.menu_of = ""
+        assert d.key(Key { sym: DOWN })? == ""
+        d.pass(0.1)?
+        assert d.a.menu_of == PLAIN_ONE
+    }
     assert d.key(Key { sym: RETURN })? == "favorite $PLAIN_ONE"
     let _ = d.rest()?
     assert d.a.acts.id == "" && d.a.open
@@ -161,6 +167,30 @@ fn menu_of_a_clip(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std
     d.press(Key { sym: ESCAPE })?
     let _ = d.rest()?
     assert d.a.acts.id == "" && d.a.open
+}
+/// While its menu is open a clip that shows is covered again: the menu goes along, and no line of it means what it was before.
+fn menu_of_a_hidden_clip(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.in_middle(dir)?
+    let put = d.a.items.clone()
+    for x in mut put { if x.id == PLAIN_ONE { x.sensitive = true; x.metadata.away = .Some(true) } }
+    d.press(Key { sym: DOWN })?
+    let _ = d.rest()?
+    d.say(put)?
+    let _ = d.rest()?
+    d.a.pick(d.a.place_of(PLAIN_ONE), true)
+    let _ = d.rest()?
+    d.press(Key { sym: 0x68, ctrl: true })?
+    let _ = d.rest()?
+    assert d.a.look.peek == PLAIN_ONE
+    d.press(Key { sym: KEY_K, ctrl: true })?
+    let _ = d.rest()?
+    let many = d.a.acts_there(PLAIN_ONE).len()
+    assert d.a.seen().rows.len() == many && d.a.seen().rows[2].1 == "back"
+    d.a.menu_of = ""
+    d.a.peek_at("")
+    d.pass(0.1)?
+    assert d.a.acts.id == PLAIN_ONE && d.a.menu_of == PLAIN_ONE && d.a.acts_there(PLAIN_ONE).len() == many - 1
+    assert [r.1.clone() for r in d.a.seen().rows] == [x.id.clone() for x in d.a.acts_there(PLAIN_ONE)]
 }
 /// Another source opens the list for good, and has its name on the button. The tabs stand beside the list of sources.
 fn source_of_the_launcher(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
@@ -198,7 +228,7 @@ fn in_launcher(which: u64) needs { Sys } fails { std.sys.IoError, std.os.Errno, 
     let dir = t.path()
     let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone()), ("XDG_CONFIG_HOME", "$dir/.config"), ("XDG_STATE_HOME", "$dir/.local/state"), ("XDG_DATA_HOME", "$dir/.local/share")])?
     provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
-        match which { 0 => field_first(dir)?, 1 => rows_and_preview(dir)?, 2 => menu_of_a_clip(dir)?, _ => source_of_the_launcher(dir)? }
+        match which { 0 => field_first(dir)?, 1 => rows_and_preview(dir)?, 2 => menu_of_a_clip(dir)?, 4 => menu_of_a_hidden_clip(dir)?, _ => source_of_the_launcher(dir)? }
     }
 }
 test "the launcher is only a field until something is typed" {
@@ -209,6 +239,9 @@ test "the keys go through the rows of the launcher while one types, and the prev
 }
 test "what else can be done with a clip stands in a menu of the launcher" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_launcher(2)? }
+}
+test "a menu in the launcher is drawn anew when its clip is covered again" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_launcher(4)? }
 }
 test "the button of the launcher says which source it is, and its list has the tabs beside it" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { in_launcher(3)? }
