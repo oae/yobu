@@ -5,6 +5,9 @@ namespace yobu.shelf
 const USE: f64 = 40.0
 /// Between the two halves of a card, pictures and buttons alike.
 const HALVES: f64 = 8.0
+/// On a card lower than this the picture stands beside the name and the button, which are lower there as well.
+const OFFER_LOW: f64 = 280.0
+const USE_LOW: f64 = 34.0
 
 const ANSWERS: [str; 2] = ["Replace", "Keep both"]
 
@@ -28,25 +31,69 @@ pub struct Offer {
 
 /// Where the buttons of a card `w` by `h` are: one, or two while it asks.
 fn offer_rects(w: f64, h: f64, asks: bool) -> Vec<Rect> {
-    let y = h - FOOT - 10.0 - USE
-    if !asks { return [rect(10.0, y, w - 20.0, USE)] }
+    let high = if h < OFFER_LOW { USE_LOW } else { USE }
+    let y = h - FOOT - 10.0 - high
+    if !asks {
+        let x = if h < OFFER_LOW { let r = offer_picture(w, h); r.x + r.w + 12.0 } else { 10.0 }
+        return [rect(x, y, w - 10.0 - x, high)]
+    }
     let half = ((w - 20.0 - HALVES) / 2.0).floor()
-    [rect(10.0, y, half, USE), rect(w - 10.0 - half, y, half, USE)]
+    [rect(10.0, y, half, high), rect(w - 10.0 - half, y, half, high)]
+}
+/// The picture on a low card.
+fn offer_picture(w: f64, h: f64) -> Rect {
+    let high = h - HEAD - FOOT - 10.0
+    rect(10.0, HEAD, std.num.min(high * 1.3, (w - 32.0) * 0.44).floor(), high)
 }
 
-/// The theme's sides as small shelves, its name, and the button to use it.
+/// The card of a theme: how it looks, its name, and the button to use it.
 fn Pen.theme_part(p: Pen, look: Look, item: yobu.base.Item, x: yobu.base.ThemeCard, w: f64, h: f64) needs { Cairo, std.Unsafe } {
-    let t = look.theme
     let asks = look.offer.asks == item.id
     let buttons = offer_rects(w, h, asks)
+    if h < OFFER_LOW { p.theme_beside(look, item, x, w, h, buttons[0]) } else { p.theme_above(look, item, x, w, buttons[0].y - 10.0) }
+    let t = look.theme
+    for i in 0..buttons.len() {
+        let on = look.offer.on == item.id && look.offer.at == i
+        let marked = asks && look.offer.mark == i
+        p.fill(buttons[i], round(buttons[i].h / 2.0), if marked { if on { t.accent_lit() } else { t.accent } } else if on { t.hover } else { t.raised })
+        p.label(if asks { ANSWERS[i].clone() } else { "Use this theme" }, buttons[i], Type { px: 14.0, weight: 600, color: if marked { t.on_accent } else { t.text } })
+    }
+}
+/// What a card asks when there is another theme of that name.
+fn question_of(look: Look, item: yobu.base.Item, x: yobu.base.ThemeCard) -> str { "You already have another “${if look.offer.asks == item.id { look.offer.taken } else { x.name }}”." }
+/// A low card: the picture on the left, the name beside it. While it asks, the question has the whole width.
+fn Pen.theme_beside(p: Pen, look: Look, item: yobu.base.Item, x: yobu.base.ThemeCard, w: f64, h: f64, button: Rect) needs { Cairo, std.Unsafe } {
+    let t = look.theme
+    let asks = look.offer.asks == item.id
+    let room = button.y - 8.0 - HEAD
+    let style = Type { px: if asks { 14.0 } else { 16.0 }, weight: if asks { 500 } else { 600 }, leading: 0.93, color: t.text, width: if asks { w - 36.0 } else { button.w }, lines: if asks || room >= 44.0 { 2 } else { 1 }, middle: true }
+    let l = if asks { p.lay(question_of(look, item, x), style, []) } else { p.lay(x.name, style, look.marks(x.name).view_of()) }
+    p.show(l, if asks { 18.0 } else { button.x }, HEAD + (room - l.h) / 2.0)
+    l.drop()
+    if asks { return }
+    let r = offer_picture(w, h)
+    // A theme with two sides shows half of each.
+    if x.dark is .Some(s) { p.small_shelf(r, round(12.0), s.colors()) }
+    if x.light is .Some(s) {
+        p.save()
+        if x.dark is .Some(_) { p.clip(rect(r.x + (r.w / 2.0).round(), r.y, r.w, r.h), round(0.0)) }
+        p.small_shelf(r, round(12.0), s.colors())
+        p.restore()
+    }
+    p.outline(r, 12.0, alpha(t.line, 0.6), 1.0)
+}
+/// The theme's sides as small shelves, and its name below them, down to `low`.
+fn Pen.theme_above(p: Pen, look: Look, item: yobu.base.Item, x: yobu.base.ThemeCard, w: f64, low: f64) needs { Cairo, std.Unsafe } {
+    let t = look.theme
+    let asks = look.offer.asks == item.id
     // What is cut of a long name is in its middle: at its end may be the number that tells two themes apart.
     let long = Type { color: t.text, width: w - 36.0, lines: 2, middle: true }
     let name = p.lay(x.name, Type { px: 19.0, weight: 600, leading: 0.93, ..long }, look.marks(x.name).view_of())
-    let question = p.lay("You already have another “${if asks { look.offer.taken } else { x.name }}”.", Type { px: 15.0, weight: 500, ..long }, [])
+    let question = p.lay(question_of(look, item, x), Type { px: 15.0, weight: 500, ..long }, [])
     // There is room for either, so that the picture keeps its size when the card asks.
     let tall = std.num.max(std.num.max(name.h, question.h), 28.0)
     let l = if asks { question } else { name }
-    let y = buttons[0].y - 10.0 - tall.ceil()
+    let y = low - tall.ceil()
     p.show(l, 18.0, y + (tall - l.h) / 2.0)
     name.drop()
     question.drop()
@@ -60,13 +107,6 @@ fn Pen.theme_part(p: Pen, look: Look, item: yobu.base.Item, x: yobu.base.ThemeCa
         p.small_shelf(r, round(14.0), sides[i])
         // On a card of the same colours it would have no end.
         p.outline(r, 14.0, alpha(t.line, 0.6), 1.0)
-    }
-
-    for i in 0..buttons.len() {
-        let on = look.offer.on == item.id && look.offer.at == i
-        let marked = asks && look.offer.mark == i
-        p.fill(buttons[i], round(USE / 2.0), if marked { if on { t.accent_lit() } else { t.accent } } else if on { t.hover } else { t.raised })
-        p.label(if asks { ANSWERS[i].clone() } else { "Use this theme" }, buttons[i], Type { px: 14.0, weight: 600, color: if marked { t.on_accent } else { t.text } })
     }
 }
 
@@ -110,6 +150,7 @@ pub fn App.ask_on_card(mut a: App, id: str) needs { std.sys.Clock } {
     if was == id { return }
     a.look.offer.mark = 1
     a.ring.stale = true
+    a.stale.side = true
     a.renew(was, true)
     a.renew(id, true)
     // The pointer may be on another button now.
