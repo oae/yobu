@@ -41,13 +41,14 @@ const PLAIN: str = "AND m.sensitive=0 AND m.id NOT $COVERED"
 
 /// The search over `matches`, one of the sources above: a clip counts once. What is found stands in the order of the list, so a further
 /// letter only takes cards away and none of the others change places. How well a clip fits would be another number with every letter.
-/// The index for this does not have `manual_order`, which in a row lies behind all of its content. Only favourites have one, so it is
-/// taken from the list of those.
-fn search_sql(matches: str, only: str) -> str {
+/// The index for this does not have `manual_order`, which in a row lies behind all of its content. Those that were put somewhere have it
+/// in an index of their own, and a damaged file that could not get that is asked with the list of all favourites.
+fn search_sql(matches: str, only: str, old: bool) -> str {
+    let placed = if old { "(SELECT id,manual_order FROM clips INDEXED BY clips_list_idx WHERE favorite=1 AND manual_order>0) p ON p.id=m.id" }
+        else { "clips p INDEXED BY clips_placed_idx ON p.id=m.id AND p.manual_order>0 AND m.favorite" }
     """
-    WITH placed AS MATERIALIZED (SELECT id,manual_order AS number FROM clips INDEXED BY clips_list_idx WHERE favorite=1 AND manual_order>0),
-    top AS MATERIALIZED (SELECT m.id,-ifnull(p.number,0) AS first,$LIGHT FROM (SELECT DISTINCT id FROM ($matches)) r
-      CROSS JOIN clips m INDEXED BY clips_meta_idx ON m.id=r.id LEFT JOIN placed p ON p.id=m.id
+    WITH top AS MATERIALIZED (SELECT m.id,-ifnull(p.manual_order,0) AS first,$LIGHT FROM (SELECT DISTINCT id FROM ($matches)) r
+      CROSS JOIN clips m INDEXED BY clips_meta_idx ON m.id=r.id LEFT JOIN $placed
       WHERE ifnull(m.expires_at>?2,1) $PLAIN $only
       ORDER BY m.favorite DESC,first,m.created_at DESC,m.id DESC LIMIT ?3)
     $CARDS
@@ -72,7 +73,7 @@ pub fn Store.look(s: Store, query: str, kind: str, limit: u64, now: i64, images:
     let .Some((matches, terms)) = meant_by(query, images) else { return [] }
     let only = only_sql(kind)
     let items: Vec<yobu.base.Item> = []
-    let st = s.db.prepare(if matches == "" { list_sql(only) } else { search_sql(matches, only) })?
+    let st = s.db.prepare(if matches == "" { list_sql(only) } else { search_sql(matches, only, s.db.lacks && s.db.older_than("clips_placed_idx")) })?
     defer Stmt.close(move st)
     st.text(1, terms)
     st.int(2, now)

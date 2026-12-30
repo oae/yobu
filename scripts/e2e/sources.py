@@ -140,6 +140,26 @@ def locked(t):
     t.ok("and it does not come back", [i["title"] for i in shelf.items()] == ["My needle"], shelf.items())
     t.stop(daemon)
 
+    # Favourites that were put in an order before it could be opened keep it.
+    lock(t)
+    daemon = t.start_daemon()
+    shelf = t.Shelf()
+    ids = []
+    for name in ("first", "second", "third"):
+        t.copy(f"the {name} lantern")
+        ids.append(t.until("a clip in memory", lambda: shelf.items(name))[0]["id"])
+        shelf.act(ids[-1], "favorite")
+    shelf.act(ids[1], "place", value="")
+    order = ["the second lantern", "the third lantern", "the first lantern"]
+    t.ok("they are in their order", [i["title"] for i in shelf.items() if i["favorite"]] == order, shelf.items())
+    t.start_keyring()
+    stars = lambda: [i["title"] for i in shelf.items() if i["favorite"]]
+    t.until("they are in the file", lambda: not shelf.ask("status")["memoryOnly"])
+    t.ok("and in the file as well", stars() == order, stars())
+    for i in shelf.items("lantern"):
+        shelf.act(i["id"], "delete")
+    t.stop(daemon)
+
 
 def unreadable(t, was):
     """Nobody knows whether copies are wanted when config.toml cannot be read."""

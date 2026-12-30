@@ -918,6 +918,9 @@ fn unload(mut old: yobu.store.Store) -> Vec<(yobu.base.Item, yobu.store.Stored)>
 }
 
 fn App.carry(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>) needs { Sys } fails { yobu.base.Fault } {
+    // The favourites, the last one first, and when the one before was copied: whoever put them in another order than that finds it again.
+    let stars: Vec<i64> = []
+    let (last, placed) = (0i64, false)
     for x in held {
         let from = x.0.source ?? yobu.base.Source {}
         let .Some(c) = capture_of(x.1.mime, x.1.bytes.clone(), x.1.bytes.len(), x.1.sensitive, from) else { continue }
@@ -925,6 +928,12 @@ fn App.carry(mut a: App, held: Vec<(yobu.base.Item, yobu.store.Stored)>) needs {
         let id = a.take_in(c, x.0.created_at, x.0.metadata.made)?
         if x.0.metadata.made is .Some(_) && x.0.actions.any(|b| b.id == "open") { a.store.note_shorter(id)? }
         if x.0.title != c.title { a.store.rename(id, x.0.title, x.0.created_at)? }
-        if x.0.favorite { a.store.set_favorite(id, true, x.0.created_at)? }
+        if x.0.favorite {
+            a.store.set_favorite(id, true, x.0.created_at)?
+            stars.push(id)
+            if x.0.created_at < last { placed = true }
+            last = x.0.created_at
+        }
     }
+    if placed { for i in 1..stars.len() { let n = stars.len() - i; if stars[n] != stars[n - 1] { a.store.place_behind(stars[n - 1], .Some(stars[n]))? } } }
 }
