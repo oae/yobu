@@ -1,5 +1,7 @@
 # Installation and rollback
 
+This is about Linux. For Windows see [Yobu on Windows](WINDOWS.md).
+
 `./install.sh` builds Yobu, unless it is in a release archive, and installs it for the current user. It can be run
 again at any time. Nothing is changed until the programs are there and can start on this machine. All files are then written
 beside the old ones and put in place by a rename, so a full disk or Ctrl+C leaves the version that was there as it was. At the
@@ -81,6 +83,6 @@ beside an archive is for `sha256sum --check`.
    git push origin v0.2.0
    ```
 
-`.github/workflows/release.yml` builds and tests both architectures, installs the archives on Arch, Debian and Fedora,
+`.github/workflows/release.yml` builds and tests both architectures and the installer for Windows, installs the archives on Arch, Debian and Fedora,
 runs `scripts/e2e.sh` with the released programs, and publishes only when all of that worked. A tag that does not match
 `VERSION` stops it. *Run workflow* on GitHub does the same without publishing and keeps the archives with the run.

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds Yobu for Windows 10 and 11 into build/windows/: its programs, and Yobu-Setup.exe, the one file that a person needs.
-# Runs on Linux as well. $LIB and $INCLUDE say where the libraries and headers of Microsoft's C++ tools and of the Windows SDK are, as
+# Runs on Linux as well. On Windows, in Git's bash, what only Linux can make has to be there already: build/plugins,
+# pkg/base/shipped.blood (both scripts/build-plugins.sh) and pkg/daemon/native/reader.img (scripts/build-plug-windows.sh reader).
+# $LIB and $INCLUDE say where the libraries and headers of Microsoft's C++ tools and of the Windows SDK are, as
 # Visual Studio sets them. Needs clang, lld, llvm, cmake, ninja python3 and zstd besides.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,7 +15,7 @@ mkdir -p "$out"
 
 scripts/build-ncnn.sh windows
 blood pkg fetch
-scripts/build-plugins.sh
+[[ ${OS:-} == Windows_NT ]] || scripts/build-plugins.sh
 scripts/build-plug-windows.sh
 for name in daemon shelf lens link; do
   file=yobu-$name; [[ $name != daemon ]] || file=yobu

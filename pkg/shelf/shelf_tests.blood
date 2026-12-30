@@ -51,8 +51,17 @@ const NOTES: str = "9"
 /// As large as it gets on a common screen: what most tests are about does not depend on that.
 const LARGE: yobu.base.SizeConfig = yobu.base.SizeConfig { across: 460, side: 460 }
 
+/// Where the made-up compositor and daemon wait. The name of a door may not have more than about a hundred letters, and on Windows that
+/// of a test's own folder alone has as many: there it stands in the folder around it.
+fn door_of(dir: str) -> str {
+    let at = dir.find(".bt.") ?? 0
+    if !std.os.windows() || at == 0 { return "$dir/door" }
+    let end = at + (dir[at..].find("\\") ?? 0)
+    "${dir[0..end]}/${yobu.base.hex(std.hash.blake3(std.bytes.of_str(dir)))[0..12]}"
+}
+
 fn Desk.open(dir: str) -> Desk needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
-    let path = "$dir/door"
+    let path = door_of(dir)
     let door = yobu.wire.door(path, 4)?
     let s = Stage { c: yobu.wire.Conn.open(path)?, fonts: Fonts.open(), board: Board.open(), viewer: 1, fader: 1, mem: yobu.wire.Shared.open(ROOM)? }
     s.screens.push(Screen { id: 1, global: 1, name: "made-up", hz: 100.0 })
@@ -1330,7 +1339,7 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
     let t = std.r#test.TempDir.with_prefix("y")?
     defer t.close_quiet()
     let dir = t.path()
-    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone()), ("XDG_CONFIG_HOME", "$dir/.config"), ("XDG_STATE_HOME", "$dir/.local/state"), ("XDG_DATA_HOME", "$dir/.local/share")])?
     provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
         match which {
             .Leaves => the_daemon_goes(dir)?
@@ -1362,6 +1371,7 @@ fn alone(which: Trial) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.
         }
     }
 }
+@target(os: "linux")
 test "without its daemon the shelf closes and leaves, and what was deleted is told to the next one" {
     provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { alone(.Leaves)? }
 }

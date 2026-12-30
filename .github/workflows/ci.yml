@@ -29,6 +29,48 @@ jobs:
         run: blood lint pkg && blood lint kit && blood lint plugins
       - name: Test
         run: blood test --timeout=20
+      - name: Make what only Linux can make for Windows
+        run: scripts/build-plug-windows.sh reader
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: for-windows
+          path: |
+            build/plugins
+            build/test-plugins
+            pkg/base/shipped.blood
+            pkg/daemon/native/reader.img
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    needs: blood
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The digests are of files with the ends of lines that they have in the repository.
+      - name: Leave the ends of lines alone
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: for-windows
+      - name: Install the pinned Blood toolchain
+        shell: pwsh
+        run: scripts/ci-setup-windows.ps1
+      - name: Build the programs and the installer
+        run: scripts/build-windows.sh
+      - name: Test
+        run: cp build/windows/yobu-plug.exe build/ && blood test --timeout=60
+      - name: Install and start it
+        run: scripts/try-windows.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Yobu-Setup
+          path: build/windows/Yobu-Setup.exe
+          if-no-files-found: error
+          retention-days: 7
 
   scripts:
     runs-on: ubuntu-24.04
@@ -37,6 +79,6 @@ jobs:
       - name: Parse shell scripts
         run: |
           sh -n install.sh && sh -n uninstall.sh && sh -n scripts/build.sh && sh -n scripts/build-plugins.sh
-          bash -n scripts/build-ncnn.sh && bash -n scripts/build-plug.sh && bash -n scripts/build-test-plugins.sh && sh -n kit/clang && bash -n scripts/ci-setup.sh && bash -n scripts/e2e.sh && bash -n scripts/figures.sh && bash -n scripts/release.sh && bash -n scripts/try-release.sh && bash -n packaging/aur/PKGBUILD
+          bash -n scripts/build-ncnn.sh && bash -n scripts/build-windows.sh && bash -n scripts/build-plug-windows.sh && bash -n scripts/build-plug.sh && bash -n scripts/build-test-plugins.sh && sh -n kit/clang && bash -n scripts/ci-setup.sh && bash -n scripts/e2e.sh && bash -n scripts/figures.sh && bash -n scripts/release.sh && bash -n scripts/try-release.sh && bash -n scripts/try-windows.sh && bash -n packaging/aur/PKGBUILD
       - name: Compile integration helpers
         run: python3 -m py_compile scripts/*.py scripts/*/*.py

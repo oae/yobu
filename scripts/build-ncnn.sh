@@ -55,7 +55,8 @@ if [[ $for_windows ]]; then
     echo 'set(CMAKE_C_COMPILER_TARGET x86_64-pc-windows-msvc)'; echo 'set(CMAKE_CXX_COMPILER_TARGET x86_64-pc-windows-msvc)'
     echo 'set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)'; echo 'set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)'
     echo 'set(CMAKE_C_FLAGS_INIT "$ENV{YOBU_CC_FLAGS}")'; echo 'set(CMAKE_CXX_FLAGS_INIT "$ENV{YOBU_CC_FLAGS}")'; } >"$work/windows.cmake"
-  YOBU_CC_FLAGS="-isystem $(clang -print-resource-dir)/include"
+  own=$(clang -print-resource-dir)
+  YOBU_CC_FLAGS="-isystem \"${own//\\//}/include\""
   IFS=';' read -ra dirs <<<"$INCLUDE"
   for dir in "${dirs[@]}"; do YOBU_CC_FLAGS+=" -isystem $dir"; done
   export YOBU_CC_FLAGS="$YOBU_CC_FLAGS -fno-exceptions -D_HAS_EXCEPTIONS=0 -ffunction-sections -fdata-sections -march=x86-64-v3"
@@ -63,8 +64,8 @@ if [[ $for_windows ]]; then
 fi
 
 cmake -S "$work/src" -B "$work/obj" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  "${how[@]}" "${flags[@]}" >"$work/configure.log" 2>&1
-cmake --build "$work/obj" --target ncnn --parallel "${YOBU_JOBS:-$(nproc)}" >"$work/build.log"
+  "${how[@]}" "${flags[@]}" >"$work/configure.log" 2>&1 || { tail -n 40 "$work/configure.log" >&2; exit 1; }
+cmake --build "$work/obj" --target ncnn --parallel "${YOBU_JOBS:-$(nproc)}" >"$work/build.log" 2>&1 || { tail -n 40 "$work/build.log" >&2; exit 1; }
 
 if [[ $for_windows ]]; then
   cp "$(find "$work/obj/src" -maxdepth 1 -name '*ncnn*.lib' -o -maxdepth 1 -name libncnn.a | head -1)" "$lib/ncnn.lib"

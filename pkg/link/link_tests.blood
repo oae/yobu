@@ -250,7 +250,7 @@ test "a preview is private, is read back without the network, and a planted link
             body: html_page(r#"{"author_name":"someone","html":"\u003cblockquote\u003e","title":"A made-up post","height":500}"#) }
     ]
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Dns.Memory, yobu.base.Posix } {
-        let _ = yobu.base.Posix.umask(0o077)
+        if std.os.target() is .Linux { let _ = yobu.base.Posix.umask(0o077) }
         let t = std.r#test.TempDir.with_prefix("yobu-link")?
         let dir = t.path().clone()
         defer std.r#test.TempDir.close_quiet(move t)
@@ -258,13 +258,19 @@ test "a preview is private, is read back without the network, and a planted link
         std.sys.write_text("$dir/config/yobu/config.toml", ON)?
         for h in ["www.a.test", "b.test", "pdf.test", "www.youtube.com", "publish.x.com", "x.com", "short.test", "www.reddit.com", "mute.test", "youtu.be", "plain.a.test"] { std.sys.DnsTable.set(h, ["1.1.1.1"]) }
         std.sys.DnsTable.set("inside.test", ["10.0.0.1"])
-        let base = "$dir/run/yobu/url-previews/${yobu.base.revision_of("https://www.a.test/x")}"
+        let folder = ""
+        provide { std.sys.Env.Fixed(env(dir)?) } { folder = "${yobu.base.runtime_dir()}/url-previews" }
+        assert std.os.windows() || folder == "$dir/run/yobu/url-previews"
+        let base = "$folder/${yobu.base.revision_of("https://www.a.test/x")}"
         provide { std.sys.Env.Fixed(env(dir)?), Canned(answers) } {
             let p = preview("https://www.a.test/x")?
             assert p == yobu.base.UrlPreview { title: "T", description: "", host: "a.test", image_path: "$base.bgra", w: 1, h: 1 }
             assert std.sys.Fs.read("$base.bgra")? == [30u8, 20, 10, 255]
-            for f in ["$base.bgra", "$base.json"] { assert std.sys.Fs.stat(f)?.mode & 0o777 == 0o600 }
-            assert std.sys.Fs.stat("$dir/run/yobu/url-previews")?.mode & 0o777 == 0o700
+            // On Windows the folder that all of it is in belongs to the person alone.
+            if !std.os.windows() {
+                for f in ["$base.bgra", "$base.json"] { assert std.sys.Fs.stat(f)?.mode & 0o777 == 0o600 }
+                assert std.sys.Fs.stat(folder)?.mode & 0o777 == 0o700
+            }
             // A picture on a private address leaves the text; anything but a page is refused.
             assert preview("https://b.test/")? == yobu.base.UrlPreview { title: "Bee", description: "", host: "b.test", image_path: "" }
             assert (try preview("https://pdf.test/")).err() == .Some(yobu.base.Fault { why: "not_a_page" })
@@ -288,6 +294,8 @@ test "a preview is private, is read back without the network, and a planted link
         let none: Vec<Answer> = []
         provide { std.sys.Env.Fixed(env(dir)?), Canned(none) } {
             assert preview("https://www.a.test/x")?.title == "T"
+            // Only an administrator can plant a link on Windows.
+            if std.os.windows() { return }
             std.sys.Fs.rename("$base.json", "$dir/moved")?
             std.sys.Fs.symlink("$dir/moved", "$base.json")?
             assert (try preview("https://www.a.test/x")).err() == .Some(yobu.base.Fault { why: "unexpected request" })
@@ -343,7 +351,7 @@ test "the picture of an X post: only when allowed, only when it has one, only fr
         Answer { url: "https://www.a.test/i.png", pin: "1.1.1.1", meta: "200\nimage/png\n\n", body: png.clone() }
     ]
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Dns.Memory, yobu.base.Posix } {
-        let _ = yobu.base.Posix.umask(0o077)
+        if std.os.target() is .Linux { let _ = yobu.base.Posix.umask(0o077) }
         for h in ["publish.x.com", "api.fxtwitter.com", "pbs.twimg.com", "www.a.test", "pbs.twimg.com.a.test"] { std.sys.DnsTable.set(h, ["1.1.1.1"]) }
         for (conf, wide) in [(ON, 0u32), (X_ON, 1)] {
             let t = std.r#test.TempDir.with_prefix("yobu-x")?

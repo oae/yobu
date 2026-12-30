@@ -7,12 +7,21 @@ layer Real = {
     yobu.wire.Sock, yobu.base.Posix, yobu.store.Sqlite, Win32, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys
 }
 
+/// A connection to a compositor that has gone.
+fn nobody_there(dir: str) -> Clip needs { Sys } fails { std.os.Errno } {
+    if std.os.windows() {
+        let (here, there) = yobu.wire.pair()?
+        defer yobu.wire.shut(there)
+        return Clip.over(yobu.wire.Conn.over(here)?)?
+    }
+    let door = std.os.unix_listen("$dir/w", 4)?
+    defer std.os.close(move door) ?? ()
+    Clip.open("$dir/w")?
+}
 /// A daemon with two made-up clips in memory, folders of its own and nobody at the other end of its compositor. Client 0 is
 /// anybody, client 1 the shelf.
 fn an_app(dir: str) -> App needs { Sys } fails { yobu.base.Fault, std.os.Errno } {
-    let door = std.os.unix_listen("$dir/w", 4)?
-    defer std.os.close(move door) ?? ()
-    let clip = Clip.open("$dir/w")?
+    let clip = nobody_there(dir)?
     let poll = Eyes.open() catch { _ => fail yobu.base.Fault { why: "no poll" } }
     let a = App { store: yobu.store.Store.memory("made up")?, config: yobu.base.Config {}, clip, poll, timers: std.sys.TimerHeap.new(), door: -1, stamp: (0, 0) }
     errdefer no_app(move a)
@@ -151,6 +160,7 @@ test "answers: bytes follow their own line, whatever else the shelf is told" {
 fn App.last_told(a: App) -> str { let i = a.own_peer(); if i == a.peers.len() { return "nobody" }; let o = a.peers[i].out; std.text.from_utf8_lossy(o[o.len() - 1].view_of()) }
 fn App.systemd_says(mut a: App, kind: u8) -> bool needs { Sys } { let m = Msg.default(); m.kind = kind; m.reply_to = a.own.starts[a.own.starts.len() - 1].0; a.shelf_job(m) }
 
+@target(os: "linux")
 test "the shelf: one channel at a time, and one more start for what nobody saw" {
     provide { std.Unsafe, Real } {
         let dir = std.r#test.TempDir.new()?

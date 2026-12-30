@@ -5,12 +5,13 @@ namespace yobu.shelf
 const POSTED: yobu.base.UrlPreview = yobu.base.UrlPreview { title: "Some One who needs more than one line of a card to say it", description: "password=harbour-otter and more words of it", host: "x.com", image_path: "" }
 
 /// The same with a picture, whose file is there.
-fn with_picture(dir: str) -> yobu.base.UrlPreview needs { std.sys.Fs } {
+fn with_picture() -> yobu.base.UrlPreview needs { std.sys.Fs, std.sys.Env } {
     let full = POSTED.clone()
-    full.image_path = "$dir/yobu/a.bgra"
+    let own = yobu.base.runtime_dir()
+    full.image_path = "$own/a.bgra"
     full.w = 320
     full.h = 180
-    std.sys.Fs.make_dir_all("$dir/yobu") ?? ()
+    std.sys.Fs.make_dir_all(own) ?? ()
     let px: Vec<u8> = []
     for i in 0u64..320 * 180 * 4 { px.push((i % 251).to_u8()) }
     std.sys.Fs.write_atomic(full.image_path, px.view_of()) ?? ()
@@ -48,7 +49,7 @@ fn Desk.asking(dir: str) -> Desk needs { Sys, std.sys.Clock.TestControl } fails 
 fn words_then_picture(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.asking(dir)?
     let i = d.a.slot_of("10") ?? 99
-    let full = with_picture(dir)
+    let full = with_picture()
     for n in 0u64..3 {
         d.a.talk.seen.insert("10", Seen { created: 0 })
         d.a.redraw()?
@@ -118,7 +119,7 @@ fn deleted_meanwhile(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { 
 
 /// The daemon starts again while a card shows a post with its picture: it stays as it is until there is more to show.
 fn daemon_again(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
-    let full = with_picture(dir)
+    let full = with_picture()
     for says in ["words", "nothing"] {
         let d = Desk.asking(dir)?
         d.a.settle_preview("10", .Ready, yobu.base.Preview {}, .Some(full.clone()))
@@ -135,13 +136,13 @@ fn daemon_again(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.o
         if says == "nothing" { d.a.late_link(0) }
         d.pass(0.6)?
         assert d.a.slots[i].covered == was && d.a.slots[i].pictured
-        std.sys.Fs.remove("$dir/door") ?? ()
+        std.sys.Fs.remove(door_of(dir)) ?? ()
     }
 }
 
 /// A picture that comes while the shelf has only begun to open is there with the next frame. A later one fades in.
 fn early_picture(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
-    let full = with_picture(dir)
+    let full = with_picture()
     let d = Desk.open(dir)?
     d.a.cfg.providers.url_preview.network = true
     for later in [false, true] {
@@ -232,7 +233,7 @@ fn not_allowed_now(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { st
 /// Marked as a secret while its answers come: neither its words nor its picture show any more.
 fn a_secret_link(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let d = Desk.asking(dir)?
-    let full = with_picture(dir)
+    let full = with_picture()
     for name in ["yobu", "blood"] { for first in [0u64, 5, 40] { for second in [0u64, 1, 4, 9, 15, 22, 40] {
         d.a.look.motion = yobu.base.Motion.of(name)
         d.a.look.pace = pace_of(d.a.look.motion)
@@ -262,7 +263,7 @@ fn on_the_way(which: Turn) needs { Sys } fails { std.sys.IoError, std.os.Errno, 
     let t = std.r#test.TempDir.with_prefix("yobu-shelf")?
     defer t.close_quiet()
     let dir = t.path()
-    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone())])?
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone()), ("XDG_CONFIG_HOME", "$dir/.config"), ("XDG_STATE_HOME", "$dir/.local/state"), ("XDG_DATA_HOME", "$dir/.local/share")])?
     provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
         match which {
             .Two => words_then_picture(dir)?
