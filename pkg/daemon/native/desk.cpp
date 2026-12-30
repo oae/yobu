@@ -371,7 +371,8 @@ static void lay_files(const char *b, size_t n) {
     for (size_t at = 0; at < n;) {
         size_t end = at; while (end < n && b[end] != '\n' && b[end] != '\r') end++;
         if (end - at > 8 && !_strnicmp(b + at, "file:///", 8)) {
-            Out p = {}; for (size_t i = at + 8; i < end; i++) { char c = b[i]; if (c == '%' && i + 2 < end && hex_of(b[i + 1]) >= 0 && hex_of(b[i + 2]) >= 0) { c = (char)(hex_of(b[i + 1]) * 16 + hex_of(b[i + 2])); i += 2; } if (c == '/') c = '\\'; put(p, &c, 1); }
+            // One of the network, \\server\share, begins with two: `file:///` took one of them.
+            Out p = {}; if (b[at + 8] == '/') put(p, "\\"); for (size_t i = at + 8; i < end; i++) { char c = b[i]; if (c == '%' && i + 2 < end && hex_of(b[i + 1]) >= 0 && hex_of(b[i + 2]) >= 0) { c = (char)(hex_of(b[i + 1]) * 16 + hex_of(b[i + 2])); i += 2; } if (c == '/') c = '\\'; put(p, &c, 1); }
             wchar_t *w = wide(p.b, (int)p.n); put(all, w, (wcslen(w) + 1) * 2); free(w); free(p.b); many++;
         }
         at = end + 1;

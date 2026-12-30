@@ -21,7 +21,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
                     if Box.run(program.view_of(), program.len()) == 1 { return 0 }
                     "Yobu is installed, but it did not start. Please start it from the Start menu."
                 }
-                .None => "Yobu could not be written to your disk. Is there enough space?"
+                .None => "Yobu could not be written to your disk, and what was there stays. Is there enough space? Another program may also hold one of its files: then try again in a moment."
             }
             let b = std.bytes.of_str(why)
             Box.say(b.view_of(), b.len())
@@ -30,7 +30,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
     }
 }
 
-/// Writes all files beside the old ones first and then takes them into use, so that a full disk leaves what was there. A program that
+/// Writes all files beside the old ones first and then takes them into use, all or none, so that a full disk leaves what was there. A program that
 /// still runs can be renamed but not written over; the new Yobu ends it and takes it away.
 fn install() -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, Box, std.Unsafe } fails { std.sys.IoError, std.compress.zstd.Error, std.NotFound } {
     let home = std.sys.Env.var("LOCALAPPDATA") ?? ""
@@ -49,14 +49,24 @@ fn install() -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, Box, std.Uns
         let top = name[0..name.find("/") ?? name.len()].clone()
         if !tops.contains(top) { tops.push(top) }
     }
+    let done: Vec<str> = []
     for top in tops {
         let old = "$at/$top"
         let whole = top.ends_with(".exe")
         if whole { std.sys.Fs.remove("$old.old") ?? () } else { std.sys.Fs.remove_tree("$old.old") ?? () }
         std.sys.Fs.rename(old, "$old.old") ?? ()
-        if (try into_place("$at/new/$top", old)) is .Err(e) { std.sys.Fs.rename("$old.old", old) ?? (); fail e }
-        if !whole { std.sys.Fs.remove_tree("$old.old") ?? () }
+        if (try into_place("$at/new/$top", old)) is .Err(e) {
+            std.sys.Fs.rename("$old.old", old) ?? ()
+            // Programs and plugins of two versions do not go together.
+            for one in done {
+                std.sys.Fs.rename("$at/$one", "$at/new/$one") ?? ()
+                std.sys.Fs.rename("$at/$one.old", "$at/$one") ?? ()
+            }
+            fail e
+        }
+        done.push(top.clone())
     }
+    for top in tops { if !top.ends_with(".exe") { std.sys.Fs.remove_tree("$at/$top.old") ?? () } }
     std.sys.Fs.remove_tree("$at/new") ?? ()
     at
 }
