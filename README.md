@@ -90,7 +90,8 @@ If Blood 0.0.26 is missing, the installer says how to get it. The first build al
 [ncnn](https://github.com/Tencent/ncnn), pinned by checksum. [Installation](docs/INSTALL.md) lists every file it
 touches, how it replaces the older Rust version, and how to remove it.
 
-On Windows 10 and 11 one file installs it: [Yobu on Windows](docs/WINDOWS.md).
+On Windows 10 and 11 one file installs it: [Yobu on Windows](docs/WINDOWS.md). On a Mac with Apple's chip it is an application like any
+other: [Yobu on a Mac](docs/MAC.md).
 
 Useful commands:
 

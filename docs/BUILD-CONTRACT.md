@@ -154,12 +154,13 @@ are, whether they show yet or not, nor for the second click of two on what has c
 whether that was on a card or on a button of the empty shelf. A button of the mouse that is let go after the shelf has
 closed was no click: the compositor does that by itself.
 
-## Pictures on the clipboard of Windows
+## Pictures on the clipboard of Windows and the Mac
 
 The daemon decodes no picture there either. What another program copied as a DIB is read by `pkg/daemon/native/dib.h`, which believes
 none of its numbers and is tried with odd ones by `scripts/e2e/dib.cpp`; Windows only writes the PNG. For a program that knows nothing
 but a DIB, `yobu-lens pixels` takes a kept picture apart: its length in four bytes and the picture go in, width, height and the pixels
-come out, blue first, from the highest row down, or nothing when it is none.
+come out, blue first, from the highest row down, or nothing when it is none. On a Mac, where a picture can be of a kind that only the
+Mac knows, `yobu-lens png` makes a PNG of it before it is kept.
 
 ## Previews: `yobu-lens preview`, started by the shelf
 
@@ -634,7 +635,7 @@ and reads the answer once, into memory of its own; it never maps that memory.
 begins, where its code and its data begin, how many bytes follow, how much memory it takes, how many places) and the
 places, where an address stands in the data. Behind it the bytes as they lie in memory. All that a loader does is to put
 them there and add the address to the places, so there is one image for Intel and AMD and one for ARM. Neither names a
-system; each other system will need its own wall first.
+system: that is what the wall of each system does.
 
 **The kit** (`kit/`, `pkg/daemon/kit.blood`): `yobu plugin build` lets Blood translate the code, links it with
 `kit/image.c`, which says "there is none" to everything that Blood's runtime asks a system for, and packs the result.
@@ -648,6 +649,24 @@ byte, its length (8 bytes, LE) and the BLAKE3 of its content, as 64 small hex di
 above, which is that of one image. A folder with any other file, or a link in it, has none.
 
 `scripts/e2e/plug.py` tries all this with `scripts/e2e/hostile.c`, an image that knows how the program is built.
+
+**On a Mac** the daemon starts the same process in the same way, and `native/mac.c` is the program: only macOS 14 and later on
+Apple's chip, and no `awake` yet. The order before the first instruction of the image is part of the wall there, too:
+
+1. No core file, one second of work, no debugger; descriptors 0 and 1 are pipes or sockets.
+2. The image is copied, its digest taken of the copy, its pages checked, and laid out: code can be run and not written, data the other
+   way round. Below the stack lie 64 MB of nothing.
+3. Every descriptor but 0 and 1 is closed. Whatever crashes ends the process at once, by the kernel's own way back and not a library's.
+4. It has the parent that it was told.
+5. For an image: every piece of memory that is not the image's, the stack's, or the last page of this program's code is written down.
+   For a `plugin.json`: Blood's code runs once, because its first call asks for memory.
+6. The rules of `pkg/daemon/native/rules.h` go up. They are those of macOS' sandbox, which can also name calls: read, write, end and give
+   memory back stay, of the Unix half of the kernel, and none of Mach. The daemon has macOS translate them once (`RULES`), since that
+   takes longer than all the rest.
+7. What was written down is given back, two calls that must fail do, and only then comes `W`.
+
+`scripts/e2e/plug_mac.py` tries every call of both halves, each kind of crash and each piece of memory, on a Mac. A step that is changed
+is changed there as well.
 
 ## Rules for the code
 
