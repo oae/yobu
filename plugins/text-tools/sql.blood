@@ -1,0 +1,403 @@
+/// SQL with a line for each part of it. Nothing but the room between its words changes: they are read into pieces, put on lines, and read
+/// once more. When that does not give the same pieces it fails, and so it does with what one kind of SQL reads in another way than the next.
+namespace tool
+
+@derive(Copy, Eq)
+enum Sort { Word, Text, Sign, Open, Close, Comma, End, Note, Block, Alone }
+/// The words that the lines depend on.
+@derive(Copy, Eq)
+enum Key {
+    No, Select, From, Where, Having, Limit, Offset, Returning, Window, Qualify, Values, Union, Except, Group, Order, By, Fetch, For, Set, Update, Insert, Delete, Merge
+    Using, Join, Side, Apply, On, Again, And, Or, Between, Case, When, Else, Over, With, Recursive, As, Create, Table, Distinct, All, Top, Grant, Begin, Plain, Into, Bad
+}
+/// `gap`: what stood before it, 0 nothing, 1 blanks, 2 the end of a line, 3 an empty line.
+@derive(Copy)
+struct Piece { sort: Sort, from: u64, to: u64, gap: u64, key: Key = .No }
+
+fn key_of(w: str) -> Key {
+    match w {
+        "select" => .Select, "from" => .From, "where" => .Where, "having" => .Having, "limit" => .Limit, "offset" => .Offset, "returning" => .Returning, "window" => .Window, "qualify" => .Qualify
+        "values" => .Values, "union" | "intersect" => .Union, "except" | "minus" => .Except, "group" => .Group, "order" => .Order, "by" => .By, "fetch" => .Fetch, "for" => .For, "set" => .Set
+        "update" => .Update, "insert" => .Insert, "delete" => .Delete, "merge" => .Merge, "using" => .Using, "join" | "straight_join" => .Join, "apply" => .Apply, "on" => .On
+        "left" | "right" | "full" | "inner" | "outer" | "cross" | "natural" | "semi" | "anti" => .Side, "conflict" | "duplicate" => .Again, "and" => .And, "or" => .Or, "between" => .Between
+        "case" => .Case, "when" => .When, "else" => .Else, "end" => .Over, "with" => .With, "recursive" => .Recursive, "as" => .As, "create" => .Create, "table" => .Table
+        "distinct" => .Distinct, "all" => .All, "top" => .Top, "grant" | "revoke" => .Grant, "begin" => .Begin, "into" => .Into
+        "transaction" | "tran" | "work" | "isolation" | "read" | "deferred" | "immediate" | "exclusive" | "concurrent" => .Plain, "delimiter" | "stdin" => .Bad
+        _ => .No
+    }
+}
+fn wordy(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c == '$' || c == '.' || c >= 0x80 }
+fn among(c: u8, all: str) -> bool { for i in 0..all.len() { if all.byte(i) == c { return true } }; false }
+
+struct Sql { t: Vec<u8>, all: Vec<Piece> = [], mate: Vec<u64> = [], long: Vec<u64> = [], types: bool = false }
+
+/// The byte at `i`, 0 past the end.
+fn Sql.at(s: Sql, i: u64) -> u8 { if i < s.t.len() { s.t[i] } else { 0 } }
+fn Sql.line_end(s: Sql, i: u64) -> u64 { let k = i; while k < s.t.len() && s.t[k] != '\n' { k += 1 }; k }
+
+/// Reads the text into pieces. With `slashes` a `\` in a text takes the sign behind it along. False: it is none that this can read.
+fn Sql.read(mut s: Sql, slashes: bool) -> bool {
+    let i: u64 = 0
+    let gap: u64 = 2
+    loop {
+        // What stands between two pieces.
+        while i < s.t.len() && blank(s.t[i]) { if s.t[i] == '\n' { gap = if gap >= 2 && s.all.len() > 0 { 3 } else { 2 } } else { gap = std.num.max(gap, 1) }; i += 1 }
+        if i >= s.t.len() { return true }
+        let .Some(p) = s.piece(i, gap, slashes) else { return false }
+        s.all.push(p)
+        i = p.to
+        gap = 0
+        if p.sort == .Note { i = s.line_end(i) }
+    }
+}
+fn Sql.piece(s: Sql, from: u64, gap: u64, slashes: bool) -> Option<Piece> {
+    let c = s.t[from]
+    let next = s.at(from + 1)
+    let i = from + 1
+    let last = if s.all.len() > 0 { s.all[s.all.len() - 1] } else { Piece { sort: .End, from: 0, to: 0, gap: 0 } }
+    // A comment to the end of its line. `#` begins one, is a part of a name, or a sign.
+    let note = c == '-' && next == '-'
+    if c == '#' {
+        if gap >= 2 || next == 0 || blank(next) || next == '!' || next == '#' && !wordy(s.at(from + 2)) || next == '-' && s.at(from + 2) == '-' { note = true }
+        else if wordy(next) || next == '#' {
+            if last.key != .From && last.key != .Join && last.key != .Into && last.key != .Table && last.key != .Update { return .None }
+            while wordy(s.at(i)) || s.at(i) == '#' { i += 1 }
+            return .Some(Piece { sort: .Word, from, to: i, gap })
+        }
+    }
+    if note {
+        i = s.line_end(from)
+        while blank(s.t[i - 1]) { i -= 1 }
+        return .Some(Piece { sort: .Note, from, to: i, gap })
+    }
+    if c == '/' && next == '*' {
+        i += 1
+        while i + 1 < s.t.len() {
+            if s.t[i] == '*' && s.t[i + 1] == '/' { return .Some(Piece { sort: .Block, from, to: i + 2, gap }) }
+            // Some know a comment in a comment, and for others the first end is the end of all.
+            if s.t[i] == '/' && s.t[i + 1] == '*' { return .None }
+            i += 1
+        }
+        return .None
+    }
+    if c == '\'' || c == '"' || c == '`' {
+        let takes = c != '`' && (slashes || last.sort == .Word && gap == 0 && last.to - last.from == 1 && (s.t[last.from] | 32) == 'e')
+        while i < s.t.len() {
+            if s.t[i] == '\\' && takes { i += 2; continue }
+            if s.t[i] == c { if s.at(i + 1) != c { return .Some(Piece { sort: .Text, from, to: i + 1, gap }) }; i += 1 }
+            i += 1
+        }
+        return .None
+    }
+    if c == '$' {
+        // `$tag$ any text $tag$`
+        while std.text.is_ascii_alnum(s.at(i)) || s.at(i) == '_' { i += 1 }
+        if s.at(i) == '$' && !std.text.is_ascii_digit(next) {
+            let n = i + 1 - from
+            i += 1
+            while i + n <= s.t.len() {
+                let same = true
+                for k in 0..n { if s.t[from + k] != s.t[i + k] { same = false; break } }
+                if same { return .Some(Piece { sort: .Text, from, to: i + n, gap }) }
+                i += 1
+            }
+            return .None
+        }
+        i = from + 1
+    }
+    if c == '(' { return .Some(Piece { sort: .Open, from, to: i, gap }) }
+    if c == ')' { return .Some(Piece { sort: .Close, from, to: i, gap }) }
+    if c == ',' { return .Some(Piece { sort: .Comma, from, to: i, gap }) }
+    if c == ';' { return .Some(Piece { sort: .End, from, to: i, gap }) }
+    // A command of the program that sends it.
+    if c == '\\' { return .None }
+    // `[a name]`, but not `list[1]`.
+    if c == '[' && (std.text.is_ascii_alpha(next) || next == '_') && (gap > 0 || last.sort == .Open || last.sort == .Comma || s.at(last.to - 1) == '.') {
+        while s.at(i) != ']' { if i >= s.t.len() || s.t[i] == '\n' || s.t[i] == '\'' { return .None }; i += 1 }
+        if s.at(i + 1) == ']' { return .None }
+        return .Some(Piece { sort: .Text, from, to: i + 1, gap })
+    }
+    if wordy(c) || c == '@' && (wordy(next) || next == '@') {
+        while wordy(s.at(i)) || s.at(i) == '@' || s.at(i) == '#' && s.at(i - 1) == '.' { i += 1 }
+        // `a#` is a name for some, and for others a comment begins there.
+        if s.at(i) == '#' && s.at(i + 1) != '>' { return .None }
+        if gap >= 2 && i - from == 2 && (c | 32) == 'g' && (s.t[from + 1] | 32) == 'o' && s.ends_line(i) { return .Some(Piece { sort: .Alone, from, to: i, gap }) }
+        let key: Key = if i - from <= 13 { key_of(std.text.ascii_lower_str(std.text.from_utf8_lossy(s.t[from..i]))) } else { .No }
+        return .Some(Piece { sort: .Word, from, to: i, gap, key })
+    }
+    if c == '/' && gap >= 2 && s.ends_line(i) { return .Some(Piece { sort: .Alone, from, to: i, gap }) }
+    if c != '[' && c != ']' && c != '{' && c != '}' {
+        while i < s.t.len() && among(s.t[i], "+-*/<>=~!%^&|?:#@") {
+            let x = s.t[i]
+            let y = s.at(i + 1)
+            if x == '-' && y == '-' || x == '/' && y == '*' || x == '@' && (wordy(y) || y == '@') || x == '#' && y != '>' && y != '-' { break }
+            // What something is compared with begins here.
+            if s.is_equal(from, i) && among(x, "-+:?") { break }
+            i += 1
+        }
+    }
+    .Some(Piece { sort: .Sign, from, to: i, gap })
+}
+fn Sql.ends_line(s: Sql, from: u64) -> bool { for i in from..s.line_end(from) { if !blank(s.t[i]) { return false } }; true }
+/// Whether this is `=` or one like it, which has a blank on both sides.
+fn Sql.is_equal(s: Sql, from: u64, to: u64) -> bool {
+    let (c, d) = (s.at(from), s.at(from + 1))
+    to - from == 1 && c == '=' || to - from == 2 && (d == '=' && (c == '<' || c == '>' || c == '!') || c == '<' && d == '>')
+}
+
+/// Whether piece `i` is a `<` or `>` between two values. In `array<int>` they are brackets, so all of a text stay as they are when one word before a `<` is a type.
+fn Sql.is_order(s: Sql, i: u64) -> bool {
+    if i >= s.all.len() { return false }
+    let p = s.all[i]
+    p.sort == .Sign && p.to - p.from == 1 && (s.t[p.from] == '<' || s.t[p.from] == '>') && !s.types
+}
+/// Whether this names a type that has others in `< >`.
+fn Sql.is_type(s: Sql, p: Piece) -> bool {
+    if p.sort != .Word || p.to - p.from > 8 { return false }
+    match std.text.ascii_lower_str(std.text.from_utf8_lossy(s.t[p.from..p.to])) { "array" | "map" | "struct" | "row" | "multiset" | "table" | "nullable" => true, _ => false }
+}
+
+/// Which `(` belongs to which `)`, and `case` to `end`. False when one is alone, or there is a program in it.
+fn Sql.pair(mut s: Sql) -> bool {
+    let open: Vec<u64> = []
+    let n: u64 = 0
+    for i in 0..s.all.len() {
+        let p = s.all[i]
+        s.mate.push(i)
+        s.long.push(n)
+        n += p.to - p.from + 1
+        if p.key == .Bad { return false }
+        if p.sort == .Sign && s.t[p.from] == '<' && i > 0 && s.is_type(s.all[i - 1]) { s.types = true }
+        if p.key == .Begin && i + 1 < s.all.len() && s.all[i + 1].sort != .End && s.all[i + 1].key != .Plain { return false }
+        if p.sort == .Open || p.key == .Case { if open.len() > 200 { return false }; open.push(i) }
+        if p.key == .Over && open.len() > 0 && s.all[open[open.len() - 1]].key == .Case { let k = open.pop() ?? 0; s.mate[k] = i }
+        if p.sort == .Close {
+            loop {
+                if open.is_empty() { return false }
+                let k = open.pop() ?? 0
+                if s.all[k].sort == .Open { s.mate[k] = i; break }
+            }
+        }
+        if p.sort == .End { for k in open { if s.all[k].sort == .Open { return false } }; open.clear() }
+    }
+    for k in open { if s.all[k].sort == .Open { return false } }
+    true
+}
+
+/// What the lines in a pair of `( )`, or in a statement, are like.
+@derive(Copy)
+struct Room {
+    /// Where the parts of a statement begin, and where the things in them.
+    base: u64 = 0, item: u64 = 2
+    /// `)` stands on a line of its own, there.
+    shut: Option<u64> = .None
+    /// It is a statement, with this word first.
+    query: bool = false, first: Key = .No, table: bool = false
+    /// Each `,` ends a line, or each of the names of `with` does. The first thing of a list begins one at this piece.
+    list: bool = false, names: bool = false, opens: u64 = 0
+    /// Each `and` begins one, but not that of a `between`.
+    conds: bool = false, between: u64 = 0
+    /// So many `case`s were open around it.
+    cases: u64 = 0
+}
+const WIDE: u64 = 72
+
+fn Sql.key(s: Sql, i: u64) -> Key { if i < s.all.len() { s.all[i].key } else { .No } }
+fn Sql.sort(s: Sql, i: u64) -> Sort { if i < s.all.len() { s.all[i].sort } else { .End } }
+/// The next piece from `from` on that is no comment.
+fn Sql.past_notes(s: Sql, from: u64) -> u64 { let i = from; while i < s.all.len() && (s.all[i].sort == .Note || s.all[i].sort == .Block) { i += 1 }; i }
+/// `with NAME as` or `with NAME (`.
+fn Sql.has_names(s: Sql, i: u64) -> bool {
+    if s.key(i) != .With { return false }
+    let k = if s.key(i + 1) == .Recursive { i + 2 } else { i + 1 }
+    (s.sort(k) == .Word || s.sort(k) == .Text) && (s.key(k + 1) == .As || s.sort(k + 1) == .Open)
+}
+fn Sql.asks(s: Sql, i: u64) -> bool { s.key(i) == .Select || s.has_names(i) }
+
+/// Whether a part of a statement begins with piece `i`.
+fn Sql.parts(s: Sql, i: u64, r: Room, start: bool) -> bool {
+    let p = s.all[i]
+    if !r.query || p.key == .No || p.sort != .Word { return false }
+    if start { return true }
+    let was = if i > 0 { s.all[i - 1] } else { p }
+    let next = s.sort(i + 1)
+    // Else it is a name.
+    let goes_on = was.sort != .Comma && was.key != .As && next != .Comma && next != .Close && next != .End && !(next == .Sign && s.is_equal(s.all[i + 1].from, s.all[i + 1].to))
+    match p.key {
+        .Select => r.first != .Grant
+        .From => goes_on && was.key != .Delete && was.key != .Distinct
+        .Where | .Having | .Limit | .Returning | .Window | .Qualify | .Union => goes_on
+        .Offset => goes_on && !(i > 1 && s.key(i - 2) == .Limit)
+        .Values => next == .Open && r.first != .Merge && (was.sort == .Word || was.sort == .Close || was.sort == .Text)
+        .Except => { let k = if s.key(i + 1) == .All || s.key(i + 1) == .Distinct { i + 2 } else { i + 1 }; s.asks(k) || s.sort(k) == .Open && s.asks(k + 1) }
+        .Group | .Order => s.key(i + 1) == .By
+        .Fetch => goes_on && next == .Word
+        .For => s.key(i + 1) == .Update
+        // What `merge` does stands behind its `then`.
+        .Set => goes_on && (r.first == .Update || r.first == .Insert || r.first == .With)
+        .Update | .Insert | .Delete | .Merge => was.sort == .Close && r.first == .With
+        .With => s.has_names(i)
+        .Using | .When => r.first == .Merge
+        .On => r.first == .Insert && s.key(i + 1) == .Again
+        .Side | .Join => s.joins(i)
+        _ => false
+    }
+}
+/// Whether `left outer join` and the like begins with piece `i`.
+fn Sql.joins(s: Sql, i: u64) -> bool {
+    if i > 0 && s.key(i - 1) == .Side { return false }
+    let k = i
+    while s.key(k) == .Side && k < i + 4 { k += 1 }
+    s.key(k) == .Join || k > i && s.key(k) == .Apply
+}
+/// Whether there is a `,` between `from` and the next part of this statement.
+fn Sql.has_more(s: Sql, from: u64, r: Room) -> bool {
+    let i = from
+    while i < s.all.len() {
+        match s.sort(i) {
+            .Comma => return true
+            .Close | .End | .Alone => return false
+            .Open => i = s.mate[i]
+            _ => if s.parts(i, r, false) { return false }
+        }
+        i += 1
+    }
+    false
+}
+/// Whether an `and` or `or` stands between these pieces, not deeper.
+fn Sql.has_both(s: Sql, from: u64, to: u64) -> bool {
+    let i = from
+    while i < to {
+        if s.key(i) == .And || s.key(i) == .Or { return true }
+        i = s.mate[i] + 1
+    }
+    false
+}
+
+/// The pieces on their lines.
+fn Sql.lay(s: Sql) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(s.t.len() + s.t.len() / 2)
+    let rooms: Vec<Room> = [Room { query: true }]
+    // The `case`s that are open, where they stand and whether they have lines of their own.
+    let cases: Vec<(u64, bool)> = []
+    // Where this line begins, and where the next one has to.
+    let here: u64 = 0
+    let due: Option<u64> = .None
+    let start = true
+    // How deep it is in the `< >` of a type.
+    let within: u64 = 0
+    // Lines of this statement.
+    let several = false
+    for i in 0..s.all.len() {
+        let p = s.all[i]
+        let was = if i > 0 { s.all[i - 1] } else { Piece { sort: .Open, from: 0, to: 0, gap: 0 } }
+        let r = rooms[rooms.len() - 1]
+        let to = due
+        due = .None
+        let after_note = was.sort == .Note || was.sort == .Block
+        if p.sort == .Note || p.sort == .Block {
+            let next = s.past_notes(i)
+            let own = if start || next < s.all.len() && s.parts(next, r, false) { r.base } else { r.item }
+            if p.gap < 2 && i > 0 {
+                if p.gap > 0 || to is .Some(_) { out.push_byte(' ') }
+                due = if p.sort == .Note { .Some(to ?? own) } else { to }
+            } else {
+                if i > 0 { if start && after_note && p.gap == 3 { out.push_byte('\n') }; line_at(mut out, own); here = own }
+                if p.sort == .Note || i + 1 < s.all.len() && s.all[i + 1].gap >= 2 { due = .Some(own) }
+            }
+            out.push_bytes(s.t[p.from..p.to])
+            continue
+        }
+        let fits = p.gap > 0 || was.sort == .Comma || p.sort == .Sign && s.is_equal(p.from, p.to) || was.sort == .Sign && s.is_equal(was.from, was.to) || s.is_order(i) || i > 0 && s.is_order(i - 1)
+        if start && after_note && p.gap == 3 { out.push_byte('\n') }
+        let part = s.parts(i, r, start)
+        let cased = cases.len() > r.cases
+        if start { r.first = p.key }
+        if p.key == .Table { r.table = true }
+        if part {
+            to = .Some(r.base)
+            r.list = false
+            r.names = p.key == .With
+            r.between = 0
+            r.conds = match p.key { .Where | .Having | .Qualify | .Side | .Join => true, _ => false }
+            let k = i + 1
+            if p.key == .Select {
+                while s.key(k) == .Distinct || s.key(k) == .All { k += 1 }
+                if s.key(k) == .On && s.sort(k + 1) == .Open { k = s.mate[k + 1] + 1 }
+                if s.key(k) == .Top { k = (if s.sort(k + 1) == .Open { s.mate[k + 1] } else { k + 1 }) + 1 }
+            }
+            if (p.key == .Select || p.key == .Set || p.key == .Values) && s.has_more(k, r) { r.list = true; r.opens = k }
+        }
+        else if r.opens == i && i > 0 { to = .Some(r.item) }
+        else if (p.key == .And || p.key == .Or) && r.conds && !cased { if p.key == .And && r.between > 0 { r.between -= 1 } else { to = .Some(r.item) } }
+        else if (p.key == .When || p.key == .Else) && cased && cases[cases.len() - 1].1 { to = .Some(cases[cases.len() - 1].0 + 2) }
+        else if p.key == .Over && cased { let (at, apart) = cases.pop() ?? (0, false); if apart { to = .Some(at) } }
+        // Two texts are one when they stand on two lines.
+        else if p.sort == .Text && was.sort == .Text && p.gap >= 2 && to is .None { to = .Some(r.item) }
+        if p.key == .Between { r.between += 1 }
+        if p.sort == .Close && r.shut is .Some(at) { to = .Some(at) }
+        if p.sort == .Alone { to = .Some(0) }
+        if p.sort == .End && to is .Some(_) { to = .Some(r.base) }
+
+        if i > 0 {
+            if to is .Some(at) { line_at(mut out, at); here = at; if !start { several = true } }
+            else if fits && was.sort != .Open && p.sort != .Close && p.sort != .Comma && p.sort != .End { out.push_byte(' ') }
+        }
+        out.push_bytes(s.t[p.from..p.to])
+        start = false
+
+        if p.key == .Case && s.mate[i] != i { cases.push((here, s.long[s.mate[i]] - s.long[i] > WIDE)) }
+        if s.types && p.sort == .Sign { for k in p.from..p.to { if s.t[k] == '<' { within += 1 } else if s.t[k] == '>' && within > 0 { within -= 1 } } }
+        if p.sort == .Comma && within == 0 { if r.list { due = .Some(r.item) } else if r.names { due = .Some(r.base) } }
+        rooms[rooms.len() - 1] = r
+        if p.sort == .Open {
+            let end = s.mate[i]
+            let inner = Room { base: here + 2, item: here + 2, cases: cases.len() }
+            if s.asks(s.past_notes(i + 1)) { inner.query = true; inner.first = .Select; inner.item = here + 4; inner.shut = .Some(here); due = .Some(inner.base) }
+            else if r.first == .Create && r.table && rooms.len() == 1 && s.has_more(i + 1, inner) { rooms[0].table = false; inner.list = true; inner.shut = .Some(here); due = .Some(inner.base) }
+            else if s.long[end] - s.long[i] > WIDE && s.has_both(i + 1, end) { inner.conds = true; inner.shut = .Some(here); due = .Some(inner.base) }
+            rooms.push(inner)
+        }
+        if p.sort == .Close && rooms.len() > 1 { let _ = rooms.pop() ?? r }
+        if p.sort == .End || p.sort == .Alone {
+            rooms = [Room { query: true }]
+            cases.clear()
+            here = 0
+            within = 0
+            due = .Some(0)
+            start = true
+            // After one of several lines comes an empty one, and where there was one it stays. What is said behind the end belongs to it.
+            if i + 1 < s.all.len() && !(s.all[i + 1].gap < 2 && (s.all[i + 1].sort == .Note || s.all[i + 1].sort == .Block)) && s.all[i + 1].sort != .Alone && (several || s.all[i + 1].gap == 3) { out.push_byte('\n') }
+            several = false
+        }
+    }
+    out
+}
+/// The end of a line, and the next one from there.
+fn line_at(mut out: std.bytes.Bytes, n: u64) { out.push_byte('\n'); for _ in 0..n { out.push_byte(' ') } }
+
+/// SQL with a line for each part. Names, values, comments and the case of the words stay as they are written.
+pub fn sql_lines(text: str) -> str fails { Failed } {
+    let s = Sql { t: std.bytes.of_str(text) }
+    let other = Sql { t: std.bytes.of_str(text) }
+    let plain = s.read(false)
+    let slashed = other.read(true)
+    // `\'` ends a text for some, and for others it does not.
+    if plain && slashed && !s.same(other) || !plain && !slashed { fail Failed {} }
+    if !plain { s = other }
+    if !s.all.any(|p| p.sort == .Word) || !s.pair() { fail Failed {} }
+    let made = s.lay()
+    let again = Sql { t: made.view_of().to_vec() }
+    if !again.read(!plain) || !s.same(again) { fail Failed {} }
+    let out = std.text.from_utf8_slice(made.view_of()) catch { std.Malformed { .. } => fail Failed {} }
+    ended(text, out)
+}
+fn Sql.same(s: Sql, o: Sql) -> bool {
+    if s.all.len() != o.all.len() { return false }
+    for i in 0..s.all.len() {
+        let (p, q) = (s.all[i], o.all[i])
+        if p.sort != q.sort || p.to - p.from != q.to - q.from { return false }
+        for k in 0..p.to - p.from { if s.t[p.from + k] != o.t[q.from + k] { return false } }
+    }
+    true
+}

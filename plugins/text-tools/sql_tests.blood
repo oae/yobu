@@ -1,0 +1,110 @@
+namespace tool
+
+/// Whether `text` comes out as these lines, and they stay as they are.
+fn is_laid(text: str, lines: str) -> bool needs { std.sys.Stdio } {
+    for t in [text.clone(), lines.clone()] {
+        let made = sql_lines(t) catch { Failed { .. } => { std.sys.Stdio.eprintln("--- failed\n$t"); return false } }
+        if made != lines { std.sys.Stdio.eprintln("--- got\n$made\n--- not\n$lines"); return false }
+    }
+    true
+}
+
+test "sql: each part has a line, and each thing of a list" {
+    provide { std.sys.Host } {
+        assert is_laid("select a, b.c as d,count( * ) from t join u on u.id=t.id and u.x<>1 left outer join v using (id) where a=1 and b between 1 and 2 or c in (1,2) group by a,b having count(*)>1 order by a desc,b limit 10 offset 5;", """
+            select
+              a,
+              b.c as d,
+              count(*)
+            from t
+            join u on u.id = t.id
+              and u.x <> 1
+            left outer join v using (id)
+            where a = 1
+              and b between 1 and 2
+              or c in (1, 2)
+            group by a, b
+            having count(*) > 1
+            order by a desc, b
+            limit 10 offset 5;
+            """.trim())
+        assert is_laid("SELECT * FROM harbours", "SELECT *\nFROM harbours")
+        assert is_laid("SELECT DISTINCT a, b FROM t UNION ALL SELECT 1, 2", "SELECT DISTINCT\n  a,\n  b\nFROM t\nUNION ALL\nSELECT\n  1,\n  2")
+        assert is_laid("insert into t(a,b) values (1,'x, y'),(2,'z') on conflict (a) do update set b=excluded.b returning a", "insert into t(a, b)\nvalues\n  (1, 'x, y'),\n  (2, 'z')\non conflict (a) do update\nset b = excluded.b\nreturning a")
+        assert is_laid("update t set a=1,b=-2 where id=:id", "update t\nset\n  a = 1,\n  b = -2\nwhere id = :id")
+        assert is_laid("delete from t where a is distinct from b", "delete from t\nwhere a is distinct from b")
+    }
+}
+
+test "sql: what is in brackets has its own lines when it needs them" {
+    provide { std.sys.Host } {
+        assert is_laid("with x as (select a from t where b=1), y as (select 1) select * from x where exists (select 1 from y where y.a=x.a) and c=2", """
+            with x as (
+              select a
+              from t
+              where b = 1
+            ),
+            y as (
+              select 1
+            )
+            select *
+            from x
+            where exists (
+              select 1
+              from y
+              where y.a = x.a
+            )
+              and c = 2
+            """.trim())
+        assert is_laid("create table ferries (id integer primary key, name text not null, price numeric(10,2) default 0); create index i on ferries(name);", "create table ferries (\n  id integer primary key,\n  name text not null,\n  price numeric(10, 2) default 0\n);\n\ncreate index i on ferries(name);")
+        assert is_laid("select extract(year from d), sum(x) over (partition by a order by b) from t", "select\n  extract(year from d),\n  sum(x) over (partition by a order by b)\nfrom t")
+        assert is_laid("select 1 from t where (a_rather_long_name = 'something' and another_name = 'something else') or x", "select 1\nfrom t\nwhere (a_rather_long_name = 'something' and another_name = 'something else')\n  or x")
+        assert is_laid("select 1 from t where (a_rather_long_name = 'something long' and another_long_name = 'something else') or x", "select 1\nfrom t\nwhere (\n  a_rather_long_name = 'something long'\n  and another_long_name = 'something else'\n)\n  or x")
+        assert is_laid("select case when a then 1 else 2 end, b from t", "select\n  case when a then 1 else 2 end,\n  b\nfrom t")
+        assert is_laid("select case when price > 100 then 'the large ferry' when price > 50 then 'the small one' else 'a boat' end as kind from t", "select case\n  when price > 100 then 'the large ferry'\n  when price > 50 then 'the small one'\n  else 'a boat'\nend as kind\nfrom t")
+    }
+}
+
+test "sql: a comment swallows nothing, and a text stays as it is" {
+    provide { std.sys.Host } {
+        assert is_laid("select a, -- the first\n b -- the other\nfrom t -- all\nwhere x", "select\n  a, -- the first\n  b -- the other\nfrom t -- all\nwhere x")
+        assert is_laid("-- Ferries\n\nselect 1 -- one\n;\n# end", "-- Ferries\n\nselect 1 -- one\n;\n\n# end")
+        assert is_laid("select /* a\n   b */ 1", "select /* a\n   b */ 1")
+        assert is_laid("select 'a  from\n  b', \"x  y\", `c  d`, [e  f], $$q$$ g   from $$q$$, E'it\\'s  5' from t", "select\n  'a  from\n  b',\n  \"x  y\",\n  `c  d`,\n  [e  f],\n  $$q$$ g   from $$q$$,\n  E'it\\'s  5'\nfrom t")
+        // Two texts below each other are one.
+        assert is_laid("select 'a'\n'b'", "select 'a'\n  'b'")
+        assert is_laid("select 'it\\'s' , a from t", "select\n  'it\\'s',\n  a\nfrom t")
+        // Signs that belong together, or not, stay so.
+        assert is_laid("select a::int,b->>'c',d-1,e - 1,f[1],-g,h#>>'{i}',@j from t", "select\n  a::int,\n  b->>'c',\n  d-1,\n  e - 1,\n  f[1],\n  -g,\n  h#>>'{i}',\n  @j\nfrom t")
+        // Words that are names here.
+        assert is_laid("select offset, a.from, values from t order by offset", "select\n  offset,\n  a.from,\n  values\nfrom t\norder by offset")
+        assert is_laid("select 1 from t where a>1 and b< 2 and c<=3 and d>>1", "select 1\nfrom t\nwhere a > 1\n  and b < 2\n  and c <= 3\n  and d>>1")
+        assert is_laid("create table t (a array<int>, b map<int,array<text>>)", "create table t (\n  a array<int>,\n  b map<int, array<text>>\n)")
+        assert is_laid("merge into a using b on a.id=b.id when matched then update set n=1, m=2 when not matched then insert (id) values (1)", "merge into a\nusing b on a.id = b.id\nwhen matched then update set n = 1, m = 2\nwhen not matched then insert (id) values (1)")
+        assert is_laid("select 'a\\' or 'b\\' from t", "select 'a\\' or 'b\\'\nfrom t")
+    }
+}
+
+test "sql: several statements" {
+    provide { std.sys.Host } {
+        assert is_laid("begin; insert into a values (1); insert into a values (2); commit;", "begin;\ninsert into a\nvalues (1);\n\ninsert into a\nvalues (2);\n\ncommit;")
+        assert is_laid("drop table a;\ndrop table b;\n\ndrop table c;\n", "drop table a;\ndrop table b;\n\ndrop table c;\n")
+        assert is_laid("select 1\nGO\nselect 2\nGO", "select 1\nGO\n\nselect 2\nGO")
+        assert is_laid("grant select, insert on t to hana", "grant select, insert on t to hana")
+    }
+}
+
+test "sql: what could mean something else is left alone" {
+    for bad in ["", "  ", "-- a", "select 'a", "select (1", "select 1)", "/* a", "/* /* */ */ select 1", "select 'a\\' or '' from t --'", "select a#b", "select a, #b\n c", "\\d t", "delimiter //", "copy t from stdin;\n1\t2\n"
+        "create function f() begin select 1; end", "select $$a$$ 1"] { assert (try sql_lines(bad)) is .Err(_) }
+}
+
+test "sql: it is quick, and nothing in it is lost" {
+    let row = "(1, 'a lantern, by the pier', null, case when 1 then 2 end),"
+    let big = "insert into t values ${row.repeat(16000)}(2)"
+    assert big.len() > 900000
+    let made = sql_lines(big)?
+    assert made.replace("\n", "").replace(" ", "") == big.replace(" ", "")
+    let deep = "select ${"(".repeat(150)}1${")".repeat(150)}"
+    assert sql_lines(deep)? == deep && (try sql_lines("select ${"(".repeat(300)}1${")".repeat(300)}")) is .Err(_)
+}

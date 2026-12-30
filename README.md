@@ -43,8 +43,8 @@ Text, links, pictures, code, colours, files, rich text, e-mail addresses and pho
 
 ![Ctrl+K on a copied link offers "Remove tracking". The result says what was removed, and Enter pastes the short link into a note.](docs/media/change.webp)
 
-`Ctrl+K` on a clip shows what can be done with it: a link without the parts that only track you, JSON laid out or on one line, a text in capitals or
-small letters, lines sorted, joined or without the empty ones, `%20` and Base64 as the words they stand for. You see the result, with every
+`Ctrl+K` on a clip shows what can be done with it: a link without the parts that only track you, JSON laid out or on one line, SQL with
+a line for each part, a text in capitals or small letters, lines sorted, joined or without the empty ones, `%20` and Base64 as the words they stand for. You see the result, with every
 change marked, before you paste or copy it. What you copied stays as it was.
 
 These are the **Text tools**, a plugin that you switch on in the settings. A tool runs only when you choose it, gets that one text, and can reach neither

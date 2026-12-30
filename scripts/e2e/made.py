@@ -106,6 +106,8 @@ def tools(t, shelf, ours, odd, daemon):
     code = copied(t, shelf, '{"b": [1.50, 2],"a":{}}', kind="code")
     t.ok("JSON is laid out, and every number stays as it is written", made(shelf, ours, code, "json_lines")[2] == '{\n  "b": [\n    1.50,\n    2\n  ],\n  "a": {}\n}')
     run, head, text = made(shelf, ours, code, "json_short")
+    query = copied(t, shelf, "SELECT id, name FROM boats WHERE harbour = 'Pier 9' AND length > 12 ORDER BY name;", kind="code")
+    t.ok("SQL has a line for each part", made(shelf, ours, query, "sql_lines")[2] == "SELECT\n  id,\n  name\nFROM boats\nWHERE harbour = 'Pier 9'\n  AND length > 12\nORDER BY name;")
     plain = copied(t, shelf, "harbour at nine")
     run, head, text = made(shelf, odd, plain, "same")
     count = len(shelf.items(limit=1000))
