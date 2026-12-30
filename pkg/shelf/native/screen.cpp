@@ -50,6 +50,7 @@ struct Win {
     bool docked, shown, listens, through, resized; int want_w, want_h, anchor, margin[4], least_w, least_h, screen; u32 role, base, grab;
     int left, top;       // where its own first pixel lies in the window
     HWND before;         // who had the keyboard before it
+    int asks;            // how often it still asks for the keyboard
     bool hover, tracked; u32 title;
 };
 struct Surface {
@@ -223,14 +224,18 @@ static void configure(Win *w) {
     }
     for (int i = 0; i < mons_n; i++) if (mons[i].h == w->on) for (u32 k = 2; k < objs_n; k++) if (objs[k].kind == OUTPUT && (u32)(size_t)objs[k].p == mons[i].name) Say(w->s->id, 0).n(k);
 }
-static void to_front(Win *w) {
-    HWND now = GetForegroundWindow(); if (now == w->h) return;
+enum { FRONT = 77 };
+static void ask_front(Win *w) {
+    HWND now = GetForegroundWindow(); if (now == w->h) { w->asks = 0; return; }
     if (now) w->before = now;
     // Windows gives the front only to who had the last key or click. The daemon that heard the shortcut passes that on; for the rest
     // a movement of the mouse by nothing is enough.
     if (!SetForegroundWindow(w->h) || GetForegroundWindow() != w->h) { INPUT none = {}; none.type = INPUT_MOUSE; SendInput(1, &none, sizeof none); SetForegroundWindow(w->h); }
     SetFocus(w->h);
+    if (GetForegroundWindow() == w->h) w->asks = 0;
 }
+/// Start takes a moment to go, and gives the front to nobody until then.
+static void to_front(Win *w) { w->asks = 60; ask_front(w); if (w->asks) SetTimer(w->h, FRONT, 15, nullptr); }
 static void place(Win *w) {
     double x, y, wide, high; dock(w, &x, &y, &wide, &high); Mon *m = mon_of(w->on); double k = w->scale;
     int l = m->x + (int)lround(x * k), t = m->y + (int)lround(y * k), r = l + (int)lround(wide * k), b = t + (int)lround(high * k);
@@ -402,6 +407,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
     // The shortcut as it is, while another one is chosen: that means the same as keeping it.
     if (m == called) { key(w, VK_ESCAPE, 1 << 16, true); key(w, VK_ESCAPE, 1 << 16, false); return 0; }
     switch (m) {
+        case WM_TIMER: if (a != FRONT) break; if (w->shown && w->asks > 0 && (w->listens || !w->docked)) { w->asks--; ask_front(w); } else w->asks = 0; if (!w->asks) KillTimer(h, FRONT); return 0;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: ValidateRect(h, nullptr); return 0;
         case WM_MOUSEACTIVATE: return w->docked && !w->listens ? MA_NOACTIVATE : MA_ACTIVATE;

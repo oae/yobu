@@ -91,11 +91,23 @@ static BOOL CALLBACK each_window(HWND h, LPARAM p) {
     DWORD hidden = 0; DwmGetWindowAttribute(h, DWMWA_CLOAKED, &hidden, sizeof hidden); if (hidden) return TRUE;
     if (m->n) put(*m->o, ","); put_window(*m->o, h, pid_of(h), m->n++, true); return m->n < 200;
 }
+/// The window that the person works in. A click on the icon makes a part of the taskbar the one in front, and a paste would go there.
+static HWND last;
+/// Whether that is only in front on the way to something else: the taskbar, what opens from it, the menu of the icon.
+static bool passing(HWND h) {
+    static const wchar_t *const parts[] = { L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"TopLevelWindowForOverflowXamlIsland", L"NotifyIconOverflowWindow", L"XamlExplorerHostIslandWindow", L"ForegroundStaging", L"Windows.UI.Core.CoreWindow", L"Yobu daemon" };
+    wchar_t c[64] = L""; GetClassNameW(h, c, 64); for (const wchar_t *p : parts) if (!wcscmp(c, p)) return true;
+    return false;
+}
+/// Start, the search and the like, which are no windows among others: they lie over all, and Esc closes them.
+static bool over_all(HWND h) { wchar_t c[64] = L""; GetClassNameW(h, c, 64); return !wcscmp(c, L"Windows.UI.Core.CoreWindow"); }
+/// The window in front, or the one before when that is only passing.
+static HWND worked_in() { HWND h = GetForegroundWindow(); return (!h || passing(h)) && last && IsWindowVisible(last) && !IsIconic(last) ? last : h; }
 static HWND watcher;
 /// What Hyprland answers to the same words. `j/copier`: the program that filled the clipboard, else the one in front.
 extern "C" long long yobu_desk_ask(const char *what, u64 n, char *out, u64 room) {
     Out o = {}; put(o, "");
-    if (n == 14 && !memcmp(what, "j/activewindow", 14)) { HWND h = GetForegroundWindow(); if (h) put_window(o, h, pid_of(h), 0); else put(o, "{}"); }
+    if (n == 14 && !memcmp(what, "j/activewindow", 14)) { HWND h = worked_in(); if (h) put_window(o, h, pid_of(h), 0); else put(o, "{}"); }
     else if (n == 8 && !memcmp(what, "j/copier", 8)) {
         HWND h = GetClipboardOwner(); DWORD pid = 0; if (h) GetWindowThreadProcessId(h, &pid);
         // Copies that go through the system, such as those of a remote desktop, belong to a part of it.
@@ -381,14 +393,6 @@ static void lay_dib() { if (!held.n) return; HGLOBAL g = dib_of(held.b, held.n);
 static NOTIFYICONDATAW icon; static wchar_t note[100] = L"Yobu"; static SRWLOCK note_lock = SRWLOCK_INIT; static char door[600];
 enum { TRAY = WM_APP + 1, NOTE, APPS, KEYS, SHOW = 1, SETTINGS, QUIT };
 static void place_icon(DWORD what) { AcquireSRWLockShared(&note_lock); wcscpy_s(icon.szTip, note); ReleaseSRWLockShared(&note_lock); Shell_NotifyIconW(what, &icon); }
-/// The window that the person works in. A click on the icon makes a part of the taskbar the one in front, and a paste would go there.
-static HWND last;
-/// Whether that is only in front on the way to something else: the taskbar, what opens from it, the menu of the icon.
-static bool passing(HWND h) {
-    static const wchar_t *const parts[] = { L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"TopLevelWindowForOverflowXamlIsland", L"NotifyIconOverflowWindow", L"XamlExplorerHostIslandWindow", L"ForegroundStaging", L"Windows.UI.Core.CoreWindow", L"Yobu daemon" };
-    wchar_t c[64] = L""; GetClassNameW(h, c, 64); for (const wchar_t *p : parts) if (!wcscmp(c, p)) return true;
-    return false;
-}
 /// The shelf itself has the class of the settings, which are a window like others, but is no window of the taskbar.
 static bool shelf(HWND h) { wchar_t c[8] = L""; return GetClassNameW(h, c, 8) && !wcscmp(c, L"Yobu") && GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW; }
 static void CALLBACK fronted(HWINEVENTHOOK, DWORD, HWND h, LONG, LONG, DWORD, DWORD) { if (h && !passing(h) && !shelf(h)) last = h; }
@@ -397,7 +401,10 @@ static bool early;
 static void pressed() {
     if (!shortcut) { early = true; return; }
     // The window is in front again before the shelf opens: it is where a paste goes, and what the shelf gives the keyboard back to.
-    HWND now = GetForegroundWindow(); if ((!now || passing(now)) && IsWindowVisible(last) && !IsIconic(last)) SetForegroundWindow(last);
+    HWND now = GetForegroundWindow(); if (now != worked_in()) SetForegroundWindow(last);
+    // While Start or the search is open Windows gives the front to nobody else: that goes first. The shelf asks until it has gone.
+    now = GetForegroundWindow();
+    if (now && over_all(now)) { INPUT esc[2] = {}; for (INPUT &i : esc) { i.type = INPUT_KEYBOARD; i.ki.wVk = VK_ESCAPE; } esc[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, esc, sizeof *esc); }
     Say(shortcut, 0).n(0).n(0).n(0);
 }
 /// The keys that call the shelf, `vk` 0 for none. The daemon chooses them, and this thread, which hears of them, takes them.
