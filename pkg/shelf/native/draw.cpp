@@ -581,8 +581,12 @@ static IDWriteTextFormat3 *format(const Font &f) {
 }
 
 static bool from_right(const wchar_t *s, int n) {
+    // What stands between marks of its own, as a name that Yobu did not write, says nothing of the whole.
+    int apart = 0;
     for (int i = 0; i < n; i++) {
         u32 c = s[i];
+        if (c >= 0x2066 && c <= 0x2068) apart++; else if (c == 0x2069 && apart) apart--;
+        if (apart) continue;
         if ((c >= 0x590 && c < 0x900) || (c >= 0xfb1d && c < 0xfe00) || (c >= 0xfe70 && c < 0xff00) || (c >= 0xd802 && c <= 0xd803) || (c >= 0xd83a && c <= 0xd83b)) return true;
         if ((c | 32) >= 'a' && (c | 32) <= 'z') return false;
         if (c >= 0xc0 && c < 0x2000 && c != 0xd7 && c != 0xf7) return false;
@@ -597,6 +601,17 @@ static IDWriteTextLayout3 *lay(Layout *l, const wchar_t *s, int n, bool breaks) 
     if (FAILED(sys().write->CreateTextLayout(s, n, format(l->font), breaks ? w : 1e6f, 1e6f, &t)) || FAILED(t->QueryInterface(&out))) abort();
     t->Release();
     out->SetWordWrapping(!breaks ? DWRITE_WORD_WRAPPING_NO_WRAP : l->wrap == 1 ? DWRITE_WORD_WRAPPING_CHARACTER : DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
+    // A tab goes as far as eight spaces, as on Linux and as `Rows` counts; Windows' own go by the size of the letters.
+    bool tab = false; for (int i = 0; i < n && !tab; i++) tab = s[i] == L'\t';
+    if (tab) {
+        IDWriteTextLayout *one = nullptr; DWRITE_CLUSTER_METRICS m[2]; UINT32 k = 0;
+        if (SUCCEEDED(sys().write->CreateTextLayout(L" .", 2, format(l->font), 1e6f, 1e6f, &one))) { if (SUCCEEDED(one->GetClusterMetrics(m, 2, &k)) && k && m[0].width > 0) out->SetIncrementalTabStop(8 * m[0].width); one->Release(); }
+    }
+    // An old sign with a skin tone, as the ball player: Windows takes the sign from another font and the rest from the one for emoji.
+    for (int i = 1; i + 1 < n; i++) if (s[i] == 0xd83c && s[i + 1] >= 0xdffb && s[i + 1] <= 0xdfff && s[i - 1] >= 0x2600 && s[i - 1] < 0x27c0) {
+        int to = i + 2; while (to + 1 < n && s[to] == 0x200d) { to += s[to + 1] >= 0xd800 && s[to + 1] < 0xdc00 ? 3 : 2; if (to < n && s[to] == 0xfe0f) to++; }
+        out->SetFontFamilyName(L"Segoe UI Emoji", { (UINT32)(i - 1), (UINT32)((to < n ? to : n) - i + 1) }); i = to;
+    }
     // Not to be taken for the text's own sizes: they are in the design of the font.
     if (l->turns && from_right(s, n)) out->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
     for (int i = 0; l->attrs && i < l->attrs->all.n; i++) if (l->attrs->all.at[i]->what == 4) {
