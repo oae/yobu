@@ -249,10 +249,12 @@ static NSData *png_of(NSData *d) {
     size_t k = (size_t)(end - own) + 1; memcpy(lens, own, k); memcpy(lens + k, "yobu-lens\0png", 14); int p = yobu_start(lens, k + 14, e[1]); yobu_shut(e[1]); if (p < 0) { yobu_shut(e[0]); return nil; }
     u32 n = (u32)d.length; NSData *got = all_of(e[0], &n, 4) && all_of(e[0], d.bytes, n) ? all_from(e[0], 1u << 28) : nil; yobu_shut(e[0]); yobu_leave(p, 1); return got.length ? got : nil;
 }
+/// Whether somebody wants that nobody keeps it. That may be said a moment after the text is there, and nothing counts it as a change.
+static bool hushed(NSPasteboard *b) { NSArray *t = b.types ?: @[]; return ![t containsObject:MARK] && ([t containsObject:CONCEALED] || [t containsObject:TRANSIENT]); }
 static void read_clipboard(const char *mime, int to) {
     NSPasteboard *b = board(); NSData *d = nil; bool make = false;
     // What was copied since would be read under the name of what was there before.
-    if (b.changeCount == seen) {
+    if (b.changeCount == seen && !hushed(b)) {
         if (!strcmp(mime, "text/uri-list")) {
             NSMutableString *all = [NSMutableString string];
             // Finder names files by numbers, which only the system can turn into places.
@@ -261,7 +263,7 @@ static void read_clipboard(const char *mime, int to) {
         } else if (!strncmp(mime, "text/", 5)) d = [[b stringForType:NSPasteboardTypeString] dataUsingEncoding:NSUTF8StringEncoding];
         else if (!strcmp(mime, "image/jpeg")) d = [b dataForType:JPEG];
         else if (!(d = [b dataForType:NSPasteboardTypePNG])) { d = [b dataForType:NSPasteboardTypeTIFF]; make = true; }
-        if (b.changeCount != seen) d = nil;
+        if (b.changeCount != seen || hushed(b)) d = nil;
     }
     [d retain];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool { NSData *x = make ? png_of(d) : d; if (x.length) all_of(to, x.bytes, x.length); yobu_shut(to); [d release]; } });
