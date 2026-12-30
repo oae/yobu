@@ -93,6 +93,9 @@ beside an archive is for `sha256sum --check`.
    git push origin v0.2.0
    ```
 
+3. When it is published, put the new version into the download links of `README.md`, `docs/WINDOWS.md` and `docs/MAC.md`. They name it
+   because GitHub's links to the latest release leave out pre-releases, and 0.1.0 is one.
+
 `.github/workflows/release.yml` builds and tests both architectures, the installer for Windows and the application for the
 Mac, installs the archives on Arch, Debian and Fedora,
 runs `scripts/e2e.sh` with the released programs, and publishes only when all of that worked. A tag that does not match
