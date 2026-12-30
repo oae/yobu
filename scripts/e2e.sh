@@ -6,14 +6,14 @@
 #   scripts/e2e.sh only threads               one part of the first, by the name of its file in scripts/e2e
 # YOBU_BIN: folder with the programs, build/ by default. YOBU_OLD_DB and YOBU_OLD_KEY (hex): also open a copy of
 # a history written by the older Rust program. Needs bubblewrap, dbus, gnome-keyring, libsecret, wl-clipboard,
-# pango, python with gobject, curl, openssl, iproute2, and a C compiler with wlroots.
+# pango, python with gobject, curl, openssl, iproute2, diffutils, and a C compiler with wlroots.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(dirname -- "$here")
 bin=$(realpath -- "${YOBU_BIN:-$root/build}")
 work="$root/build/e2e"
-for tool in bwrap dbus-daemon gnome-keyring-daemon secret-tool wl-copy pango-view python3 curl openssl ip cc pkg-config; do
+for tool in bwrap dbus-daemon gnome-keyring-daemon secret-tool wl-copy pango-view python3 curl openssl ip cc pkg-config diff; do
   command -v "$tool" >/dev/null || { echo "e2e.sh needs $tool" >&2; exit 1; }
 done
 /usr/bin/python3 -I -c 'import gi' 2>/dev/null || { echo "e2e.sh needs the python package gi (gobject)" >&2; exit 1; }
