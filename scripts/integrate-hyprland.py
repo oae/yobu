@@ -34,7 +34,11 @@ end)
 -- END yobu (managed)"""
 
 
-def replace_block(source: str, install: bool) -> str:
+# Without Caelestia nobody else's clipboard history is stopped.
+PLAIN = BLOCK[: BLOCK.index("-- Caelestia's stock")] + END
+
+
+def replace_block(source: str, install: bool, block: str = BLOCK) -> str:
     start = source.find(START)
     end = source.find(END)
     if (start < 0) != (end < 0):
@@ -42,10 +46,10 @@ def replace_block(source: str, install: bool) -> str:
     if start >= 0:
         end += len(END)
         if install:
-            return source[:start] + BLOCK + source[end:]
+            return source[:start] + block + source[end:]
         source = source[:start].rstrip() + "\n" + source[end:].lstrip("\n")
     if install:
-        source = source.rstrip() + "\n\n" + BLOCK + "\n"
+        source = (source.rstrip() + "\n\n" + block + "\n").lstrip("\n")
     return source
 
 
@@ -67,13 +71,13 @@ def write_atomic(path: Path, text: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("install", "remove"))
+    parser.add_argument("mode", choices=("install", "plain", "remove"))
     parser.add_argument("paths", nargs="+")
     args = parser.parse_args()
     for raw in args.paths:
         path = Path(raw).expanduser()
         source = path.read_text(encoding="utf-8") if path.exists() else ""
-        result = replace_block(source, args.mode == "install")
+        result = replace_block(source, args.mode != "remove", PLAIN if args.mode == "plain" else BLOCK)
         if result != source:
             write_atomic(path, result)
             print(f"Updated {path}")

@@ -14,6 +14,7 @@ CONFIG_FILE="$CONFIG_HOME/yobu/config.toml"
 LIVE_HYPR="$CONFIG_HOME/caelestia/hypr-user.lua"
 TRACKED_HYPR="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/hypr-user.lua"
 LIVE_VARS="$CONFIG_HOME/caelestia/hypr-vars.lua"
+PLAIN_HYPR="$CONFIG_HOME/yobu/hyprland.lua"
 TRACKED_VARS="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/hypr-vars.lua"
 
 # A release archive has no sources.
@@ -98,20 +99,33 @@ else
     fi
 fi
 
-set -- "$LIVE_HYPR"
-[ ! -f "$TRACKED_HYPR" ] || set -- "$@" "$TRACKED_HYPR"
-python3 "$PROJECT_ROOT/scripts/integrate-hyprland.py" install "$@"
-set --
-[ ! -f "$LIVE_VARS" ] || set -- "$@" "$LIVE_VARS"
-[ ! -f "$TRACKED_VARS" ] || set -- "$@" "$TRACKED_VARS"
-[ $# -eq 0 ] || python3 "$PROJECT_ROOT/scripts/integrate-hypr-vars.py" install "$@"
-python3 "$PROJECT_ROOT/scripts/disable-caelestia-clipboard.py" disable
-pkill -f '^wl-paste --type (text|image) --watch cliphist store$' 2>/dev/null || true
+if [ -d "$CONFIG_HOME/caelestia" ]; then
+    set -- "$LIVE_HYPR"
+    [ ! -f "$TRACKED_HYPR" ] || set -- "$@" "$TRACKED_HYPR"
+    python3 "$PROJECT_ROOT/scripts/integrate-hyprland.py" install "$@"
+    set --
+    [ ! -f "$LIVE_VARS" ] || set -- "$@" "$LIVE_VARS"
+    [ ! -f "$TRACKED_VARS" ] || set -- "$@" "$TRACKED_VARS"
+    [ $# -eq 0 ] || python3 "$PROJECT_ROOT/scripts/integrate-hypr-vars.py" install "$@"
+    python3 "$PROJECT_ROOT/scripts/disable-caelestia-clipboard.py" disable
+    pkill -f '^wl-paste --type (text|image) --watch cliphist store$' 2>/dev/null || true
+else
+    # Without Caelestia nobody knows which file is Hyprland's own: Yobu writes one in its folder, and says how to load it.
+    python3 "$PROJECT_ROOT/scripts/integrate-hyprland.py" plain "$PLAIN_HYPR"
+fi
 
 systemctl --user daemon-reload
 systemctl --user enable yobu.service
 systemctl --user restart yobu.service
 hyprctl reload >/dev/null || printf 'Hyprland did not answer: reload it to get the shortcut.\n' >&2
 
-printf '\nYobu installed. Press Super+Shift+V to open Clipboard.\n'
-printf 'Legacy cliphist data was preserved.\n'
+keys=$(head -n 1 "$STATE_HOME/yobu/shortcut" 2>/dev/null || true)
+keys=${keys:-Super+Shift+V}
+if [ -d "$CONFIG_HOME/caelestia" ] || grep -rqs yobu "$CONFIG_HOME/hypr"; then
+    printf '\nYobu is installed. %s opens it.\n' "$keys"
+else
+    printf '\nYobu is installed. One step is left: Hyprland has to know its shortcut.\n'
+    printf 'In ~/.config/hypr/hyprland.lua add this line:\n\n    pcall(dofile, "%s")\n\n' "$PLAIN_HYPR"
+    printf 'or, if yours is hyprland.conf, this one:\n\n    bind = SUPER SHIFT, V, global, yobu:toggle\n\n'
+    printf 'Then %s opens Yobu. Until then `yobu toggle` does.\n' "$keys"
+fi

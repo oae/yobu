@@ -28,6 +28,10 @@ session=(env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME HOME=/tmp/hom
 "${session[@]}" ./install.sh
 grep -q 'systemctl --user restart yobu.service' /tmp/asked
 /tmp/home/.local/bin/yobu --version
+# Without Caelestia none of its files is made, and nobody's clipboard history is stopped.
+grep -q 'yobu:toggle' /tmp/home/.config/yobu/hyprland.lua
+[[ ! -e /tmp/home/.config/caelestia ]]
+if grep -q cliphist /tmp/asked /tmp/home/.config/yobu/hyprland.lua; then echo "somebody's cliphist would be stopped"; exit 1; fi
 [[ $(stat -c %a /tmp/home/.config/yobu/config.toml) == 600 ]]
 # One that cannot end changes nothing, and tells nobody anything.
 files() { find /tmp/home -type f -printf '%p %T@\n' | sort; }
@@ -44,6 +48,9 @@ for days in 7 8; do
   "${session[@]}" ./install.sh
   [[ $(stat -c %a "$kept") == 600 && $(cat "$kept") == "retention_days = 7" ]]
 done
+mkdir /tmp/home/.config/caelestia
+"${session[@]}" ./install.sh
+grep -q 'yobu:toggle' /tmp/home/.config/caelestia/hypr-user.lua
 "${session[@]}" /tmp/home/.local/bin/yobu ui-config >/dev/null
 "${session[@]}" ./uninstall.sh
 left=$(find /tmp/home -type f ! -name 'config.toml*' ! -name hypr-user.lua)

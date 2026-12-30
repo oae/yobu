@@ -23,7 +23,7 @@ python3 "$PROJECT_ROOT/scripts/disable-caelestia-clipboard.py" enable
 rm -f "$HOME/.local/bin/yobu" "$LIB_HOME/yobu-shelf" "$LIB_HOME/yobu-lens" "$LIB_HOME/yobu-link" "$LIB_HOME/yobu-plug" \
     "$CONFIG_HOME/systemd/user/yobu.service" "$CONFIG_HOME/systemd/user/yobu-ui.service" \
     "$DATA_HOME/applications/yobu.desktop" "$DATA_HOME/icons/hicolor/scalable/apps/yobu.svg" \
-    "$DATA_HOME/icons/hicolor/scalable/apps/yobu-tray.svg" "$CACHE_HOME/yobu/fonts"
+    "$DATA_HOME/icons/hicolor/scalable/apps/yobu-tray.svg" "$CACHE_HOME/yobu/fonts" "$CONFIG_HOME/yobu/hyprland.lua"
 # Only the plugins that come with Yobu are here.
 rm -rf "$LIB_HOME/plugins"
 [ ! -d "$LIB_HOME" ] || rmdir --ignore-fail-on-non-empty "$LIB_HOME"
@@ -46,4 +46,4 @@ fi
 
 systemctl --user daemon-reload
 hyprctl reload >/dev/null 2>&1 || true
-printf 'Yobu integration removed. Cliphist data was not touched.\n'
+printf 'Yobu is removed. If you added a line for it to your Hyprland config, take that out too.\n'

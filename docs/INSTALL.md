@@ -16,7 +16,7 @@ It installs:
 - the desktop entry and two icons, one of them for the tray, in `~/.local/share/`
 - `~/.config/yobu/config.toml`, only if there is none
 
-It also edits, between marked lines or by one entry:
+With Caelestia it also edits, between marked lines or by one entry:
 
 - `~/.config/caelestia/hypr-user.lua`: the `-- BEGIN yobu (managed)` / `-- END yobu (managed)` block with the
   shortcut and the layer rule (blur, and no compositor animation, because the shelf moves itself). The keys are
@@ -30,6 +30,16 @@ It also edits, between marked lines or by one entry:
 
 If this machine tracks the two Lua files in `~/code/homelab`, the tracked copies get the same edits. cliphist's
 watchers are stopped; its database is not touched.
+
+Without a folder `~/.config/caelestia` nothing of that happens, and cliphist goes on as it was. The same block for Hyprland is then in
+`~/.config/yobu/hyprland.lua`, and you load it with one line in your own `~/.config/hypr/hyprland.lua`:
+
+```lua
+pcall(dofile, os.getenv("HOME") .. "/.config/yobu/hyprland.lua")
+```
+
+An older Hyprland with a `hyprland.conf` takes `bind = SUPER SHIFT, V, global, yobu:toggle` instead. Other keys are then changed there, not in
+Yobu's settings.
 
 ## Coming from the Rust and Quickshell version
 
