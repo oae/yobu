@@ -1087,6 +1087,44 @@ test "what somebody hides is hidden for all who ask, and can be taken back" {
     }
 }
 
+/// The numbers of the clips that say "gull", in the order of a search.
+fn gulls(s: Store, query: str, kind: str) -> str needs { Sqlite } fails { yobu.base.Fault } { std.text.join([i.title.replace("gull ", "") for i in s.query(query, kind, 100, 2000)?], " ") }
+test "a favourite stays where it is put, also in a search, until it is none any more" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let ids: Vec<i64> = []
+        for i in 0..7i64 { ids.push(add(mut s, text("gull $i"), 1000 + i)?) }
+        // The newest stands first: 5 4 3 2 1, then those that are no favourites, 6 and 0.
+        for i in 1..6u64 { s.set_favorite(ids[i], true, 1010)? }
+        assert gulls(s, "", "")? == "5 4 3 2 1 6 0"
+        s.place_behind(ids[1], .None)?
+        assert gulls(s, "", "")? == "1 5 4 3 2 6 0" && gulls(s, "gull", "")? == "1 5 4 3 2 6 0" && gulls(s, "gull", "favorite")? == "1 5 4 3 2"
+        s.place_behind(ids[5], .Some(ids[2]))?
+        assert gulls(s, "", "")? == "1 4 3 2 5 6 0" && gulls(s, "gu", "")? == gulls(s, "", "")?
+        // Where it is already.
+        s.place_behind(ids[3], .Some(ids[4]))?
+        assert gulls(s, "", "")? == "1 4 3 2 5 6 0"
+        // One that comes later stands behind them, and has a place when it is given one. Used again, none of them moves.
+        s.set_favorite(ids[6], true, 1020)?
+        s.touch(ids[2], 1500, "gull 2")?
+        assert gulls(s, "", "")? == "1 4 3 2 5 6 0"
+        s.place_behind(ids[6], .Some(ids[1]))?
+        assert gulls(s, "", "")? == "1 6 4 3 2 5 0"
+        // Without its star it is a clip like any other, and a new star does not know the old place.
+        s.set_favorite(ids[4], false, 1030)?
+        assert gulls(s, "", "")? == "1 6 3 2 5 4 0"
+        s.set_favorite(ids[4], true, 1031)?
+        assert gulls(s, "", "")? == "1 6 3 2 5 4 0"
+        // The first two change places so often that no number is left between them.
+        for _ in 0..60 { s.place_behind(ids[6], .None)?; s.place_behind(ids[1], .None)? }
+        for _ in 0..41 { s.place_behind(ids[3], .Some(ids[1]))?; s.place_behind(ids[6], .Some(ids[1]))? }
+        assert gulls(s, "", "")? == "1 6 3 2 5 4 0"
+        assert (try s.place_behind(ids[0], .None)) is .Err(_) && (try s.place_behind(ids[1], .Some(ids[0]))) is .Err(_) && (try s.place_behind(ids[1], .Some(ids[1]))) is .Err(_)
+        assert gulls(s, "", "")? == "1 6 3 2 5 4 0"
+    }
+}
+
 /// The query of the older program on the same rows. It left the order within a second open, and put what it found in the order of a rank.
 fn today(s: Store, query: str, limit: i64, now: i64) -> Vec<str> needs { Sqlite } fails { yobu.base.Fault } {
     let columns = "c.id,c.mime,c.kind,c.title,c.preview,c.size,c.created_at,c.source_id,c.source_name,c.source_icon,c.source_confidence,c.favorite,c.sensitive,c.placeholder,cc.language"
@@ -1098,7 +1136,7 @@ fn today(s: Store, query: str, limit: i64, now: i64) -> Vec<str> needs { Sqlite 
     let st = s.db.prepare(if query == "" {
         "SELECT $columns FROM clips c LEFT JOIN clip_classifications cc ON cc.clip_id=c.id WHERE c.expires_at IS NULL OR c.expires_at>?2 ORDER BY c.favorite DESC,c.manual_order DESC,c.created_at DESC,c.id DESC LIMIT ?3"
     } else {
-        "SELECT $columns FROM (SELECT DISTINCT id FROM ($matches)) r JOIN clips c ON c.id=r.id LEFT JOIN clip_classifications cc ON cc.clip_id=c.id WHERE c.expires_at IS NULL OR c.expires_at>?2 ORDER BY c.favorite DESC,c.created_at DESC,c.id DESC LIMIT ?3"
+        "SELECT $columns FROM (SELECT DISTINCT id FROM ($matches)) r JOIN clips c ON c.id=r.id LEFT JOIN clip_classifications cc ON cc.clip_id=c.id WHERE c.expires_at IS NULL OR c.expires_at>?2 ORDER BY c.favorite DESC,c.manual_order DESC,c.created_at DESC,c.id DESC LIMIT ?3"
     })?
     defer Stmt.close(move st)
     st.text(1, fts)
@@ -1141,7 +1179,7 @@ test "every search answers the same rows as the older program, the newest one fi
                 let _ = s.vision_finish(result(id, j.revision, "${words[i.to_u64() % 5]} $line", [seen("cat", 0.5, 1), seen("traffic light", 0.4, 1)]), now)?
             }
         }
-        s.db.exec("UPDATE clips SET manual_order=id%2 WHERE id%17=0")?
+        s.db.exec("UPDATE clips SET manual_order=id%5 WHERE favorite=1")?
         let queries = ["", "cafe", "CAFÉ", "naive", "istanbul", "ışık", "it's", "\"quoted\"", "\"", "AND", "or not", "NEAR(a", "foo*", "title: cafe", "a_b x-y", "日本", "ß cat", "https://a.example", "{\"k\":1}", "a;b", "c", "c a", "100%", "ocr:cafe", "OCR: cafe c", "ocr:\"quoted\" and", "object:cat", "Object:traffic li", "object:cafe", "ocr:traffic", "ocr:x", "x' OR 1=1 --1", "zzz"]
         let ours: Vec<Vec<str>> = []
         let now: i64 = 1000 + 88000

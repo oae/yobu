@@ -32,7 +32,8 @@ Text, links, pictures, code, colours, files, rich text, e-mail addresses and pho
 - **Search reads your pictures.** The text and the things in them are recognised on your computer, by models inside the program.
   `ocr:query` and `object:query` search only those.
 - **Code looks like code**: its language is recognised, and it is coloured.
-- **Paste goes straight back** to the window you came from, `Ctrl+1` to `9` for the first nine. Favourites stay for good.
+- **Paste goes straight back** to the window you came from, `Ctrl+1` to `9` for the first nine. Favourites stay for good,
+  in the order that you give them: hold one and drag it, or use `Alt` and the arrows.
 - **You see where it came from**: the application, never the title of a window or document. A screenshot that comes through swappy or
   satty is called one, and carries the application below that tool.
 - **Links can show their title and picture**, if you allow it.
@@ -210,6 +211,7 @@ from a script or in another desktop. On a Mac `⌘` does what `Ctrl` does here:
 | `Ctrl+C` | copy without pasting |
 | `Ctrl+K` | what else can be done with a clip, and what else an application offers |
 | `Ctrl+S` | favourite, or not any more |
+| `Alt` and an arrow | move a favourite to another place |
 | `Ctrl+H` | hide a clip, or show a hidden one; `Ctrl+Shift+H` then shows it for good |
 | `Delete`, `Ctrl+Z` | remove a clip, and bring it back within five seconds |
 | `Ctrl+Tab`, `Alt` | the next kind of clip; favourites or all |

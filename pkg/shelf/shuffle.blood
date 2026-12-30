@@ -1,0 +1,216 @@
+/// Favourites stand in an order of their own: Alt and the arrows move the chosen one, and the pointer moves the one it has held for a
+/// moment. That one lies above the others, which make room as soon as it is over the half of them. The daemon is told where it was
+/// put, which card stands before it.
+namespace yobu.shelf
+
+/// A card is pulled to roll the row, so it has to be held still for so long before it is lifted.
+const HOLDS: u64 = 280000000
+/// Lifted it is a little larger, where there is room for that.
+const RAISED: f64 = 1.02
+
+pub struct Shuffle {
+    /// When the card under the pressed button is lifted.
+    pub due: Option<u64> = .None
+    /// The one that lies above the others, until it has come to rest and what marks it has gone.
+    pub id: str = ""
+    /// The pointer has it, so far from where the card begins, and before that this one stood before it.
+    held: bool = false
+    grab: f64 = 0.0
+    behind: str = ""
+    fade: Clock = Clock { time: 0.09 }
+    /// Its ground with the bright line, and the card itself.
+    under: Node = Node {}
+    card: Node = Node {}
+    /// It says something else now, or its number has changed.
+    stale: bool = false
+    /// The clips have changed meanwhile.
+    pub later: bool = false
+}
+fn Shuffle.still(s: Shuffle) -> bool { s.id == "" || s.held }
+
+/// How many favourites stand at the beginning of the row, all of them where nothing is searched.
+fn App.stars(a: App) -> u64 {
+    if !a.open || !a.at_clips() || !a.filled || a.query.text.trim() != "" || a.kind() != "" && a.kind() != "favorite" { return 0 }
+    let n: u64 = 0
+    while n < a.shown.len() && a.shown[n] == n && a.items[n].favorite { n += 1 }
+    n
+}
+/// Whether the card at `index` can go to another place.
+fn App.can_shuffle(a: App, index: u64) -> bool { let n = a.stars(); n > 1 && index < n }
+
+/// Has the card at `index` drawn above all the others.
+fn App.take_up(mut a: App, index: u64) needs { Sys } fails { std.os.Errno } {
+    let id = a.id_at(index)
+    if a.shuffle.id != id {
+        a.lay_down()
+        let .Some(i) = a.slot_at(index) else { return }
+        if !a.slots[i].drawn { return }
+        a.shuffle.id = id
+        a.shuffle.under = a.s.node(a.root)
+        a.shuffle.card = a.s.node(a.root)
+    }
+    a.shuffle.stale = true
+    a.shuffle.fade.jump(1.0)
+    a.dirty = true
+}
+/// Nothing lies above the others any more.
+fn App.lay_down(mut a: App) {
+    for n in [a.shuffle.under, a.shuffle.card] { a.s.drop_node(n) }
+    let later = a.shuffle.later
+    a.shuffle = Shuffle { later }
+}
+
+/// The card at `from` takes the place `to`, and those between move up.
+fn App.shuffle_to(mut a: App, from: u64, to: u64) needs { Sys } {
+    if from == to { return }
+    let items = a.items.clone()
+    let one = items.remove(from) ?? return
+    items.insert(to, one) ?? ()
+    a.fill(items, .Refresh)
+    a.shuffle.stale = true
+}
+/// Tells the daemon where the card `id` stands now.
+fn App.send_place(mut a: App, id: str) needs { Sys } fails { std.os.Errno } {
+    let i = a.place_of(id)
+    if i == AWAY { return }
+    if !a.send("action", yobu.base.Params { id: .Some(id.clone()), action: "place", value: .Some(if i == 0 { "" } else { a.id_at(i - 1) }) }, .Placed) { a.tell("Unable to connect to the Yobu daemon")?; return }
+    // An answer that is on its way knows nothing of it.
+    if a.talk.asking { a.talk.stale = true }
+}
+
+/// Alt and an arrow. False when it is not for a favourite.
+fn App.press_shuffle(mut a: App, k: Key) -> bool needs { Sys } fails { std.os.Errno } {
+    let on = k.sym == RIGHT || k.sym == DOWN
+    if !k.alt || k.ctrl || k.logo || k.shift || !on && k.sym != LEFT && k.sym != UP || a.is_low() { return false }
+    let id = a.marked_seen()
+    let i = a.place_of(id)
+    if i == AWAY || !a.can_shuffle(i) { return false }
+    if if on { i + 1 == a.stars() } else { i == 0 } { return true }
+    let to = if on { i + 1 } else { i - 1 }
+    a.take_up(i)?
+    a.shuffle_to(i, to)
+    a.pick(to, true)
+    a.send_place(id)?
+    true
+}
+
+/// The button has rested on a card for long enough.
+fn App.hold_star(mut a: App) needs { Sys } fails { std.os.Errno } {
+    a.shuffle.due = .None
+    let i = a.place_of(a.held.id)
+    if !(a.hand.down is .Card(_)) || a.hand.dragging || a.held.id == "" || i == AWAY || !a.can_shuffle(i) { return }
+    a.take_up(i)?
+    if a.shuffle.id == "" { return }
+    a.held = Held {}
+    a.hand.down = .Lifted
+    a.hand.at = .Lifted
+    a.shuffle.held = true
+    a.shuffle.behind = if i == 0 { "" } else { a.id_at(i - 1) }
+    a.shuffle.grab = a.hand_along() - a.start(i)
+    if a.slot_at(i) is .Some(s) { a.shuffle.grab -= a.slots[s].off.at; a.slots[s].press.to = if a.spot.floats() { 1.0 } else { RAISED } }
+    a.pick(i, false)
+    a.s.point_with(17)
+}
+/// Where the pointer is along the row.
+fn App.hand_along(a: App) -> f64 {
+    let (x, y) = a.spot.card(0.0)
+    a.scroll.at + if a.spot.side { a.hand.y - y } else { a.hand.x - x }
+}
+/// Where the card that is held stands: as far as the favourites go.
+fn App.held_along(a: App) -> f64 { std.num.clamp(a.hand_along() - a.shuffle.grab, 0.0, a.start(std.num.max(a.stars(), 1) - 1)) }
+/// How far the row rolls in a second, because the card that is held is near to an end of it.
+fn App.shuffle_rolls(a: App) -> f64 {
+    if !a.shuffle.held { return 0.0 }
+    let at = a.hand_along() - a.scroll.at
+    let fast = std.num.max(RUN, a.spot.pitch() * 3.0)
+    let most = std.num.min(a.start(a.stars()) + CLEAR * 2.0 - a.spot.gap - a.spot.reach(), a.most())
+    if at < BRINK && a.scroll.at > 0.0 { -fast } else if at > a.spot.reach() - BRINK && a.scroll.at < most { fast } else { 0.0 }
+}
+/// The card that is held is let go where it is. Without `keep` it goes back.
+fn App.drop_star(mut a: App, keep: bool) needs { Sys } fails { std.os.Errno } {
+    a.shuffle.due = .None
+    if a.hand.down == .Lifted { a.hand.down = .Nothing }
+    if !a.shuffle.held { return }
+    a.shuffle.held = false
+    let id = a.shuffle.id.clone()
+    let i = a.place_of(id)
+    if a.slot_of(id) is .Some(s) { a.slots[s].press.to = 1.0 }
+    if i != AWAY {
+        let before = if i == 0 { "" } else { a.id_at(i - 1) }
+        if before != a.shuffle.behind {
+            if keep { a.send_place(id)? } else {
+                let to = if a.shuffle.behind == "" { 0 } else { a.place_of(a.shuffle.behind) }
+                if to != AWAY { a.shuffle_to(i, if a.shuffle.behind != "" && to < i { to + 1 } else { to }) }
+            }
+        }
+    }
+    if std.mem.take(mut a.shuffle.later) { a.ask() }
+    a.dirty = true
+}
+
+/// One step of its motion, before those of the cards. `dt` in seconds.
+fn App.step_shuffle(mut a: App, dt: f64) needs { Sys } fails { std.os.Errno } {
+    if a.shuffle.id == "" { return }
+    let i = a.place_of(a.shuffle.id)
+    if i == AWAY || !a.open {
+        // It is gone, or the shelf goes.
+        a.drop_star(false)?
+        a.lay_down()
+        return
+    }
+    if a.shuffle.held {
+        let by = a.shuffle_rolls() * dt
+        if by != 0.0 { a.scroll.jump(std.num.clamp(a.scroll.at + by, 0.0, a.most())); a.dirty = true }
+        let along = a.held_along()
+        let to = std.num.min((along / a.spot.pitch()).round().to_u64(), std.num.max(a.stars(), 1) - 1)
+        if to != i { a.shuffle_to(i, to) }
+        if a.slot_of(a.shuffle.id) is .Some(s) { a.slots[s].off.jump(along - a.start(to)) }
+        return
+    }
+    // First it lands, then what marks it goes.
+    if a.slot_of(a.shuffle.id) is .Some(s) && !(a.slots[s].off.still() && a.slots[s].press.still()) { return }
+    a.shuffle.fade.to = 0.0
+    a.shuffle.fade.step(dt)
+    a.dirty = true
+    if a.shuffle.fade.at == 0.0 { a.lay_down() }
+}
+/// Whether the card of slot `i` lies above the others, so that nothing shows at its place in the row.
+fn App.is_up(a: App, i: u64) -> bool { a.shuffle.id != "" && a.slots[i].id == a.shuffle.id && a.shuffle.fade.at == 1.0 }
+
+fn App.lay_shuffle(mut a: App, dx: f64, dy: f64, row: Rect) needs { Sys } fails { std.os.Errno } {
+    let .Some(i) = a.slot_of(a.shuffle.id) else { return }
+    if std.mem.take(mut a.shuffle.stale) { a.draw_up(i)? }
+    let (x, y) = a.card_at(i)
+    let size = a.slots[i].press.at
+    let out = if a.spot.floats() { a.spot.ring } else { RING_OUT }
+    for _ in 0..2 {
+        let (under, card) = (a.shuffle.under, a.shuffle.card)
+        let there = a.s.place(mut under, x - out + dx, y - out + dy, size, a.shuffle.fade.at, row)
+        let both = a.s.place(mut card, x + dx, y + dy, size, a.shuffle.fade.at, row) && there
+        a.shuffle.under = under
+        a.shuffle.card = card
+        if both { return }
+        a.draw_up(i)?
+    }
+}
+/// Draws the card of slot `i` as the one that lies above the others.
+fn App.draw_up(mut a: App, i: u64) needs { Sys } fails { std.os.Errno } {
+    let floats = a.spot.floats()
+    let out = if floats { a.spot.ring } else { RING_OUT }
+    let corner = if floats { a.spot.corner } else { ROUND }
+    let (w, h) = (a.spot.card_w + out * 2.0, a.spot.card_h + out * 2.0)
+    let k = a.s.sketch(w, h, a.scale)?
+    let all = rect(0.0, 0.0, w, h)
+    k.pen.fill(all, round(corner + out), a.look.theme.card | 255)
+    k.pen.fill(all, round(corner + out), a.row_ground(true))
+    k.pen.outline(all, corner + out, a.look.theme.accent, if floats { 2.0 } else { 3.0 })
+    let n = a.shuffle.under
+    a.s.finish(k, mut n, w, h)
+    a.shuffle.under = n
+    // The card in the row is as it was.
+    let was = a.slots[i].clone()
+    let n = a.shuffle.card
+    let _ = a.draw_on(i, mut n)?
+    a.shuffle.card = n
+    a.slots[i] = was
+}

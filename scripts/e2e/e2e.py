@@ -851,6 +851,17 @@ def test():
     ok("to the top, and is not captured again", [i["id"] for i in shelf.items()] == [note["id"]] + [i for i in before if i != note["id"]])
     shelf.act(image["id"], "paste")
     ok("a picture comes back byte for byte", pasted("image/png") == picture)
+    three = [i["id"] for i in shelf.items() if not i["sensitive"] and i["kind"] != "image"][:3]
+    for id in three:
+        shelf.act(id, "favorite")
+    stars = lambda text="": [i["id"] for i in shelf.items(text, kind="favorite")]
+    first, second, third = stars()
+    shelf.act(third, "place", value="")
+    shelf.act(first, "place", value=second)
+    ok("favourites stand where they are put", stars() == [third, second, first] == [i["id"] for i in shelf.items(limit=3)], stars())
+    ok("behind nothing but a favourite", all(shelf.refused("action", id=a, action="place", value=b) for a, b in [(image["id"], ""), (first, image["id"]), (first, "x")]) and stars() == [third, second, first])
+    for id in three:
+        shelf.act(id, "unfavorite")
     shelf.act(note["id"], "favorite")
     shelf.act(note["id"], "rename", value="My needle")
     ok("favourites come first, renamed", shelf.items(limit=1)[0]["title"] == "My needle")

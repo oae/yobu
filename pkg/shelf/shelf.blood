@@ -129,6 +129,7 @@ pub struct App {
     /// How large it is, and its edge while that is pulled.
     pub size: Stretch = Stretch {}
     pub carry: Carry = Carry {}
+    pub shuffle: Shuffle = Shuffle {}
     priv panel_of: Option<Ground> = .None
     pub stale: Stale = Stale {}
 
@@ -561,6 +562,7 @@ pub fn App.hide(mut a: App) needs { Sys } {
     if !a.open { return }
     a.leave_size() ?? ()
     a.end_carry(false)
+    a.drop_star(true) ?? ()
     a.leave_find()
     for s in mut a.sources { s.threads.live = false }
     a.wait_at = .None
@@ -618,8 +620,9 @@ fn App.drop_parts(mut a: App) needs { Cairo } {
     a.edge = Node {}
     for n in [a.size.mark, a.size.line, a.size.tag, a.size.corners[0], a.size.corners[1]] { a.s.drop_node(n) }
     a.size = Stretch { keep: a.size.keep }
-    if a.hand.down == .Carry { a.hand.down = .Nothing }
+    if a.hand.down == .Carry || a.hand.down == .Lifted { a.hand.down = .Nothing }
     a.carry = Carry {}
+    a.lay_down()
 }
 fn App.tear_down(mut a: App) needs { Sys } {
     if a.root == 0 { return }
@@ -676,6 +679,7 @@ fn App.still(a: App) -> bool {
     for s in [a.reveal, a.scroll, a.hot_show, a.menu_show, a.report.show, a.tip.show] { if !s.still() { return false } }
     if !a.lip.still() || !a.note_show.still() || !a.glow.still() || !a.src_glow.still() || !a.tabs_in.still() || !a.ring.still() || !a.ring_was.still() || a.veil.id != "" || a.pin.id != "" { return false }
     for s in a.slots { if !s.still() { return false } }
+    if !a.shuffle.still() || a.shuffle_rolls() != 0.0 { return false }
     a.empty.still() && a.full.still() && a.chooser.still() && a.quiz.still()
 }
 
@@ -726,6 +730,7 @@ pub fn App.step(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     if !a.open && a.reveal.at <= 0.0 { a.tear_down(); a.forget(); return }
     if a.reveal.at >= 0.6 { a.settling = false }
     a.roll(now, dt)
+    a.step_shuffle(dt)?
     a.lip.step(dt)
     a.step_launch(dt)
     a.hot_show.step(dt)
@@ -834,6 +839,7 @@ fn App.lay(mut a: App) needs { Sys } fails { std.os.Errno } {
     let (hx, hy) = a.hint_at(bx + bar.w, by)
     let _ = a.s.place(mut hint, hx - hint.w + dx, hy + dy, 1.0, if a.hinted && hot > 0.0 { lit * a.hint_seen() } else { 0.0 }, row)
     a.parts.hint = hint
+    a.lay_shuffle(dx, dy, around)?
 
     if a.spot.launches() {
         let seen = 1.0 - std.num.clamp(std.num.max(sheet, a.quiz.show.at), 0.0, 1.0)

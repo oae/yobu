@@ -921,9 +921,41 @@ pub fn Store.touch(s: Store, id: i64, now: i64, payload: [u8]) needs { Sqlite } 
     let _ = st.done(s.db)?
 }
 
-/// A favourite placeholder no longer expires; one that stops being a favourite has a day left.
+/// A favourite placeholder no longer expires; one that stops being a favourite has a day left, and no place of its own any more.
 pub fn Store.set_favorite(s: Store, id: i64, on: bool, now: i64) needs { Sqlite } fails { yobu.base.Fault } {
-    let _ = s.db.run("UPDATE clips SET favorite=?2,updated_at=?3,expires_at=CASE WHEN placeholder AND NOT ?2 THEN ?3+86400 END WHERE id=?1", [id, if on { 1 } else { 0 }, now])?
+    let _ = s.db.run("UPDATE clips SET favorite=?2,updated_at=?3,manual_order=CASE WHEN ?2 THEN manual_order ELSE 0 END,expires_at=CASE WHEN placeholder AND NOT ?2 THEN ?3+86400 END WHERE id=?1", [id, if on { 1 } else { 0 }, now])?
+}
+
+/// So far apart are the numbers of two favourites, that others find room between them.
+const APART: i64 = 65536
+
+/// Puts a favourite behind the favourite `after`, or before all the others when that is none. From then on each of them has its place,
+/// and one that comes later stands behind them. Only what needs another number for that is written.
+pub fn Store.place_behind(s: Store, id: i64, after: Option<i64>) needs { Sqlite } fails { yobu.base.Fault } {
+    s.db.whole(|| {
+        let all: Vec<(i64, i64)> = []
+        let own: Option<i64> = .None
+        {
+            let st = s.db.prepare("SELECT id,manual_order FROM clips INDEXED BY clips_list_idx WHERE favorite=1 ORDER BY favorite DESC,manual_order DESC,created_at DESC,id DESC")?
+            defer Stmt.close(move st)
+            while st.step()? { if st.int_at(0) == id { own = .Some(st.int_at(1)) } else { all.push((st.int_at(0), st.int_at(1))) } }
+        }
+        let .Some(old) = own else { fail yobu.base.Fault { why: "Only a favorite has a place of its own" } }
+        let to: u64 = 0
+        if after is .Some(x) {
+            for i in 0..all.len() { if all[i].0 == x { to = i + 1 } }
+            if to == 0 { fail yobu.base.Fault { why: "The favorite before it is gone" } }
+        }
+        all.insert(to, (id, 0)) ?? ()
+        let below: i64 = 0
+        for back in 0..all.len() {
+            let n = all.len() - 1 - back
+            let (one, has) = all[n]
+            let number = if has > below { has } else if n == to && n > 0 && all[n - 1].1 > below + 1 { below + (all[n - 1].1 - below) / 2 } else { below + APART }
+            if number != if n == to { old } else { has } { let _ = s.db.run("UPDATE clips SET manual_order=?2 WHERE id=?1", [one, number])? }
+            below = number
+        }
+    })?
 }
 
 /// Keeps the first 200 characters.

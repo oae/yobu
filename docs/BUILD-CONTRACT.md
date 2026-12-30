@@ -54,6 +54,8 @@ from `yobu-lens`.
 
 New:
 
+- `action {"id":"12","action":"place","value":"7"}`: the favorite 12 stands right behind the favorite 7 from now on, before all others with
+  "". Refused when one of them is no favorite.
 - `vision_command {"action":"copy","id":"12"}`: puts the text read in a picture on the clipboard, as a new item. Refused
   while image search is off.
 - `smooth {"action":"begin","limit":35}`, `end`, `read`, `copy`: what `yobu smooth` does. From `begin` on the shelf counts its pictures
@@ -747,6 +749,7 @@ Store.kinds(s) -> Vec<str>                          // the kinds that there are 
 Store.payload(s, id: i64) -> Option<Stored { mime: str, kind: str, bytes: Vec<u8>, created: i64, sensitive: bool }>
 Store.touch(s, id, now)                             // copied again from history: created_at and updated_at = now
 Store.set_favorite(s, id, on, now), Store.rename(s, id, title, now)
+Store.place_behind(s, id, after: Option<i64>)       // among the favorites, `.None` is the first place
 Store.delete(s, id), Store.clear(mut s, sure: bool) // also reaches a file that history had to leave; fails with ASKS before it loses favorites
 Store.prune(s, cfg, now)
 Store.classify(s, id, digest_of: i64 /*created*/, detector, language, confidence, title) -> bool
@@ -867,6 +870,11 @@ open a new one comes in at the end where there is room for it, else with the nex
   window change, once in a frame (`Stage.carry`). Where the pointer is in a window that moves means nothing by itself, so it is counted
   from where the window was when the compositor said so: `Stage.present` asks after each such frame, and until the answer comes the old
   place counts. It stays on its screen as a whole. Esc takes it back, and the next time it opens beside the pointer again.
+- Favorites have an order of their own (`shuffle.blood`): Alt and an arrow move the chosen one, and a card that is held still for 280 ms is lifted
+  and follows the pointer. The others make room, and near an end the row rolls. Only at the clipboard, with nothing typed, under All or
+  Favorites (`App.stars`). While one is lifted, what the daemon sends waits; Esc, or a button that is lost, puts it back. The numbers are in
+  `clips.manual_order`, 65536 apart: nobody has one until the first time that a card is placed, and a favorite that comes later has 0,
+  which is behind all of them. Whoever is no favorite any more loses the number. A search shows them in the same order.
 - `shape = "launcher"` makes it a search field of 816 by 72 in the middle of the screen (`Form.Centre`, `centre.blood`, `side.blood`), over all
   sources unless `opens_with` names one. The first letter, the key down or another source opens it downwards to `rows` rows (4 to 10, 6 by
   itself, fewer on a low screen) with a preview of the chosen one beside them, and it stays so until it closes (`App.tall`,

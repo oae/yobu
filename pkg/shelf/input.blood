@@ -10,6 +10,8 @@ pub enum Spotted { Nothing, Card(u64), Offer(u64, u64), Deed(u64), Tab(u64), Sea
     Size
     /// Where a small shelf is held to carry it elsewhere.
     Carry
+    /// A favourite that was lifted from its place.
+    Lifted
     /// Of the card of an application at a place: the button for what else it offers, and that which starts it once more. Then one of
     /// what it offers, the way back from there, and the rest of that card.
     Acts(u64), Again(u64), Act(u64), Back, Shut
@@ -77,7 +79,7 @@ pub fn App.take(mut a: App, e: Input) needs { Sys } fails { std.os.Errno } {
         .Preedit { text } => if a.s.focus != a.root || a.deaf || !a.open { return } else if a.chooser.open { a.chooser.field.half = text.clone(); a.chooser_blink() } else if a.quiz.open { if a.quiz.writing { a.quiz.drafts[a.quiz.n].field.half = text.clone(); a.quiz_blink() } } else if a.typing { a.query.half = text.clone(); a.stale.search = true; a.dirty = true }
         .Move { root, x, y } => if root == a.root { let (bx, by) = a.before(); a.moved(x - bx, y - by) }
         .Carry { root, x, y } => if root == a.root { a.carried(x, y) }
-        .Leave { root } => if root == a.root { a.leave_size()?; a.end_carry(true); a.moved(-1.0, -1.0) }
+        .Leave { root } => if root == a.root { a.leave_size()?; a.end_carry(true); a.drop_star(false)?; a.moved(-1.0, -1.0) }
         // A click is meant, also one of a pointer that lay still while the keys were in use.
         .Down { root, button, x, y } => if root == a.root && button == LEFT_BUTTON { a.hand.quiet = false; if a.off_shelf(x, y) { return }; let (bx, by) = a.before(); a.moved(x - bx, y - by); a.down() }
             else if root == a.root && button == RIGHT_BUTTON { a.hand.quiet = false; let (bx, by) = a.before(); a.moved(x - bx, y - by); a.down_right()? }
@@ -141,6 +143,7 @@ fn App.moved(mut a: App, x: f64, y: f64) needs { Cairo, std.Unsafe, std.sys.Cloc
     a.hand.y = y
     if dx != 0.0 || dy != 0.0 { a.hand.quiet = false }
     if a.hand.down == .Size { a.pull_size(x, y); return }
+    if a.hand.down == .Lifted { a.dirty = true; return }
     if a.hand.down == .Carry || x >= 0.0 && a.begins_carry() { return }
     if a.hand.down == .Search && x >= 0.0 { a.stale.search = true; a.dirty = true; return }
     if a.hand.down == .Quiz(WRITTEN) && x >= 0.0 { a.quiz_point(true); return }
@@ -149,6 +152,7 @@ fn App.moved(mut a: App, x: f64, y: f64) needs { Cairo, std.Unsafe, std.sys.Cloc
         let gone = if a.spot.side { y - a.hand.from_y } else { x - a.hand.from_x }
         if !a.hand.dragging && gone.abs() > 8.0 {
             a.hand.dragging = true
+            a.shuffle.due = .None
             for s in mut a.slots { s.press.to = 1.0 }
         }
         if a.hand.dragging { a.pull(if a.spot.side { -dy } else { -dx }); return }
@@ -162,7 +166,7 @@ fn App.quiet_hand(mut a: App) needs { std.sys.Clock } { if !a.hand.quiet { a.han
 pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     if a.hand.dragging { return }
     // The edge goes along with the pointer, also where that is ahead of it or can go no further.
-    let at = if a.hand.down == .Size { Spotted.Size } else if a.hand.down == .Carry { Spotted.Carry } else if a.hand.quiet { Spotted.Nothing } else { a.spotted(a.hand.x, a.hand.y) }
+    let at = if a.hand.down == .Size { Spotted.Size } else if a.hand.down == .Carry { Spotted.Carry } else if a.hand.down == .Lifted { Spotted.Lifted } else if a.hand.quiet { Spotted.Nothing } else { a.spotted(a.hand.x, a.hand.y) }
     let was = a.hand.at
     let hot: Option<u64> = match at { .Card(i) => .Some(i), .Offer(i, _) => .Some(i), .Deed(_) => a.hot, .Acts(i) => .Some(i), .Again(i) => .Some(i), _ => .None }
     if a.hand.down is .Card(_) || a.hand.down is .Offer(_, _) || a.hand.down is .Deed(_) { at = if a.held.box.has(a.hand.x, a.hand.y) { a.hand.down } else { .Nothing }; hot = a.hot }
@@ -186,7 +190,7 @@ pub fn App.look_under(mut a: App) needs { std.sys.Clock } {
     if at is .Full(_) || was is .Full(_) { a.full.stale = true }
     if at is .Quiz(_) || was is .Quiz(_) { a.quiz.stale = true }
     a.dirty = true
-    a.s.point_with(match at { .Size => if a.spot.side { 26 } else { 27 }, .Carry => if a.carry.on { 17 } else { 16 }, .Nothing => 1, .Shut => 1, .Search => 9, .Page(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, .Full(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, .Choose(n) => if n == SEEK { 9 } else { 1 }, .Quiz(n) => if n == 0 || n == OUTSIDE { 1 } else if n == WRITTEN { 9 } else { 4 }, _ => 4 })
+    a.s.point_with(match at { .Size => if a.spot.side { 26 } else { 27 }, .Carry => if a.carry.on { 17 } else { 16 }, .Lifted => 17, .Nothing => 1, .Shut => 1, .Search => 9, .Page(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, .Full(n) => if n == 0 || n == OUTSIDE { 1 } else { 4 }, .Choose(n) => if n == SEEK { 9 } else { 1 }, .Quiz(n) => if n == 0 || n == OUTSIDE { 1 } else if n == WRITTEN { 9 } else { 4 }, _ => 4 })
 }
 /// The pointer has rested on a card for a moment: its buttons come.
 pub fn App.warm(mut a: App) {
@@ -218,6 +222,7 @@ fn App.down(mut a: App) needs { Sys } {
             if twice || a.by_deeds(id, place, a.hand.x, a.hand.y) { id = "" }
             a.held = Held { app: a.meant(id), id, box: a.box_of(place) }
             if a.held.id != "" && a.slot_at(i) is .Some(s) { a.slots[s].press.to = 0.985; a.dirty = true }
+            a.shuffle.due = if a.held.id != "" && a.can_shuffle(i) { .Some(std.sys.Clock.now() + HOLDS) } else { .None }
         }
         .Deed(n) => a.held = Held { id: a.id_at(a.hot_was), deed: a.bar[n].clone(), box: a.deed_box(n) }
         // The question whether to replace a theme comes where the button to use it was clicked.
@@ -246,6 +251,8 @@ fn App.down(mut a: App) needs { Sys } {
 fn App.up(mut a: App) needs { Sys } fails { std.os.Errno } {
     let began = a.hand.down
     if began == .Carry { a.end_carry(false); a.look_under(); return }
+    a.shuffle.due = .None
+    if began == .Lifted { a.drop_star(true)?; a.look_under(); return }
     a.hand.down = .Nothing
     if began == .Size { a.up_size()?; a.look_under(); return }
     if began is .Card(_) { for s in mut a.slots { s.press.to = 1.0 }; a.dirty = true }
@@ -451,6 +458,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
     if !a.open { return }
     if a.hand.down == .Size { if k.sym == ESCAPE { a.leave_size()? }; return }
     if a.hand.down == .Carry && a.carry.on { if k.sym == ESCAPE { a.end_carry(true); a.look_under() }; return }
+    if a.hand.down == .Lifted { if k.sym == ESCAPE { a.drop_star(false)?; a.look_under() }; return }
     if a.launch.busy { if k.sym == ESCAPE { a.hide() }; return }
     a.alt_alone = (k.sym == ALT_L || k.sym == ALT_R) && !k.ctrl && !k.logo && !k.shift
     a.caret_on = true
@@ -478,7 +486,7 @@ fn App.press(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
         if k.ctrl { a.choose_tab((a.tab + if k.shift || k.sym == BACK_TAB { tabs - 1 } else { 1 }) % tabs) } else { a.type_on(!a.typing || a.spot.launches()) }
         return
     }
-    if k.sym == ALT_L || k.sym == ALT_R { return }
+    if k.sym == ALT_L || k.sym == ALT_R || a.press_shuffle(k)? { return }
     if k.alt && !k.ctrl && !k.logo && k.sym == 0x30 { if !k.again { a.open_chooser() }; return }
     if is_alt_a(k) && a.source_of(yobu.base.ALL_OF_THEM) != AWAY { if !k.again { a.go_all()? }; return }
     let digit = if k.sym >= 0x31 && k.sym <= 0x39 { (k.sym - 0x30).to_u64() } else { 0 }

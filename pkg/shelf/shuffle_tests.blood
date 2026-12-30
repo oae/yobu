@@ -1,0 +1,249 @@
+namespace yobu.shelf
+
+/// The dozen with the first five as favourites: 12 11 10 9 8.
+fn five_stars() -> Vec<yobu.base.Item> { let items = dozen(); for i in 0..5 { items[i].favorite = true }; items }
+/// The first cards in their order.
+fn Desk.first(d: Desk, n: u64) -> str { std.text.join([d.a.id_at(i) for i in 0..n], " ") }
+/// The middle of the card at `index`.
+fn Desk.middle(d: Desk, index: u64) -> (f64, f64) {
+    let (x, y) = d.a.spot.card(d.a.start(index) - d.a.scroll.at)
+    (x + d.a.spot.card_w / 2.0, y + d.a.spot.card_h / 2.0)
+}
+/// Goes on for `n` frames. No card jumps, and none but the one above the others is where another one is.
+fn Desk.in_order(mut d: Desk, n: u64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let pitch = d.a.spot.pitch()
+    for _ in 0..n {
+        let was = d.seen()
+        d.frame()?
+        let now = d.seen()
+        for (id, x) in now {
+            for (old, y) in was { assert old != id || (x - y).abs() < pitch * 0.4 }
+            for (other, y) in now { assert other == id || id == d.a.shuffle.id || other == d.a.shuffle.id || (x - y).abs() > pitch * 0.9 }
+        }
+    }
+}
+/// The button goes down on the card at `index` and stays so long.
+fn Desk.takes(mut d: Desk, index: u64, seconds: f64) -> (f64, f64) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let (x, y) = d.middle(index)
+    d.a.take(.Move { root: d.a.root, x, y })?
+    d.a.take(.Down { root: d.a.root, button: LEFT_BUTTON, x, y })?
+    d.pass(seconds)?
+    (x, y)
+}
+fn Desk.lets_go(mut d: Desk, x: f64, y: f64) needs { Sys } fails { std.os.Errno } { d.a.take(.Up { root: d.a.root, button: LEFT_BUTTON, x, y })? }
+
+fn star_by_keys(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for small in [false, true] {
+        if small { d.by_pointer()? }
+        d.a.talk.stale = false
+        d.say(five_stars())?
+        let _ = d.rest()?
+        d.a.pick(0, true)
+        d.pass(0.5)?
+        let _ = d.did()
+        let (on, back) = if small { (DOWN, UP) } else { (RIGHT, LEFT) }
+        // The first has no place before it, and stays the chosen one.
+        d.press(Key { sym: back, alt: true })?
+        assert d.did() == "" && d.first(5) == "12 11 10 9 8" && d.a.sel == 0
+        d.press(Key { sym: on, alt: true })?
+        assert d.did() == "place 12 11" && d.first(5) == "11 12 10 9 8" && d.a.sel == 1 && d.a.shuffle.id == "12"
+        // It lies above the others with its bright line, and in the row nothing is left of it.
+        d.frame()?
+        let i = d.a.slot_of("12") ?? 99
+        let up = d.a.shuffle
+        assert up.card.surface > d.a.slots[i].over.surface && up.under.surface < up.card.surface && up.card.strength() == OPAQUE && d.a.slots[i].card.strength() + d.a.slots[i].over.strength() == 0
+        d.in_order(60)?
+        assert d.a.still() && d.a.shuffle.id == "" && d.aside("12") == 0.0 && d.aside("11") == 0.0 && d.a.ring.id == "12"
+        let i = d.a.slot_of("12") ?? 99
+        assert d.a.slots[i].card.strength() + d.a.slots[i].over.strength() == OPAQUE
+        // The key is held down: it goes on as far as there are favourites. What was asked before that is not taken for the order.
+        d.a.ask()
+        let did = ""
+        for _ in 0..6 { d.press(Key { sym: on, alt: true, again: true })?; did.push("${d.did()}|"); d.in_order(4)? }
+        assert did == "place 12 10|place 12 9|place 12 8||||" && d.first(6) == "11 10 9 8 12 7" && d.a.talk.stale
+        d.say(five_stars())?
+        assert d.first(5) == "11 10 9 8 12" && !d.a.talk.stale
+        d.press(Key { sym: back, alt: true })?
+        assert d.did() == "place 12 9" && d.first(5) == "11 10 9 12 8"
+        d.in_order(60)?
+        // The daemon says the same, and nothing moves.
+        d.a.talk.stale = false
+        d.say([d.a.items[d.a.shown[k]].clone() for k in 0..12])?
+        assert d.a.still() && d.first(5) == "11 10 9 12 8"
+        // Enter is for the one that was moved.
+        assert d.enter()? == "paste 12"
+        d.a.open = false
+        d.a.tear_down()
+        d.a.show("made-up", std.sys.Clock.now())?
+        if !small { d.size()? } else { d.by_pointer()? }
+    }
+}
+
+fn not_for_others(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    // One favourite alone has nowhere to go.
+    d.press(Key { sym: RIGHT, alt: true })?
+    assert d.did() == "" && d.a.shuffle.id == "" && d.a.stars() == 1
+    d.say(five_stars())?
+    let _ = d.rest()?
+    // A clip without a star has its place by its age.
+    d.a.pick(6, true)
+    d.pass(0.5)?
+    let was = d.first(12)
+    d.press(Key { sym: LEFT, alt: true })?
+    assert d.did() == "" && d.first(12) == was && d.a.shuffle.id == ""
+    let (x, y) = d.takes(6, 0.6)?
+    assert d.a.hand.down is .Card(_) && d.a.shuffle.id == ""
+    d.press(Key { sym: ESCAPE })?
+    assert !d.a.open
+    d.lets_go(x, y)?
+    d.a.show("made-up", std.sys.Clock.now())?
+    d.size()?
+    d.say(five_stars())?
+    let _ = d.rest()?
+    // Nor has any while something is searched.
+    d.a.query.insert("words")
+    assert d.a.stars() == 0
+    d.a.query.set("")
+    assert d.a.stars() == 5
+    // Among the favourites alone they can be moved as well, and in no other tab.
+    d.a.choose_kind("favorite")
+    assert d.a.stars() == 5 && d.a.can_shuffle(4) && !d.a.can_shuffle(5)
+    d.a.choose_kind("file")
+    assert d.a.stars() == 0
+    d.a.choose_tab(0)
+    d.say(five_stars())?
+    let _ = d.rest()?
+    d.pass(0.5)?
+    d.a.pick(6, true)
+    d.pass(0.5)?
+    let (x, y) = d.takes(6, 0.6)?
+    d.lets_go(x, y)?
+    assert d.did() == "paste 6"
+}
+
+fn star_by_hand(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    for small in [false, true] {
+        if small { d.by_pointer()? }
+        d.a.talk.stale = false
+        d.say(five_stars())?
+        let _ = d.rest()?
+        d.pass(0.5)?
+        let _ = d.did()
+        let pitch = d.a.spot.pitch()
+        // Let go soon it is a click, and moved soon it rolls the row.
+        let (x, y) = d.takes(1, 0.1)?
+        assert d.a.shuffle.due is .Some(_) && d.a.shuffle.id == ""
+        let far = if small { (x, y - 20.0) } else { (x - 20.0, y) }
+        d.a.take(.Move { root: d.a.root, x: far.0, y: far.1 })?
+        assert d.a.hand.dragging && d.a.shuffle.due is .None
+        d.pass(0.5)?
+        assert d.a.shuffle.id == ""
+        d.lets_go(far.0, far.1)?
+        let _ = d.rest()?
+        d.a.scroll.jump(0.0)
+        d.a.dirty = true
+        d.pass(0.5)?
+        d.a.s.shape = 5000
+        d.a.s.hover = d.a.root
+        // Held for a moment it is lifted, and goes with the pointer.
+        let (x, y) = d.takes(1, 0.4)?
+        assert d.a.shuffle.id == "11" && d.a.hand.at == .Lifted && d.a.s.cursor == 17 && d.a.sel == 1 && d.did() == ""
+        for (by, first) in [(0.45f64, "12 11 10 9 8"), (0.55, "12 10 11 9 8"), (1.4, "12 10 11 9 8"), (1.6, "12 10 9 11 8"), (0.9, "12 10 11 9 8"), (0.0, "12 11 10 9 8"), (-0.6, "11 12 10 9 8"), (-3.0, "11 12 10 9 8"), (1.1, "12 10 11 9 8")] {
+            let to = if small { (x, y + by * pitch) } else { (x + by * pitch, y) }
+            d.a.take(.Move { root: d.a.root, x: to.0, y: to.1 })?
+            d.frame()?
+            assert d.first(5) == first
+            let i = d.a.slot_of("11") ?? 99
+            assert (d.a.along(i) - std.num.clamp(pitch * (1.0 + by), 0.0, pitch * 4.0)).abs() < 0.01
+            for _ in 0..30 { d.frame()? }
+            // Nothing is drawn while it rests, and nothing is told before it is let go.
+            assert d.a.still() && d.did() == ""
+        }
+        // What has changed meanwhile comes afterwards.
+        d.a.ask()
+        d.say(dozen())?
+        assert d.first(5) == "12 10 11 9 8" && d.a.shuffle.later
+        let to = if small { (x, y + 1.1 * pitch) } else { (x + 1.1 * pitch, y) }
+        d.lets_go(to.0, to.1)?
+        assert d.did() == "place 11 10" && !d.a.shuffle.later && d.a.talk.asking
+        d.in_order(60)?
+        assert d.a.still() && d.a.shuffle.id == "" && d.aside("11") == 0.0 && d.first(5) == "12 10 11 9 8"
+        d.a.talk.asking = false
+        // Esc takes it back, and the shelf stays.
+        for to in [2.9f64, -2.0] {
+            let (x, y) = d.takes(2, 0.4)?
+            let to = if small { (x, y + to * pitch) } else { (x + to * pitch, y) }
+            d.a.take(.Move { root: d.a.root, x: to.0, y: to.1 })?
+            d.pass(0.2)?
+            assert d.first(5) != "12 10 11 9 8" && d.a.shuffle.id == "11"
+            d.press(Key { sym: ESCAPE })?
+            assert d.a.open && d.first(5) == "12 10 11 9 8" && d.did() == ""
+            d.lets_go(to.0, to.1)?
+            d.in_order(60)?
+            assert d.did() == "" && d.a.still() && d.a.shuffle.id == ""
+        }
+        // Where it was it is no other place.
+        let (x, y) = d.takes(3, 0.4)?
+        d.lets_go(x, y)?
+        d.pass(0.5)?
+        assert d.did() == "" && d.a.shuffle.id == "" && d.a.open
+        // It is deleted elsewhere while it is held, or the shelf goes.
+        let _ = d.takes(3, 0.4)?
+        assert d.a.shuffle.id == "9"
+        d.a.fill(d.without("9"), .Refresh)
+        d.pass(0.3)?
+        assert d.a.shuffle.id == "" && d.a.hand.down != .Lifted
+        let _ = d.takes(1, 0.4)?
+        assert d.a.shuffle.id == "10"
+        d.a.hide()
+        d.pass(0.5)?
+        assert d.a.shuffle.id == "" && d.a.hand.down == .Nothing && d.did() == ""
+        d.a.show("made-up", std.sys.Clock.now())?
+        if !small { d.size()? }
+    }
+}
+
+/// Near the end of the row it rolls, as far as there are favourites.
+fn rolls_along(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let d = Desk.open(dir)?
+    let items = dozen()
+    for i in 0..9 { items[i].favorite = true }
+    d.say(items)?
+    let _ = d.rest()?
+    let (_, y) = d.takes(0, 0.4)?
+    let w = d.a.spot.list.x + d.a.spot.list.w
+    d.a.take(.Move { root: d.a.root, x: w - 10.0, y })?
+    d.pass(4.0)?
+    assert d.a.still() && d.first(9) == "11 10 9 8 7 6 5 4 12" && d.a.scroll.at > 1000.0 && d.a.scroll.at < d.a.most() - 300.0
+    let i = d.a.slot_of("12") ?? 99
+    assert d.a.in_sight(d.a.along(i), d.a.scroll.at) && d.a.shuffle.card.strength() == OPAQUE
+    d.a.take(.Move { root: d.a.root, x: 20.0, y })?
+    d.pass(4.0)?
+    assert d.a.scroll.at == 0.0 && d.first(9) == "12 11 10 9 8 7 6 5 4"
+    d.lets_go(20.0, y)?
+    d.pass(0.5)?
+    assert d.did() == "" && d.a.shuffle.id == ""
+}
+
+fn shuffled(which: u64) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone()), ("XDG_CONFIG_HOME", "$dir/.config"), ("XDG_STATE_HOME", "$dir/.local/state"), ("XDG_DATA_HOME", "$dir/.local/share")])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { match which { 0 => star_by_keys(dir)?, 1 => not_for_others(dir)?, 2 => star_by_hand(dir)?, _ => rolls_along(dir)? } }
+}
+test "Alt and the arrows move a favourite among the others" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { shuffled(0)? }
+}
+test "only favourites have an order of their own, where all of them are to see" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { shuffled(1)? }
+}
+test "a favourite that is held for a moment goes with the pointer" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { shuffled(2)? }
+}
+test "a favourite that is held at the end of the row rolls it" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { shuffled(3)? }
+}

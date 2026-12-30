@@ -41,13 +41,15 @@ const PLAIN: str = "AND m.sensitive=0 AND m.id NOT $COVERED"
 
 /// The search over `matches`, one of the sources above: a clip counts once. What is found stands in the order of the list, so a further
 /// letter only takes cards away and none of the others change places. How well a clip fits would be another number with every letter.
-/// Nothing sets `manual_order`, and the index for this does not have it.
+/// The index for this does not have `manual_order`, which in a row lies behind all of its content. Only favourites have one, so it is
+/// taken from the list of those.
 fn search_sql(matches: str, only: str) -> str {
     """
-    WITH top AS MATERIALIZED (SELECT m.id,0 AS first,$LIGHT FROM (SELECT DISTINCT id FROM ($matches)) r
-      CROSS JOIN clips m INDEXED BY clips_meta_idx ON m.id=r.id
+    WITH placed AS MATERIALIZED (SELECT id,manual_order AS number FROM clips INDEXED BY clips_list_idx WHERE favorite=1 AND manual_order>0),
+    top AS MATERIALIZED (SELECT m.id,-ifnull(p.number,0) AS first,$LIGHT FROM (SELECT DISTINCT id FROM ($matches)) r
+      CROSS JOIN clips m INDEXED BY clips_meta_idx ON m.id=r.id LEFT JOIN placed p ON p.id=m.id
       WHERE ifnull(m.expires_at>?2,1) $PLAIN $only
-      ORDER BY m.favorite DESC,m.created_at DESC,m.id DESC LIMIT ?3)
+      ORDER BY m.favorite DESC,first,m.created_at DESC,m.id DESC LIMIT ?3)
     $CARDS
     """
 }

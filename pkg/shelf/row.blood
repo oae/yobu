@@ -331,7 +331,7 @@ fn App.card_at(a: App, i: u64) -> (f64, f64) {
 }
 /// How much of the card of slot `i` is there for what lies on it.
 fn App.part_of(a: App, i: u64) -> f64 {
-    if a.is_veiled(i) { 1.0 - ramp(0.0, 0.12, a.veil.go.at) } else if a.slots[i].drawn { a.slots[i].part() } else { 0.0 }
+    if a.is_up(i) { 0.0 } else if a.is_veiled(i) { 1.0 - ramp(0.0, 0.12, a.veil.go.at) } else if a.slots[i].drawn { a.slots[i].part() } else { 0.0 }
 }
 
 fn App.lay_card(mut a: App, i: u64, dx: f64, dy: f64, fade: f64, row: Rect) needs { Sys } fails { std.os.Errno } {
@@ -339,7 +339,7 @@ fn App.lay_card(mut a: App, i: u64, dx: f64, dy: f64, fade: f64, row: Rect) need
     let x = cx + dx
     let y = cy + dy
     let show = a.slots[i].part()
-    let live = a.slots[i].id != "" && a.slots[i].drawn && !a.is_veiled(i)
+    let live = a.slots[i].id != "" && a.slots[i].drawn && !a.is_veiled(i) && !a.is_up(i)
     // Its place belongs to another item already, so one that leaves keeps the drawing it has.
     let gone = a.slots[i].leaving
     let size = a.slots[i].press.at
@@ -627,7 +627,9 @@ fn App.move_up(mut a: App) {
     let going = false
     let coming = false
     for x in a.slots { if x.stays() { going = true }; if x.hop || x.late { coming = true } }
-    if !going { for x in mut a.slots { x.off.to = 0.0 }; return }
+    // One that the pointer has stays there.
+    let held = if a.shuffle.held { a.shuffle.id.clone() } else { "" }
+    if !going { for x in mut a.slots { if x.id == "" || x.id != held { x.off.to = 0.0 } }; return }
     if !a.edits.quick || coming { return }
     // In a series each waits only for those before it that still go, and one that goes moves up with the row.
     for i in 0..a.slots.len() {
@@ -666,11 +668,12 @@ fn App.part_ways(mut a: App) {
         let one: u64 = 0
         for i in 0..a.slots.len() {
             let s = a.slots[i]
-            if s.id == "" || s.leaving || s.hop { continue }
+            // The one that lies above the others passes over them.
+            if s.id == "" || s.leaving || s.hop || s.id == a.shuffle.id { continue }
             let n: u64 = 0
             for k in 0..a.slots.len() {
                 let x = a.slots[k]
-                if x.id == "" || x.leaving || x.hop { continue }
+                if x.id == "" || x.leaving || x.hop || x.id == a.shuffle.id { continue }
                 let gap = a.along(k) - a.along(i)
                 if s.index < x.index && gap < -1.0 || s.index > x.index && gap > 1.0 { n += 2 }
             }
@@ -710,7 +713,7 @@ pub fn App.fill(mut a: App, move items: Vec<yobu.base.Item>, how: Change) needs 
     a.items = items
     let shift: f64 = 0.0
     let same = how == .Refresh || how == .Rest
-    if !same { shift = -a.scroll.at; a.scroll.jump(0.0) } else if a.scroll.at > 150.0 {
+    if !same { shift = -a.scroll.at; a.scroll.jump(0.0) } else if a.scroll.at > 150.0 && a.shuffle.id == "" {
         // Something came before the cards in view: they stay where they are.
         let first: Option<u64> = .None
         for i in 0..a.slots.len() {
