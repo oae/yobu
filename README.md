@@ -128,31 +128,39 @@ times as much.
 
 ## Install
 
-| | |
-|---|---|
-| **Linux** | Made for Hyprland. `./install.sh`, see below. |
-| **Windows 10 and 11** | One file, `Yobu-Setup.exe`, without administrator rights: [Yobu on Windows](docs/WINDOWS.md). |
-| **Mac** with Apple's chip, macOS 14 or later | An application like any other: [Yobu on a Mac](docs/MAC.md). |
+| | Download | |
+|---|---|---|
+| **Windows 10 and 11** | [**Yobu-Setup.exe**](https://github.com/oae/yobu/releases/latest/download/Yobu-Setup.exe) | Start it, and the shelf opens. No administrator rights. [Yobu on Windows](docs/WINDOWS.md) |
+| **Mac** with Apple's chip, macOS 14 or later | [**Yobu.dmg**](https://github.com/oae/yobu/releases/latest/download/Yobu.dmg) | Drag it to *Applications* and open it. [Yobu on a Mac](docs/MAC.md) |
+| **Linux** with Hyprland | [**x86-64**](https://github.com/oae/yobu/releases/latest/download/yobu-linux-x86_64.tar.gz) · [**ARM64**](https://github.com/oae/yobu/releases/latest/download/yobu-linux-aarch64.tar.gz) | Unpack it and run `install.sh`, see below. |
 
-There is no release yet, so it is built from here, or taken from the newest run of
-[CI](https://github.com/oae/yobu/actions/workflows/ci.yml?query=branch%3Amain). Yobu is written in [Blood](https://github.com/anomalyco/blood), a
-pre-alpha language, and builds with exactly version 0.0.26 of its compiler. Expect rough edges there, not in how your history is stored.
+The programs are not signed yet, so Windows and macOS stop the first start. The two guides say in one line how to go on. What is new in each
+version, and a checksum beside each file, is with the [releases](https://github.com/oae/yobu/releases).
 
-On Linux it takes these packages (their names on Arch), for building and for running:
+On Linux:
 
-```text
-base-devel git clang lld cmake ninja curl python openssl cairo pango libxkbcommon xdg-utils
+```bash
+curl -fLO "https://github.com/oae/yobu/releases/latest/download/yobu-linux-$(uname -m).tar.gz"
+tar -xzf "yobu-linux-$(uname -m).tar.gz"
+"yobu-linux-$(uname -m)/install.sh"
 ```
 
-and a Secret Service such as `gnome-keyring`. Then:
+That takes glibc 2.39 or newer, `curl python cairo pango libxkbcommon xdg-utils` (their names on Arch) and a Secret Service such as
+`gnome-keyring`, which keeps the key of your history. At the end it says how Hyprland gets to know the shortcut.
+[Installation](docs/INSTALL.md) lists every file it touches, and how to remove it.
+
+### Build it yourself
+
+Yobu is written in [Blood](https://github.com/anomalyco/blood), a pre-alpha language, and builds with exactly version 0.0.26 of its compiler.
+Expect rough edges there, not in how your history is stored. On Linux add `base-devel git clang lld cmake ninja openssl` and run the same script
+in a checkout:
 
 ```bash
 ./install.sh
 ```
 
-If Blood 0.0.26 is missing, the installer says how to get it. The first build also downloads and builds
-[ncnn](https://github.com/Tencent/ncnn), pinned by checksum. [Installation](docs/INSTALL.md) lists every file it
-touches, how it replaces the older Rust version, and how to remove it.
+If Blood 0.0.26 is missing, it says how to get it. The first build also downloads and builds [ncnn](https://github.com/Tencent/ncnn),
+pinned by checksum. The guides for Windows and the Mac say how it goes there.
 
 Useful commands:
 
