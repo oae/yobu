@@ -59,6 +59,18 @@ jobs:
             pkg/base/shipped.blood
             pkg/daemon/native/reader.img
           if-no-files-found: error
+      - name: Make what only Linux can make for the Mac
+        if: matrix.runner == 'ubuntu-24.04'
+        run: scripts/build-plugins.sh mac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.runner == 'ubuntu-24.04'
+        with:
+          name: for-mac
+          path: |
+            build/mac/plugins
+            build/mac/shipped.blood
+            build/test-plugins
+          if-no-files-found: error
 
   # As in ci.yml.
   windows:
@@ -88,6 +100,31 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: yobu-windows
+          path: dist/*
+          if-no-files-found: error
+
+  mac:
+    needs: build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: for-mac
+          path: build
+      - name: Install the pinned Blood toolchain
+        run: scripts/ci-setup-mac.sh
+      - name: Build
+        run: scripts/build-mac.sh && scripts/build-mac.sh plug && cp -R build/mac/plugins build/
+      - name: Test
+        run: python3 scripts/e2e/plug_mac.py build/yobu-plug && mkdir /tmp/t && TMPDIR=/tmp/t blood test --timeout=60
+      - name: Install, start and use it
+        run: scripts/try-mac.sh
+      - name: Pack
+        run: mkdir dist && cp build/mac/Yobu.dmg dist/ && cd dist && shasum -a 256 Yobu.dmg >Yobu.dmg.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yobu-mac
           path: dist/*
           if-no-files-found: error
 
@@ -129,7 +166,7 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [try, windows]
+    needs: [try, windows, mac]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

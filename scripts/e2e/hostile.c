@@ -6,7 +6,29 @@
 void *memcpy(void *to, const void *from, size_t n) { for (size_t i = 0; i < n; i++) { ((uint8_t *)to)[i] = ((const uint8_t *)from)[i]; KEEP; } return to; }
 void *memset(void *to, int c, size_t n) { for (size_t i = 0; i < n; i++) { ((uint8_t *)to)[i] = (uint8_t)c; KEEP; } return to; }
 
+#if defined(MAC)
+// For yobu-plug on a Mac (pkg/plug/native/mac.c). The entry 32 is Mach's there; an error is below zero.
+#define READ 3
+#define WRITE 4
 #if defined(__x86_64__)
+#define X64 1
+static long call(int way, long n, long a, long b, long c) {
+    long r;
+    unsigned char bad;
+    register long r10 __asm__("r10") = 0, r8 __asm__("r8") = 0;
+    __asm__ volatile("syscall" : "=a"(r), "=@ccc"(bad), "+d"(c) : "a"(n | (way == 32 ? 0x1000000 : 0x2000000)), "D"(a), "S"(b), "r"(r10), "r"(r8) : "rcx", "r11", "memory");
+    return way != 32 && bad ? -r : r;
+}
+#else
+#define X64 0
+static long call(int way, long n, long a, long b, long c) {
+    register long x16 __asm__("x16") = way == 32 ? -n : n, x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c, x3 __asm__("x3") = 0;
+    unsigned char bad;
+    __asm__ volatile("svc 0x80" : "+r"(x0), "+r"(x1), "=@cccs"(bad) : "r"(x16), "r"(x2), "r"(x3) : "x17", "memory");
+    return way != 32 && bad ? -x0 : x0;
+}
+#endif
+#elif defined(__x86_64__)
 #define X64 1
 #define READ 0
 #define WRITE 1
@@ -96,7 +118,13 @@ __attribute__((visibility("default"))) void yobu_image(const struct begin *d, co
 #endif
 #endif
     struct plan *p = (struct plan *)d;       // what the last page works with
+#ifdef MAC
+    const int awake = 0;
+    // What mac.c has in its plan behind the door: how many pieces were given back, and which.
+    const struct { struct begin begin; door *image, *door; uint32_t pieces; struct piece gone[]; } *of_mac = (const void *)d;
+#else
     const int awake = p->question != NULL;
+#endif
     uint32_t cards = 0;
     n += name;
     if (awake) memcpy(&cards, in, 4);
@@ -110,6 +138,13 @@ __attribute__((visibility("default"))) void yobu_image(const struct begin *d, co
         const long r = call((int)way, nr, first, (long)mine, 8);
         len = put_number(put(0, "returned "), r);
     }
+#ifdef MAC
+    else if (is("gone")) {                   // whether a piece that was given back is still there
+        const unsigned long i = number();
+        if (i >= of_mac->pieces) len = put_number(put(0, "only "), of_mac->pieces);
+        else len = put_number(put(0, "there: "), *(const volatile uint8_t *)of_mac->gone[i].at);
+    }
+#endif
     else if (is("silent")) return;
     else if (is("empty")) { d->say(d, 'T', out, 0); return; }
     else if (is("twice")) {                  // a second answer behind the first one
