@@ -43,7 +43,7 @@ pub fn Pipe.open(p: Pipe) -> bool { p.fd >= 0 }
 /// The channel to the daemon, which it gave us as our standard input. It is moved out of the way first of all, so that nothing
 /// we start gets it. Without one, or when it is somebody else's, this is a pipe with nobody on the other side.
 fn Pipe.own() -> Pipe needs { Posix, yobu.wire.Sock, std.os.Libc } {
-    if std.os.target() is .Windows {
+    if !(std.os.target() is .Linux) {
         let fd = yobu.wire.given()
         return if fd >= 0 && yobu.wire.is_mine(fd) { Pipe { fd } } else { Pipe {} }
     }
@@ -102,7 +102,7 @@ pub fn Pipe.start(words: Vec<str>, talk: bool) -> Pipe needs { yobu.wire.Sock, P
 }
 /// The number of the program that was started, 0 when it was not.
 fn launch(words: Vec<str>, end: i32) -> i32 needs { yobu.wire.Sock, Posix, std.Unsafe, std.sys.ProcSys } {
-    if std.os.target() is .Windows { return yobu.wire.start(words, end) ?? 0 }
+    if !(std.os.target() is .Linux) { return yobu.wire.start(words, end) ?? 0 }
     if std.os.target() is .Linux { return spawn(words, end) }
     0
 }
@@ -132,7 +132,7 @@ fn spawn(words: Vec<str>, end: i32) -> i32 needs { Posix, std.Unsafe, std.sys.Pr
 pub fn Pipe.close(mut p: Pipe, late: bool) needs { yobu.wire.Sock, Posix, std.os.Libc } {
     if p.fd >= 0 { yobu.wire.shut(p.fd) }
     if std.os.target() is .Linux { if late && p.pid > 0 { let _ = Posix.kill(p.pid, 15) } }
-    if std.os.target() is .Windows {
+    if !(std.os.target() is .Linux) {
         if p.pid > 0 { yobu.wire.leave(p.pid, late) }
         if p.far >= 0 { yobu.wire.unwatch(p.far); yobu.wire.shut(p.far); p.far = -1 }
     }
@@ -190,7 +190,7 @@ pub fn Pipe.bytes(mut p: Pipe, n: u64) -> Option<std.bytes.Bytes> {
 pub fn Pipe.watch(dirs: Vec<str>) -> Pipe needs { yobu.wire.Sock, std.os.Libc, Posix } {
     let p = Pipe {}
     if std.os.target() is .Linux { p.fd = Posix.watcher(0o2004000) }
-    if std.os.target() is .Windows {
+    if !(std.os.target() is .Linux) {
         let (fd, far) = yobu.wire.pair() catch { std.os.Errno { .. } => return Pipe {} }
         p.fd = fd
         p.far = far
@@ -204,7 +204,7 @@ pub fn Pipe.watch_too(p: Pipe, dir: str) needs { yobu.wire.Sock, Posix } { p.wat
 /// The same for a folder that has to be one itself: a link could lead to any other, where something happens all the time.
 pub fn Pipe.watch_in(p: Pipe, dir: str) needs { yobu.wire.Sock, Posix } { p.watch_for(dir, true) }
 fn Pipe.watch_for(p: Pipe, dir: str, itself: bool) needs { yobu.wire.Sock, Posix } {
-    if std.os.target() is .Windows { yobu.wire.watch(p.far, dir, itself) }
+    if !(std.os.target() is .Linux) { yobu.wire.watch(p.far, dir, itself) }
     if std.os.target() is .Linux {
         provide { std.mem.Arena } {
             // Written, moved in or out, made, deleted; and IN_DONT_FOLLOW, IN_ONLYDIR.
@@ -219,7 +219,7 @@ pub fn Pipe.drain(p: Pipe) needs { yobu.wire.Sock, std.os.Libc } {
     loop {
         // On Windows a watch is a pair of ends, and here a file that never keeps anybody waiting.
         let n = 0i64
-        if std.os.windows() { n = yobu.wire.hear(p.fd, mut part) catch { std.os.Errno { .. } => return } }
+        if !std.os.linux() { n = yobu.wire.hear(p.fd, mut part) catch { std.os.Errno { .. } => return } }
         else { n = yobu.wire.read(p.fd, mut part) catch { std.os.Errno { .. } => return } }
         if n <= 0 { return }
     }

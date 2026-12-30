@@ -169,7 +169,7 @@ fn App.fd_deadline(mut a: App, fd: i32, at: u64) { a.timers.set(FD_SLOTS + fd.to
 fn take_door() -> i32 needs { Sys } fails { yobu.base.Fault } {
     yobu.base.secure_dir(yobu.base.runtime_dir())?
     let running = yobu.base.Fault { why: "Yobu daemon is already running" }
-    if std.os.target() is .Windows {
+    if !(std.os.target() is .Linux) {
         let dir = std.bytes.of_str(yobu.base.runtime_dir())
         if Win32.only(dir.view_of(), dir.len()) != 1 { fail running }
         std.sys.Fs.remove(yobu.base.socket_path()) ?? ()
@@ -203,8 +203,8 @@ pub fn run() -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
     }
     for name in ["previews", "url-previews", "file-previews"] { std.sys.Fs.remove_tree("${yobu.base.runtime_dir()}/$name") ?? () }
     // Hyprland has the usual ones by itself, and those that were accepted before.
-    if std.os.target() is .Windows || config.shortcut != "" || (std.sys.Fs.exists(accepted_path()) ?? false) { call_with(config.shortcut) }
-    let clip = clipboard() catch { _ => fail yobu.base.Fault { why: if std.os.target() is .Windows { "unable to reach the clipboard" } else { "unable to reach the Wayland compositor" } } }
+    if !(std.os.target() is .Linux) || config.shortcut != "" || (std.sys.Fs.exists(accepted_path()) ?? false) { call_with(config.shortcut) }
+    let clip = clipboard() catch { _ => fail yobu.base.Fault { why: if !(std.os.target() is .Linux) { "unable to reach the clipboard" } else { "unable to reach the Wayland compositor" } } }
     let poll = Eyes.open() catch { _ => fail yobu.base.Fault { why: "unable to watch for events" } }
     let store = yobu.store.Store.memory("starting")?
     let a = App { store, config, clip, poll, timers: std.sys.TimerHeap.new(), door, stamp, unread }
@@ -218,7 +218,7 @@ pub fn run() -> u8 needs { Sys, std.sys.Signals } fails { yobu.base.Fault } {
 }
 
 fn clipboard() -> Clip needs { Sys } fails { std.os.Errno } {
-    if std.os.target() is .Windows {
+    if !(std.os.target() is .Linux) {
         let door = std.bytes.of_str(yobu.base.socket_path())
         return Clip.over(yobu.wire.Conn.over(yobu.wire.checked_end(Win32.line(door.view_of(), door.len()))?)?)?
     }
@@ -263,7 +263,7 @@ fn App.settle(mut a: App) needs { Sys } {
     if a.changed {
         a.changed = false
         for x in std.mem.replace(mut a.store.gone, []) { drop_previews(x.0, x.1) }
-        if std.os.target() is .Windows { let note = std.bytes.of_str("Yobu\n${a.tray_note()} · Click to open"); Win32.note(note.view_of(), note.len()) }
+        if !(std.os.target() is .Linux) { let note = std.bytes.of_str("Yobu\n${a.tray_note()} · Click to open"); Win32.note(note.view_of(), note.len()) }
         let _ = a.tell(yobu.base.Event { event: "changed" })
     }
     a.flush_peers()
@@ -337,7 +337,7 @@ fn call_with(shortcut: str) needs { Sys } {
     let why = take_keys(shortcut)
     if why == "" { return }
     say("warning: $why")
-    if std.os.target() is .Windows { let _ = take_keys("") }
+    if !(std.os.target() is .Linux) { let _ = take_keys("") }
 }
 /// These settings are in use from now on.
 fn App.adopt(mut a: App, move c: yobu.base.Config) needs { Sys } {
@@ -454,7 +454,7 @@ fn App.on_selection(mut a: App, o: Offer) needs { Sys } {
     let from = a.apps.source(front.class)
     if a.excluded(from) { return }
     // Windows says who filled the clipboard. A program that does it for another one must not hide that.
-    if std.os.target() is .Windows { if a.excluded(a.apps.source(((active_window() ?? .None) ?? Win.default()).class)) { return } }
+    if !(std.os.target() is .Linux) { if a.excluded(a.apps.source(((active_window() ?? .None) ?? Win.default()).class)) { return } }
     if shot {
         if a.excluded(a.apps.source(below.last)) { return }
         for class in below.here { if a.excluded(a.apps.source(class)) { return } }
@@ -540,7 +540,7 @@ fn App.take_out(mut a: App, id: i64, class: str) -> str needs { Sys } fails { yo
     a.clip.own(st.mime, st.bytes, st.sensitive)?
     a.taken = id
     a.held = id
-    a.unlaid = std.os.target() is .Windows
+    a.unlaid = !(std.os.target() is .Linux)
     a.given = .None
     paste_mods(class, st.mime.starts_with("image/"))
 }
@@ -551,7 +551,7 @@ fn App.give(mut a: App, text: str, class: str) -> str needs { Sys } fails { yobu
     a.clip.own(TEXT, std.bytes.of_str(text), false)?
     a.taken = -1
     a.held = -1
-    a.unlaid = std.os.target() is .Windows
+    a.unlaid = !(std.os.target() is .Linux)
     a.given = .Some((std.hash.blake3(std.bytes.of_str(text)), std.sys.Clock.now() + TAKEN_OVER))
     paste_mods(class, false)
 }
@@ -588,7 +588,7 @@ fn App.paste_now(mut a: App) needs { Sys } {
     let news = std.os.poll_batch(a.clip.conn.sock, std.os.POLLIN)
     yobu.wire.wait(mut news, 1, 0) ?? ()
     if news.items[0].revents != 0 { a.on_wayland() }
-    if std.os.target() is .Windows {
+    if !(std.os.target() is .Linux) {
         if a.paste_waits() { return }
         // The clipboard still has what was there before, and that is not what was chosen.
         if a.unlaid {
@@ -619,8 +619,8 @@ fn App.paste_waits(mut a: App) -> bool needs { Sys } {
 
 // The session bus: the key, the tray and the shelf's unit.
 
-/// On Windows there is none. What it is for is asked of the system itself, which answers at once.
-fn App.join_windows(mut a: App) needs { Sys } {
+/// On Windows and on a Mac there is none. What it is for is asked of the system itself, which answers at once.
+fn App.join_desk(mut a: App) needs { Sys } {
     a.ask_desktop()
     if a.keyless() {
         let known = std.sys.Fs.exists(database_path()) ?? true
@@ -631,7 +631,7 @@ fn App.join_windows(mut a: App) needs { Sys } {
 }
 
 fn App.join_bus(mut a: App) needs { Sys } {
-    if std.os.target() is .Windows { a.join_windows(); return }
+    if !(std.os.target() is .Linux) { a.join_desk(); return }
     a.timers.set(AT_KEY, .Some(std.sys.Clock.now() + 3 * SECOND))
     let up = try {
         a.bus = Bus.open(bus_path())?

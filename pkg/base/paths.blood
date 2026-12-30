@@ -5,14 +5,15 @@ namespace yobu.base
 pub const RELEASE: str = "0.1.0"
 
 pub shareable extern service Posix {
-    @target(os: "linux") fn umask(mask: u32) -> u32 = "umask"
+    @target(os: "linux", os: "macos") fn umask(mask: u32) -> u32 = "umask"
     @target(os: "linux") fn prctl(op: i32, arg: u64, a: u64, b: u64, c: u64) -> i32 = "prctl"
     @target(os: "linux") fn malloc_trim(pad: u64) -> i32 = "malloc_trim"
-    @target(os: "linux") fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
-    @target(os: "linux") fn signal(which: i32, to: u64) -> u64 = "signal"
-    @target(os: "linux") fn limit(what: i32, @ptr to: [u64]) -> i32 = "setrlimit"
+    @target(os: "linux", os: "macos") fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
+    @target(os: "linux", os: "macos") fn signal(which: i32, to: u64) -> u64 = "signal"
+    @target(os: "linux", os: "macos") fn limit(what: i32, @ptr to: [u64]) -> i32 = "setrlimit"
+    @target(os: "macos") fn trace(op: i32, pid: i32, a: u64, b: i32) -> i32 = "ptrace"
     @target(os: "windows") fn failing(how: u32) -> u32 = "SetErrorMode"
-    @target(os: "linux") fn timeout(fd: i32, level: i32, name: i32, @ptr tv: [i64], len: u32) -> i32 = "setsockopt"
+    @target(os: "linux", os: "macos") fn timeout(fd: i32, level: i32, name: i32, @ptr tv: [i64], len: u32) -> i32 = "setsockopt"
 }
 
 /// Gives memory that is not needed any more back to the system.
@@ -27,10 +28,18 @@ pub fn lock_down() needs { Posix } {
         let _ = Posix.prctl(4, 0, 0, 0, 0)
         let _ = Posix.signal(17, 0)
     }
+    if std.os.target() is .MacOs {
+        let _ = Posix.umask(0o077)
+        let _ = Posix.limit(4, [0, 0])
+        // PT_DENY_ATTACH.
+        let _ = Posix.trace(31, 0, 0, 0)
+        let _ = Posix.signal(20, 0)
+    }
     // Windows would write down what was in the memory of a program that fails, and offer to send it away.
     if std.os.target() is .Windows { let _ = Posix.failing(0x8003) }
 }
 
+/// On the Mac all of it is in the person's `Library`, where the system looks for what belongs to an application.
 /// On Windows what may go along to another computer is in `%APPDATA%`, all else in `%LOCALAPPDATA%`: only the person can read either.
 fn base_dir(name: str, fallback: str) -> str needs { std.sys.Env } {
     if std.os.windows() {
@@ -40,9 +49,15 @@ fn base_dir(name: str, fallback: str) -> str needs { std.sys.Env } {
         return "${dir.replace("\\", "/")}/Yobu$part"
     }
     if std.sys.Env.var_non_empty(name) is .Some(v) { if v.starts_with("/") { return "$v/yobu" } }
+    if std.os.target() is .MacOs {
+        let own = "${std.sys.Env.var_non_empty("HOME") ?? "/nonexistent"}/Library"
+        return match fallback { ".cache" => "$own/Caches/Yobu", ".local/share" => "$own/Application Support/Yobu/data", ".local/state" => "$own/Application Support/Yobu/state", "" => "$own/Application Support/Yobu/run", _ => "$own/Application Support/Yobu" }
+    }
     "${std.sys.Env.var_non_empty("HOME") ?? "/nonexistent"}/$fallback/yobu"
 }
 
+/// What a person calls this system.
+pub fn system() -> str { match std.os.target() { .Windows => "Windows", .MacOs => "macOS", _ => "Linux" } }
 /// A path as this system writes it, for a person to read.
 pub fn as_written(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }
 
@@ -60,6 +75,7 @@ pub fn cache_dir() -> str needs { std.sys.Env } { base_dir("XDG_CACHE_HOME", ".c
 pub fn runtime_dir() -> str needs { std.sys.Env } {
     if std.os.windows() { return "${base_dir("XDG_RUNTIME_DIR", "")}/run" }
     if std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") is .Some(v) { return "$v/yobu" }
+    if std.os.target() is .MacOs { return base_dir("XDG_RUNTIME_DIR", "") }
     "/run/user/${std.os.current_euid() ?? 0}/yobu"
 }
 pub fn socket_path() -> str needs { std.sys.Env } { "${runtime_dir()}/control.sock" }
@@ -68,7 +84,7 @@ pub fn socket_path() -> str needs { std.sys.Env } { "${runtime_dir()}/control.so
 pub fn secure_dir(path: str) needs { std.sys.Fs, Posix } fails { Fault } {
     std.sys.Fs.make_dir_all(path) catch { _ => fail Fault { why: "unable to create a private directory" } }
     // Windows gives it the rights of the folder around it, which is the person's own.
-    if std.os.target() is .Linux {
+    if !(std.os.target() is .Windows) {
         let done = provide { std.mem.Arena } {
             let c = std.ffi.CStr.from_str(path) catch { _ => fail Fault { why: "a private directory has a bad name" } }
             Posix.chmod(c, 0o700)
@@ -99,6 +115,8 @@ pub fn sibling(name: str) -> str needs { std.sys.Fs, std.sys.Process } {
     let me = (std.sys.Process.self_path() ?? "/usr/bin/yobu").replace("\\", "/")
     let dir = me[0..me.rfind("/") ?? 0].clone()
     if std.os.windows() { return "$dir/$name${if name.starts_with("plugins") { "" } else { ".exe" }}" }
+    // Beside programs an application of the Mac has nothing that is none.
+    if std.os.target() is .MacOs { return if name.starts_with("plugins") || name.starts_with("settings") { "$dir/../Resources/$name" } else { "$dir/$name" } }
     let near = "$dir/$name"
     if std.sys.Fs.exists(near) ?? false { return near }
     "$dir/../lib/yobu/$name"

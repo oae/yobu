@@ -206,7 +206,7 @@ fn Run.hang_up(mut r: Run, mut poll: Eyes) needs { yobu.wire.Sock, std.sys.Poll,
     r.from = -1
 }
 
-fn spawn_plug(program: str, ask: Ask, input: i32, output: i32) -> i32 needs { yobu.wire.Sock, std.sys.ProcSys } fails { std.os.Errno } {
+fn spawn_plug(program: str, ask: Ask, input: i32, output: i32) -> i32 needs { yobu.wire.Sock, std.sys.ProcSys, Win32 } fails { std.os.Errno } {
     if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
     let acts = std.sys.SpawnActions { words: [0; 12] }
     let _ = std.sys.ProcSys.actions_init(mut acts)
@@ -220,9 +220,15 @@ fn spawn_plug(program: str, ask: Ask, input: i32, output: i32) -> i32 needs { yo
         let _ = std.sys.ProcSys.actions_open(mut acts, 3, ask.image, std.os.O_RDONLY | std.os.O_NONBLOCK, 0)
         argv = ["yobu-plug", "once", ask.digest.clone(), "${yobu.wire.me()}"]
     }
+    let env: Vec<str> = []
+    if std.os.target() is .MacOs {
+        let rules: [u8; 8192] = [0; 8192]
+        let n = Win32.wall_rules(mut rules, 8192)
+        if n > 0 { env.push("RULES=${std.text.from_utf8_lossy(rules[0..n.to_u64()])}") }
+    }
     let pid = std.sys.SpawnPid { value: 0 }
     // posix_spawn answers its failure, it does not leave it in errno.
-    let code = try std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(acts), .None, argv, [])
+    let code = try std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(acts), .None, argv, env)
     let _ = std.sys.ProcSys.actions_destroy(mut acts)
     let code = code?
     if code != 0 || pid.value <= 0 { fail std.os.Errno { code } }

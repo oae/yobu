@@ -28,12 +28,12 @@ pub fn local(url: str) -> Local fails { yobu.base.Fault } {
 
 /// What only Windows is asked for (`native/peer.c`).
 shareable extern service Peer {
-    @target(os: "windows") priv fn patience(fd: i32, ms: i32) = "link_patience"
-    @target(os: "windows") priv fn who(port: i32, mine: i32, @ptr mut out: [u8], room: u64) -> i64 = "link_peer"
+    @target(os: "windows", os: "macos") priv fn patience(fd: i32, ms: i32) = "link_patience"
+    @target(os: "windows", os: "macos") priv fn who(port: i32, mine: i32, @ptr mut out: [u8], room: u64) -> i64 = "link_peer"
 }
 /// So many seconds each piece may take on that connection, to come or to go.
 fn wait_on(fd: std.os.BorrowedFd, seconds: i64) needs { Peer, yobu.base.Posix } {
-    if std.os.target() is .Windows { Peer.patience(system_end(fd), (seconds * 1000).to_i32()); return }
+    if !(std.os.target() is .Linux) { Peer.patience(system_end(fd), (seconds * 1000).to_i32()); return }
     if std.os.target() is .Linux { for way in [20i32, 21] { let _ = yobu.base.Posix.timeout(fd.raw_fd(), 1, way, [seconds, 0], 16) } }
 }
 /// The number that the system has for a connection. On Windows Blood counts its own.
@@ -196,7 +196,7 @@ fn hex_digit(c: u8) -> Option<u64> {
 /// Who has the other end of our connection to `port`: `file:PATH` of the program, for a service of the person
 /// after a line `unit:NAME`; "" when it belongs to somebody else or nobody can tell. None when nobody took it on, or it is over.
 fn at_the_end(port: u16, mine: u16) -> Option<str> needs { std.sys.Fs, std.sys.Clock, Peer } {
-    if std.os.target() is .Windows { return at_that_end(port, mine) }
+    if !(std.os.target() is .Linux) { return at_that_end(port, mine) }
     // Until the program has taken the connection on, it belongs to nobody.
     for _ in 0..50 {
         if socket_of(port, mine) is .Some((uid, inode)) && inode != "0" {
@@ -215,14 +215,14 @@ fn at_that_end(port: u16, mine: u16) -> Option<str> needs { std.sys.Clock, Peer 
     let raw: Vec<u8> = Vec.filled(131072, 0)
     for _ in 0..50 {
         let n: i64 = -1
-        if std.os.target() is .Windows { n = Peer.who(port.to_i32(), mine.to_i32(), mut raw.view_of_mut(), 131072) }
+        if !(std.os.target() is .Linux) { n = Peer.who(port.to_i32(), mine.to_i32(), mut raw.view_of_mut(), 131072) }
         if n == 0 { return .Some("") }
         if n > 0 { return .Some(windows_program([w.clone() for w in std.text.from_utf8_lossy(raw[0..n.to_u64()]).split("\0")])) }
         std.sys.Clock.sleep(std.time.Duration { ns: 4000000 })
     }
     .None
 }
-/// `program_of` for the path of a program there and the words it was started with. Small and large letters are the same in a path. ""
+/// `program_of` on Windows and macOS, for the path of a program and the words it was started with. Small and large letters are the same in a path. ""
 /// when what it runs is not named by a whole path: then nobody can tell which file that is.
 fn windows_program(all: [str]) -> str {
     let plain = [w.replace("\\", "/").lower() for w in all]

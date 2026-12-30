@@ -53,14 +53,29 @@ fn all_of(t: yobu.wire.Talk, mut into: Vec<u8>) -> bool needs { yobu.wire.Sock, 
 /// The daemon says how long a picture is, in four bytes, and hands it over. The answer is its width and height, in four bytes each, and
 /// the pixels; or nothing, when it is no picture. A decoder that goes wrong ends this program and not the daemon.
 pub fn pixels(t: yobu.wire.Talk) -> u8 needs { yobu.wire.Sock, std.os.Libc } {
-    let head: Vec<u8> = Vec.filled(4, 0)
-    if !all_of(t, mut head) { return 1 }
-    let long = head[0].to_u64() + head[1].to_u64() * 256 + head[2].to_u64() * 65536 + head[3].to_u64() * 16777216
-    if long > CLIP_CAP * 2 { return 1 }
-    let got: Vec<u8> = Vec.filled(long, 0)
-    if !all_of(t, mut got) { return 1 }
+    let .Some(got) = handed(t, CLIP_CAP * 2) else { return 1 }
     let pic = apart(got) catch { Failed { .. } => return 1 }
     if t.give(four(pic.w)) && t.give(four(pic.h)) && t.give(pic.pixels) { 0 } else { 1 }
+}
+/// The length of a picture in four bytes, and the picture. None when it has more than `most`.
+fn handed(t: yobu.wire.Talk, most: u64) -> Option<Vec<u8>> needs { yobu.wire.Sock, std.os.Libc } {
+    let head: Vec<u8> = Vec.filled(4, 0)
+    if !all_of(t, mut head) { return .None }
+    let long = head[0].to_u64() + head[1].to_u64() * 256 + head[2].to_u64() * 65536 + head[3].to_u64() * 16777216
+    if long > most { return .None }
+    let got: Vec<u8> = Vec.filled(long, 0)
+    if all_of(t, mut got) { .Some(got) } else { .None }
+}
+/// What programs of the Mac copy is often a TIFF, which has every pixel as it is.
+pub fn png(t: yobu.wire.Talk) -> u8 needs { yobu.wire.Sock, std.os.Libc, Shell } {
+    let .Some(got) = handed(t, 268_435_456) else { return 1 }
+    let out: Vec<u8> = []
+    if std.os.target() is .MacOs {
+        let n = Shell.png(got, got.len(), mut out.view_of_mut(), 0).to_u64()
+        out = Vec.filled(n, 0)
+        if n == 0 || Shell.png(got, got.len(), mut out.view_of_mut(), n).to_u64() != n { return 1 }
+    }
+    if out.len() > 0 && t.give(out) { 0 } else { 1 }
 }
 
 /// A picture as premultiplied BGRA rows.

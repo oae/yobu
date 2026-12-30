@@ -71,7 +71,7 @@ fn is_local(mountinfo: str, path: [u8]) -> bool {
 pub fn Local.open(uri: str) -> Local needs { yobu.wire.Sock, std.sys.Fs } fails { Failed } {
     let no = Failed { code: "unsupported_source" }
     let path = path_of(uri)?
-    if std.os.target() is .Windows { return Local.open_there(path)? }
+    if !(std.os.target() is .Linux) { return Local.open_there(path)? }
     let mounts = std.sys.Fs.read_text("/proc/self/mountinfo") catch { _ => fail no }
     if !is_local(mounts, path) { fail no }
     let os = std.path.OsPath.from_bytes(path)
@@ -90,15 +90,17 @@ pub fn Local.open(uri: str) -> Local needs { yobu.wire.Sock, std.sys.Fs } fails 
 
 /// Whether it names a folder of a disk of this computer on Windows, where a folder is not opened.
 fn folder_there(uri: str) -> bool needs { yobu.wire.Sock } {
-    if !(std.os.target() is .Windows) { return false }
+    if std.os.target() is .Linux { return false }
     let path = path_of(uri) catch { Failed { .. } => return false }
     let head: [u8; 1] = [0]
-    yobu.wire.look(std.text.from_utf8_lossy(path[std.num.min(path.len(), 1)..]), mut head[..]) == 2
+    yobu.wire.look(std.text.from_utf8_lossy(plain_there(path)), mut head[..]) == 2
 }
-/// The same on Windows, for `/C:/...`.
+/// Without the slash before the letter of a drive on Windows: `/C:/...`.
+fn plain_there(path: [u8]) -> [u8] { if std.os.windows() { path[std.num.min(path.len(), 1)..] } else { path } }
+/// The same on Windows and the Mac.
 fn Local.open_there(path: [u8]) -> Local needs { yobu.wire.Sock, std.sys.Fs } fails { Failed } {
     let no = Failed { code: "unsupported_source" }
-    let at = std.text.from_utf8_slice(path[std.num.min(path.len(), 1)..]) catch { _ => fail no }
+    let at = std.text.from_utf8_slice(plain_there(path)) catch { _ => fail no }
     let head: [u8; 1] = [0]
     if yobu.wire.look(at, mut head[..]) != 1 { fail no }
     let stat = std.sys.Fs.lstat(at) catch { _ => fail no }

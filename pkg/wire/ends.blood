@@ -7,41 +7,41 @@ fn checked(n: i64) -> i64 fails { std.os.Errno } { if n < 0 { fail std.os.Errno 
 fn checked_end(n: i32) -> i32 fails { std.os.Errno } { if n < 0 { fail std.os.Errno { code: 0 - n } }; n }
 
 pub fn shut(fd: i32) needs { Sock, std.os.Libc } {
-    if std.os.target() is .Windows { let _ = Sock.win_shut(fd) }
+    if !(std.os.target() is .Linux) { let _ = Sock.win_shut(fd) }
     if std.os.target() is .Linux { std.os.close(std.os.from_raw(fd)) ?? () }
 }
 /// How many bytes went.
 pub fn write(fd: i32, bytes: [u8]) -> i64 needs { Sock, std.os.Libc } fails { std.os.Errno } {
-    if std.os.target() is .Windows { return checked(Sock.win_send(fd, bytes, bytes.len()))? }
+    if !(std.os.target() is .Linux) { return checked(Sock.win_send(fd, bytes, bytes.len()))? }
     if std.os.target() is .Linux { return std.os.Libc.write(fd, bytes)? }
     0
 }
 /// How many bytes came; 0 is the end. It waits for the first, unless `nonblock` said not to.
 pub fn read(fd: i32, mut into: [u8]) -> i64 needs { Sock, std.os.Libc } fails { std.os.Errno } {
-    if std.os.target() is .Windows { return checked(Sock.win_recv(fd, mut into, into.len(), 0))? }
+    if !(std.os.target() is .Linux) { return checked(Sock.win_recv(fd, mut into, into.len(), 0))? }
     if std.os.target() is .Linux { return std.os.Libc.read(fd, mut into)? }
     0
 }
 /// The same, and never waits: `EAGAIN` when nothing is there.
 pub fn hear(fd: i32, mut into: [u8]) -> i64 needs { Sock } fails { std.os.Errno } {
-    if std.os.target() is .Windows { return checked(Sock.win_recv(fd, mut into, into.len(), 1))? }
+    if !(std.os.target() is .Linux) { return checked(Sock.win_recv(fd, mut into, into.len(), 1))? }
     if std.os.target() is .Linux { return Sock.recv(fd, mut into, into.len(), 0x40)? }
     0
 }
 /// Waits until one of the first `n` has something, at most `ms` milliseconds; -1 is as long as it takes. An end below 0 is none.
 pub fn wait(mut fds: std.os.PollBatch, n: u64, ms: i32) needs { Sock, std.os.Libc } fails { std.os.Errno } {
-    if std.os.target() is .Windows { let _ = checked_end(Sock.win_wait(mut fds.items, n, ms))? }
+    if !(std.os.target() is .Linux) { let _ = checked_end(Sock.win_wait(mut fds.items, n, ms))? }
     if std.os.target() is .Linux { let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(n), ms)? }
 }
 
 /// The same for a list of any length on Windows. Each has what it waits for in `events`: `POLLIN` or `POLLOUT`.
 pub fn wait_all(mut all: Vec<std.os.PollFd>, ms: i32) needs { Sock } fails { std.os.Errno } {
-    if std.os.target() is .Windows { let n = all.len(); let _ = checked_end(Sock.win_wait(mut all.view_of_mut(), n, ms))? }
+    if !(std.os.target() is .Linux) { let n = all.len(); let _ = checked_end(Sock.win_wait(mut all.view_of_mut(), n, ms))? }
 }
 
 /// Two ends that belong together.
 pub fn pair() -> (i32, i32) needs { Sock, std.os.Libc } fails { std.os.Errno } {
-    if std.os.target() is .Windows {
+    if !(std.os.target() is .Linux) {
         let ends: [i32; 2] = [-1, -1]
         let _ = checked_end(Sock.win_pair(mut ends))?
         return (ends[0], ends[1])
@@ -51,19 +51,19 @@ pub fn pair() -> (i32, i32) needs { Sock, std.os.Libc } fails { std.os.Errno } {
 }
 /// The end of whoever waits at `path`.
 pub fn dial(path: str) -> i32 needs { Sock, std.os.Libc } fails { std.os.Errno } {
-    if std.os.target() is .Windows { let b = std.bytes.of_str(path); return checked_end(Sock.win_dial(b.view_of(), b.len()))? }
+    if !(std.os.target() is .Linux) { let b = std.bytes.of_str(path); return checked_end(Sock.win_dial(b.view_of(), b.len()))? }
     if std.os.target() is .Linux { return std.os.into_raw(std.os.unix_connect(path)?) }
     -1
 }
 /// Waits at `path` for others, at most `many` at a time.
 pub fn door(path: str, many: i32) -> i32 needs { Sock, std.os.Libc } fails { std.os.Errno } {
-    if std.os.target() is .Windows { let b = std.bytes.of_str(path); return checked_end(Sock.win_listen(b.view_of(), b.len(), many))? }
+    if !(std.os.target() is .Linux) { let b = std.bytes.of_str(path); return checked_end(Sock.win_listen(b.view_of(), b.len(), many))? }
     if std.os.target() is .Linux { return std.os.into_raw(std.os.unix_listen(path, many)?) }
     -1
 }
 /// The end of the next one who came to a door.
 pub fn enter(at: i32) -> i32 needs { Sock, std.os.Libc } fails { std.os.Errno } {
-    if std.os.target() is .Windows { return checked_end(Sock.win_accept(at))? }
+    if !(std.os.target() is .Linux) { return checked_end(Sock.win_accept(at))? }
     if std.os.target() is .Linux {
         let own = std.os.from_raw(at)
         let got = try std.os.unix_accept(own)
@@ -74,7 +74,7 @@ pub fn enter(at: i32) -> i32 needs { Sock, std.os.Libc } fails { std.os.Errno } 
 }
 /// Whether the program at the other end is one of the same person.
 pub fn is_mine(fd: i32) -> bool needs { Sock, std.os.Libc } {
-    if std.os.target() is .Windows { return Sock.win_mine(fd) == 1 }
+    if !(std.os.target() is .Linux) { return Sock.win_mine(fd) == 1 }
     if std.os.target() is .Linux {
         let own = std.os.from_raw(fd)
         let peer = try std.os.unix_peer(own)
@@ -104,27 +104,27 @@ pub fn watch(out: i32, dir: str, itself: bool) needs { Sock } { let b = std.byte
 pub fn unwatch(out: i32) needs { Sock } { Sock.win_unwatch(out) }
 /// What `path` names on Windows: 1 a file, 2 a folder, both on a disk of this computer, and the first bytes of it. 0 for all else.
 pub fn look(path: str, mut head: [u8]) -> i32 needs { Sock } {
-    if std.os.target() is .Windows { let b = std.bytes.of_str(path); return Sock.win_look(b.view_of(), b.len(), mut head, head.len()) }
+    if !(std.os.target() is .Linux) { let b = std.bytes.of_str(path); return Sock.win_look(b.view_of(), b.len(), mut head, head.len()) }
     0
 }
 /// This program works only when nothing else on Windows wants to, and never has more memory than `most`.
-pub fn stay_behind(most: u64) needs { Sock } { if std.os.target() is .Windows { Sock.win_behind(most) } }
+pub fn stay_behind(most: u64) needs { Sock } { if !(std.os.target() is .Linux) { Sock.win_behind(most) } }
 
 /// The ends that a program reads and writes when another one of Yobu's has started it to talk with it.
 @derive(Copy)
 pub struct Talk { ear: i32, mouth: i32 }
 pub fn Talk.own() -> Talk needs { Sock } {
-    if std.os.target() is .Windows { let one = given(); return Talk { ear: one, mouth: one } }
+    if !(std.os.target() is .Linux) { let one = given(); return Talk { ear: one, mouth: one } }
     Talk { ear: 0, mouth: 1 }
 }
 /// The same where its standard input is the end for both.
-pub fn Talk.input() -> Talk needs { Sock } { let one = if std.os.target() is .Windows { given() } else { 0i32 }; Talk { ear: one, mouth: one } }
+pub fn Talk.input() -> Talk needs { Sock } { let one = if !(std.os.target() is .Linux) { given() } else { 0i32 }; Talk { ear: one, mouth: one } }
 /// What it hears with, for `wait`.
 pub fn Talk.end(t: Talk) -> i32 { t.ear }
 /// How many bytes came; 0 is the end. Other threads may talk meanwhile.
 pub fn Talk.hear(t: Talk, mut into: [u8]) -> u64 needs { Sock, std.os.Libc } {
     if t.ear < 0 { return 0 }
-    if std.os.target() is .Windows { return std.num.max(Sock.win_recv_beside(t.ear, mut into, into.len()), 0).to_u64() }
+    if !(std.os.target() is .Linux) { return std.num.max(Sock.win_recv_beside(t.ear, mut into, into.len()), 0).to_u64() }
     loop { return (read(t.ear, mut into) catch { std.os.Errno { code } => if code == std.os.EINTR { continue } else { return 0 } }).to_u64() }
 }
 /// False when nobody listens any more.
@@ -133,7 +133,7 @@ pub fn Talk.say(t: Talk, line: str) -> bool needs { Sock, std.os.Libc } { t.give
 pub fn Talk.give(t: Talk, all: [u8]) -> bool needs { Sock, std.os.Libc } {
     let at = 0u64
     while at < all.len() {
-        let went = try { if std.os.target() is .Windows { checked(Sock.win_send_beside(t.mouth, all[at..], all.len() - at))? } else { write(t.mouth, all[at..])? } }
+        let went = try { if !(std.os.target() is .Linux) { checked(Sock.win_send_beside(t.mouth, all[at..], all.len() - at))? } else { write(t.mouth, all[at..])? } }
         match went {
             .Ok(n) => at += n.to_u64()
             .Err(e) => if e.code != std.os.EINTR { return false }

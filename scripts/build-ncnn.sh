@@ -2,7 +2,7 @@
 # Builds the reduced static ncnn that pkg/lens links: only the layers its three models use, fp32,
 # one thread, no Vulkan. Output (git-ignored): pkg/lens/lib/{libncnn,libstdcxxs,libgccehs}.a
 # `build-ncnn.sh windows` builds pkg/lens/lib/windows/ncnn.lib instead, with clang and Microsoft's files, whose folders stand in
-# $INCLUDE as Visual Studio sets it (scripts/build-windows.sh).
+# $INCLUDE as Visual Studio sets it (scripts/build-windows.sh). `build-ncnn.sh mac` builds pkg/lens/lib/libncnn.a on a Mac.
 # Needs curl, cmake, ninja and g++. YOBU_JOBS limits the parallel jobs; YOBU_NCNN_DIR moves the work folder.
 set -euo pipefail
 
@@ -14,14 +14,16 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 work=${YOBU_NCNN_DIR:-$root/build/ncnn}
 lib="$root/pkg/lens/lib" # Blood links libraries only from inside the package
 for_windows=; [[ ${1:-} != windows ]] || { for_windows=1; lib="$lib/windows"; work="$work-windows"; }
-stamp="$lib/.built-$VERSION-$(sha256sum "${BASH_SOURCE[0]}" | cut -c1-16)-$(uname -m)"
+for_mac=; [[ ${1:-} != mac ]] || for_mac=1
+sum() { if [[ $for_mac ]]; then shasum --algorithm 256 "$@"; else sha256sum "$@"; fi; }
+stamp="$lib/.built-$VERSION-$(sum "${BASH_SOURCE[0]}" | cut -c1-16)-$(uname -m)"
 [[ -e $stamp ]] && exit 0
 
 mkdir -p "$work"
 zip="$work/ncnn-$VERSION.zip"
-if ! echo "$SHA256  $zip" | sha256sum --check --status 2>/dev/null; then
+if ! echo "$SHA256  $zip" | sum --check --status 2>/dev/null; then
   curl --fail --silent --show-error --location --proto '=https' --output "$zip.part" "$URL"
-  echo "$SHA256  $zip.part" | sha256sum --check --status || { echo "ncnn source has the wrong checksum" >&2; exit 1; }
+  echo "$SHA256  $zip.part" | sum --check --status || { echo "ncnn source has the wrong checksum" >&2; exit 1; }
   mv "$zip.part" "$zip"
 fi
 rm -rf "$work/src" "$work/obj"
@@ -63,12 +65,16 @@ if [[ $for_windows ]]; then
   how=(-DCMAKE_TOOLCHAIN_FILE="$work/windows.cmake" -DNCNN_SIMPLESTL=ON -DNCNN_AVX=ON -DNCNN_AVX2=ON -DNCNN_FMA=ON -DNCNN_F16C=ON)
 fi
 
+[[ -z $for_mac ]] || how+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0)
+
 cmake -S "$work/src" -B "$work/obj" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   "${how[@]}" "${flags[@]}" >"$work/configure.log" 2>&1 || { tail -n 40 "$work/configure.log" >&2; exit 1; }
-cmake --build "$work/obj" --target ncnn --parallel "${YOBU_JOBS:-$(nproc)}" >"$work/build.log" 2>&1 || { tail -n 40 "$work/build.log" >&2; exit 1; }
+cmake --build "$work/obj" --target ncnn --parallel "${YOBU_JOBS:-$(getconf _NPROCESSORS_ONLN)}" >"$work/build.log" 2>&1 || { tail -n 40 "$work/build.log" >&2; exit 1; }
 
 if [[ $for_windows ]]; then
   cp "$(find "$work/obj/src" -maxdepth 1 -name '*ncnn*.lib' -o -maxdepth 1 -name libncnn.a | head -1)" "$lib/ncnn.lib"
+elif [[ $for_mac ]]; then
+  cp "$work/obj/src/libncnn.a" "$lib/"
 else
   cp "$work/obj/src/libncnn.a" "$lib/"
   # The C++ runtime goes in statically too; renamed so the linker cannot pick the shared one.

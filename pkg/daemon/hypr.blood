@@ -15,7 +15,7 @@ fn hypr(cmd: str) -> std.bytes.Bytes needs { Hypr } {
 }
 
 fn answer_to(cmd: str) -> std.bytes.Bytes needs { Hypr } {
-    if std.os.target() is .Windows { return desk_says(cmd) }
+    if !(std.os.target() is .Linux) { return desk_says(cmd) }
     let got = std.bytes.Bytes.new()
     got.push_str("{}")
     let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return got }
@@ -66,8 +66,8 @@ pub fn active_window() -> Option<Win> needs { Hypr } fails { yobu.base.Fault } {
 
 /// The program that has just copied something. Windows says who that was; elsewhere it is the one in front.
 fn copier() -> Option<Win> needs { Hypr } fails { yobu.base.Fault } {
-    if !(std.os.target() is .Windows) { return active_window()? }
-    parse_window(hypr("j/copier").view_of()) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "Windows did not say who copied this" } }
+    if std.os.target() is .Linux { return active_window()? }
+    parse_window(hypr("j/copier").view_of()) catch { std.json.Bad { .. } => fail yobu.base.Fault { why: "${yobu.base.system()} did not say who copied this" } }
 }
 
 /// What a screenshot may show, by class: the windows on the workspace of the tool, the one used last first, and the one
@@ -142,7 +142,7 @@ fn focus_on(address: str) -> str { "dispatch hl.dsp.focus({ window = \"address:$
 fn to_front(address: str) -> str { "[[BATCH]]${focus_on(address)};dispatch hl.dsp.window.bring_to_top();${focus_on(address)}" }
 
 pub fn focus_window(address: str) -> bool needs { Hypr } {
-    if std.os.target() is .Windows { return Win32.front(window_of(address)) == 1 }
+    if !(std.os.target() is .Linux) { return Win32.front(window_of(address)) == 1 }
     plain_address(address) && said_ok(hypr(to_front(address)))
 }
 
@@ -184,7 +184,7 @@ fn parse_free(raw: [u8], address: str) -> Option<(i64, i64)> fails { std.json.Ba
 /// Yobu's settings. That the pointer goes away from there does not always bring it back. So one request gives it to the window again and
 /// puts the pointer where nothing lies over that: whether the shelf lets go before this or after it, the window has the keyboard then.
 pub fn clear_pointer(address: str) needs { Hypr } {
-    if std.os.target() is .Windows { return }
+    if !(std.os.target() is .Linux) { return }
     if (parse_free(hypr("j/clients").view_of(), address) ?? .None) is .Some((x, y)) { let _ = hypr("[[BATCH]]${focus_on(address)};dispatch hl.dsp.cursor.move({ x = $x, y = $y })") }
 }
 
@@ -211,7 +211,7 @@ pub fn paste_mods(class: str, picture: bool) -> str {
 /// Presses the key with the code `v` in that window. Asked for a V, Hyprland would look it up in the layout in use, or in
 /// the one that was when it first looked, and press it in the first layout, where that key may be a C.
 pub fn paste_into(address: str, mods: str, v: u64) -> bool needs { Hypr } {
-    if std.os.target() is .Windows { return mods != "" && Win32.paste(window_of(address), if mods == "CTRL SHIFT" { 1 } else { 0 }) == 1 }
+    if !(std.os.target() is .Linux) { return mods != "" && Win32.paste(window_of(address), if mods == "CTRL SHIFT" { 1 } else { 0 }) == 1 }
     mods != "" && plain_address(address) && said_ok(hypr("dispatch hl.dsp.send_shortcut({ mods = \"$mods\", key = \"code:$v\", window = \"address:$address\" })"))
 }
 
@@ -247,7 +247,7 @@ pub fn Apps.source(mut a: Apps, class: str) -> yobu.base.Source needs { std.sys.
     if id == "" { return yobu.base.Source {} }
     for k in a.known { if k.0 == id { return k.1.clone() } }
     let s = yobu.base.Source { id: id.clone(), name: friendly(id), icon: id.lower(), confidence: 0.75 }
-    if std.os.target() is .Windows {
+    if !(std.os.target() is .Linux) {
         let (b, name) = (std.bytes.of_str(id), std.bytes.Bytes.new())
         name.resize(4096, 0)
         name.truncate(Win32.name(b.view_of(), b.len(), mut name.slice_mut(0, 4096), 4096).to_u64())

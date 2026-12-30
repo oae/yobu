@@ -3,18 +3,22 @@
 # the image for this processor alone. Then it writes pkg/base/shipped.blood: which they are, and the digest of each. `yobu` holds that
 # list, and only `yobu` can build plugins and make it, so there is another one for this in build/stage, which was built with the list as
 # it was before. Run it before `blood check`: without the file nothing compiles. scripts/build.sh does it, too.
+# `build-plugins.sh mac` makes them for a Mac with Apple's chip instead, in build/mac/plugins, and the list in build/mac/shipped.blood.
+# scripts/build-mac.sh takes them from there.
 set -eu
 cd "$(dirname "$0")/.."
 
 export BLOOD_QUERY_V2_COLD=1 BLOOD_TOOLCHAIN_AUTO=0
 command -v blood >/dev/null 2>&1 || PATH="$HOME/.blood/bin:$PATH"
-list=pkg/base/shipped.blood
+list=pkg/base/shipped.blood out=build/plugins
 stage=build/stage/yobu
 new=$(mktemp)
 trap 'rm -f "$new"' EXIT
 
-# The digests are the arguments: NAME DIGEST NAME DIGEST ...
+# The digests are the arguments behind the file: NAME DIGEST NAME DIGEST ...
 write() {
+    to=$1
+    shift
     {
         printf '%s\n' '/// The plugins that come with Yobu: the folder of each in plugins/ beside the programs, and its digest (`digest_of`).' \
             '/// Written by scripts/build-plugins.sh.' 'namespace yobu.base' ''
@@ -26,9 +30,9 @@ write() {
         printf ']\n'
     } >"$new"
     # The time of a file that stays the same stays, too: nothing is built again because of it.
-    cmp -s "$new" "$list" || cp "$new" "$list"
+    cmp -s "$new" "$to" || cp "$new" "$to"
 }
-[ -e "$list" ] || write
+[ -e "$list" ] || write "$list"
 
 if [ ! -x "$stage" ] || [ -n "$(find pkg/base pkg/wire pkg/store pkg/daemon pkg/plug kit plugins workspace.blood -newer "$stage" ! -path "$list" | head -n 1)" ]; then
     blood pkg fetch
@@ -39,26 +43,31 @@ if [ ! -x "$stage" ] || [ -n "$(find pkg/base pkg/wire pkg/store pkg/daemon pkg/
     blood build yobu.daemon.main -o "$stage"
 fi
 
+if [ "${1-}" = mac ]; then
+    list=build/mac/shipped.blood out=build/mac/plugins
+    mkdir -p build/mac
+fi
 # An older build made a link of it.
-rm -rf build/plugins
-cp -r assets/plugins build/plugins
-case $(uname -m) in aarch64) other=x64 ;; *) other=arm64 ;; esac
+rm -rf "$out"
+cp -r assets/plugins "$out"
+case ${1-}$(uname -m) in mac* | aarch64) cpu=arm64 other=x64 ;; *) cpu=x64 other=arm64 ;; esac
 for plugin in plugins/*; do
     made=build/stage/$plugin
-    if [ ! -d "$made" ]; then
+    # An older build left one image away.
+    if [ ! -e "$made/$cpu.img" ] || [ ! -e "$made/$other.img" ]; then
         # Whoever stops it halfway gets it built again.
-        rm -rf "$made.new"
+        rm -rf "$made.new" "$made"
         "$stage" plugin build "$plugin" --to "$made.new"
-        rm "$made.new/$other.img"
         mv "$made.new" "$made"
     fi
-    cp -r "$made" build/plugins/
+    cp -r "$made" "$out/"
+    rm "$out/${plugin##*/}/$other.img"
 done
 
 # The lists first: in this order they get their places in a new history, and an older one has them already.
 set --
 for plugin in assets/plugins/* plugins/*; do
-    digest=$("$stage" plugin digest "build/plugins/${plugin##*/}")
+    digest=$("$stage" plugin digest "$out/${plugin##*/}")
     set -- "$@" "${plugin##*/}" "$digest"
 done
-write "$@"
+write "$list" "$@"

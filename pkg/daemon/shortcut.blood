@@ -48,11 +48,11 @@ fn keep_accepted(path: str, line: str) needs { Sys } fails { yobu.base.Fault } {
     yobu.base.secure_dir(yobu.base.state_dir())?
     yobu.base.write_private(path, line)?
 }
-fn taken_by(who: str, k: yobu.base.Keys) -> str { "${k.name()} is taken by $who. Choose other keys." }
+fn taken_by(who: str, k: yobu.base.Keys) -> str { "${yobu.base.shown_keys(k.name())} is taken by $who. Choose other keys." }
 
 /// The keys that call the shelf now, "" when none do or nobody can say.
 fn keys_now() -> str needs { Hypr } {
-    if std.os.target() is .Windows {
+    if !(std.os.target() is .Linux) {
         let got = std.bytes.Bytes.new()
         got.resize(64, 0)
         let n = Win32.keys_now(mut got.slice_mut(0, 64), 64)
@@ -66,16 +66,16 @@ fn keys_now() -> str needs { Hypr } {
 
 /// Has these keys call the shelf from now on, the usual ones for "". Returns why not, or "".
 fn take_keys(want: str) -> str needs { Sys } {
-    if std.os.target() is .Windows {
+    if !(std.os.target() is .Linux) {
         // Next to Windows' own Win+V: Win+Shift+V leads to its notifications and is never given out.
-        let tries: Vec<str> = if want == "" { ["Win+Alt+V", "Ctrl+Alt+V"] } else { [want.clone()] }
+        let tries: Vec<str> = if want != "" { [want.clone()] } else if std.os.target() is .MacOs { [yobu.base.usual_keys()] } else { ["Win+Alt+V", "Ctrl+Alt+V"] }
         for text in tries {
             let .Some(k) = yobu.base.Keys.of(text) else { continue }
             let name = std.bytes.of_str(k.name())
             if Win32.keys(k.held, windows_key(k.sym), name.view_of(), name.len()) == 1 { return "" }
         }
         // Without any it still opens from its icon.
-        return if want == "" { "" } else if yobu.base.Keys.of(want) is .Some(k) { taken_by("Windows or another program", k) } else { "invalid request" }
+        return if want == "" { "" } else if yobu.base.Keys.of(want) is .Some(k) { taken_by("${yobu.base.system()} or another program", k) } else { "invalid request" }
     }
     let .Some(k) = yobu.base.Keys.of(if want == "" { yobu.base.usual_keys() } else { want.clone() }) else { return "invalid request" }
     let there = parse_bound(hypr("j/binds").view_of()) catch { std.json.Bad { .. } => return "Hyprland did not answer. Without it, choose the keys in the settings of your desktop." }
@@ -102,8 +102,10 @@ fn take_keys(want: str) -> str needs { Sys } {
     ""
 }
 
-/// Windows' own number of a key. That of a sign depends on the keyboard: `desk.cpp` finds it, for numbers from 0x100 on.
+/// Windows' own number of a key. That of a sign depends on the keyboard: `desk.cpp` finds it, for numbers from 0x100 on. On the
+/// Mac `desk.mm` finds all of them.
 fn windows_key(sym: u32) -> u32 {
+    if std.os.target() is .MacOs { return sym }
     if sym >= 0x61 && sym <= 0x7a { return sym - 32 }
     if yobu.base.is_sign(sym) { return 0x100 + sym }
     if sym >= 0xffbe && sym < 0xffbe + 24 { return sym - 0xffbe + 0x70 }

@@ -28,18 +28,31 @@ const HELP: str = """
     """
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    if std.os.target() is .MacOs { provide { First } { First.wait() }; return 1 }
     provide {
         yobu.wire.Sock, yobu.base.Posix, yobu.store.Sqlite, Win32, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, std.sys.Poll.Live
         std.sys.Signals.Live, Kit
-    } {
-        let words = std.os.args()
-        // The settings portal does not answer a locked program. This one holds nothing to lock up.
-        if words.is_empty() || words[0] != ASK_PORTAL { yobu.base.lock_down() }
-        std.sys.Process.ignore_sigpipe()
-        match try command(move words) {
-            .Ok(code) => code
-            .Err(f) => { say(f.why); 1 }
-        }
+    } { begin() }
+}
+/// The Mac takes what looks after its clipboard only from the thread that a program begins with. So that one waits until there is
+/// something to do, and all else runs on another (`native/desk.mm`).
+extern service First { @target(os: "macos") priv fn wait() = "yobu_first_thread" }
+@target(os: "macos")
+@c_fn("yobu_main_beside")
+priv fn second_thread() -> i32 {
+    provide {
+        std.sys.Host, yobu.wire.Sock, yobu.base.Posix, yobu.store.Sqlite, Win32, std.Unsafe, std.os.Libc, std.os.FdAtSys, std.sys.ProcSys, Kit
+    } { begin().to_i32() }
+}
+
+fn begin() -> u8 needs { Sys, std.sys.Signals, Kit } {
+    let words = std.os.args()
+    // The settings portal does not answer a locked program. This one holds nothing to lock up.
+    if words.is_empty() || words[0] != ASK_PORTAL { yobu.base.lock_down() }
+    std.sys.Process.ignore_sigpipe()
+    match try command(move words) {
+        .Ok(code) => code
+        .Err(f) => { say(f.why); 1 }
     }
 }
 
@@ -92,7 +105,11 @@ fn covered(line: str) -> str fails { std.json.Bad } {
 }
 
 fn command(move a: Vec<str>) -> u8 needs { Sys, std.sys.Signals, Kit } fails { yobu.base.Fault } {
-    if a.is_empty() { return usage() }
+    if a.is_empty() {
+        // Finder opens the application like this.
+        if std.os.target() is .MacOs && Win32.opened() == 1 { yobu.wire.leave(yobu.wire.start([yobu.base.sibling("yobu-shelf"), "open"], -1) catch { std.os.Errno { .. } => return 1 }, false); return 0 }
+        return usage()
+    }
     if a[0] == ASK_PORTAL { ask_portal(a.len() == 2 && a[1] == START); return 0 }
     if a[0] == "theme" { return theme(move a)? }
     let text = option(mut a, "query") ?? ""
@@ -155,7 +172,7 @@ fn field_of(json: str, name: str) -> str fails { yobu.base.Fault } {
 
 /// The daemon hands the address back: a browser started from its sandbox could not run.
 fn open_link(answer: str) needs { std.sys.Process, Win32 } fails { yobu.base.Fault } {
-    if std.os.target() is .Windows {
+    if !(std.os.target() is .Linux) {
         let b = std.bytes.of_str(field_of(answer, "url")?)
         if Win32.open(b.view_of(), b.len()) != 1 { fail fault("unable to open the link with the default browser") }
         return
@@ -199,12 +216,12 @@ fn ui_config() needs { Sys } fails { yobu.base.Fault } {
 /// would disturb it.
 fn doctor() -> u8 needs { Sys } fails { yobu.base.Fault } {
     let whole = true
-    if !std.os.windows() { for tool in ["curl", "xdg-open"] { if !line(tool, std.sys.which(tool, .BinaryOnly) is .Some(_)) { whole = false } } }
+    if std.os.linux() { for tool in ["curl", "xdg-open"] { if !line(tool, std.sys.which(tool, .BinaryOnly) is .Some(_)) { whole = false } } }
     for part in ["yobu-shelf", "yobu-lens", "yobu-link", "yobu-plug"] { if !line(part, std.sys.Fs.exists(yobu.base.sibling(part)) ?? false) { whole = false } }
     let status = yobu.base.ask("status", .None) ?? ""
     let warning = std.json.Cursor.new(status).str_or("warning", "") ?? ""
     if status == "" { whole = line("daemon", false) } else {
-        print("${if std.os.windows() { "credentials   " } else { "secret-service" }} ${if warning.starts_with("Secret Service") { "unavailable" } else { "ok" }}")
+        print("${if std.os.windows() { "credentials   " } else if std.os.linux() { "secret-service" } else { "keychain      " }} ${if warning.starts_with("Secret Service") { "unavailable" } else { "ok" }}")
         print("storage      ${if warning != "" { warning } else { "SQLCipher" }}")
     }
     let size: u64 = match try std.sys.Fs.stat(database_path()) { .Ok(st) => st.len, .Err(_) => 0 }

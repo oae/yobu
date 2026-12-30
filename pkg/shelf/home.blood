@@ -3,11 +3,12 @@
 namespace yobu.shelf
 
 extern service Home {
-    @target(os: "windows") priv fn stop() = "yobu_home_stop"
-    @target(os: "windows") priv fn follow() = "yobu_home_follow"
-    @target(os: "windows") priv fn add(@ptr version: [u8], n: u64) -> i32 = "yobu_home_add"
-    @target(os: "windows") priv fn remove() = "yobu_home_remove"
-    @target(os: "windows") priv fn front() = "yobu_home_front"
+    @target(os: "windows", os: "macos") priv fn stop() = "yobu_home_stop"
+    @target(os: "windows", os: "macos") priv fn follow() = "yobu_home_follow"
+    @target(os: "windows", os: "macos") priv fn add(@ptr version: [u8], n: u64) -> i32 = "yobu_home_add"
+    @target(os: "windows", os: "macos") priv fn remove() = "yobu_home_remove"
+    @target(os: "windows", os: "macos") priv fn front() = "yobu_home_front"
+    @target(os: "macos") priv fn begin() -> i32 = "yobu_home_begin"
 }
 
 /// So long the daemon may take until it answers, in steps of 50 ms.
@@ -15,10 +16,15 @@ const ANSWER_STEPS: u64 = 200
 
 /// `start`: when the person signs in. `open`: from the Start menu. `install`: these files are new here. `uninstall`: they are to go.
 fn settle(what: str) -> u8 needs { Home, yobu.wire.Sock, yobu.base.Posix, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
-    if std.os.target() is .Windows {
+    if !(std.os.target() is .Linux) {
         match what {
             "start" => { Home.follow(); return if start_daemon() { 0 } else { 1 } }
-            "open" => { Home.follow(); return if open_shelf() { 0 } else { 1 } }
+            "open" => {
+                Home.follow()
+                // There is no installer there: who opens it for the first time has just put it in its place.
+                if std.os.target() is .MacOs { let _: Option<()> = try first_settings() }
+                return if open_shelf() { 0 } else { 1 }
+            }
             "install" => {
                 Home.stop()
                 let ready: Option<()> = try first_settings()
@@ -36,17 +42,18 @@ fn settle(what: str) -> u8 needs { Home, yobu.wire.Sock, yobu.base.Posix, std.os
 fn first_settings() needs { yobu.base.Posix, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { yobu.base.Fault, std.sys.IoError } {
     let path = yobu.base.config_path()
     if std.sys.Fs.exists(path)? { return }
-    let usual = std.sys.Fs.read_regular_bounded("${std.path.parent(yobu.base.sibling("yobu")) ?? ""}/settings/config.toml", 65536)?
+    let usual = std.sys.Fs.read_regular_bounded(if std.os.target() is .MacOs { yobu.base.sibling("settings/config.toml") } else { "${std.path.parent(yobu.base.sibling("yobu")) ?? ""}/settings/config.toml" }, 65536)?
     yobu.base.secure_dir(yobu.base.config_dir())?
     yobu.base.write_private(path, usual.view_of())?
 }
-fn start_daemon() -> bool needs { yobu.wire.Sock, std.sys.Fs, std.sys.Process } {
+fn start_daemon() -> bool needs { Home, yobu.wire.Sock, std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .MacOs { return Home.begin() == 1 }
     let went = yobu.wire.start([yobu.base.sibling("yobu"), "daemon"], -1) catch { std.os.Errno { .. } => return false }
     yobu.wire.leave(went, false)
     true
 }
 fn open_shelf() -> bool needs { Home, yobu.wire.Sock, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if std.os.target() is .Windows { Home.front() }
+    if !(std.os.target() is .Linux) { Home.front() }
     if (try yobu.base.ask("show", .None)) is .Ok(_) { return true }
     if !start_daemon() { return false }
     for _ in 0..ANSWER_STEPS {

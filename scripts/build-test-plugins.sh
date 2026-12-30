@@ -34,3 +34,4 @@ hostile hostile
 # Its first instruction makes a file.
 hostile first '-DFIRST="/tmp/made-by-a-plugin"'
 hostile registers -DREGISTERS
+hostile mac -DMAC
