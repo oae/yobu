@@ -11,7 +11,8 @@ namespace yobu.store
 /// and the second tells the same of a clip by its id: the search judges its matches with it.
 ///
 /// `clips.sensitive` says what was known when a clip came. The end of a long text is judged later, and to change that number
-/// then would walk and write the whole payload too. So a clip is also covered while it is in `clip_covered`: with `found` 0
+/// then would walk and write the whole payload too. `found` 2: somebody hid it, and that can be taken back.
+/// So a clip is also covered while it is in `clip_covered`: with `found` 0
 /// because its text is not judged to the end, with 1 because there is a secret in it. Nobody may ask for only one of the two.
 const SCHEMA: str = """
     PRAGMA foreign_keys=ON;
@@ -1005,6 +1006,28 @@ pub fn Store.cover(mut s: Store, id: i64) needs { Sqlite } fails { yobu.base.Fau
         let _ = s.db.run("INSERT OR REPLACE INTO clip_covered SELECT id,1 FROM clips INDEXED BY clips_meta_idx WHERE id=?1", [id])?
         let _ = s.db.run("DELETE FROM clip_vision WHERE clip_id=?1", [id])?
     }?
+}
+
+/// Covers a clip that is no secret, because somebody wants that. As with a secret nothing of an analysis stays, and no search
+/// finds it.
+pub fn Store.put_away(mut s: Store, id: i64) needs { Sqlite } fails { yobu.base.Fault } {
+    s.db.put_down()
+    s.db.whole<()>() {
+        let _ = s.db.run("INSERT INTO clip_covered SELECT id,2 FROM clips INDEXED BY clips_meta_idx WHERE id=?1 AND sensitive=0 ON CONFLICT(clip_id) DO UPDATE SET found=2 WHERE found=0", [id])?
+        let _ = s.db.run("DELETE FROM clip_vision WHERE clip_id=?1", [id])?
+    }?
+}
+/// Takes that back, never for a secret. A text is judged from its start then, because nobody did while it was covered, and stays
+/// covered until `harmless` says so: this answers its kind, or "" when nothing was to be taken back.
+pub fn Store.bring_back(mut s: Store, id: i64) -> str needs { Sqlite } fails { yobu.base.Fault } {
+    s.db.put_down()
+    let st = s.db.with("SELECT c.kind FROM clip_covered v CROSS JOIN clips c ON c.id=v.clip_id WHERE v.clip_id=?1 AND v.found=2", [id])?
+    defer Stmt.close(move st)
+    if !st.step()? { return "" }
+    let kind = st.text_at(0)
+    let _ = st.step()?
+    let _ = s.db.run(if kind == "image" || kind == "file" { "DELETE FROM clip_covered WHERE clip_id=?1" } else { "UPDATE clip_covered SET found=0 WHERE clip_id=?1" }, [id])?
+    kind
 }
 
 /// The clips with text in them that are not known as secrets, unless `detector` has gone through them before. The

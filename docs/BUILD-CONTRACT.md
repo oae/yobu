@@ -745,6 +745,7 @@ Store.vision_reindex(s, files: bool, now) -> u64, Store.vision_cancel(s, all: bo
 Store.waiting(s) -> Vec<i64>                        // clips whose text is not judged to its end: covered until `harmless` or `cover`
 Store.unjudged(s, detector: i64) -> Option<Vec<i64>>  // clips an older detector has seen; none once Store.judged(s, detector)
 Store.words(mut s, id, at: u64, most: u64) -> Vec<u8>, Store.plain(s, id) -> bool   // a piece of its text; whether it is there and no secret
+Store.put_away(mut s, id), Store.bring_back(mut s, id) -> str   // covered without being a secret, and that taken back: its kind
 Store.harmless(mut s, id) -> i64, Store.cover(mut s, id)   // what the rest of its text is; when it was copied, if its language is worth a look
 Store.counts(s) -> Counts { items: u64, bytes: u64 }
 Store.sound(s) -> bool, Store.trial(s, now), Store.again(mut s), Store.afresh(mut s), Store.leave(mut s)
@@ -804,7 +805,9 @@ next attempt is ten minutes later; otherwise, or when `App.surely` still cannot 
 A clip is hidden if `clips.sensitive` is set **or** its id is in `clip_covered`: every new SQL that tells secrets apart has to
 ask for both. The second is for what is known only after a clip came, because changing its own row walks and writes the whole
 content, 15 ms for 4 MB. No search finds or counts a hidden clip (`PLAIN` in `search.blood`), so that nobody can guess at it; the
-history with nothing typed has it. Whoever hands the text of a clip to a plugin or looks its link up asks `Store.plain` right before.
+history with nothing typed has it. `clip_covered.found` says why: 0, a long text that is not judged to its end; 1, a secret; 2, put
+away by hand, which alone can be taken back (`Store.put_away`, `Store.bring_back`, the actions `hide` and `unhide`,
+`metadata.away` on the card). Whoever hands the text of a clip to a plugin or looks its link up asks `Store.plain` right before.
 `App.rescan` judges long texts in pieces (`piece_sensitive`, `next_piece`), new ones back to back, the history with a tenth
 of the time. When a page of `clip_covered` is damaged nobody knows what it covered: every text waits again then, and a
 picture without a result stays covered.

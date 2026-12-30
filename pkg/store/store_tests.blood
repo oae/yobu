@@ -1047,6 +1047,46 @@ test "what only `clip_covered` hides is hidden for all who ask for a clip" {
     }
 }
 
+fn card_of(s: Store, id: i64) -> yobu.base.Item needs { Sqlite } fails { yobu.base.Fault } {
+    for i in s.query("", "", 99, 99)? { if i.id == "$id" { return i.clone() } }
+    fail yobu.base.Fault { why: "gone" }
+}
+test "what somebody hides is hidden for all who ask, and can be taken back" {
+    provide { Sqlite } {
+        let s = Store.memory("")?
+        defer Store.close(move s)
+        let cfg = yobu.base.Config {}
+        // By hand: a text, a long one that is judged, one that is not yet, and a picture with words.
+        let note = add(mut s, text("a lantern"), 1)?
+        let long = s.insert(text("lantern ".repeat(9000)), cfg, 2)?.id
+        assert s.harmless(long)? == 2
+        let waits = s.insert(text("pier ".repeat(9000)), cfg, 3)?.id
+        let sheet = add(mut s, image("made up"), 4)?
+        assert s.vision_enqueue(sheet, "capture", 5)? && s.vision_next(0)? is .Some(_) && s.vision_finish(result(sheet, 4, "lantern", []), 5)?
+        assert s.tally("lantern", "", 9, true)? == 3
+        for id in [note, long, waits, sheet] {
+            s.put_away(id)?
+            s.put_away(id)?
+            assert covered(s, id) && !s.plain(id)? && card_of(s, id)?.sensitive && card_of(s, id)?.metadata.away == .Some(true) && !s.vision_enqueue(id, "manual", 5)?
+        }
+        // Nothing finds one, nobody judges one, and that a text was not judged yet does not show it.
+        assert s.tally("lantern", "", 9, true)? == 0 && s.query("pier", "", 9, 9)?.is_empty() && s.waiting()?.is_empty() && s.harmless(waits)? == 0 && covered(s, waits)
+        // Copied again it stays.
+        assert add(mut s, text("a lantern"), 6)? == note && covered(s, note)
+        // A text is judged before it shows, a picture shows at once and has to be read anew.
+        assert s.bring_back(note)? == "text" && s.bring_back(waits)? == "text" && s.waiting()? == [note, waits] && card_of(s, note)?.metadata.away is .None && covered(s, note)
+        assert s.harmless(note)? == 6 && !covered(s, note) && s.tally("lantern", "", 9, true)? == 1
+        assert s.bring_back(sheet)? == "image" && !covered(s, sheet) && s.tally("lantern", "", 9, true)? == 1 && s.vision_enqueue(sheet, "manual", 7)?
+        // A secret never: neither one of its own, nor one that was found later, also not when somebody hid it before or after.
+        let own = add(mut s, yobu.base.Capture { sensitive: true, ..text("password: otterword77") }, 7)?
+        s.put_away(own)?
+        s.cover(waits)?
+        s.put_away(waits)?
+        for id in [own, waits, note, 99] { assert s.bring_back(id)? == "" }
+        assert covered(s, own) && covered(s, waits) && card_of(s, own)?.metadata.away is .None && card_of(s, waits)?.metadata.away is .None
+    }
+}
+
 /// The query of the older program on the same rows. It left the order within a second open, and put what it found in the order of a rank.
 fn today(s: Store, query: str, limit: i64, now: i64) -> Vec<str> needs { Sqlite } fails { yobu.base.Fault } {
     let columns = "c.id,c.mime,c.kind,c.title,c.preview,c.size,c.created_at,c.source_id,c.source_name,c.source_icon,c.source_confidence,c.favorite,c.sensitive,c.placeholder,cc.language"

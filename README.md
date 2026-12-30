@@ -26,6 +26,7 @@ These are screenshots of the program itself in Hyprland, with made-up clips.
   or satty is called one and carries the application below that tool.
 - Skips password managers, and whatever a program marks as not to be stored, as KeePassXC, 1Password and Bitwarden do
   with passwords, and Firefox and Chromium with those and with every copy from a private window.
+- Hides what looks like a secret and what you hide yourself: covered on the shelf, and not found by a search.
 - Turns anything too large into a placeholder that expires after 24 hours.
 - Has every emoji beside the clipboard, found by name in English and Turkish (the cards show the English one), and takes
   [lists of your own](docs/LISTS.md): signs, snippets, whatever you paste often. Yobu asks before it uses one, and nothing
@@ -110,7 +111,8 @@ yobu vision status
 
 `Super+Shift+V` opens the shelf, and the settings take other keys for it (General, Shortcut). It is Hyprland's global
 shortcut `yobu:toggle`, and `yobu toggle` does the same from a script or in another desktop. Arrows move across cards, typing searches, Enter or a click pastes, Tab
-switches between cards and search, Ctrl+Tab cycles types, Ctrl+S toggles favourite, Ctrl+H shows or covers a secret,
+switches between cards and search, Ctrl+Tab cycles types, Ctrl+S toggles favourite, Ctrl+H hides the chosen clip and shows a hidden one
+(Ctrl+Shift+H then shows it for good),
 Ctrl+C copies the chosen card, Alt switches favourites and all, Delete removes the item (while a search is typed, only
 with the cursor at its end) and Ctrl+Z brings it back within five seconds, Ctrl+1 to 9 pastes one of the first nine
 cards, Ctrl+Enter or Ctrl+click opens a link, or uses a theme. The icons before the search are what can fill the

@@ -196,6 +196,8 @@ plugins are all plausible.
   search, scrolling it away, 30 seconds or closing the shelf covers it again, closing also deletes its preview, and
   showing never marks the item as harmless. Covering guards against onlookers and screen sharing, not against programs
   of the same user: the text is in the shelf's memory.
+- What is no secret can be covered by hand (Hide on the card, or Ctrl+H), and stays so when it is copied again. Unlike a secret
+  such a clip can be shown for good (Ctrl+Shift+H while it is shown). Its text is judged for secrets before it shows.
 - A search neither finds nor counts a covered clip, so nobody at the open shelf can guess what it says word by word. It is
   in the history, and under its kind, when nothing is typed.
 - A sensitive item goes back to the clipboard with the `x-kde-passwordManagerHint` type, so that other clipboard
