@@ -9,6 +9,7 @@ BESIDE, STARTS = "/tmp/beside", "/tmp/plug-starts"
 
 
 def test(t):
+    allow.MINE, allow.KEPT = t.HOME + "/.config/yobu/plugins", t.HOME + "/.local/share/yobu/plugins"
     apps.world(t)
     before = os.path.getsize("/tmp/daemon.log")
     whole = watched(t)

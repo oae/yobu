@@ -3,7 +3,7 @@ import os, random, time
 import allow, systemd
 
 NAME, ODD = "yobu/app.yobu.text-tools", "folder/dev.sample.odd"
-NOTHING, GONE, COVERED = "Nothing can be done with this text.", "This result is not there any more.", "This clip is hidden, so no plugin gets it."
+NOTHING, GONE, COVERED, CHANGED = "Nothing can be done with this text.", "This result is not there any more.", "This clip is hidden, so no plugin gets it.", "This plugin changed. Look again."
 MARKER = "marmalade-in-a-marker"
 LINK = "https://page.test/made?day=sunday&utm_source=mail"
 
@@ -14,6 +14,11 @@ def test(t):
     daemon = t.start_daemon()
     shelf = t.Shelf()
     shelf.seen = {i["id"] for i in shelf.items(limit=1000)}
+    before_us = set(shelf.seen)
+    # A favourite would stand before the newest.
+    stars = [i["id"] for i in shelf.items(limit=1000) if i["favorite"]]
+    for id in stars:
+        shelf.act(id, "unfavorite")
     ours = yes(t, shelf)
     odd = stranger(t, shelf)
     for part in (tools, only_what_fits, answers, links, secrets, let_go):
@@ -28,8 +33,10 @@ def test(t):
     again = {i["id"]: i for i in shelf.with_word("page.test/made")}
     t.ok("the marks are there after a restart", links_after_a_restart != [] and all(again[i["id"]]["metadata"] == i["metadata"] for i in links_after_a_restart), again)
     for i in shelf.items(limit=1000):
-        if i["id"] not in shelf.seen or i["metadata"].get("made"):
+        if i["id"] not in before_us:
             shelf.act(i["id"], "delete")
+    for id in stars:
+        shelf.act(id, "favorite")
     allow.clean()
     shelf.close()
     t.stop(daemon)
@@ -239,7 +246,7 @@ def let_go(t, shelf, ours, odd, daemon):
     run, _, _ = made(shelf, ours, note, "large")
     r = allow.rows(shelf)["Text tools"]
     shelf.ask("plugin_switch", plugin=r["plugin"], turn=r["turn"], active=False)
-    t.ok("nor does a plugin that was switched off since", shelf.refused("run_end", run=run, action="copy") == GONE and shelf.ask("sources")["tools"] == [x for x in shelf.ask("sources")["tools"] if x["title"] == "Odd"])
+    t.ok("nor does a plugin that was switched off since", shelf.refused("run_end", run=run, action="copy") == CHANGED and shelf.ask("sources")["tools"] == [x for x in shelf.ask("sources")["tools"] if x["title"] == "Odd"])
     r = allow.rows(shelf)["Text tools"]
     shelf.ask("plugin_switch", plugin=r["plugin"], turn=r["turn"], active=True)
     r = allow.rows(shelf)["Text tools"]
