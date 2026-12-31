@@ -160,6 +160,34 @@ fn enough(text: [u8]) -> f32 {
     if gap { 0.9 } else { 2.0 }
 }
 
+/// Whether it has what a file of this language cannot be without. A list of plain words is a list of files to ignore for the
+/// model, and a column of numbers a table: it is very sure of both.
+fn has_signs(label: u64, text: [u8]) -> bool {
+    if label == 32 {
+        for b in text { if b == ',' || b == ';' || b == '|' || b == '\t' { return true } }
+        return false
+    }
+    if label != 75 { return true }
+    let i: u64 = 0
+    while i < text.len() {
+        let from = i
+        let slashes: u64 = 0
+        while i < text.len() && text[i] != '\n' {
+            if text[i] == '*' { return true }
+            if text[i] == '/' { slashes += 1 }
+            i += 1
+        }
+        let to = i
+        while to > from && blank(text[to - 1]) { to -= 1 }
+        i += 1
+        if to < from + 2 { continue }
+        // `.env`, `!keep`, `dist/`, and `/build` but not `/etc/hosts`: that is a path.
+        let first = text[from]
+        if first == '.' || first == '!' || text[to - 1] == '/' || first == '/' && slashes == 1 { return true }
+    }
+    false
+}
+
 /// The language of `text` and how sure the model is, or `.None` when it is not code.
 /// `text` is the clip, or its first and last KiB when it is longer than two.
 pub fn language(weights: [f32], text: [u8]) -> Option<(str, f32)> {
@@ -175,7 +203,7 @@ pub fn language(weights: [f32], text: [u8]) -> Option<(str, f32)> {
     let (best, p) = infer(weights, input)
     let least = std.f32.max(threshold(best), enough(text[from..to]))
     for known in CODE {
-        if known.0 == best && p >= least { return .Some((known.1.clone(), std.num.clamp(p, 0.0, 1.0))) }
+        if known.0 == best && p >= least && has_signs(best, text[from..to]) { return .Some((known.1.clone(), std.num.clamp(p, 0.0, 1.0))) }
     }
     .None
 }
