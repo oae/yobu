@@ -743,7 +743,7 @@ Store.memory(why: str) -> Store                     // no key: in-memory, `why` 
 Store.close(move s)
 Store.memory_only(s) -> bool, Store.warning(s) -> Option<str>
 Store.insert(mut s, c: Capture, cfg: Config, now: i64) -> Inserted { id: i64, fresh: bool, rest: u64 }   // dedupe, then retention if fresh; a text is judged up to `rest`, 0 is all that is needed; c.theme comes back as metadata.theme
-Store.look(s, query: str, kind: str, limit: u64, now: i64, images: bool) -> Vec<Item>   // complete items: actions, icons, prettified code preview; without `images` nothing that was read in pictures
+Store.look(s, query: str, kind: str, limit: u64, now: i64, images: bool) -> Vec<Item>   // complete items: actions, icons, the beginning of the text as it was copied; without `images` nothing that was read in pictures
 Store.query(..)                                     // the same with `images`
 Store.tally(s, query, kind, now, images) -> u64     // how many `look` finds, 1000 also when there are more
 Store.kinds(s) -> Vec<str>                          // the kinds that there are clips of, and `favorite`

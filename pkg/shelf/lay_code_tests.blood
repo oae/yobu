@@ -11,14 +11,26 @@ test "code on a card: shared indent, tabs, blank runs, JSON and the length limit
         ("{\"b\":[1,2.50,{}],\"a\":[ ],\"b\":1e3}", "{\n  \"b\": [\n    1,\n    2.50,\n    {}\n  ],\n  \"a\": [],\n  \"b\": 1e3\n}")
         // The beginning of a long one.
         ("{\"name\":", "{\n  \"name\": "), ("[\"a\\\"b , c\",1e3,tr…", "[\n  \"a\\\"b , c\",\n  1e3,\n  tr…"), ("[\"a\\", "[\n  \"a\\"), ("{\"a\":\"x…", "{\n  \"a\": \"x…")
+        ("[ -1,0.5,2E+3,-…", "[\n  -1,\n  0.5,\n  2E+3,\n  -…"), ("[1.…", "[\n  1.…"), ("[1e…", "[\n  1e…")
         ("42", "42"), ("", ""), ("…", "…"), (" \t \n\n", ""), ("a\tb", "a   b"), ("  ş\n    x  \n", "ş\n  x")
     ] { assert pretty_code(from) == to && (from.contains("\r") || without_spaces(from) == without_spaces(to)) }
-    assert pretty_code("😀".repeat(1300)) == "${"😀".repeat(1199)}…"
-    assert pretty_code("[".repeat(5000)).ends_with("…") && pretty_code("[${"1,".repeat(2000)}2]").ends_with("…")
+    assert bounded(pretty_code("😀".repeat(1300))) == "${"😀".repeat(1199)}…"
+    assert pretty_code("[".repeat(5000)) == "[".repeat(5000)
+    let deep = pretty_code("${"[".repeat(128)}${"1,".repeat(500)}…")
+    assert deep.ends_with("…") && deep.len() > LAID && deep.len() < LAID + 400
+}
+
+test "code on a card: what is searched for stands far behind in JSON of one line" {
+    let rows = ""
+    for i in 0..100 { rows.push("{\"id\":$i,\"n\":\"w$i\"},") }
+    let clip = "[${rows[0..1198]}…"
+    let laid = pretty_code(clip)
+    assert clip.contains("w50\"") && laid.contains("\"n\": \"w50\"") && !bounded(laid).contains("w50") && laid.ends_with("…")
+    assert line_about(laid, "w50", true).contains("w50")
 }
 
 test "code on a card: what is not JSON keeps its spaces" {
     for s in [
-        "{ rm -rf / tmp; }", "[ -f a ] && rm b", "{ a: 1 }", "[1, 2,, 3]", "{\"a\" 1}", "[1 2]", "[true  false]", "[1] [2]", "{\"a\": 1}  x", "[1, 2)", "[a…", "{\"a\": [1}", "[nulll]", "[tru, 1]"
+        "{ rm -rf / tmp; }", "[ -f a ] && rm b", "{ a: 1 }", "[1, 2,, 3]", "{\"a\" 1}", "[1 2]", "[true  false]", "[1] [2]", "{\"a\": 1}  x", "[1, 2)", "[a…", "{\"a\": [1}", "[nulll]", "[tru, 1]", "[2024-12-31, 2025-01-01]", "[10.0.0.1, 10.0.0.2]", "[0-9]", "[1-2-3]", "[--]", "[01]", "[1.]", "[1e]", "[-]"
     ] { assert !json_so_far(s) && pretty_code(s) == s }
 }

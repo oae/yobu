@@ -3,12 +3,18 @@ namespace yobu.shelf
 
 /// The most characters a card shows.
 const CARD_LETTERS: u64 = 1200
+/// Where the lines of JSON end that is all brackets. What people copy gets some 6 KB from the text of a card.
+const LAID: u64 = 16384
 
 /// Tabs become spaces; the shared indent, blank edges and repeated blank lines go. JSON gets a line for each part, in the
-/// order it was copied, also when the card has only the beginning of it.
+/// order it was copied, also when there is only the beginning of it. That can be longer than a card: what is searched for may
+/// stand far behind, so whoever shows it cuts it afterwards, with `bounded`.
 fn pretty_code(preview: str) -> str {
     let begins = if preview.ends_with("…") { preview[0..preview.len() - "…".len()].clone() } else { preview.clone() }
-    if json_so_far(begins) { return bounded("${lay_json(begins)}${preview[begins.len()..]}") }
+    if json_so_far(begins) {
+        let laid = lay_json(begins)
+        return if laid.len() > LAID { "$laid…" } else { "$laid${preview[begins.len()..]}" }
+    }
     let lines: Vec<str> = []
     let margin = std.u64.MAX
     let line = std.bytes.Bytes.new()
@@ -40,7 +46,7 @@ fn pretty_code(preview: str) -> str {
             out.push_str(l[margin..])
         } else if i + 1 < lines.len() { out.push_byte('\n') }
     }
-    bounded(std.text.from_utf8_lossy(out.view_of()))
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// Whether one more blank line would come first or follow another.
@@ -111,7 +117,7 @@ fn json_so_far(s: str) -> bool {
             while i < b.len() && !space(b[i]) && b[i] != ',' && b[i] != ']' && b[i] != '}' { i += 1 }
             let cut = i == b.len()
             let w = b[from..i]
-            if !(is_literal(w, b"true", cut) || is_literal(w, b"false", cut) || is_literal(w, b"null", cut) || is_figure(w)) { return false }
+            if !(is_literal(w, b"true", cut) || is_literal(w, b"false", cut) || is_literal(w, b"null", cut) || is_figure(w, cut)) { return false }
             next = .CommaOrEnd
         } else { return false }
     }
@@ -123,10 +129,31 @@ fn is_literal(w: [u8], known: [u8], cut: bool) -> bool {
     for i in 0..w.len() { if w[i] != known[i] { return false } }
     true
 }
-fn is_figure(w: [u8]) -> bool {
-    if w[0] != '-' && !digit(w[0]) { return false }
-    for c in w { if !digit(c) && c != '-' && c != '+' && c != '.' && c != 'e' && c != 'E' { return false } }
-    true
+/// Whether `w` is a number as JSON has them, or with `cut` the beginning of one: no date, no address and no `0-9`.
+fn is_figure(w: [u8], cut: bool) -> bool {
+    let i: u64 = if w[0] == '-' { 1 } else { 0 }
+    let from = i
+    i = behind_digits(w, i)
+    if i == from { return cut && i == w.len() }
+    if w[from] == '0' && i > from + 1 { return false }
+    if i < w.len() && w[i] == '.' {
+        let dot = i
+        i = behind_digits(w, i + 1)
+        if i == dot + 1 { return cut && i == w.len() }
+    }
+    if i < w.len() && (w[i] == 'e' || w[i] == 'E') {
+        i += 1
+        if i < w.len() && (w[i] == '-' || w[i] == '+') { i += 1 }
+        let first = i
+        i = behind_digits(w, i)
+        if i == first { return cut && i == w.len() }
+    }
+    i == w.len()
+}
+fn behind_digits(w: [u8], from: u64) -> u64 {
+    let i = from
+    while i < w.len() && digit(w[i]) { i += 1 }
+    i
 }
 
 /// JSON with other white space between its parts, and every sign of it as it was.
@@ -136,8 +163,7 @@ fn lay_json(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(b.len() * 2)
     let depth: u64 = 0
     let i: u64 = 0
-    // More than a card shows, whatever the letters.
-    while i < b.len() && out.len() <= CARD_LETTERS * 4 {
+    while i < b.len() && out.len() <= LAID {
         let x = b[i]
         i += 1
         if space(x) { continue }
