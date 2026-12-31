@@ -89,6 +89,12 @@ box="$out/box"
 rm -rf "$box"; mkdir "$box"
 cp -R "$app" "$box/"
 ln -s /Applications "$box/Applications"
-hdiutil create -quiet -ov -volname Yobu -srcfolder "$box" -fs APFS -format ULMO "$out/Yobu.dmg"
+# Something of the system can still hold the new disk for a moment, and then it says "Resource busy".
+for try in 1 2 3 4 5; do
+    if said=$(hdiutil create -ov -volname Yobu -srcfolder "$box" -fs APFS -format ULMO "$out/Yobu.dmg" 2>&1); then break; fi
+    echo "Packing the disk image, try $try: $said" >&2
+    if ((try == 5)); then exit 1; fi
+    sleep $((try * 3))
+done
 rm -rf "$box" "$icons"
 ls -l "$app"/Contents/MacOS "$out/Yobu.dmg"
