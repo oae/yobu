@@ -779,6 +779,7 @@ def test():
     code = "#include <stdio.h>\nint main(void) {\n  for (int i = 0; i < 10; i++) {\n    printf(\"%d\\n\", i);\n  }\n  return 0;\n}\n"
     copy(code)
     program = shelf.newest(lambda i: i["kind"] == "code", "copied code is code")
+    ok("and is handed out as it was copied, the card lays it out itself", program["preview"] == code, program["preview"])
     picture = written("An elephant, 42 kg")
     copy(picture, "image/png")
     image = shelf.newest(lambda i: i["kind"] == "image", "a copied picture is in the history")

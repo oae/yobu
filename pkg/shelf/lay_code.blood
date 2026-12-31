@@ -1,0 +1,169 @@
+/// How a piece of code stands on its card: only white space is different from what was copied.
+namespace yobu.shelf
+
+/// The most characters a card shows.
+const CARD_LETTERS: u64 = 1200
+
+/// Tabs become spaces; the shared indent, blank edges and repeated blank lines go. JSON gets a line for each part, in the
+/// order it was copied, also when the card has only the beginning of it.
+fn pretty_code(preview: str) -> str {
+    let begins = if preview.ends_with("…") { preview[0..preview.len() - "…".len()].clone() } else { preview.clone() }
+    if json_so_far(begins) { return bounded("${lay_json(begins)}${preview[begins.len()..]}") }
+    let lines: Vec<str> = []
+    let margin = std.u64.MAX
+    let line = std.bytes.Bytes.new()
+    let column: u64 = 0
+    // Where the line's last visible character ends: 0 for a blank line.
+    let end: u64 = 0
+    for c in "$preview\n".replace("\r\n", "\n").chars() {
+        if c == '\n' || c == '\r' {
+            if end > 0 { margin = std.num.min(margin, spaces(line.view_of())) }
+            if end > 0 || !ends_blank(lines) { lines.push(std.text.from_utf8_lossy(line.view_range(0, end))) }
+            line.clear()
+            column = 0
+            end = 0
+        } else if c == '\t' {
+            let gap = 4 - column % 4
+            for _ in 0..gap { line.push_byte(' ') }
+            column += gap
+        } else {
+            let _ = line.push_scalar(c)
+            column += 1
+            if !std.text.is_whitespace(c) { end = line.len() }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if !l.is_empty() {
+            if out.len() > 0 { out.push_byte('\n') }
+            out.push_str(l[margin..])
+        } else if i + 1 < lines.len() { out.push_byte('\n') }
+    }
+    bounded(std.text.from_utf8_lossy(out.view_of()))
+}
+
+/// Whether one more blank line would come first or follow another.
+fn ends_blank(lines: Vec<str>) -> bool { lines.is_empty() || lines[lines.len() - 1].is_empty() }
+
+/// How many spaces `b` starts with.
+fn spaces(b: [u8]) -> u64 {
+    for i in 0..b.len() { if b[i] != ' ' { return i } }
+    b.len()
+}
+
+fn bounded(s: str) -> str {
+    let whole = first_chars(s, CARD_LETTERS)
+    if whole.len() == s.len() { whole } else { "${first_chars(s, CARD_LETTERS - 1)}…" }
+}
+
+/// The first `n` characters of `s`.
+fn first_chars(s: str, n: u64) -> str {
+    let at: u64 = 0
+    for _ in 0..n {
+        if at >= s.len() { break }
+        at += std.text.decode_char(s, at).len
+    }
+    s[0..at].clone()
+}
+
+/// What may come next in JSON.
+@derive(Eq, Copy) enum Next { Value, ValueOrEnd, NameOrEnd, Name, Colon, CommaOrEnd, Nothing }
+
+/// Whether `s` is a list or an object of JSON, or the beginning of one that was cut off. Only such a text gets other lines:
+/// `{ rm -rf / tmp; }` keeps every space.
+fn json_so_far(s: str) -> bool {
+    let own = std.bytes.of_str(s)
+    let b = own.view_of()
+    let open: Vec<u8> = []
+    let next: Next = .Value
+    let i: u64 = 0
+    while i < b.len() {
+        let x = b[i]
+        if space(x) { i += 1; continue }
+        let value = next == .Value || next == .ValueOrEnd
+        let name = next == .Name || next == .NameOrEnd
+        if open.is_empty() && (next == .Nothing || x != '{' && x != '[') { return false }
+        if x == '"' {
+            if !value && !name { return false }
+            i += 1
+            while i < b.len() && b[i] != '"' {
+                if b[i] < 32 { return false }
+                i += if b[i] == '\\' { 2 } else { 1 }
+            }
+            i += 1
+            next = if name { .Colon } else { .CommaOrEnd }
+            continue
+        }
+        i += 1
+        if (x == '{' || x == '[') && value {
+            open.push(x)
+            if open.len() > 128 { return false }
+            next = if x == '[' { .ValueOrEnd } else { .NameOrEnd }
+        } else if x == ']' && (next == .ValueOrEnd || next == .CommaOrEnd) && open[open.len() - 1] == '['
+            || x == '}' && (next == .NameOrEnd || next == .CommaOrEnd) && open[open.len() - 1] == '{' {
+            open.truncate(open.len() - 1)
+            next = if open.is_empty() { .Nothing } else { .CommaOrEnd }
+        } else if x == ':' && next == .Colon { next = .Value }
+        else if x == ',' && next == .CommaOrEnd { next = if open[open.len() - 1] == '[' { .Value } else { .Name } }
+        else if value {
+            let from = i - 1
+            while i < b.len() && !space(b[i]) && b[i] != ',' && b[i] != ']' && b[i] != '}' { i += 1 }
+            let cut = i == b.len()
+            let w = b[from..i]
+            if !(is_literal(w, b"true", cut) || is_literal(w, b"false", cut) || is_literal(w, b"null", cut) || is_figure(w)) { return false }
+            next = .CommaOrEnd
+        } else { return false }
+    }
+    !open.is_empty() || next == .Nothing
+}
+/// Whether `w` is that word, or with `cut` its beginning.
+fn is_literal(w: [u8], known: [u8], cut: bool) -> bool {
+    if w.len() > known.len() || !cut && w.len() != known.len() { return false }
+    for i in 0..w.len() { if w[i] != known[i] { return false } }
+    true
+}
+fn is_figure(w: [u8]) -> bool {
+    if w[0] != '-' && !digit(w[0]) { return false }
+    for c in w { if !digit(c) && c != '-' && c != '+' && c != '.' && c != 'e' && c != 'E' { return false } }
+    true
+}
+
+/// JSON with other white space between its parts, and every sign of it as it was.
+fn lay_json(s: str) -> str {
+    let own = std.bytes.of_str(s)
+    let b = own.view_of()
+    let out = std.bytes.Bytes.with_capacity(b.len() * 2)
+    let depth: u64 = 0
+    let i: u64 = 0
+    // More than a card shows, whatever the letters.
+    while i < b.len() && out.len() <= CARD_LETTERS * 4 {
+        let x = b[i]
+        i += 1
+        if space(x) { continue }
+        if x == '"' {
+            let from = i - 1
+            while i < b.len() && b[i] != '"' { i += if b[i] == '\\' { 2 } else { 1 } }
+            i = std.num.min(i + 1, b.len())
+            out.push_bytes(b[from..i])
+        } else if x == '{' || x == '[' {
+            while i < b.len() && space(b[i]) { i += 1 }
+            out.push_byte(x)
+            if i < b.len() && (b[i] == '}' || b[i] == ']') { out.push_byte(b[i]); i += 1; continue }
+            depth += 1
+            next_line(mut out, depth)
+        } else if x == '}' || x == ']' {
+            depth -= 1
+            next_line(mut out, depth)
+            out.push_byte(x)
+        } else {
+            out.push_byte(x)
+            if x == ',' { next_line(mut out, depth) } else if x == ':' { out.push_byte(' ') }
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+fn next_line(mut out: std.bytes.Bytes, depth: u64) {
+    out.push_byte('\n')
+    for _ in 0..depth { out.push_str("  ") }
+}
