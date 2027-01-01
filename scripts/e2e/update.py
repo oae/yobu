@@ -198,7 +198,7 @@ def test(t):
             shelf.ask("update", action="get")
             got = comes(what, "fault", "strange" if what == "a longer one" else "unsigned")
             check("it is offered again", "offer")
-        t.ok("nothing was installed", jobs == [] and at_home("--version").stdout.split("(")[1][:8] == before[:8])
+        t.ok("nothing was installed", jobs == [] and at_home("--version").stdout == says)
         web.files[D + PACK + ".tar.gz"] = good
 
         # One that does not start: the one before it comes back.

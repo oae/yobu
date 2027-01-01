@@ -411,9 +411,9 @@ def about(t, shelf, one, hypr):
         t.ok(f"nothing else is opened: {wrong}", shelf.refused("about", **wrong) == "Yobu has no such page." and len(systemd.here.apps) == n)
     shelf.ask("about", action="copy", value="made up by the shelf", name="help")
     version = subprocess.run([t.BIN + "/yobu", "--version"], capture_output=True, text=True).stdout.strip()
-    number, build, day = re.fullmatch(r"yobu (\S+)(?: \((\S+), (.+)\))?", version).groups()
+    number, nightly, build, day = re.fullmatch(r"yobu (\S+)(?: \((nightly )?(\S+), (.+)\))?", version).groups()
     line = t.pasted().decode()
-    t.ok("the copied line says which Yobu this is", re.fullmatch(r"Yobu " + re.escape(number) + r" on \S.{0,59}" + (re.escape(f" · Build {build} · {day}") if build else ""), line), (line, version))
+    t.ok("the copied line says which Yobu this is", re.fullmatch(r"Yobu " + re.escape(number) + (" nightly" if nightly else "") + r" on \S.{0,59}" + (re.escape(f" · Build {build} · {day}") if build else ""), line), (line, version))
 
 
 def no_second_way(t, shelf, one, hypr):
