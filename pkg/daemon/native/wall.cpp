@@ -102,8 +102,8 @@ bool walled(HANDLE p, const Work &w) {
     return run == 1 && own == 1;
 }
 
-/// Waits until it is so far. It takes a moment that is much shorter than what Windows calls one.
-bool comes(HANDLE p, const plug_talk *t, LONG state) {
+/// Waits until it is so far, no longer than `most` milliseconds. It takes a moment that is much shorter than what Windows calls one.
+bool comes(HANDLE p, const plug_talk *t, LONG state, double most) {
     LARGE_INTEGER from, now, f; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&from);
     HANDLE clock = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS); bool so = false;
     for (;;) {
@@ -111,7 +111,7 @@ bool comes(HANDLE p, const plug_talk *t, LONG state) {
         if (at >= state) { so = at == state || (state == PLUG_SAID && at == PLUG_FAILED); break; }
         if (WaitForSingleObject(p, 0) != WAIT_TIMEOUT) break;
         QueryPerformanceCounter(&now); double ms = (now.QuadPart - from.QuadPart) * 1000.0 / f.QuadPart;
-        if (ms > 3000) break;
+        if (ms > most) break;
         LARGE_INTEGER nap; nap.QuadPart = -(ms < 5 ? 1000 : 5000);
         if (clock && SetWaitableTimer(clock, &nap, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(clock, 50); else Sleep(1);
     }
@@ -119,15 +119,19 @@ bool comes(HANDLE p, const plug_talk *t, LONG state) {
     return so;
 }
 
-/// Asks it, and answers how that ended.
+/// Asks it, and answers how that ended. Why there was no wall stands above the first four bits, for whoever looks for that: the image was not
+/// handed over, it did not come in time, it left by itself (with its own reason above that), or something could still be run there.
 LONG ask(Place &p, const Work &w) {
     plug_talk *t = p.talk; HANDLE given = nullptr;
-    if (!DuplicateHandle(GetCurrentProcess(), w.image, p.process, &given, SECTION_MAP_READ | SECTION_MAP_EXECUTE | SECTION_QUERY, FALSE, 0)) return NO_WALL;
+    if (!DuplicateHandle(GetCurrentProcess(), w.image, p.process, &given, SECTION_MAP_READ | SECTION_MAP_EXECUTE | SECTION_QUERY, FALSE, 0)) return NO_WALL + 16;
     t->handle = (u64)given; t->image = (unsigned)w.room; SetEvent(p.bell);
-    if (!comes(p.process, t, PLUG_WALLED) || !walled(p.process, w)) return NO_WALL;
+    // A program that Windows has never seen is held back at its first start until the virus scanner has an opinion, which can take longer than
+    // anything else here. How long the person waits is for the daemon to say: it ends the job.
+    if (!comes(p.process, t, PLUG_WALLED, 30000)) { DWORD left = 0; GetExitCodeProcess(p.process, &left); return left == STILL_ACTIVE ? NO_WALL + 32 : NO_WALL + 48 + (LONG)((left & 0xfff) << 8); }
+    if (!walled(p.process, w)) return NO_WALL + 64;
     memcpy((u8 *)t + 4096, w.question, w.name + w.text); t->name = (unsigned)w.name; t->text = (unsigned)w.text;
     MemoryBarrier(); t->state = PLUG_GO;
-    const bool said = comes(p.process, t, PLUG_SAID);
+    const bool said = comes(p.process, t, PLUG_SAID, 3000);
     // Nobody can change what is there once the process is gone.
     TerminateJobObject(p.job, 1);
     if (WaitForSingleObject(p.process, 5000) != WAIT_OBJECT_0 || !said || t->state != PLUG_SAID || t->kind > 255 || t->n > PLUG_ANSWER_MOST + 1) {
@@ -153,7 +157,7 @@ DWORD WINAPI serve(void *) {
             AcquireSRWLockExclusive(&lock); now_running = nullptr; ReleaseSRWLockExclusive(&lock);
         }
         leave(next); end_code = code; SetEvent(ended); yobu_shut(w->out);
-        if (code != NO_WALL) born(next, w->program);
+        if ((code & 15) != NO_WALL) born(next, w->program);
         CloseHandle(w->image); free(w->program); free(w->question); free(w);
     }
 }

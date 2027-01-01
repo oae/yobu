@@ -5,8 +5,22 @@ Find your problem below. When it is not there, or the answer does not help, [rep
 ## Which Yobu is this?
 
 Open the settings with the gear button, then *About*: the version, the build and its day. *Copy details* puts all of it on your clipboard, to
-paste into a message. The newest version is on the page with the [releases](https://github.com/oae/yobu/releases). Yobu does not look for it
-by itself.
+paste into a message. Yobu 0.3.0 and later look for a newer version on the same page, when you press *Check now* or once a day when you have
+switched on *Update automatically*. For an older one see [Install](../README.md#install).
+
+## An update does not work
+
+Nothing is replaced before all of the new version is there and its signature is right. If the new one then does not start, or the computer goes
+off meanwhile, the version before it comes back, at the latest when you sign in again.
+
+- **No connection to GitHub**: Yobu tries again by itself when *Update automatically* is on, or press *Check now*.
+- **The update has the wrong signature**: what came is not the file that was released, or not all of it. Press *Check now* and then *Update* again. If it stays like that,
+  [report it](#report-a-problem), and do not install the file by hand.
+- **The update did not start**: the new version gave no answer, so the one before it is back. *Check now* and then *Update* try it once
+  more; by itself Yobu waits for the version after it.
+- **There is no *Update* button**: Yobu only replaces itself where its own installer put it. A package is updated by your package manager, and on a
+  Mac you drag the new one over the old one.
+- **It says that your clips are only in memory**: an update would lose them. See [The history is gone after a restart](#the-history-is-gone-after-a-restart).
 
 ## The shortcut does nothing
 

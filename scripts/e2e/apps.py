@@ -398,10 +398,12 @@ def links(t, shelf, one, hypr):
 def about(t, shelf, one, hypr):
     """The page About of the settings: the shelf names a row, and the daemon alone knows what is copied and opened."""
     systemd.here.apps.clear()
-    for row, address in (("releases", "/releases"), ("help", "/blob/main/docs/TROUBLESHOOTING.md"), ("report", "/issues/new?template=problem.yml"), ("source", ""), ("licenses", "/blob/main/THIRD_PARTY_NOTICES.md")):
+    for row, address in (("help", "/blob/main/docs/TROUBLESHOOTING.md"), ("report", "/issues/new?template=problem.yml"), ("source", ""), ("licenses", "/blob/main/THIRD_PARTY_NOTICES.md")):
         shelf.ask("about", action="open", name=row, value="token-7")
         given = systemd.here.apps[-1][2]
         t.ok("the row " + row, given["ExecStartEx"][0][1] == ["xdg-open", "https://github.com/oae/yobu" + address] and "XDG_ACTIVATION_TOKEN=token-7" in given["Environment"], given)
+    shelf.ask("about", action="open", name="notes")
+    t.ok("what is new is told at this version's release", re.fullmatch(r"https://github\.com/oae/yobu/releases/tag/(v\d+\.\d+\.\d+|nightly)", systemd.here.apps[-1][2]["ExecStartEx"][0][1][1]), systemd.here.apps[-1])
     shelf.ask("about", action="open", name="sponsor")
     t.ok("and the one for the sponsors", systemd.here.apps[-1][2]["ExecStartEx"][0][1] == ["xdg-open", "https://github.com/sponsors/oae"], systemd.here.apps[-1])
     n = len(systemd.here.apps)

@@ -16,20 +16,37 @@ const LINK_H: f64 = 68.0
 const CAPTION_H: f64 = 38.0
 const SIGN_W: f64 = 58.0
 
-fn link(key: str, label: str, about: str) -> Line { Line { kind: .Link, key: key.clone(), label: label.clone(), about: about.clone(), h: LINK_H } }
-fn caption(label: str) -> Line { Line { kind: .Group, label: label.clone(), h: CAPTION_H } }
-fn about_lines() -> Vec<Line> {
-    [
-        Line { kind: .Sign, key: "about", h: 76.0 }
-        caption("Updates and help")
-        link("releases", "View releases", "Yobu never checks for updates on its own.")
-        link("help", "Troubleshooting", "What to do when something does not work.")
-        link("report", "Report a problem", "Opens a form on GitHub.")
-        caption("Project")
-        link("source", "Source code", "github.com/oae/yobu")
-        link("licenses", "Licenses", "Yobu is free software under GPL-3.0.")
-        link("sponsor", "Support Yobu", "Sponsor @oae on GitHub.")
-    ]
+/// The button of the name and that of the row below are as wide as each other.
+const DEED_W: f64 = 144.0
+/// Between the two columns of links.
+const COLUMN_GAP: f64 = 36.0
+
+/// A row with two of them.
+fn links(left: str, right: str) -> Line { Line { kind: .Link, key: left.clone(), label: "${link_words(left).0} ${link_words(right).0}", about: "${link_words(left).1} ${link_words(right).1}", names: [left.clone(), right.clone()], h: LINK_H } }
+fn link_words(key: str) -> (str, str) {
+    match key {
+        "notes" => ("What is new", "Yobu ${yobu.base.my_label()}")
+        "help" => ("Troubleshooting", "Fix common issues.")
+        "report" => ("Report a problem", "GitHub issue form")
+        "source" => ("Source code", "github.com/oae/yobu")
+        "licenses" => ("Licenses", "GPL-3.0 and notices")
+        _ => ("Support Yobu", "Sponsor @oae")
+    }
+}
+/// `once`: with the question, and `installs`: whether Yobu can put a new version in its place by itself.
+fn about_lines(once: bool, installs: bool) -> Vec<Line> {
+    let out = [Line { kind: .Sign, key: "about", h: 76.0 }, Line { kind: .Group, label: "Updates", h: CAPTION_H }]
+    if once { out.push(Line { kind: .Once, key: "once", label: "Update automatically?", h: LINK_H * 3.0 }) } else {
+        out.push(Line { kind: .News, key: "news", label: "Updates", h: LINK_H })
+        out.push(Line {
+            kind: .Switch, key: "automatic", label: if installs { "Update automatically" } else { "Check automatically" }, h: LINK_H
+            about: if installs { "Check GitHub daily. Install signed updates while the shelf is closed." } else { "Check GitHub daily. You install updates yourself." }
+        })
+        out.push(Line { kind: .Choice, key: "track", label: "Track", h: LINK_H })
+    }
+    out.push(Line { kind: .Group, names: ["Help", "Project"], h: CAPTION_H })
+    for (left, right) in [("notes", "source"), ("help", "licenses"), ("report", "sponsor")] { out.push(links(left, right)) }
+    out
 }
 /// How high the two captions are in a window of this height: what the rest leaves, and nothing when that is too little.
 fn caption_h(window: f64) -> f64 {
@@ -61,28 +78,30 @@ fn App.ask_link(mut a: App) needs { Sys } {
     a.blame(if a.send("about", ask, .Opened) { "" } else { NO_DAEMON })
 }
 
-/// Yobu's sign, its number, and the button that copies both.
+/// Yobu's sign, its number, and the button that copies both. In a narrow window the system stands behind the build.
 fn App.draw_sign(mut a: App, p: Pen, i: u64, r: Rect, t: yobu.base.Colors) -> Vec<Rect> needs { Sys } {
     p.mark(mut a.look.icons, "sign", rect(IN, 0.0, SIGN_W, SIGN_W), 0xffffffff)
     let words = Type { px: 14.0, weight: 600, color: t.text }
-    let usual = p.lay("Copy details", words, [])
-    let button = rect(r.w - IN - (usual.w + 60.0).ceil(), (SIGN_W - 40.0) / 2.0, (usual.w + 60.0).ceil(), 40.0)
-    usual.drop()
+    let button = rect(r.w - IN - DEED_W, (SIGN_W - 40.0) / 2.0, DEED_W, 40.0)
     p.fill(button, round(20.0), mix(t.raised, t.hover, a.prefs.lit(i, 0)))
     let on = a.prefs.pieces[i].on.at
     if on < 1.0 { a.draw_deed(p, "do-copy", "Copy details", button, words.in_color(alpha(t.text, 1.0 - on))) }
     if on > 0.0 { a.draw_deed(p, if a.prefs.about.well { "check" } else { "warning" }, if a.prefs.about.well { "Copied" } else { "Copy failed" }, button, words.in_color(alpha(t.text, on))) }
     let x = IN + SIGN_W + 16.0
     let wide = button.x - x - 16.0
-    let build = yobu.base.build_line(DOT)
-    let name = p.lay("Yobu ${yobu.base.RELEASE}", Type { px: 22.0, weight: 600, color: t.text }, [])
-    let y = if build == "" { ((SIGN_W - name.h) / 2.0).round() } else { 3.0 + ((30.0 - name.h) / 2.0).round() }
+    let small = a.prefs.w < NARROW
+    let build = if yobu.base.BUILD == "" { "" } else { "Build ${yobu.base.BUILD}$DOT${if small { short_day(yobu.base.BUILD_DAY) } else { yobu.base.BUILD_DAY }}" }
+    let second = if small { "$build${if build == "" { "" } else { DOT }}${a.prefs.about.system}" } else { build }
+    let name = p.lay("Yobu ${yobu.base.my_label()}", Type { px: 22.0, weight: 600, color: t.text }, [])
+    let y = if second == "" { ((SIGN_W - name.h) / 2.0).round() } else { 3.0 + ((30.0 - name.h) / 2.0).round() }
     p.show(name, x, y)
-    let system = p.lay("on ${a.prefs.about.system}", ABOUT.in_color(t.muted).within(std.num.max(wide - name.w - 10.0, 20.0), 1), [])
-    p.show(system, x + name.w + 10.0, y + name.base() - system.base())
-    system.drop()
+    if !small {
+        let system = p.lay("on ${a.prefs.about.system}", ABOUT.in_color(t.muted).within(std.num.max(wide - name.w - 10.0, 20.0), 1), [])
+        p.show(system, x + name.w + 10.0, y + name.base() - system.base())
+        system.drop()
+    }
     name.drop()
-    if build != "" { let _ = p.text(build, x, 37.0, NOTE.in_color(t.muted).within(wide, 1)) }
+    if second != "" { let _ = p.text(second, x, 37.0, NOTE.in_color(t.muted).within(wide, 1)) }
     [button]
 }
 /// A mark and a word beside it, in the middle of a button.
@@ -93,19 +112,43 @@ fn App.draw_deed(mut a: App, p: Pen, mark: str, words: str, button: Rect, t: Typ
     p.show(l, x + 24.0, button.y + (button.h - l.h) / 2.0)
     l.drop()
 }
+/// The names of the two columns, above the links. Without room for them there is only a gap.
+fn App.draw_columns(a: App, p: Pen, line: Line, r: Rect, t: yobu.base.Colors) needs { Sys } {
+    if r.h < 20.0 { return }
+    for n in 0..line.names.len() {
+        let l = p.lay(line.names[n], Type { px: 13.0, weight: 600, color: t.text }, [])
+        p.show(l, column(r.w, n).x + IN, r.h - l.h - 9.0)
+        l.drop()
+    }
+}
+/// Where a column is in a line of this width, with what its light needs at both sides.
+fn column(wide: f64, n: u64) -> Rect {
+    let w = (wide - IN * 2.0 - COLUMN_GAP) / 2.0
+    rect(n.to_f64() * (w + COLUMN_GAP), 0.0, w + IN * 2.0, 0.0)
+}
 fn App.draw_link(mut a: App, p: Pen, i: u64, line: Line, r: Rect, t: yobu.base.Colors) -> Vec<Rect> needs { Sys } {
-    let ground = rect(0.0, 4.0, r.w, r.h - 7.0)
-    p.fill(rect(IN, 0.0, r.w - IN * 2.0, 1.0), round(0.0), alpha(t.line, 0.5))
-    p.fill(ground, round(16.0), mix(t.card, t.raised, 0.6 * a.prefs.lit(i, 1)))
+    // As in the rows of the page Plugins: from cell 1 on there are the ways to other pages.
+    let cells: Vec<Rect> = [NO_CELL]
     let y = ((r.h + 1.0) / 2.0).round()
-    let tile = rect(IN, y - 20.0, 40.0, 40.0)
-    p.fill(tile, round(12.0), t.raised)
-    let mark = match line.key { "source" => "code", "licenses" => "file", _ => line.key.clone() }
-    p.mark(mut a.look.icons, mark, tile.inset(10.0), if line.key == "sponsor" { heart_on(t.raised) } else { t.soft })
-    p.pair(t, line.label, line.about, rect(ENTRY_X, 1.0, r.w - ENTRY_X - IN - 36.0, r.h - 1.0))
-    p.mark(mut a.look.icons, "do-open", rect(r.w - IN - 20.0, y - 10.0, 20.0, 20.0), t.soft)
-    // As in the rows of the page Plugins: cell 1 is the way to its page.
-    [NO_CELL, ground]
+    for n in 0..line.names.len() {
+        let key = line.names[n].clone()
+        let c = column(r.w, n)
+        let ground = rect(c.x, 4.0, c.w, r.h - 7.0)
+        p.fill(rect(c.x + IN, 0.0, c.w - IN * 2.0, 1.0), round(0.0), alpha(t.line, 0.5))
+        p.fill(ground, round(16.0), mix(t.card, t.raised, 0.6 * a.prefs.lit(i, n + 1)))
+        let tile = rect(c.x + IN, y - 20.0, 40.0, 40.0)
+        p.fill(tile, round(12.0), t.raised)
+        let mark = match key { "source" => "code", "licenses" => "file", "notes" => "releases", _ => key.clone() }
+        p.mark(mut a.look.icons, mark, tile.inset(10.0), if key == "sponsor" { heart_on(t.raised) } else { t.soft })
+        let (first, second) = link_words(key)
+        // What was found has notes of its own.
+        if key == "notes" && a.prefs.news.look is .Some(x) && x.label != "" { second = "Yobu ${x.label}" }
+        let from = tile.x + 56.0
+        p.pair(t, first, second, rect(from, 1.0, c.x + c.w - IN - 32.0 - from, r.h - 1.0))
+        p.mark(mut a.look.icons, "do-open", rect(c.x + c.w - IN - 20.0, y - 10.0, 20.0, 20.0), t.soft)
+        cells.push(ground)
+    }
+    cells
 }
 /// The heart is pink in every theme, in the one of two that shows better there.
 fn heart_on(ground: u32) -> u32 {

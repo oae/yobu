@@ -1,0 +1,32 @@
+/// The look for a newer Yobu.
+namespace yobu.link
+
+const FEED: str = r#"<entry><link href="https://github.com/oae/yobu/releases/tag/v0.2.0"/></entry><entry><link href="https://github.com/oae/yobu/releases/tag/nightly"/></entry><a href="https://github.com/oae/yobu/releases/tag/v0.10.0"/><a href="https://github.com/oae/yobu/releases/tag/v0.9.1-rc"/><a href="https://github.com/oae/yobu/releases/tag/v0.10.0"/><a href="https://github.com/oae/yobu/releases/tag/v0.9.0"/>"#
+
+fn at(path: str, status: str, body: str) -> Answer { Answer { url: "$HOME$path", pin: "140.82.121.3", meta: "$status\ntext/plain\n\n0\n", body: std.bytes.of_str(body), done: status == "200" } }
+fn sent(path: str, to: str) -> Answer { Answer { url: "$HOME$path", pin: "140.82.121.3", meta: "302\n\n$to\n0\n" } }
+
+test "updates: the newest release that is signed, and only GitHub is asked" {
+    assert tags_in(FEED) == ["v0.10.0", "v0.9.0", "v0.2.0"]
+    assert tags_in("") == [] && tags_in("/releases/tag/") == [] && tags_in("/releases/tag/v1.2") == []
+    let many = std.text.join(["/releases/tag/v1.$i.0\"" for i in 0..9], "")
+    assert tags_in(many) == ["v1.8.0", "v1.7.0", "v1.6.0", "v1.5.0"]
+    let far = "https://release-assets.githubusercontent.com/a?b=c"
+    let there: Answer = Answer { url: far.clone(), pin: "185.199.108.133", meta: "200\napplication/octet-stream\n\n0\n", body: std.bytes.of_str("{\"a\":1}") }
+    provide { std.sys.Dns.Memory } {
+        for (host, ip) in [("github.com", "140.82.121.3"), ("release-assets.githubusercontent.com", "185.199.108.133"), ("else.test", "140.82.121.4")] { std.sys.DnsTable.set(host, [ip.clone()]) }
+        // The first one is not signed yet, the second one is.
+        provide { Canned([at(".atom", "200", FEED), at("/download/v0.10.0/$LIST", "404", ""), at("/download/v0.9.0/$LIST", "404", ""), sent("/download/v0.2.0/$LIST", far), there.clone(), at("/download/v0.2.0/$LIST.sig", "200", " ab12\n")]) } {
+            let got = newest("stable")?
+            assert got.tag == "v0.2.0" && got.list == "{\"a\":1}" && got.sig == "ab12"
+        }
+        provide { Canned([at("/download/nightly/$LIST", "200", "x"), at("/download/nightly/$LIST.sig", "200", "y")]) } { assert newest("nightly")?.tag == "nightly" }
+        // None at all is no fault.
+        provide { Canned([at("/download/nightly/$LIST", "404", "")]) } { assert newest("nightly")? == yobu.base.UpdateSays {} }
+        // Another host is not asked, whoever sends there.
+        provide { Canned([sent("/download/nightly/$LIST", "https://else.test/x")]) } { assert (try newest("nightly")).err() == .Some(yobu.base.Fault { why: "other_host" }) }
+        provide { Canned([Answer { url: "$HOME.atom", pin: "140.82.121.3", meta: "000\n\n\n7\n", done: false }]) } { assert (try newest("stable")).err() == .Some(yobu.base.Fault { why: "no_answer" }) }
+        provide { Canned([at(".atom", "500", "")]) } { assert (try newest("stable")).err() == .Some(yobu.base.Fault { why: "fetch_failed" }) }
+    }
+    for (why, word) in [("no_answer", "offline"), ("unresolved", "offline"), ("disk", "disk"), ("other_host", "strange"), ("fetch_failed", "strange"), ("not_public", "strange")] { assert fault_of(why) == word && yobu.base.one_of(yobu.base.UPDATE_FAULTS, word) }
+}

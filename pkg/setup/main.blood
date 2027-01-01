@@ -1,11 +1,16 @@
 /// `Yobu-Setup.exe`: puts Yobu among the programs of the person who starts it, for Windows. It asks for no rights of an administrator,
 /// and asks nothing else either: what it did can be seen, because Yobu opens, and Windows' list of apps takes it away again.
+///   Yobu-Setup.exe quiet     how Yobu installs a newer version of itself: nothing opens, and when the new one does not answer the old one
+///                            comes back
+///   Yobu-Setup.exe mend      what Windows runs at the next sign-in when that was interrupted, by a power cut for example
 namespace yobu.setup
 
 extern service Box {
     @target(os: "windows") priv fn files(mut len: u64) -> std.ffi.Ptr<u8> = "yobu_box"
     @target(os: "windows") priv fn say(@ptr text: [u8], n: u64) = "yobu_box_say"
-    @target(os: "windows") priv fn run(@ptr program: [u8], n: u64) -> i32 = "yobu_box_run"
+    @target(os: "windows") priv fn run(@ptr program: [u8], n: u64, @ptr what: [u8], what_n: u64, most: u32) -> i32 = "yobu_box_run"
+    @target(os: "windows") priv fn end(@ptr folder: [u8], n: u64) = "yobu_box_end"
+    @target(os: "windows") priv fn mend(on: i32) = "yobu_box_mend"
 }
 
 /// Not more than so much comes out of the box.
@@ -14,11 +19,15 @@ const LARGEST: u64 = 67_108_864
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
     provide { Box, std.Unsafe } {
         if std.os.target() is .Windows {
-            let done: Option<str> = try install()
+            let what = std.os.args().get(0) ?? ""
+            if what == "quiet" { return if renew() { 0 } else { 1 } }
+            if what == "mend" { mend(); return 0 }
+            let done: Option<str> = try install(false)
             let why = match done {
                 .Some(at) => {
-                    let program = std.bytes.of_str("$at/yobu-shelf.exe")
-                    if Box.run(program.view_of(), program.len()) == 1 { return 0 }
+                    // Whoever installs Yobu by hand does not want an older one back at the next sign-in.
+                    to_mend(false)
+                    if shelf_does(at, "install", 30000) { return 0 }
                     "Yobu is installed, but it did not start. Please start it from the Start menu."
                 }
                 .None => "Yobu could not be written to your disk, and what was there stays. Is there enough space? Another program may also hold one of its files: then try again in a moment."
@@ -30,12 +39,67 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
     }
 }
 
-/// Writes all files beside the old ones first and then takes them into use, all or none, so that a full disk leaves what was there. A program that
-/// still runs can be renamed but not written over; the new Yobu ends it and takes it away.
-fn install() -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, Box, std.Unsafe } fails { std.sys.IoError, std.compress.zstd.Error, std.NotFound } {
+/// Has the installed `yobu-shelf` do something, and waits for that so many milliseconds.
+fn shelf_does(at: str, what: str, most: u32) -> bool needs { Box } {
+    if std.os.target() is .Windows {
+        let (program, words) = (std.bytes.of_str("$at/yobu-shelf.exe"), std.bytes.of_str(what))
+        return Box.run(program.view_of(), program.len(), words.view_of(), words.len(), most) == 1
+    }
+    false
+}
+fn end_all(at: str) needs { Box } { if std.os.target() is .Windows { let b = std.bytes.of_str(at); Box.end(b.view_of(), b.len()) } }
+fn folder() -> str needs { std.sys.Env } fails { std.NotFound } {
     let home = std.sys.Env.var("LOCALAPPDATA") ?? ""
     if home == "" { fail std.NotFound {} }
-    let at = "${home.replace("\\", "/")}/Programs/Yobu"
+    "${home.replace("\\", "/")}/Programs/Yobu"
+}
+/// The Yobu that runs has asked for this, and waits for its end. Whatever happens, one that works runs afterwards: it learns from its own
+/// build whether this went well.
+fn renew() -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, Box, std.Unsafe } {
+    let at = folder() ?? return false
+    // What an older installation has left is not what was there just now.
+    for top in put_aside(at) { take_away("$at/$top.old") }
+    if !put_aside(at).is_empty() { return false }
+    to_mend(true)
+    let done: Option<str> = try install(true)
+    // For the next daemon: this build had its chance.
+    if done is .Some(_) { std.sys.Fs.write("${at.replace("/Programs/Yobu", "/Yobu/state/update")}/started", b"") ?? () }
+    if done is .Some(_) && shelf_does(at, "install quiet", 90000) {
+        to_mend(false)
+        for top in put_aside(at) { take_away("$at/$top.old") }
+        return true
+    }
+    bring_back(at)
+    false
+}
+fn mend() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, Box } { bring_back(folder() ?? return) }
+/// Every file that was put aside goes back to its place.
+fn bring_back(at: str) needs { std.sys.Clock, std.sys.Fs, Box } {
+    end_all(at)
+    for top in put_aside(at) {
+        // What looks for viruses may hold one of its files for a moment.
+        for _ in 0..50 {
+            take_away("$at/$top")
+            if (try std.sys.Fs.rename("$at/$top.old", "$at/$top")) is .Ok(_) { break }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+    }
+    if put_aside(at).is_empty() { to_mend(false) }
+    let _ = shelf_does(at, "start", 20000)
+}
+fn to_mend(on: bool) needs { Box } { if std.os.target() is .Windows { Box.mend(if on { 1 } else { 0 }) } }
+/// What the installation has put aside.
+fn put_aside(at: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for x in std.sys.Fs.list(at) ?? [] { if x.name.ends_with(".old") { out.push(x.name[0..x.name.len() - 4].clone()) } }
+    out
+}
+fn take_away(at: str) needs { std.sys.Fs } { if at.contains(".exe") { std.sys.Fs.remove(at) ?? () } else { std.sys.Fs.remove_tree(at) ?? () } }
+
+/// Writes all files beside the old ones first and then takes them into use, all or none, so that a full disk leaves what was there. A program that
+/// still runs can be renamed but not written over; the new Yobu ends it and takes it away. `keep`: everything that was there stays beside it.
+fn install(keep: bool) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, Box, std.Unsafe } fails { std.sys.IoError, std.compress.zstd.Error, std.NotFound } {
+    let at = folder()?
     let all = std.compress.zstd.decompress(packed().view_of(), LARGEST)?
     std.sys.Fs.remove_tree("$at/new")?
     let tops: Vec<str> = []
@@ -45,7 +109,7 @@ fn install() -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, Box, std.Uns
         let bytes = part(all, mut i)?
         let file = "$at/new/$name"
         std.sys.Fs.make_dir_all(folder_of(file))?
-        std.sys.Fs.write(file, bytes)?
+        keep_file(file, bytes)?
         let top = name[0..name.find("/") ?? name.len()].clone()
         if !tops.contains(top) { tops.push(top) }
     }
@@ -66,9 +130,16 @@ fn install() -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, Box, std.Uns
         }
         done.push(top.clone())
     }
-    for top in tops { if !top.ends_with(".exe") { std.sys.Fs.remove_tree("$at/$top.old") ?? () } }
+    if !keep { for top in tops { if !top.ends_with(".exe") { std.sys.Fs.remove_tree("$at/$top.old") ?? () } } }
     std.sys.Fs.remove_tree("$at/new") ?? ()
     at
+}
+/// Writes a file, and waits until it is on the disk: the old one goes soon after.
+fn keep_file(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+    std.sys.Fs.sync(fd, .Stable)?
 }
 /// What looks for viruses holds a new file for a moment.
 fn into_place(from: str, to: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {

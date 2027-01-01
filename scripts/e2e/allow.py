@@ -5,7 +5,7 @@ import json, os, platform, re, shutil, socket, struct, threading, time
 import image
 
 # What `own_request` in own.blood has. For all of it a person has clicked or pressed a key on what Yobu drew.
-OWN = ["sources", "source_data", "entry", "plugin_look", "plugin_allow", "plugin_switch", "plugin_remove", "plugin_told", "plugin_option", "plugin_forget",
+OWN = ["update", "sources", "source_data", "entry", "plugin_look", "plugin_allow", "plugin_switch", "plugin_remove", "plugin_told", "plugin_option", "plugin_forget",
        "plugin_failed", "host_forget", "run", "run_result", "run_end", "start", "about"]
 REFUSED, CHANGED, OLD = "Only Yobu's own window may do this.", "This plugin changed. Look again.", "Needs a newer Yobu."
 OWN_IMAGE = "arm64.img" if platform.machine() == "aarch64" else "x64.img"

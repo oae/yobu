@@ -1,0 +1,212 @@
+/// The part of the page About that is about newer versions: how it stands and one button, the switch and the track; at the first visit one
+/// question in their place. The daemon knows all of it. This asks it, and hands on what was pressed.
+namespace yobu.shelf
+
+struct News {
+    /// What the daemon said last, none before it did or when it cannot.
+    look: Option<yobu.base.UpdateLook> = .None
+    /// The question stands on the page. It stays until it is answered, or the page is left.
+    once: bool = false
+    /// What was found and has been seen.
+    seen: str = ""
+    /// How far the download is shows in steps of a quarter of a second.
+    look_at: Option<u64> = .None
+    /// What the button did when it was drawn last: a click is meant for what stood there.
+    drawn: NewsDeed = .Nothing
+}
+const LOOK_EVERY: u64 = 250000000
+
+fn App.ask_news(mut a: App, action: str) needs { Sys } {
+    if a.prefs.root == 0 { return }
+    if !a.send("update", yobu.base.Params { action: action.clone() }, .News) && action != "look" { a.blame(NO_DAEMON) }
+}
+/// The daemon says that something is new there, and whether there is a dot.
+fn App.news_told(mut a: App, dot: bool) needs { Sys } {
+    if a.dot != dot {
+        a.dot = dot
+        a.stale.buttons = true
+        a.dirty = true
+        if a.prefs.root != 0 { a.prefs.pieces[NAV + ABOUT_PAGE].stale = true; a.prefs.dirty = true }
+    }
+    if a.prefs.root != 0 && !a.talk.wants.contains(.News) { a.ask_news("look") }
+}
+fn App.news_came(mut a: App, r: yobu.base.Reply) needs { Sys } {
+    if !r.ok { a.blame(r.error ?? ""); return }
+    let x = std.json.decode<yobu.base.UpdateLook>(r.data) catch { std.json.Bad { .. } => return }
+    a.prefs.news.look_at = if x.state == "fetching" { .Some(std.sys.Clock.now() + LOOK_EVERY) } else { .None }
+    if a.prefs.news.look == .Some(x.clone()) { return }
+    a.prefs.news.look = .Some(x)
+    if a.prefs.built == .Some(ABOUT_PAGE) { a.words_changed(); a.offer_seen() }
+    a.prefs.dirty = true
+}
+/// The page About is to be built, and what stands on it is known, or nobody will say it.
+fn App.news_there(a: App) -> bool { a.prefs.news.look is .Some(_) || !a.talk.wants.contains(.News) }
+/// The page About shows what it has: the dot has done its work.
+fn App.offer_seen(mut a: App) needs { Sys } {
+    let .Some(x) = a.prefs.news.look.clone() else { return }
+    if a.prefs.news.once { return }
+    if x.label != "" && x.label != a.prefs.news.seen { a.prefs.news.seen = x.label.clone(); a.ask_news("seen") }
+}
+/// At each opening of the page.
+fn App.news_opens(mut a: App) needs { Sys } {
+    a.prefs.news.once = if a.prefs.news.look is .Some(x) { x.asks } else { false }
+    if a.prefs.news.once { a.ask_news("asked"); if a.prefs.news.look is .Some(x) { let y = x.clone(); y.asks = false; a.prefs.news.look = .Some(y) } }
+    a.offer_seen()
+}
+fn App.answer_once(mut a: App, yes: bool) needs { Sys } fails { std.os.Errno } {
+    if !a.prefs.news.once { return }
+    a.prefs.news.once = false
+    a.words_changed()
+    a.offer_seen()
+    if yes { let _ = flag(mut a.prefs.conf, "automatic", .Some(true)); a.try_on()? }
+}
+
+// The words.
+
+@derive(Copy, Eq)
+enum NewsDeed { Nothing, Check, Wait, Get, Fetch }
+struct NewsWords { first: str, second: str, deed: NewsDeed = .Check, button: str = "Check now" }
+
+fn news_words(x: yobu.base.UpdateLook, c: yobu.base.UpdatesConfig, mine: str, now: i64) -> NewsWords needs { std.sys.Clock } {
+    let its = "Yobu ${x.label}"
+    match x.state {
+        "asking" => NewsWords { first: "Checking GitHub…", second: "Looking for a newer ${if c.track == "nightly" { "nightly build" } else { "stable release" }}.", deed: .Wait }
+        "offer" => match x.way {
+            "mac" => NewsWords { first: "$its is available", second: "Drag Yobu from the disk image to Applications.", deed: .Fetch, button: "Download" }
+            "self" => NewsWords { first: "$its is available", second: "Your clips and settings stay.", deed: .Get, button: "Update" }
+            _ => NewsWords { first: "$its is available", second: "Use your package manager to update Yobu." }
+        }
+        "fetching" => NewsWords { first: "Downloading $its", second: "${x.done}%", deed: .Nothing }
+        "ready" => NewsWords { first: "$its is ready", second: if c.automatic { "Signature verified. Installs when the shelf closes." } else { "Signature verified." }, deed: .Get, button: "Install now" }
+        "going" => NewsWords { first: "Installing $its…", second: "Yobu closes and comes back in a moment.", deed: .Nothing }
+        "fault" => NewsWords {
+            first: match x.fault {
+                "offline" => "No connection to GitHub"
+                "unsigned" => "The update has the wrong signature"
+                "disk" => "The update could not be saved"
+                "broken" => "The update did not start"
+                _ => "GitHub did not answer as expected"
+            }
+            second: match x.fault { "broken" => "The version before it is back.", "disk" => "Is there enough space on the disk?", _ => "Nothing was installed." }
+        }
+        "current" => if mine == "nightly" && c.track == "stable" {
+            NewsWords { first: "Waiting for a newer stable release", second: "You’ll keep this nightly build until then." }
+        } else { NewsWords { first: "Up to date", second: checked_words(x.checked, now) } }
+        _ => NewsWords { first: "Not checked yet", second: if c.automatic { "Yobu checks once a day." } else { "Yobu only checks when you ask." } }
+    }
+}
+/// "Checked today at 14:20".
+fn checked_words(at: i64, now: i64) -> str needs { std.sys.Clock } {
+    let .Ok(then) = try std.time.local(std.time.Timestamp { ns: at * 1000000000 }) else { return "Checked before." }
+    let .Ok(today) = try std.time.local(std.time.Timestamp { ns: now * 1000000000 }) else { return "Checked before." }
+    let .Ok(before) = try std.time.local(std.time.Timestamp { ns: (now - 86400) * 1000000000 }) else { return "Checked before." }
+    let day = if then.date == today.date { "today" } else if then.date == before.date { "yesterday" } else { "on ${date_words(then.date)}" }
+    "Checked $day at ${two(then.time.hour.to_u64())}:${two(then.time.minute.to_u64())}"
+}
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+/// "31 December 2026", as `shipped.blood` has the day of this build.
+fn date_words(d: std.time.Date) -> str {
+    let names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    "${d.day.to_u64()} ${names[d.month.to_u64() - 1]} ${d.year}"
+}
+/// "31 Dec 2026".
+fn short_day(day: str) -> str {
+    let parts = day.split(" ")
+    if parts.len() != 3 || parts[1].len() <= 4 { day.clone() } else { "${parts[0]} ${parts[1][0..3]} ${parts[2]}" }
+}
+
+fn App.news_now(a: App) -> NewsWords needs { std.sys.Clock } { news_words(a.prefs.news.look.clone() ?? yobu.base.UpdateLook {}, a.prefs.conf.updates, yobu.base.TRACK, wall()) }
+/// All that the row shows, in one text.
+fn App.news_says(a: App) -> str needs { std.sys.Clock } { let w = a.news_now(); "${w.first}|${w.second}|${w.button}|${w.deed == .Wait}" }
+fn App.press_news(mut a: App) needs { Sys } fails { std.os.Errno } {
+    let deed = a.news_now().deed
+    if deed != a.prefs.news.drawn { return }
+    match deed { .Check => a.ask_news("check"), .Get => a.ask_news("get"), .Fetch => a.open_link_of("download")?, _ => {} }
+}
+/// Whether Yobu installs by itself when it is switched on, or only tells.
+fn App.installs(a: App) -> bool { if a.prefs.news.look is .Some(x) { x.way == "self" } else { true } }
+fn App.news_shown(a: App) -> f64 { if a.prefs.news.look is .Some(x) && x.state == "fetching" { x.done.to_f64() / 100.0 } else { 0.0 } }
+
+// Drawing.
+
+/// A button of the size that all of them have on this page.
+fn App.draw_pill(mut a: App, p: Pen, t: yobu.base.Colors, words: str, mark: str, r: Rect, filled: bool, lit: f64, on: bool) needs { Sys } {
+    let k = if on { 1.0 } else { 0.45 }
+    let (ground, ink) = if filled { (mix(t.accent, t.accent_lit(), lit), t.on_accent) } else { (mix(t.raised, t.hover, lit), t.text) }
+    p.fill(r, round(20.0), alpha(ground, channel(ground, 0) * k))
+    let l = p.lay(words, Type { px: 14.0, weight: 600, color: alpha(ink, k) }, [])
+    let wide = l.w + if mark == "" { 0.0 } else { 24.0 }
+    let x = r.x + ((r.w - wide) / 2.0).round()
+    p.show(l, x, r.y + (r.h - l.h) / 2.0)
+    if mark != "" { p.mark(mut a.look.icons, mark, rect(x + l.w + 6.0, r.y + 11.0, 18.0, 18.0), ink) }
+    l.drop()
+}
+fn App.draw_news(mut a: App, p: Pen, i: u64, r: Rect, t: yobu.base.Colors) -> Vec<Rect> needs { Sys } {
+    p.fill(rect(IN, 0.0, r.w - IN * 2.0, 1.0), round(0.0), alpha(t.line, 0.5))
+    let w = a.news_now()
+    a.prefs.news.drawn = w.deed
+    let button = rect(r.w - IN - DEED_W, ((r.h + 1.0) / 2.0).round() - 20.0, DEED_W, 40.0)
+    if a.prefs.news.look is .Some(x) && x.state == "fetching" {
+        let (name_h, name_base) = p.usual(Type { px: NAME.px, weight: NAME.weight })
+        let y = 1.0 + (r.h - 1.0 - name_h - 3.0 - 18.0) / 2.0
+        let much = p.lay(w.second, NOTE.in_color(t.text), [])
+        p.show(much, r.w - IN - much.w, y + name_base - much.base())
+        let l = p.lay(w.first, NAME.in_color(t.text).within(r.w - IN * 2.0 - much.w - 16.0, 1), [])
+        p.show(l, IN, y + name_base - l.base())
+        much.drop()
+        l.drop()
+        let track = rect(IN, (y + name_h + 9.0).round(), r.w - IN * 2.0, 6.0)
+        p.fill(track, round(3.0), t.raised)
+        let done = a.prefs.pieces[i].on.at
+        if done > 0.0 { p.fill(rect(track.x, track.y, std.num.max(track.w * done, 6.0), 6.0), round(3.0), t.accent) }
+        return []
+    }
+    let there = w.deed != .Nothing
+    p.pair(t, w.first, w.second, rect(IN, 1.0, if there { button.x - IN - 16.0 } else { r.w - IN * 2.0 }, r.h - 1.0))
+    if !there { return [] }
+    a.draw_pill(p, t, w.button, if w.deed == .Fetch { "do-open" } else { "" }, button, w.deed == .Get || w.deed == .Fetch, a.prefs.lit(i, 0), w.deed != .Wait)
+    [if w.deed == .Wait { NO_CELL } else { button }]
+}
+/// The one question, as high as the three rows that it stands in for.
+fn App.draw_once(mut a: App, p: Pen, i: u64, r: Rect, t: yobu.base.Colors) -> Vec<Rect> needs { Sys } {
+    let wide = r.w - IN * 2.0
+    p.fill(rect(IN, 0.0, wide, 1.0), round(0.0), alpha(t.line, 0.5))
+    let head = p.lay("Update automatically?", Type { px: 20.0, weight: 600, color: t.text }, [])
+    let (at, body_h) = (28.0f64, a.tall(ONCE, ABOUT, wide))
+    let y = ((r.h - at - 10.0 - body_h - 18.0 - 40.0) / 2.0).round()
+    p.show(head, IN, y + (at - head.h) / 2.0)
+    head.drop()
+    let _ = p.text(ONCE, IN, y + at + 10.0, ABOUT.in_color(t.muted).within(wide, 6))
+    let yes = rect(r.w - IN - 96.0, y + at + 10.0 + body_h.round() + 18.0, 96.0, 40.0)
+    let no = rect(yes.x - 104.0, yes.y, 96.0, 40.0)
+    a.draw_pill(p, t, "Not now", "", no, false, a.prefs.lit(i, 0), true)
+    a.draw_pill(p, t, "Yes", "", yes, true, a.prefs.lit(i, 1), true)
+    [no, yes]
+}
+const ONCE: str = "Yobu will check GitHub once a day, download updates and check their signatures. It will install them when the shelf is closed. Your clips and settings stay."
+
+/// Stable and Nightly. What stands below the name is about the one that the pointer is on.
+fn App.draw_tracks(mut a: App, p: Pen, i: u64, r: Rect) -> Vec<Rect> needs { Sys } {
+    let t = a.page_colors()
+    let cells: Vec<Rect> = []
+    let about = a.prefs.pieces[i].says.clone()
+    for n in 0..yobu.base.TRACKS.len() {
+        let value = yobu.base.TRACKS[n]
+        let cell = rect(r.w - IN - 198.0 + n.to_f64() * 102.0, ((r.h - 35.0) / 2.0).round(), 96.0, 36.0)
+        let (on, lit) = (a.chosen(i, value), a.prefs.lit(i, n))
+        if lit > 0.5 { about = value.clone() }
+        let ink = mix(t.soft, t.on_accent, on)
+        p.fill(cell, round(18.0), mix(mix(t.raised, t.hover, lit), t.accent, on))
+        let l = p.lay(choice_name("track", value), Type { px: 14.0, weight: 500, color: ink }, [])
+        let x = cell.x + (cell.w - l.w - 21.0 * on) / 2.0
+        if on > 0.0 { p.mark(mut a.look.icons, "check", rect(x + 21.0 * on - 21.0, cell.y + 10.0, 16.0, 16.0), alpha(ink, on)) }
+        p.show(l, x + 21.0 * on, cell.y + (cell.h - l.h) / 2.0)
+        l.drop()
+        cells.push(cell)
+    }
+    p.pair(t, "Track", track_about(about), rect(IN, 1.0, cells[0].x - IN - 16.0, r.h - 1.0))
+    cells
+}
+fn track_about(track: str) -> str { if track == "nightly" { "New code every night. May have bugs." } else { "Finished releases only." } }
+/// A dot that says: there is something here to see.
+fn Pen.dot(p: Pen, t: yobu.base.Colors, x: f64, y: f64) needs { Cairo } { p.fill(rect(x - 3.5, y - 3.5, 7.0, 7.0), round(3.5), t.accent) }

@@ -136,6 +136,7 @@ pub struct Prefs {
     pub one: Viewed = Viewed {}
     priv order: Order = Order {}
     priv about: About = About {}
+    priv news: News = News {}
     /// What stands below "More" shows.
     priv more: bool = false
     /// How the page Plugins was left for one of its rows: how far it was moved, the row, and whether by the keyboard.
@@ -213,6 +214,7 @@ pub fn App.open_prefs(mut a: App) needs { Sys } fails { std.os.Errno } {
     if !late { a.load_prefs() }
     a.ask_plugins()
     a.ask_status()
+    a.ask_news("look")
     if !a.has_room() { a.hide() }
     a.s.c.flush()?
 }
@@ -370,6 +372,7 @@ pub fn App.answer_prefs(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys 
             a.words_changed()
         }
         .Copied => a.about_copied(r.ok)
+        .News => a.news_came(r)
         .Opened => if !r.ok { a.blame(why) }
         .Cleared => { a.blame(if r.ok { "" } else { yobu.base.capital(why) }); a.ask_status() }
         _ => {}
@@ -382,7 +385,7 @@ fn App.ask_status(mut a: App) needs { Sys } { if a.prefs.root != 0 && !a.talk.wa
 /// The next moment the window has something to do by itself.
 pub fn Prefs.wake_at(p: Prefs) -> Option<u64> {
     let next: Option<u64> = .None
-    for t in [p.blink_at, p.tally_at, if p.saving || p.loading { .None } else { p.save_at }, p.hold_at, p.gallery.copied_until, p.gallery.dropped_until(), p.plugins.look_at, p.one.wake_at(), p.about.until] {
+    for t in [p.blink_at, p.tally_at, if p.saving || p.loading { .None } else { p.save_at }, p.hold_at, p.gallery.copied_until, p.gallery.dropped_until(), p.plugins.look_at, p.one.wake_at(), p.about.until, p.news.look_at] {
         if t is .Some(at) { next = .Some(std.num.min(at, next ?? at)) }
     }
     next
@@ -404,6 +407,7 @@ fn App.tend_prefs(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
     }
     if past(a.prefs.gallery.copied_until, now) { a.prefs.gallery.copied_until = .None; a.prefs.gallery.copied = ""; a.prefs.dirty = true }
     if past(a.prefs.about.until, now) { a.prefs.about.until = .None; a.prefs.about.said = false; a.prefs.dirty = true }
+    if past(a.prefs.news.look_at, now) { a.prefs.news.look_at = .None; a.ask_news("look") }
     if past(a.prefs.gallery.dropped_until(), now) { a.really_drop() }
     if past(a.prefs.plugins.look_at, now) { a.look_into_folder(now) }
     a.mind_order()
@@ -524,6 +528,11 @@ fn App.press_prefs(mut a: App, k: Key) needs { Sys } fails { std.os.Errno } {
             a.focus_on(next)?
             a.click(next)?
         }
+        return
+    }
+    if a.prefs.kind(on.piece) == .Link && (k.sym == LEFT || k.sym == RIGHT) {
+        let cell: u64 = if k.sym == LEFT { 1 } else { 2 }
+        if a.leads(on.piece, cell) { a.focus_on(Place { piece: on.piece, cell })? }
         return
     }
     if step != 0 && a.prefs.kind(on.piece).is_row() {
@@ -708,8 +717,14 @@ fn App.stops(a: App) -> Vec<Place> {
         if a.prefs.is_off(piece) { continue }
         match a.prefs.kind(piece) {
             .Switch | .Apps | .Add | .Deed | .More | .Sign => all.push(Place { piece })
+            .News => if a.prefs.has_cell(piece, 0) { all.push(Place { piece }) }
+            .Once => for cell in 0u64..2 { all.push(Place { piece, cell }) }
+            // One column after the other.
+            .Link => if a.prefs.kind(piece - 1) != .Link {
+                for cell in 1u64..3 { for row in piece..end { if a.leads(row, cell) { all.push(Place { piece: row, cell }) } } }
+            }
             // The row itself comes before its switch.
-            .Entry | .Gate | .Rank | .Link => for cell in [1u64, 0] { if a.leads(piece, cell) { all.push(Place { piece, cell }) } }
+            .Entry | .Gate | .Rank => for cell in [1u64, 0] { if a.leads(piece, cell) { all.push(Place { piece, cell }) } }
             .Tiles => for x in a.tile_stops(piece) { all.push(x) }
             .Number => { if a.prefs.lines[piece - LINES].key == "size" { all.push(Place { piece, cell: 3 }) }; all.push(Place { piece, cell: 1 }) }
             .Picks => all.push(Place { piece, cell: a.picked() })
@@ -890,7 +905,9 @@ fn App.click_line(mut a: App, i: u64, cell: u64) needs { Sys } fails { std.os.Er
         .More => { a.prefs.more = !a.prefs.more; a.words_changed(); return }
         .Deed => { a.do_deed(line)?; return }
         .Sign => { a.copy_about(); return }
-        .Link => { a.open_link_of(line.key)?; return }
+        .Link => { if cell >= 1 && cell <= line.names.len() { a.open_link_of(line.names[cell - 1])? }; return }
+        .News => { a.press_news()?; return }
+        .Once => { a.answer_once(cell == 1)?; return }
         .Rank => { if cell == 0 { a.turn_rank(line)? } else { a.focus_on(Place { piece: LINES + i, cell })? }; return }
         .Number => {
             let n = line.number(mut a.prefs.conf)
@@ -934,6 +951,7 @@ fn App.choices(a: App, key: str) -> Vec<str> {
         "edge" => ["top", "right", "bottom", "left"]
         "mode" => ["desktop", "light", "dark"]
         "motion" => ["theme", "yobu"]
+        "track" => ["stable", "nightly"]
         "opens" => [x.card.name.clone() for x in a.sources]
         _ => [x.name.clone() for x in a.s.screens]
     }
@@ -1017,6 +1035,7 @@ fn App.build_page(mut a: App, now: u64) needs { Sys } {
     a.really_drop()
     a.prefs.gallery = Gallery {}
     a.prefs.order = Order {}
+    if page == ABOUT_PAGE { a.news_opens() }
     a.prefs.about = About { system: if page == ABOUT_PAGE { yobu.base.system_name() } else { "" } }
     if page == THEMES { let _ = a.prefs.gallery.look() }
     if page == ONE_PAGE { a.cut_list() }
@@ -1041,7 +1060,7 @@ fn App.build_page(mut a: App, now: u64) needs { Sys } {
 }
 
 /// What a piece has to say now.
-fn App.says(mut a: App, piece: u64) -> str {
+fn App.says(mut a: App, piece: u64) -> str needs { std.sys.Clock } {
     if piece >= NAV && piece < CLOSE { return "${piece - NAV == a.prefs.home()}" }
     if piece == BANNER { return a.prefs.error.clone() }
     if piece == VERDICT { return a.verdict_says() }
@@ -1056,6 +1075,9 @@ fn App.says(mut a: App, piece: u64) -> str {
         .Rank => "${a.ranks(line)}"
         .More => "${a.prefs.more}"
         .Sign => "${a.prefs.about.said}"
+        .News => a.news_says()
+        // The version that was found stands in it.
+        .Link => if a.prefs.news.look is .Some(x) { x.label.clone() } else { "" }
         .Number => "${line.number(mut a.prefs.conf)} ${line.unit}${if line.key == "size" && amount(mut a.prefs.conf, line.key, .None) == 0 { " auto" } else { "" }}".trim()
         .Shapes | .Edges | .Choice => {
             if line.key == "tone" { return "${if a.row_named(EMOJI) is .Some(x) { x.tone } else { 0 }}" }
@@ -1073,7 +1095,7 @@ fn App.says(mut a: App, piece: u64) -> str {
     }
 }
 /// Compares every piece with the settings; one that has something new to say is drawn again.
-fn App.catch_up(mut a: App) {
+fn App.catch_up(mut a: App) needs { std.sys.Clock } {
     for i in 0..a.prefs.pieces.len() {
         let says = a.says(i)
         if says == a.prefs.pieces[i].says { continue }
@@ -1084,6 +1106,9 @@ fn App.catch_up(mut a: App) {
             a.prefs.pieces[i].on.to = 1.0
         } else if a.prefs.kind(i) == .Tally && a.prefs.tally is .Some(t) {
             a.prefs.pieces[i].on.to = if t.eligible == 0 { 0.0 } else { std.num.min(t.complete.to_f64() / t.eligible.to_f64(), 1.0) }
+        } else if a.prefs.kind(i) == .News {
+            if a.news_shown() < a.prefs.pieces[i].on.to { a.prefs.pieces[i].on.jump(0.0) }
+            a.prefs.pieces[i].on.to = a.news_shown()
         } else if i == VERDICT {
             // The button lights up when it can be pressed, and is dark at once when it cannot.
             if says.starts_with("1") { a.prefs.pieces[i].on.to = 1.0 } else { a.prefs.pieces[i].on.jump(0.0) }
@@ -1137,7 +1162,7 @@ pub fn App.step_prefs(mut a: App, now: u64) needs { Sys } fails { std.os.Errno }
     let taller = w.h != a.prefs.h
     if !same { a.ground(w)? }
     if other { a.relay(); a.prefs.one.seen = []; a.words_changed() } else if taller && a.prefs.page == ABOUT_PAGE { a.words_changed() }
-    if a.prefs.loaded && a.prefs.built != .Some(a.prefs.page) && a.fonts_there() { a.build_page(now) }
+    if a.prefs.loaded && a.prefs.built != .Some(a.prefs.page) && a.fonts_there() && (a.prefs.page != ABOUT_PAGE || a.news_there()) { a.build_page(now) }
     a.keep_list()
     a.prefs.told = a.page_colors() != a.look.theme
     a.catch_up()

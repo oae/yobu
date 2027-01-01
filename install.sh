@@ -2,6 +2,10 @@
 # Installs Yobu for this user, and builds it first unless this is a release archive, which has the programs in it.
 # Safe to run again, and it replaces the older Rust and Quickshell version. Settings, history and the database key
 # are never touched.
+#   install.sh update DIR   for Yobu itself, when it installs a release: keeps what was there in DIR, and restarts nothing
+#   install.sh back DIR     puts that back
+#   install.sh done DIR     the new version works. Until this is said, a unit puts the old one back when the person signs in, so that a power cut
+#                           leaves no mixture of both
 set -eu
 
 PROJECT_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -17,16 +21,32 @@ LIVE_VARS="$CONFIG_HOME/caelestia/hypr-vars.lua"
 PLAIN_HYPR="$CONFIG_HOME/yobu/hyprland.lua"
 TRACKED_VARS="$HOME/code/homelab/archer/configs/home/alperen/.config/caelestia/hypr-vars.lua"
 
+MEND_UNIT="$UNIT_DIR/yobu-mend.service"
+mended() { rm -f "$MEND_UNIT" "$UNIT_DIR/graphical-session.target.wants/yobu-mend.service" "$KEPT/whole"; }
+
 # A release archive has no sources.
 [ -d "$PROJECT_ROOT/pkg" ] && tools="git clang ld.lld cmake ninja g++" || tools=
-for command in $tools curl systemctl hyprctl python3; do
+mode=${1:-}
+KEPT=${2:-}
+case $mode in
+    "") tools="$tools hyprctl python3" ;;
+    update | back | done) [ -n "$KEPT" ] && [ ! -d "$PROJECT_ROOT/pkg" ] || exit 2 ;;
+    *) exit 2 ;;
+esac
+if [ "$mode" = done ]; then
+    mended
+    systemctl --user daemon-reload
+    exit
+fi
+[ "$mode" != back ] || PROJECT_ROOT=$KEPT
+for command in $tools curl systemctl; do
     command -v "$command" >/dev/null 2>&1 || {
         printf 'Missing required command: %s\n' "$command" >&2
         exit 1
     }
 done
 
-[ -z "$tools" ] || "$PROJECT_ROOT/scripts/build.sh"
+[ ! -d "$PROJECT_ROOT/pkg" ] || "$PROJECT_ROOT/scripts/build.sh"
 
 # Nothing is replaced by programs that cannot start here.
 missing=$(ldd "$PROJECT_ROOT"/build/yobu "$PROJECT_ROOT"/build/yobu-shelf "$PROJECT_ROOT"/build/yobu-lens "$PROJECT_ROOT"/build/yobu-link 2>&1 | grep 'not found' | sort -u || true)
@@ -39,11 +59,20 @@ fi
 # file, an old symlink is replaced and not followed, and a full disk or Ctrl+C leaves the version that was there as it was.
 put() {
     case $step in
+        keep)
+            [ -e "$3" ] || return 0
+            mkdir -p "$(dirname "$KEPT/$2")"
+            cp -pL "$3" "$KEPT/$2"
+            sync "$KEPT/$2"
+            ;;
         write)
+            [ "$mode" != back ] || [ -e "$PROJECT_ROOT/$2" ] || return 0
             mkdir -p "$(dirname "$3")"
             install -m "$1" "$PROJECT_ROOT/$2" "$3.new"
+            # What a name stands for is on the disk before the name is.
+            sync "$3.new"
             ;;
-        rename) mv -fT "$3.new" "$3" ;;
+        rename) [ ! -e "$3.new" ] || mv -fT "$3.new" "$3" ;;
         undo) rm -f "$3.new" ;;
     esac
 }
@@ -62,7 +91,28 @@ put_all() {
     put 644 assets/yobu.svg "$DATA_HOME/icons/hicolor/scalable/apps/yobu.svg"
     put 644 assets/yobu-tray.svg "$DATA_HOME/icons/hicolor/scalable/apps/yobu-tray.svg"
 }
-trap 'step=undo; put_all; printf "Nothing was installed.\n" >&2' EXIT
+if [ "$mode" = update ]; then
+    step=keep
+    put_all
+    # Plugins of Yobu's own that the new version does not have any more.
+    (cd "$LIB_HOME" && find plugins -type f) | while read -r file; do
+        [ -e "$KEPT/build/$file" ] || { install -D -m 644 "$LIB_HOME/$file" "$KEPT/build/$file" && sync "$KEPT/build/$file"; }
+    done
+    : >"$KEPT/whole"
+    quoted() { printf '"%s"' "$(printf %s "$1" | sed 's/[\\"]/\\&/g; s/%/%%/g; s/\$/$$/g')"; }
+    mkdir -p "$UNIT_DIR/graphical-session.target.wants"
+    {
+        printf '[Unit]\nDescription=Yobu goes back to the version before an update that was interrupted\n'
+        printf 'ConditionPathExists=%s\n' "$(printf %s "$KEPT/whole" | sed 's/%/%%/g')"
+        printf 'PartOf=graphical-session.target\nAfter=graphical-session.target\nBefore=yobu.service\n\n[Service]\nType=oneshot\n'
+        printf 'ExecStart=/bin/sh %s back %s\n' "$(quoted "$PROJECT_ROOT/install.sh")" "$(quoted "$KEPT")"
+    } >"$MEND_UNIT"
+    ln -sf ../yobu-mend.service "$UNIT_DIR/graphical-session.target.wants/yobu-mend.service"
+    # This script, too: after a power cut an empty one would say that all went well.
+    sync "$PROJECT_ROOT/install.sh" "$PROJECT_ROOT" "$KEPT" "$MEND_UNIT" "$UNIT_DIR" "$UNIT_DIR/graphical-session.target.wants"
+fi
+# Nothing has been replaced then, so there is nothing to put back either.
+trap 'step=undo; put_all; [ "$mode" != update ] || mended; printf "Nothing was installed.\n" >&2' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 step=write
@@ -72,7 +122,17 @@ trap - EXIT
 trap '' INT TERM HUP
 step=rename
 put_all
+sync "$LIB_HOME" "$HOME/.local/bin" "$UNIT_DIR"
 trap - INT TERM HUP
+
+if [ "$mode" = back ]; then
+    mended
+    systemctl --user daemon-reload
+    exit
+fi
+
+# A person who installs Yobu by hand does not want an older one back at the next sign-in.
+[ -n "$mode" ] || { KEPT="$STATE_HOME/yobu/update/old"; mended; }
 
 # Older versions had a unit for the shelf. The daemon starts it without one now, with a channel that nobody else gets.
 systemctl --user disable --now yobu-ui.service 2>/dev/null || true
@@ -97,6 +157,20 @@ else
         install -m 600 "$CONFIG_FILE" "$CONFIG_FILE.before-plugins"
         printf 'Kept a copy of it for the way back: %s\n' "$CONFIG_FILE.before-plugins"
     fi
+fi
+
+if [ -n "$mode" ]; then
+    # Whoever has Yobu in their settings of Hyprland gets what is new there. Nobody else is added to, and nothing of theirs is switched off.
+    set --
+    for file in "$LIVE_HYPR" "$TRACKED_HYPR"; do
+        if [ -f "$file" ] && grep -q 'BEGIN yobu (managed)' "$file"; then set -- "$@" "$file"; fi
+    done
+    if command -v python3 >/dev/null 2>&1; then
+        [ $# -eq 0 ] || python3 "$PROJECT_ROOT/scripts/integrate-hyprland.py" install "$@"
+        [ ! -f "$PLAIN_HYPR" ] || python3 "$PROJECT_ROOT/scripts/integrate-hyprland.py" plain "$PLAIN_HYPR"
+    fi
+    systemctl --user daemon-reload
+    exit
 fi
 
 if [ -d "$CONFIG_HOME/caelestia" ]; then

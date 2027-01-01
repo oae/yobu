@@ -1,0 +1,83 @@
+/// `yobu-link update`: looks at GitHub for the newest release of Yobu, or fetches its file. It says nothing about this computer or the person,
+/// and it judges nothing: the signature is checked by `yobu`, and what is not signed is never used.
+namespace yobu.link
+
+const HOME: str = "https://github.com/oae/yobu/releases"
+/// Where GitHub sends whoever wants a file of a release.
+const GITHUB: [str; 3] = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]
+const LIST: str = "yobu-update.json"
+/// So many releases are looked at: the newest may not be signed yet.
+const LOOKS: u64 = 4
+
+fn update(chan: yobu.wire.Talk, ask: yobu.base.UpdateAsk) needs { yobu.wire.Sock, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Dns, std.sys.Clock, yobu.base.Posix, Curl } {
+    let said = match try { if ask.tag == "" { newest(ask.track)? } else { fetch_pack(ask)? } } {
+        .Ok(x) => x
+        .Err(f) => yobu.base.UpdateSays { fault: fault_of(f.why) }
+    }
+    let _ = chan.say("${std.json.encode(said)}\n")
+}
+/// What went wrong, in one of the words of `yobu.base.UPDATE_FAULTS`.
+fn fault_of(why: str) -> str { match why { "no_answer" | "unresolved" | "offline" => "offline", "disk" => "disk", _ => "strange" } }
+
+/// The list of the newest release of this track and its signature, or nothing when there is none that is signed.
+fn newest(track: str) -> yobu.base.UpdateSays needs { std.sys.Dns, Curl } fails { yobu.base.Fault } {
+    let tags: Vec<str> = if track == "nightly" { ["nightly"] } else { tags_in(text_at("$HOME.atom", 1048576)?) }
+    for tag in tags {
+        let list = text_at("$HOME/download/$tag/$LIST", yobu.base.LIST_MOST) catch { yobu.base.Fault { why } => { if why == "not_there" { continue }; fail yobu.base.Fault { why } } }
+        let sig = text_at("$HOME/download/$tag/$LIST.sig", 256) catch { yobu.base.Fault { why } => { if why == "not_there" { continue }; fail yobu.base.Fault { why } } }
+        return yobu.base.UpdateSays { list, sig: sig.trim().clone(), tag: tag.clone() }
+    }
+    yobu.base.UpdateSays {}
+}
+fn text_at(url: str, limit: u64) -> str needs { std.sys.Dns, Curl } fails { yobu.base.Fault } {
+    let got = Errand { limit, redirects: 2, patience: 20, hosts: [x.clone() for x in GITHUB] }.run(url)?
+    std.text.from_utf8(got.body) catch { std.Malformed { .. } => fail yobu.base.Fault { why: "strange" } }
+}
+/// The versions among the releases in GitHub's feed, the highest first.
+fn tags_in(feed: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let rest = feed.clone()
+    loop {
+        let from = rest.find("/releases/tag/") ?? return highest(out)
+        rest = rest[from + 14..rest.len()].clone()
+        let end: u64 = 0
+        while end < rest.len() && (std.text.is_ascii_alnum(rest.byte(end)) || rest.byte(end) == '.' || rest.byte(end) == '-') { end += 1 }
+        let tag = rest[0..end].clone()
+        if tag.starts_with("v") && yobu.base.version_of(tag[1..end]) is .Some(_) && !out.contains(tag) { out.push(tag) }
+    }
+}
+fn highest(move tags: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    while !tags.is_empty() && out.len() < LOOKS {
+        let best: u64 = 0
+        for i in 1..tags.len() { if is_higher(tags[i], tags[best]) { best = i } }
+        out.push(tags.swap_remove(best) ?? "")
+    }
+    out
+}
+fn is_higher(a: str, b: str) -> bool {
+    let x = yobu.base.version_of(a[1..a.len()]) ?? (0, 0, 0)
+    let y = yobu.base.version_of(b[1..b.len()]) ?? (0, 0, 0)
+    if x.0 != y.0 { x.0 > y.0 } else if x.1 != y.1 { x.1 > y.1 } else { x.2 > y.2 }
+}
+
+/// Puts the file for this system where `yobu` looks for it.
+fn fetch_pack(ask: yobu.base.UpdateAsk) -> yobu.base.UpdateSays needs { std.sys.Env, std.sys.Fs, std.sys.Dns, yobu.base.Posix, Curl } fails { yobu.base.Fault } {
+    if ask.size == 0 || ask.size > yobu.base.PACK_MOST || yobu.base.notes_link(ask.tag) is .None { fail yobu.base.Fault { why: "strange" } }
+    let disk = yobu.base.Fault { why: "disk" }
+    let dir = yobu.base.update_dir()
+    yobu.base.secure_dir(yobu.base.state_dir()) catch { _ => fail disk }
+    yobu.base.secure_dir(dir) catch { _ => fail disk }
+    let name = yobu.base.pack_name()
+    let part = yobu.base.part_path(ask.number)
+    std.sys.Fs.remove(part) ?? ()
+    std.sys.Fs.write(part, b"") catch { _ => fail disk }
+    let hosts = [x.clone() for x in GITHUB]
+    let got = try Errand { limit: ask.size, redirects: 2, patience: 3600, hosts, to: part.clone() }.run("$HOME/download/${ask.tag}/$name")
+    if got is .Err(f) {
+        std.sys.Fs.remove(part) ?? ()
+        // The line broke off.
+        fail yobu.base.Fault { why: if f.why == "fetch_failed" { "offline" } else { f.why.clone() } }
+    }
+    yobu.base.UpdateSays { over: true }
+}

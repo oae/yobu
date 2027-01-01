@@ -22,11 +22,11 @@ struct Own {
 }
 
 /// What only the shelf may ask for. For all of it a person has clicked or pressed a key on what Yobu drew.
-const OWN_ONLY: [str; 25] = [
+const OWN_ONLY: [str; 26] = [
     "sources", "source_data", "entry", "plugin_look", "plugin_allow", "plugin_switch", "plugin_remove", "plugin_told", "plugin_option", "plugin_forget"
     "plugin_failed", "host_forget", "run", "run_result", "run_end", "start", "threads_sign", "threads_again"
     "threads_find", "threads_found", "thread_open", "threads_until", "thread_answer", "answer_said"
-    "about"
+    "about", "update"
 ]
 
 /// Everything that `dispatch` does not have. **Nothing about plugins may be answered before the first line**, but the list for
@@ -59,6 +59,7 @@ fn App.own_request(mut a: App, i: u64, method: str, p: yobu.base.Params) -> Answ
         "thread_open" => { a.thread_open(i, p)?; return .Later }
         "start" => return a.start_app(i, p)?
         "about" => return a.about(i, p)?
+        "update" => a.update_says(p)?
         _ => fail yobu.base.Fault { why: "unsupported request" }
     }
     .Data(data)
@@ -67,7 +68,10 @@ fn App.own_request(mut a: App, i: u64, method: str, p: yobu.base.Params) -> Answ
 /// The page About of the settings. The shelf says only what it wants, never a text or an address.
 fn App.about(mut a: App, i: u64, p: yobu.base.Params) -> Answer needs { Sys } fails { yobu.base.Fault } {
     if p.action == "copy" { let _ = a.give(yobu.base.about_line(), "")?; return .Data("null") }
-    let .Some(url) = yobu.base.about_link(if p.action == "open" { p.name } else { "" }) else { fail yobu.base.Fault { why: "Yobu has no such page." } }
+    // The notes, or the file, of the version that was found, else of this one.
+    let tag = if a.update.offer is .Some(_) { a.update.kept.tag.clone() } else { yobu.base.my_tag() }
+    let page: Option<str> = if p.action != "open" { .None } else if p.name == "notes" { yobu.base.notes_link(tag) } else if p.name == "download" { yobu.base.pack_link(tag) } else { yobu.base.about_link(p.name) }
+    let .Some(url) = page else { fail yobu.base.Fault { why: "Yobu has no such page." } }
     a.start_url(a.peers[i].number, url, "null", p.value ?? "")?
     .Later
 }
@@ -115,6 +119,7 @@ fn App.tell(mut a: App, e: yobu.base.Event) -> bool {
 /// gets its answer later.
 fn App.shelf(mut a: App, method: str, source: str, number: u64) -> bool needs { Sys } fails { yobu.base.Fault } {
     let e = yobu.base.Event { event: method.clone() }
+    if method == "settings" && source == "about" { e.source = source.clone() }
     if method == "hide" { a.own.told = .None; let _ = a.tell(e); return true }
     if method == "show" && source != "" { e.source = a.source_called(source)? }
     // Nobody has seen what it was told last: who presses the keys again wants to see the shelf, not to close it.
@@ -170,6 +175,7 @@ fn App.new_shelf(mut a: App, fd: i32, e: yobu.base.Event) needs { Sys } {
     for i in 0..a.peers.len() { if a.peers[i].own { a.peers[i].own = false; a.close_own() } }
     let first = std.bytes.of_str("${std.json.encode(a.scheme())}\n")
     a.peers.push(Peer { fd, number: a.number, own: true, out: [first, std.bytes.of_str("${std.json.encode(e)}\n")] })
+    if a.update_dot() { a.update_told() }
     a.number += 1
     a.watch(fd, PEER, false)
 }

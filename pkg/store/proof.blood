@@ -1,0 +1,24 @@
+/// Whether a release is from Yobu. The cryptography is that of the system, which the encrypted history uses already (`native/proof.c`).
+namespace yobu.store
+
+/// Whether `text` was signed with the private half of `key`. Both are hex: the point on P-256, and r and s of the signature.
+pub fn signed_by(key: str, text: str, sig: str) -> bool needs { Sqlite } {
+    let point = bytes_in(key)
+    let pair = bytes_in(sig.trim())
+    let data = std.bytes.of_str(text)
+    point.len() == 65 && pair.len() == 64 && data.len() > 0 && Sqlite.proof(point.view_of(), data.view_of(), data.len(), pair.view_of()) == 1
+}
+/// Whether the file is this one: as long as `size`, and with this SHA-256, in hex.
+pub fn is_file(path: str, size: u64, sha256: str) -> bool needs { Sqlite } {
+    let out: [u8; 32] = [0; 32]
+    let n = provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return false }
+        Sqlite.sum(c, size.to_i64(), mut out)
+    }
+    n == size.to_i64() && yobu.base.hex(out) == sha256
+}
+fn bytes_in(hex: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let _ = out.push_hex_decoded(hex) catch { std.Malformed { .. } => return std.bytes.Bytes.new() }
+    out
+}

@@ -27,6 +27,27 @@ that only look like one you know, and compromised plugins are all plausible.
   From its answer only an address on X's own picture host is asked, without
   following a redirect, and none of a post marked as sensitive. The settings
   window asks before it gives this permission.
+- Yobu asks GitHub for a newer version of itself only when its user presses the
+  button, or once a day when they switched that on (`updates.automatic`, off by
+  default). The question has nothing in it but the name "Yobu" and what
+  track is meant; the download, which file it is for: Windows, or Linux on which
+  processor. `yobu-link` asks it, by the same rules as above and at three
+  hosts only: `github.com`, and the two where GitHub keeps files.
+  - Nothing it brings counts before the daemon, which has no network, has found
+    its signature right: ECDSA on P-256, by the cryptography of the system. The
+    signed list names the track, the version, the commit's time, and size and
+    SHA-256 of each file. So whoever changes a file at GitHub after that cannot have
+    Yobu install it, and an older version is not taken for a newer one.
+  - There are two keys. Stable's private half is not on GitHub: each release is
+    signed elsewhere, after it was built there. Nightly's is a secret of this
+    repository that GitHub only gives to the job that publishes from `main`, so
+    Nightly is as safe as the account. Neither track accepts the other's key.
+  - What is installed is looked at once more right before. It runs as the user,
+    asks for no more rights, and replaces only what Yobu's own installer put
+    there. All of the old version is kept until the new one has answered, and
+    comes back when it does not, also after a power cut: at the next sign-in.
+  - What is not promised: a program that runs as you can change Yobu's files
+    without any of this.
 - SQLCipher is mandatory for persistent mode. Secret Service failure, or a
   history file that its key does not open or that is too damaged, triggers
   memory-only mode and a visible warning. The file is left as it is, but for

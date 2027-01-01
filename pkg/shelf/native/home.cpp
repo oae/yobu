@@ -19,8 +19,9 @@ static bool here() { DWORD n = GetModuleFileNameW(nullptr, dir, MAX_PATH); if (!
 static void set(HKEY k, const wchar_t *name, const wchar_t *text) { RegSetValueExW(k, name, 0, REG_SZ, (const BYTE *)text, (DWORD)((wcslen(text) + 1) * 2)); }
 static bool link_path(wchar_t *out) { PWSTR p = nullptr; bool ok = SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &p)); if (ok) swprintf(out, MAX_PATH, L"%ls\\Yobu.lnk", p); CoTaskMemFree(p); return ok; }
 
-/// Ends the programs of Yobu that run from this folder, but not this one. `apart`: only when one of them belongs to another desktop.
-static void stop(bool apart) {
+/// Ends the programs of Yobu that run from this folder, but not this one. `apart`: only when one of them belongs to another desktop. `keep`: what
+/// an update has put aside stays.
+static void stop(bool apart, bool keep) {
     if (!here()) return;
     size_t n = wcslen(dir); HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); if (all == INVALID_HANDLE_VALUE) return;
     PROCESSENTRY32W e = { sizeof e }; HANDLE left[32]; DWORD k = 0, mine = 0; bool other = false;
@@ -35,15 +36,15 @@ static void stop(bool apart) {
     CloseHandle(all); bool go = other || !apart;
     if (go) for (DWORD i = 0; i < k; i++) TerminateProcess(left[i], 0);
     if (go && k) WaitForMultipleObjects(k, left, TRUE, 3000); while (k) CloseHandle(left[--k]);
-    if (apart) return;
+    if (apart || keep) return;
     // What an update has put aside, because it still ran.
     wchar_t old[MAX_PATH]; swprintf(old, MAX_PATH, L"%ls\\*.old", dir); WIN32_FIND_DATAW f; HANDLE h = FindFirstFileW(old, &f);
     if (h != INVALID_HANDLE_VALUE) { do { swprintf(old, MAX_PATH, L"%ls\\%ls", dir, f.cFileName); DeleteFileW(old); } while (FindNextFileW(h, &f)); FindClose(h); }
 }
 
-extern "C" void yobu_home_stop(void) { stop(false); }
+extern "C" void yobu_home_stop(int keep) { stop(false, keep); }
 /// The same person can sign in twice, here and from another computer. The history has room for one Yobu: it goes where they are now.
-extern "C" void yobu_home_follow(void) { stop(true); }
+extern "C" void yobu_home_follow(void) { stop(true, true); }
 
 /// Makes Yobu one of the person's programs: started when they sign in, in the Start menu, and in the list that takes programs away again.
 extern "C" int yobu_home_add(const char *version, u64 n) {
@@ -95,7 +96,7 @@ static int ask() {
 extern "C" void yobu_home_remove(void) {
     if (!here()) return;
     int say = ask(); if (!say) return;
-    yobu_home_stop();
+    yobu_home_stop(0);
     wchar_t at[MAX_PATH + 80]; HKEY k;
     if (!RegOpenKeyExW(HKEY_CURRENT_USER, RUN, 0, KEY_SET_VALUE, &k)) { RegDeleteValueW(k, L"Yobu"); RegCloseKey(k); }
     RegDeleteKeyW(HKEY_CURRENT_USER, ENTRY);

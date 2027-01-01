@@ -1,0 +1,141 @@
+/// What the page About says about newer versions, and what its buttons ask for.
+namespace yobu.shelf
+
+const NOON: i64 = 1798797600
+
+test "news: every state has its words and one button at most" {
+    provide { std.sys.Host } {
+        let c = yobu.base.UpdatesConfig {}
+        let on = yobu.base.UpdatesConfig { automatic: true }
+        let x = yobu.base.UpdateLook { label: "0.9.0", tag: "v0.9.0" }
+        for (state, way, first, deed) in [
+            ("", "self", "Not checked yet", NewsDeed.Check), ("asking", "self", "Checking GitHub…", .Wait), ("offer", "self", "Yobu 0.9.0 is available", .Get)
+            ("offer", "packages", "Yobu 0.9.0 is available", .Check), ("offer", "mac", "Yobu 0.9.0 is available", .Fetch), ("fetching", "self", "Downloading Yobu 0.9.0", .Nothing)
+            ("ready", "self", "Yobu 0.9.0 is ready", .Get), ("going", "self", "Installing Yobu 0.9.0…", .Nothing), ("current", "self", "Up to date", .Check), ("fault", "self", "GitHub did not answer as expected", .Check)
+        ] {
+            x.state = state.clone()
+            x.way = way.clone()
+            let w = news_words(x, c, "stable", NOON)
+            assert w.first == first && w.deed == deed && w.second != "" && (deed == .Nothing || w.button != "")
+        }
+        x.state = "ready"
+        assert news_words(x, on, "stable", NOON).second.contains("when the shelf closes") && !news_words(x, c, "stable", NOON).second.contains("shelf")
+        x.state = ""
+        assert news_words(x, on, "stable", NOON).second == "Yobu checks once a day."
+        // Each fault has its own words.
+        x.state = "fault"
+        let seen: Vec<str> = []
+        for why in yobu.base.UPDATE_FAULTS { x.fault = why.clone(); let w = news_words(x, c, "stable", NOON); assert !seen.contains(w.first) && w.deed == .Check; seen.push(w.first) }
+        // Back on the finished versions, with one of the night still here.
+        x.state = "current"
+        assert news_words(x, c, "nightly", NOON).first == "Waiting for a newer stable release"
+        let night = yobu.base.UpdatesConfig { track: "nightly" }
+        assert news_words(x, night, "nightly", NOON).first == "Up to date"
+        x.state = "asking"
+        assert news_words(x, night, "nightly", NOON).second.contains("nightly build") && news_words(x, c, "stable", NOON).second.contains("stable release")
+    }
+}
+
+test "news: when GitHub was asked" {
+    provide { std.sys.Host } {
+        assert checked_words(NOON - 60, NOON).starts_with("Checked today at ") && checked_words(NOON - 86400, NOON).starts_with("Checked yesterday at ")
+        let old = checked_words(NOON - 86400 * 40, NOON)
+        assert old.starts_with("Checked on ") && old.contains(" November 2026 at ")
+        assert two(7) == "07" && two(23) == "23" && short_day("31 December 2026") == "31 Dec 2026" && short_day("1 May 2026") == "1 May 2026" && short_day("odd") == "odd"
+    }
+}
+
+fn it_asks_for_what_stands_there(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    o.a.turn_to(ABOUT_PAGE)?
+    o.rest()?
+    let at = Place { piece: o.line("news") }
+    let _ = o.asked("update")
+    o.click(at)?
+    o.pass(0.1)?
+    let sent = o.asked("update")
+    assert sent.len() == 1 && sent[0].action == "check"
+    // It asks GitHub: the button does nothing now.
+    assert o.a.news_now().deed == .Wait && !o.a.prefs.has_cell(at.piece, 0)
+    // The daemon says that there is something: the page asks for it, and what was found has been seen then.
+    o.news = yobu.base.UpdateLook { state: "offer", label: "0.9.0", tag: "v0.9.0" }
+    o.a.news_told(true)
+    assert o.a.dot
+    o.pass(0.2)?
+    assert [x.action.clone() for x in o.asked("update")] == ["look", "seen"]
+    o.a.news_told(false)
+    o.pass(0.2)?
+    assert !o.a.dot && [x.action.clone() for x in o.asked("update")] == ["look"]
+    // A click is meant for what was drawn: news that came a moment ago and is not there to see yet changes nothing.
+    o.a.prefs.news.look = .Some(yobu.base.UpdateLook { state: "current" })
+    o.a.press_news()?
+    o.pass(0.1)?
+    assert o.asked("update").is_empty()
+    o.a.news_told(false)
+    o.pass(0.2)?
+    let _ = o.asked("update")
+    o.click(at)?
+    o.pass(0.1)?
+    assert o.asked("update")[0].action == "get"
+    // While it loads the page looks every quarter of a second, and the bar follows.
+    for done in [30u64, 60, 90] {
+        o.news.done = done
+        o.pass(1.0)?
+        let n = o.asked("update").len()
+        assert n >= 3 && n <= 5 && !o.a.prefs.has_cell(at.piece, 0) && o.a.prefs.pieces[at.piece].on.at > done.to_f64() / 100.0 - 0.02
+    }
+    o.news.state = "ready"
+    o.pass(0.5)?
+    let _ = o.asked("update")
+    o.pass(1.0)?
+    assert o.asked("update").is_empty() && o.a.news_now().button == "Install now"
+}
+
+fn its_question_is_asked_once(dir: str, yes: bool) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    o.news.asks = true
+    o.news.state = "offer"
+    o.news.label = "9.0.0"
+    o.a.ask_news("look")
+    o.pass(0.1)?
+    let _ = o.asked("update")
+    o.a.turn_to(ABOUT_PAGE)?
+    o.rest()?
+    // It is as high as what comes in its place.
+    assert o.line("once") != 0 && o.line("news") == 0 && o.line("track") == 0 && o.a.prefs.lines[o.line("once") - LINES].h == LINK_H * 3.0
+    assert [x.action.clone() for x in o.asked("update")] == ["asked"]
+    let links = o.a.prefs.lines[o.way_to("notes").piece - LINES].y
+    for _ in 0..2 { o.press(Key { sym: TAB })? }
+    for cell in 0u64..2 { o.press(Key { sym: TAB })?; assert o.a.prefs.focus == Place { piece: o.line("once"), cell } }
+    o.click(Place { piece: o.line("once"), cell: if yes { 1 } else { 0 } })?
+    o.rest()?
+    // What was found stands there only now.
+    assert [x.action.clone() for x in o.asked("update")] == ["seen"]
+    assert o.line("once") == 0 && o.line("news") != 0 && o.a.prefs.lines[o.way_to("notes").piece - LINES].y == links
+    assert o.conf.updates.automatic == yes && o.a.prefs.conf.updates.automatic == yes
+    o.a.turn_to(0)?
+    o.rest()?
+    o.a.turn_to(ABOUT_PAGE)?
+    o.rest()?
+    assert o.line("once") == 0
+    // The switch and the track are settings like the others.
+    o.click(Place { piece: o.line("automatic") })?
+    o.click(Place { piece: o.line("track"), cell: 1 })?
+    o.rest()?
+    assert o.conf.updates.automatic != yes && o.conf.updates.track == "nightly"
+}
+
+enum NewsScene { Asks, No, Yes }
+fn news_at_home(which: NewsScene) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone()), ("XDG_CONFIG_HOME", "$dir/.config"), ("XDG_STATE_HOME", "$dir/.local/state"), ("XDG_DATA_HOME", "$dir/.local/share")])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } { match which { .Asks => it_asks_for_what_stands_there(dir)?, .No => its_question_is_asked_once(dir, false)?, .Yes => its_question_is_asked_once(dir, true)? } }
+}
+test "news: the button asks for what it says, and the bar follows the download" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { news_at_home(.Asks)? }
+}
+test "news: the one question is asked once, and nothing moves when it goes" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { news_at_home(.No)?; news_at_home(.Yes)? }
+}

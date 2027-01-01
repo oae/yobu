@@ -1,0 +1,139 @@
+/// Which Yobu is the newest: what a release says about itself, and whether that is meant for this one. Each release of Yobu has a list of
+/// its files beside it, signed with the key of its track. The private halves are not here: the one for Stable never was on GitHub, and
+/// Nightly's is used by GitHub at night.
+namespace yobu.base
+
+/// The points on P-256 that belong to the two keys, as hex.
+const STABLE_KEY: str = "049cc999b88c95dd122e6ef92c07c9526a7e1f464b9531e73524b51ff7a831d2361c581cc6b1c0aca7c5ec456ddfd6e587e61e47b4a89057d0c447ac782147cef3"
+const NIGHTLY_KEY: str = "0409a105bbb7b6c8ebb330e17b08edf09ca44d07fdf523fe3d283b9929d418f44d568ee3fe021463b549716aaae63cf95c488e8a218571a6e3b1f01b5c2406ccd6"
+pub const TRACKS: [str; 2] = ["stable", "nightly"]
+
+/// A list and its signature are no larger than this.
+pub const LIST_MOST: u64 = 65536
+/// Nor is a file of a release.
+pub const PACK_MOST: u64 = 268435456
+
+pub fn track_key(track: str) -> str { if track == "nightly" { NIGHTLY_KEY } else { STABLE_KEY } }
+
+/// What stands in `yobu-update.json` of a release.
+@derive(std.Json, Eq, Show)
+pub struct Release {
+    pub format: u64
+    pub track: str
+    pub version: str
+    pub build: str
+    pub day: str
+    /// When its commit was made, in seconds since 1970: that decides which of two is newer.
+    pub time: i64
+    pub files: Vec<Packed>
+}
+@derive(std.Json, Eq, Show)
+pub struct Packed { pub name: str, pub size: u64, pub sha256: str }
+
+/// Reads such a list. Its signature was checked before, with the key of `track`: a list for the other track says so and does not count.
+pub fn Release.read(text: str, track: str) -> Release fails { Fault } {
+    let no = Fault { why: "bad_list" }
+    let r = std.json.decode<Release>(text) catch { _ => fail no }
+    if r.format != 1 || r.track != track || version_of(r.version) is .None || r.time <= 0 { fail no }
+    if r.build.len() != 8 || !is_hex(r.build) || r.day.len() > 20 || unseen_in(r.day) || r.files.len() > 32 { fail no }
+    for f in r.files { if f.sha256.len() != 64 || !is_hex(f.sha256) || f.size == 0 || f.size > PACK_MOST { fail no } }
+    r
+}
+/// The file of this release that this computer needs.
+pub fn Release.pack(r: Release) -> Option<Packed> {
+    for f in r.files { if f.name == pack_name() { return .Some(f.clone()) } }
+    .None
+}
+/// "0.3.0", or "0.3.0 nightly".
+pub fn Release.label(r: Release) -> str { version_label(r.version, r.track) }
+pub fn version_label(version: str, track: str) -> str { if track == "nightly" { "$version nightly" } else { version.clone() } }
+/// What this Yobu is called.
+pub fn my_label() -> str { version_label(RELEASE, TRACK) }
+
+/// Whether it is newer than this Yobu. The very same build never is, whatever its list says: else it would be installed again and again.
+pub fn Release.is_newer(r: Release) -> bool { !is_build(r.build) && r.is_newer_than(RELEASE, BUILD_TIME) }
+/// Whether this Yobu is that build. One with changes that nobody has noted down has a "+" behind it.
+pub fn is_build(build: str) -> bool { build != "" && BUILD.starts_with(build) }
+/// A lower number is none, whatever its day: who goes back from Nightly to Stable keeps what they have until Stable has caught up. `time` is 0
+/// when nobody knows it.
+fn Release.is_newer_than(r: Release, version: str, time: i64) -> bool {
+    let .Some(its) = version_of(r.version) else { return false }
+    let .Some(mine) = version_of(version) else { return false }
+    let step = if its.0 != mine.0 { its.0.to_i64() - mine.0.to_i64() } else if its.1 != mine.1 { its.1.to_i64() - mine.1.to_i64() } else { its.2.to_i64() - mine.2.to_i64() }
+    step > 0 && time == 0 || step >= 0 && time > 0 && r.time > time
+}
+
+/// The three numbers of "0.3.0".
+pub fn version_of(s: str) -> Option<(u64, u64, u64)> {
+    let parts = s.split(".")
+    if parts.len() != 3 { return .None }
+    let all: [u64; 3] = [0; 3]
+    for i in 0..3u64 {
+        let p = parts[i].clone()
+        if p == "" || p.len() > 6 || p.len() > 1 && p.starts_with("0") { return .None }
+        for b in std.bytes.of_str(p) { if b < '0' || b > '9' { return .None } }
+        all[i] = (try std.num.parse_u64(p)).ok()?
+    }
+    .Some((all[0], all[1], all[2]))
+}
+fn is_hex(s: str) -> bool {
+    for b in std.bytes.of_str(s) { if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') { return false } }
+    true
+}
+fn unseen_in(s: str) -> bool {
+    for c in s.chars() { let code: u32 = c; if unseen(code) && code != 32 { return true } }
+    false
+}
+
+/// What a release calls the file for this system and its processor.
+pub fn pack_name() -> str {
+    match std.os.target() { .Windows => "Yobu-Setup.exe", .MacOs => "Yobu.dmg", _ => if std.os.host_cpu() is .Aarch64 { "yobu-linux-aarch64.tar.gz" } else { "yobu-linux-x86_64.tar.gz" } }
+}
+/// Where a download lies until it is installed.
+pub fn update_dir() -> str needs { std.sys.Env } { "${state_dir()}/update" }
+/// Where a download goes. Only the daemon gives it the name of a release's file, once it is the one that was signed.
+pub fn part_path(number: u64) -> str needs { std.sys.Env } { "${update_dir()}/$number.part" }
+
+/// What `yobu-link update` gets as its only line: which track to look at, or, with `tag`, which file of which release to fetch.
+@derive(std.Json, Eq)
+pub struct UpdateAsk {
+    pub track: str
+    @std.Json(omit_empty) pub tag: str = ""
+    pub size: u64 = 0
+    /// Of this download alone. One that nobody waits for any more goes on for a while, and it must not write into the next one.
+    pub number: u64 = 0
+}
+/// Its answer: the newest list with its signature and the tag it was found under, or "" where there is none yet; `over` when the file is
+/// there; or one of UPDATE_FAULTS.
+@derive(std.Json, Eq)
+pub struct UpdateSays {
+    @std.Json(omit_empty) pub list: str = ""
+    @std.Json(omit_empty) pub sig: str = ""
+    @std.Json(omit_empty) pub tag: str = ""
+    pub over: bool = false
+    @std.Json(omit_empty) pub fault: str = ""
+}
+/// Nobody answers at GitHub; it answers something else than thought; the signature is wrong; the download cannot be written; the new one did
+/// not start, and the old one is back.
+pub const UPDATE_FAULTS: [str; 5] = ["offline", "strange", "unsigned", "disk", "broken"]
+
+/// What the page About shows of it.
+@derive(std.Json, Eq, Show)
+pub struct UpdateLook {
+    /// "" before the first look, "current", "asking", "offer", "fetching", "ready", "going" while it is being installed, or "fault".
+    pub state: str = ""
+    /// One of UPDATE_FAULTS.
+    @std.Json(omit_empty) pub fault: str = ""
+    /// What was found, as `Release.label` has it.
+    @std.Json(omit_empty) pub label: str = ""
+    /// The tag of its page.
+    @std.Json(omit_empty) pub tag: str = ""
+    /// Of the download, in hundredths.
+    pub done: u64 = 0
+    /// When GitHub was asked last, in seconds since 1970.
+    pub checked: i64 = 0
+    /// "self": Yobu can install it. "packages": a package manager did. "mac": the person puts it in its place.
+    pub way: str = "self"
+    /// The one question was not seen yet.
+    pub asks: bool = false
+}

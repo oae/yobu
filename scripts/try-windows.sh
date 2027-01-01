@@ -21,4 +21,11 @@ echo "$said"
 build/windows/Yobu-Setup.exe
 answers
 finds 'otters in the harbour'
+# As Yobu itself does it, when it installs a newer one.
+before=$(tasklist //FI "IMAGENAME eq yobu.exe" //FO CSV //NH)
+build/windows/Yobu-Setup.exe quiet
+answers
+finds 'otters in the harbour'
+[[ $(tasklist //FI "IMAGENAME eq yobu.exe" //FO CSV //NH) != "$before" ]] || { echo "The old one still runs." >&2; exit 1; }
+[[ -z $(find "$at" -name '*.old') && ! -e $at/new ]] || { echo "Something was left behind." >&2; exit 1; }
 echo "Yobu runs, and has kept what was copied"

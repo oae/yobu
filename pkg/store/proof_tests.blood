@@ -1,0 +1,37 @@
+/// The check of a release, by the cryptography of the system.
+namespace yobu.store
+
+// Made with openssl for this test: the key belongs to nothing.
+const KEY: str = "04ced3cda97bf540d646a60591ad41b312bf2904318c5e4c6adfa8d49c9caf9e4a807a73d4ebe6bf847afd15d303997cdea74e1ad448e4e0050ac41f439cafd7d8"
+const SIG: str = "ed0bab458678cf88d8b92b616cbb40af03b58514f1c38b84a2d6e03e77fddd9e68ab868fef9c714b57a3f653a4fe0589f2920494213a01cc12097469b911a48d"
+/// The same, with a zero at the begin of one of its two numbers.
+const SHORT: str = "b35400714186638d2aabe759011576edcc67333d53b720c9862fc9821376dd6300b6d3cff29dd107a7ffd1b1dfd99839a71a181bd6df2a753e59a00c7f4e1ea6"
+
+test "a signature counts for its text and its key alone" {
+    provide { Sqlite } {
+        assert signed_by(KEY, "made-up release", SIG) && signed_by(KEY, "made-up release", "$SIG\n") && signed_by(KEY, "made-up release", SHORT)
+        for text in ["made-up releasE", "made-up release ", "", "made-up releas"] { assert !signed_by(KEY, text, SIG) }
+        // One bit anywhere else, or something that is none.
+        for i in 0..SIG.len() {
+            let c = if SIG.byte(i) == '0' { "1" } else { "0" }
+            assert !signed_by(KEY, "made-up release", "${SIG[0..i]}$c${SIG[i + 1..SIG.len()]}")
+        }
+        for bad in ["", "00", SIG[0..126].clone(), "${SIG}00", "0".repeat(128), "f".repeat(128), "x".repeat(128)] { assert !signed_by(KEY, "made-up release", bad) }
+        for other in ["", "04", KEY[0..128].clone(), "04${"0".repeat(128)}", "02${KEY[2..130]}", yobu.base.track_key("stable"), yobu.base.track_key("nightly")] { assert !signed_by(other, "made-up release", SIG) }
+        // Both of Yobu's own are points on the curve, and not the same.
+        assert yobu.base.track_key("stable") != yobu.base.track_key("nightly")
+    }
+}
+test "a file counts when its length and its sum are right" {
+    provide { std.sys.Host, Sqlite } {
+        let t = std.r#test.TempDir.with_prefix("y")?
+        defer t.close_quiet()
+        let path = "${t.path()}/ü a"
+        std.sys.Fs.write(path, std.bytes.of_str("abc"))?
+        let sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert is_file(path, 3, sum) && !is_file(path, 2, sum) && !is_file(path, 4, sum) && !is_file("$path b", 3, sum) && !is_file(path, 3, "${sum[0..63]}e")
+        // Longer than one piece.
+        std.sys.Fs.write(path, Vec.filled(600000, 'a'))?
+        assert is_file(path, 600000, "ded93777580eeaa7d906cb0f16b9706b1000067eaf0f3b6c1d03a8bc6a15bf15")
+    }
+}

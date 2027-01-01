@@ -11,7 +11,8 @@ program, because it is not signed: *More info*, then *Run anyway*. If you would 
 `Win+Alt+V` opens and closes the shelf. Other keys can be chosen in its settings under General, Shortcut; `Win+V` stays with
 Windows' own history. The rest is as on Linux, see [Keys](../README.md#keys).
 
-A newer `Yobu-Setup.exe` is started in the same way, over the old one. History and settings stay.
+Yobu brings its newer versions itself: in the settings under *About*, when you press *Update*, or by itself when you have switched on
+*Update automatically* ([how](../README.md#updates)). You can also start a newer `Yobu-Setup.exe` over the old one. History and settings stay.
 
 What it puts on the computer, all of it for you alone:
 

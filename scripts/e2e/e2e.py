@@ -2,7 +2,7 @@
 import base64, ctypes, http.server, json, os, re, signal, socket, ssl, statistics, subprocess, sys, threading, time
 # The parts in files of their own: each has `test(t)`, where `t` is this file. Without the name of the folder Python does not look here.
 sys.path.insert(0, "/tmp/e2e")
-import allow, apps, everything, hide, made, smooth, sources, systemd, threads
+import allow, apps, everything, hide, made, smooth, sources, systemd, threads, update
 
 BIN, HOME, RUN = "/tmp/bin", "/tmp/home", "/tmp/run"
 YOBU, DB = BIN + "/yobu", HOME + "/.local/share/yobu/yobu.db"
@@ -232,6 +232,7 @@ def page():
     context.load_cert_chain("/tmp/work/cert.pem", "/tmp/work/key.pem")
     server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    page.server = server
     return told, hosts
 
 
@@ -1001,7 +1002,7 @@ def test():
     ok("what the desktop wants is no error when the daemon went meanwhile", late == (0, "", ""), late)
 
     long_texts(code)
-    for part in (sources, hide, smooth, systemd, allow, apps, threads, everything, made):
+    for part in (sources, hide, smooth, systemd, allow, apps, threads, everything, made, update):
         part.test(sys.modules["__main__"])
     unreadable_history()
     damaged_history()

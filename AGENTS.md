@@ -37,6 +37,14 @@ Use only what Yobu needs: Blood's own `std` and `pkg/*`, no community packages.
   stood there; it is sent once, never again by itself, and only while T3 Code
   still has that very question. Permissions that an agent asks for are never
   given by Yobu.
+- Yobu updates itself, by itself only when the person has switched that on (off by
+  default), else when they press the button. `yobu-link update` asks GitHub and no
+  one else, and sends nothing about the person, the computer or the clips. Nothing
+  that it brings is read, unpacked or run before `yobu` has found its signature
+  right, with the key of the chosen track from `pkg/base/updates.blood`. No
+  setting, variable or argument changes the keys, the addresses or that check.
+  Stable's private key never goes to GitHub, into a file, a log or a message. What
+  was there comes back when a new version does not answer.
 - Clipboard MIME labels and file URIs are untrusted. Keep bounded streaming,
   `O_NOFOLLOW`, local-filesystem checks, and metadata-only oversize entries.
   A copy that a password manager marks is not read.

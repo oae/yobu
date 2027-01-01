@@ -9,6 +9,9 @@ curl -fsSL https://raw.githubusercontent.com/oae/yobu/main/get.sh | sh
 ```
 
 `get.sh` downloads the archive for this machine from GitHub, compares it with the checksum beside it, and runs the `install.sh` that is in it.
+From version 0.3.0 on Yobu can also bring its newer versions itself: [Updates](../README.md#updates). That is the same `install.sh`, but it only
+replaces what is there, switches nothing off in Caelestia, and adds nothing to a Hyprland file without Yobu's block.
+
 Add `-s -- v0.2.0` behind `sh` for that version, or `-s -- remove` to run its `uninstall.sh` instead. What it downloaded is gone when it ends.
 
 `./install.sh` builds Yobu, unless it is in a release archive, and installs it for the current user. It can be run
@@ -102,10 +105,25 @@ beside an archive is for `sha256sum --check`.
    git push origin v0.3.0
    ```
 
-3. When it is published, put the new version into the download links of `README.md`, `docs/WINDOWS.md` and `docs/MAC.md`. They name it
+3. When it is published, sign it. Before that no Yobu finds it:
+
+   ```bash
+   git fetch --tags && scripts/sign-release.sh v0.3.0 < KEY
+   ```
+
+   `KEY` is the private key of the Stable track, and better comes from a password manager through a pipe than from a file. The script fetches the
+   files that were published, looks whether they are from this tag, and puts the signed list beside them. A release that turns out to be bad is
+   taken back by deleting its `yobu-update.json`.
+4. Put the new version into the download links of `README.md`, `docs/WINDOWS.md` and `docs/MAC.md`. They name it
    because GitHub's links to the latest release leave out pre-releases, and every 0.x is one.
 
 `.github/workflows/release.yml` builds and tests both architectures, the installer for Windows and the application for the
 Mac, installs the archives on Arch, Debian and Fedora,
 runs `scripts/e2e.sh` with the released programs, and publishes only when all of that worked. A tag that does not match
 `RELEASE` stops it. *Run workflow* on GitHub does the same without publishing and keeps the archives with the run.
+
+`.github/workflows/nightly.yml` does the same each night for what is on `main`, if something has changed, and puts it at the release `nightly`.
+It signs with a key of its own, `YOBU_NIGHTLY_KEY`, a secret of the environment `nightly`, which only `main` may use. So set `RELEASE` to the next
+version soon after a release: whoever has Nightly goes back to Stable with the next one that is newer.
+
+A new key needs a release signed with the old one that has the new point in `pkg/base/updates.blood`.

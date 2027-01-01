@@ -103,6 +103,12 @@ fn App.stored_as(a: App, plugin: i64, name: str) -> Option<SignIn> needs { Sys }
 
 /// Has systemd start `yobu-link` for one thing, with `first` as its first line. Our end of the channel.
 fn App.start_yobu_link(mut a: App, mode: str, first: yobu.base.LinkAsk) -> i32 needs { Sys } fails { yobu.base.Fault } {
+    let (fd, serial) = a.begin_link(mode, std.json.encode(first))?
+    if serial != 0 { a.threads.serial = serial }
+    fd
+}
+/// The same for any of its modes, with the number of the call to systemd, 0 where there is none.
+fn App.begin_link(mut a: App, mode: str, first: str) -> (i32, u32) needs { Sys } fails { yobu.base.Fault } {
     let no = fault(NO_T3)
     let windows = !(std.os.target() is .Linux)
     if !windows && (a.bus.sock < 0 || !a.bus.hands_on) { fail no }
@@ -111,14 +117,14 @@ fn App.start_yobu_link(mut a: App, mode: str, first: yobu.base.LinkAsk) -> i32 n
     errdefer yobu.wire.shut(fd)
     // Such a socket takes that much at once, whoever reads it when. What it does not take is not waited for.
     yobu.wire.nonblock(fd) catch { _ => fail no }
-    let line = std.bytes.of_str("${std.json.encode(first)}\n")
+    let line = std.bytes.of_str("$first\n")
     let at: u64 = 0
     if line.len() > yobu.base.ASK_LINE || !pour(fd, line, mut at) || at != line.len() { fail no }
     a.threads.count += 1
-    if windows { yobu.wire.leave(yobu.wire.start([yobu.base.sibling("yobu-link"), mode.clone()], its) catch { _ => fail no }, false); return fd }
+    if windows { yobu.wire.leave(yobu.wire.start([yobu.base.sibling("yobu-link"), mode.clone()], its) catch { _ => fail no }, false); return (fd, 0) }
     let unit = link_unit("yobu-link-${yobu.wire.me()}-${a.threads.count}.service", std.path.normalize(yobu.base.sibling("yobu-link")), mode)
-    a.threads.serial = a.bus.call_with(SYSTEMD, "StartTransientUnit", "ssa(sv)a(sa(sv))", unit.view_of(), its)?
-    fd
+    let serial = a.bus.call_with(SYSTEMD, "StartTransientUnit", "ssa(sv)a(sa(sv))", unit.view_of(), its)?
+    (fd, serial)
 }
 
 /// `yobu-link` as a service of its own. What would hide the files of the system from it would also hide who listens at the other end.
@@ -127,12 +133,13 @@ fn link_unit(name: str, program: str, mode: str) -> std.bytes.Bytes {
     put_str(mut b, name)
     put_str(mut b, "replace")
     let props = begin_array(mut b, 8)
-    put_text_prop(mut b, "Description", "Yobu, connected to T3 Code")
+    put_text_prop(mut b, "Description", if mode == "update" { "Yobu looks for a newer version" } else { "Yobu, connected to T3 Code" })
     put_text_prop(mut b, "CollectMode", "inactive-or-failed")
     put_units_prop(mut b, "PartOf", ["yobu.service"])
     for limit in ["MemorySwapMax", "LimitCORE"] { put_prop_head(mut b, limit, "t"); pad(mut b, 8); b.push_u64_le(0) }
     // Whatever holds an answer up: then nobody knows, and that is said.
-    if mode == "answer" { put_prop_head(mut b, "RuntimeMaxUSec", "t"); pad(mut b, 8); b.push_u64_le(ANSWER_LIMIT) }
+    let limit = if mode == "answer" { ANSWER_LIMIT } else if mode == "update" { UPDATE_LIMIT } else { 0 }
+    if limit > 0 { put_prop_head(mut b, "RuntimeMaxUSec", "t"); pad(mut b, 8); b.push_u64_le(limit) }
     for on in ["NoNewPrivileges", "MemoryDenyWriteExecute", "LockPersonality", "RestrictSUIDSGID"] { put_number_prop(mut b, on, "b", 1) }
     put_prop_head(mut b, "RestrictAddressFamilies", "(bas)")
     pad(mut b, 8)
@@ -185,6 +192,7 @@ fn App.threads_page(mut a: App, one: yobu.store.Plugin, had: str, open: bool) ->
 const SIGN_ENDS: [str; 7] = ["off", "other", "refused", "powerful", "late", "broken", "expired"]
 
 fn App.on_link(mut a: App, fd: i32) needs { Sys } {
+    if fd == a.update.fd { a.on_update(); return }
     if a.threads.away.any(|x| x.0 == fd) { a.on_back(fd); return }
     if a.on_answer(fd) { return }
     if fd != a.threads.fd { return }

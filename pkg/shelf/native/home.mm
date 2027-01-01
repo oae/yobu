@@ -41,7 +41,7 @@ extern "C" int yobu_home_begin(void) {
     }
 }
 /// Ends the programs of Yobu that run from this folder, but not this one.
-extern "C" void yobu_home_stop(void) {
+extern "C" void yobu_home_stop(int keep) { (void)keep;
     @autoreleasepool {
         launchctl(@[@"bootout", service()]); const char *in = programs().fileSystemRepresentation; size_t n = strlen(in); pid_t all[4096]; int k = proc_listpids(PROC_UID_ONLY, getuid(), all, sizeof all) / (int)sizeof *all;
         for (int i = 0; i < k; i++) { char at[PROC_PIDPATHINFO_MAXSIZE]; if (all[i] > 1 && all[i] != getpid() && proc_pidpath(all[i], at, sizeof at) > 0 && !strncmp(at, in, n) && at[n] == '/' && !strncmp(at + n + 1, "yobu", 4)) kill(all[i], SIGTERM); }
@@ -57,7 +57,7 @@ extern "C" void yobu_home_remove(void) {
         CFOptionFlags said = 0; if (CFUserNotificationDisplayAlert(0, kCFUserNotificationCautionAlertLevel, nullptr, nullptr, nullptr, CFSTR("Remove Yobu from this Mac?"), CFSTR("Your clipboard history and settings can stay for later, or go as well."), CFSTR("Cancel"), CFSTR("Remove Yobu"), CFSTR("Remove Yobu and My History"), &said)) return;
         said &= 3; if (said != kCFUserNotificationAlternateResponse && said != kCFUserNotificationOtherResponse) return;
         NSFileManager *f = NSFileManager.defaultManager; NSString *home = NSHomeDirectory(), *app = programs().stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
-        yobu_home_stop(); [f removeItemAtPath:plist() error:nil];
+        yobu_home_stop(0); [f removeItemAtPath:plist() error:nil];
         if (said == kCFUserNotificationOtherResponse) {
             for (NSString *p in @[@"Library/Application Support/Yobu", @"Library/Caches/Yobu"]) [f removeItemAtPath:[home stringByAppendingPathComponent:p] error:nil];
             SecItemDelete((CFDictionaryRef) @{ (id)kSecClass: (id)kSecClassGenericPassword, (id)kSecAttrService: @"Yobu history", (id)kSecAttrAccount: @"sqlcipher" });

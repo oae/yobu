@@ -3,7 +3,7 @@
 namespace yobu.shelf
 
 extern service Home {
-    @target(os: "windows", os: "macos") priv fn stop() = "yobu_home_stop"
+    @target(os: "windows", os: "macos") priv fn stop(keep: i32) = "yobu_home_stop"
     @target(os: "windows", os: "macos") priv fn follow() = "yobu_home_follow"
     @target(os: "windows", os: "macos") priv fn add(@ptr version: [u8], n: u64) -> i32 = "yobu_home_add"
     @target(os: "windows", os: "macos") priv fn remove() = "yobu_home_remove"
@@ -14,8 +14,9 @@ extern service Home {
 /// So long the daemon may take until it answers, in steps of 50 ms.
 const ANSWER_STEPS: u64 = 200
 
-/// `start`: when the person signs in. `open`: from the Start menu. `install`: these files are new here. `uninstall`: they are to go.
-fn settle(what: str) -> u8 needs { Home, yobu.wire.Sock, yobu.base.Posix, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+/// `start`: when the person signs in. `open`: from the Start menu. `install`: these files are new here; with `quiet` Yobu itself has put them
+/// there, and nothing opens. `uninstall`: they are to go.
+fn settle(what: str, quiet: bool) -> u8 needs { Home, yobu.wire.Sock, yobu.base.Posix, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
     if !(std.os.target() is .Linux) {
         match what {
             "start" => { Home.follow(); return if start_daemon() { 0 } else { 1 } }
@@ -26,11 +27,11 @@ fn settle(what: str) -> u8 needs { Home, yobu.wire.Sock, yobu.base.Posix, std.os
                 return if open_shelf() { 0 } else { 1 }
             }
             "install" => {
-                Home.stop()
+                Home.stop(if quiet { 1 } else { 0 })
                 let ready: Option<()> = try first_settings()
                 let number = std.bytes.of_str(yobu.base.RELEASE)
                 let added = Home.add(number.view_of(), number.len()) == 1
-                return if open_shelf() && added && ready is .Some(_) { 0 } else { 1 }
+                return if (if quiet { starts_new() } else { open_shelf() }) && added && ready is .Some(_) { 0 } else { 1 }
             }
             "uninstall" => { Home.remove(); return 0 }
             _ => return 2
@@ -51,6 +52,19 @@ fn start_daemon() -> bool needs { Home, yobu.wire.Sock, std.sys.Fs, std.sys.Proc
     let went = yobu.wire.start([yobu.base.sibling("yobu"), "daemon"], -1) catch { std.os.Errno { .. } => return false }
     yobu.wire.leave(went, false)
     true
+}
+/// Starts the daemon, and answers whether the one of this very build is there then. Windows may hold a program back at its first start.
+fn starts_new() -> bool needs { yobu.wire.Sock, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !(std.os.target() is .Windows) { return false }
+    let went = yobu.wire.start([yobu.base.sibling("yobu"), "daemon"], -1) catch { std.os.Errno { .. } => return false }
+    defer yobu.wire.leave(went, false)
+    for _ in 0..ANSWER_STEPS * 5 {
+        let nothing: Vec<std.os.PollFd> = []
+        yobu.wire.wait_all(mut nothing, 50) ?? ()
+        if (yobu.base.ask("status", .None) ?? "").contains("\"build\":\"${yobu.base.BUILD}\"") { return true }
+        if yobu.wire.ended(went) { return false }
+    }
+    false
 }
 fn open_shelf() -> bool needs { Home, yobu.wire.Sock, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
     if !(std.os.target() is .Linux) { Home.front() }

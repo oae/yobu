@@ -14,6 +14,7 @@ interface and code rules.
 4. `yobu-link` fetches the title and picture of one link, if the user allowed network access, and exits. For the threads of T3 Code
    the daemon has systemd start it with one end of a channel. Then it asks T3 Code on this computer every two seconds, until
    the daemon hangs up because the shelf was closed. An answer to an agent's question is sent by one of its own, which then ends.
+   Another one asks GitHub for a newer Yobu, when the user wants that; the daemon checks what it brings.
 5. `yobu-plug` runs one plugin: machine code made from Blood. It takes a copy of the file that nobody can change, looks
    whether that is the one that was allowed, gives up everything but reading its input, writing its answer and ending,
    and only then runs its first instruction. It has no files, no network and no environment. For an action it is a new

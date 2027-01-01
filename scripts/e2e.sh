@@ -47,8 +47,8 @@ if [[ ${1:-} != measure ]]; then
 fi
 [[ $work/wall -nt $here/e2e/wall.c ]] || cc -O2 -Wall -Wextra -o "$work/wall" "$here/e2e/wall.c"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=made-up \
-  -addext 'subjectAltName=DNS:page.test,DNS:publish.x.com,DNS:api.fxtwitter.com,DNS:pbs.twimg.com' -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
-printf '127.0.0.1 localhost\n93.184.216.34 page.test publish.x.com api.fxtwitter.com pbs.twimg.com\n' >"$work/hosts"
+  -addext 'subjectAltName=DNS:page.test,DNS:publish.x.com,DNS:api.fxtwitter.com,DNS:pbs.twimg.com,DNS:github.com,DNS:release-assets.githubusercontent.com' -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
+printf '127.0.0.1 localhost\n93.184.216.34 page.test publish.x.com api.fxtwitter.com pbs.twimg.com github.com release-assets.githubusercontent.com\n' >"$work/hosts"
 printf 'hosts: files\n' >"$work/nsswitch.conf"
 
 old=()
@@ -60,7 +60,7 @@ limit=240
 [[ ${1:-} != measure ]] || limit=300
 exec timeout -k 2 $limit unshare --map-root-user --net bash -euc "$network" - bwrap --die-with-parent --new-session \
   --unshare-user --unshare-pid --unshare-ipc --uid 1000 --gid 1000 --cap-add CAP_SYS_PTRACE --ro-bind / / --dev /dev --proc /proc --tmpfs /home --tmpfs /root --tmpfs /run --tmpfs /tmp --tmpfs /var/tmp \
-  --ro-bind "$bin" /tmp/bin --ro-bind "$work" /tmp/work --ro-bind "$here/e2e" /tmp/e2e --ro-bind-try "$root/build/test-plugins" /tmp/plugins \
+  --ro-bind "$bin" /tmp/bin --ro-bind "$work" /tmp/work --ro-bind "$here/e2e" /tmp/e2e --ro-bind "$root" /tmp/repo --ro-bind-try "$root/build/test-plugins" /tmp/plugins \
   --ro-bind "$work/hosts" /etc/hosts --ro-bind "$work/nsswitch.conf" /etc/nsswitch.conf \
   --ro-bind "$work/cert.pem" "$(readlink -f /etc/ssl/certs/ca-certificates.crt)" \
   --dir /tmp/run --chmod 0700 /tmp/run --dir /tmp/home --size 8388608 --tmpfs /tmp/small --clearenv --setenv PATH /usr/bin --setenv LANG C.UTF-8 \

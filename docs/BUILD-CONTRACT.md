@@ -13,7 +13,7 @@ cairo/pango/harfbuzz/fontconfig/xkbcommon (`shelf`; pango brings harfbuzz along)
 | `yobu` | `yobu.daemon` | always; also the CLI | decode images, run models, draw, touch the network |
 | `yobu-shelf` | `yobu.shelf` | from open until 60 s after close | decode images, read the database |
 | `yobu-lens` | `yobu.lens` | while there is a job | touch the network |
-| `yobu-link` | `yobu.link` | one URL, or while the shelf shows threads | anything but HTTPS metadata, and T3 Code on this computer |
+| `yobu-link` | `yobu.link` | one URL, one question to GitHub, or while the shelf shows threads | anything but HTTPS metadata, Yobu's own releases, and T3 Code on this computer |
 | `yobu-plug` | `yobu.plug` | one question to a plugin, or while the shelf is open | anything but read 0, write 1, end |
 
 Libraries: `yobu.base` (types, config, protocol, safe files), `yobu.wire` (Wayland wire client), `yobu.store`
@@ -24,8 +24,8 @@ Plugins that come with Yobu are in `assets/plugins/<name>/` when they are lists,
 `scripts/build-plugins.sh` puts both into `build/plugins`, those with code built by `yobu plugin build` and with the image for this
 processor alone: half the size, and half to read. From there they get installed to `plugins/<name>/` beside the siblings, so
 `yobu.base.sibling("plugins/emoji/items.tsv")` finds them in both places. The script then writes the digest of each into
-`pkg/base/shipped.blood` (`SHIPPED`), which git ignores and `yobu` holds. The commit and its day stand there too (`BUILD`, `BUILD_DAY`), for
-`yobu --version` and the page About: with a `+` when something has changed since, and empty without a checkout. Only `yobu` can build a plugin and tell a digest, so the
+`pkg/base/shipped.blood` (`SHIPPED`), which git ignores and `yobu` holds. The commit, its day and time and the track stand there too (`BUILD`, `BUILD_DAY`, `BUILD_TIME`, `TRACK`), for
+`yobu --version`, the page About and updates: with a `+` when something has changed since, and empty without a checkout. Only `yobu` can build a plugin and tell a digest, so the
 script builds another one first, `build/stage/yobu`, with the list as it was, and again only when something in it changed. Nothing
 compiles without that file: the script comes before `blood check`, and `scripts/build.sh` calls it. An image is the same file each
 time it is built with the same clang and lld, so building anew asks nobody again. What the tests start is in `build/test-plugins`,
@@ -271,6 +271,44 @@ threads can be on (`only_one`). On the shelf's channel:
 | `thread_open` | `name` is the id, `value` the activation token: the link that T3 Code gave for it, as `t3code://`, is opened by systemd |
 
 The events `threads`, `threads_found` and `answered` say that there is something new and nothing else. `scripts/e2e/threads.py` tries all this with a made-up T3 Code.
+
+## Updates: `yobu-link update`, `yobu install-update`, `Yobu-Setup.exe quiet`
+
+**A release** has `yobu-update.json` beside its files, and `yobu-update.json.sig`, r and s in hex over those very bytes. `yobu.base.Release` is what
+stands in it, and `scripts/update-list.py` writes it. `is_newer`: another build, no lower version, and a later commit. A build without a checkout knows
+no time of its own and only goes by the number. The points that belong to the two keys are in `pkg/base/updates.blood`, and nothing overrides them.
+
+**Who does what** (`pkg/daemon/update.blood`). The daemon has systemd start `yobu-link update` with one end of a channel, as for threads, and sends it
+one `UpdateAsk`: without a tag it asks for the newest list of a track, with one it fetches the file of that release for this system. One `UpdateSays`
+comes back. Stable is found through `releases.atom`, because GitHub's "latest" leaves out every 0.x; a release without a list is not signed yet, and
+the next one counts. The daemon checks the signature (`yobu.store.signed_by`) before it reads the list, and the file (`is_file`) before it is used.
+
+`state` (`UpdateLook`): "" nothing asked yet, `asking`, `current`, `offer`, `fetching`, `ready`, `going`, `fault` with one of `UPDATE_FAULTS`. The shelf
+only says `update {"action": look | check | get | asked | seen}` on its own channel, and hears `update` events, with the source `dot` while the
+button for the settings is to have one. What has to outlast a start is in `updates.json` in the state folder (`Kept`).
+
+**When.** By itself only with `updates.automatic`: a day after the last answer, not in the first two minutes, and after a failure in five minutes, then
+twice as long each time, up to six hours. It installs at `AT_REST`, when nothing has happened for ten seconds, no shelf is connected, nothing is
+on its way (`update_busy`), the history is on the disk, and what is on the clipboard is a clip: a restart would lose the rest. A build that did not
+start is not tried again by itself (`broken`).
+
+What was found more than ten minutes ago is looked up again before it is fetched (`STALE`). Each download has a file of its own (`part_path`), and only
+the daemon gives it the name that is installed, after its check.
+
+**How.** `kept.going` is written first, and whoever starts next compares it with its own build: that is how it knows whether it worked. The new one
+leaves it there for two minutes (`SETTLED`), so that the old one knows also of a version that ends later. `started` and `full` in the folder
+`update` say how far it came; only a build that was started is `broken`.
+
+- Linux: a unit of systemd runs `yobu install-update`, outside of the daemon's sandbox and beside it. It checks all of it again, unpacks, asks the new
+  `yobu` for its version, and runs the new `install.sh update DIR`, which keeps every file that it replaces. If the restarted daemon does not say the
+  new build in 40 s, or ends three times, `install.sh back DIR` brings the old files back. Only when Yobu runs from `~/.local/bin` (`update_way`).
+  Before the first file is replaced a unit is there, `yobu-mend.service`, which does that at the next sign-in; `install.sh done DIR` takes it away.
+- Windows: `Yobu-Setup.exe quiet` does the same with the files that it has renamed to `.old`, and `RunOnce` has `Yobu-Setup.exe mend` meanwhile.
+- A Mac, or a package: Yobu only says that there is a newer one (`way` is `mac` or `packages`).
+
+The clip that was on the clipboard goes there again (`held`), and the page About opens again if that is where it was asked for (`back`).
+
+**To test it** `scripts/e2e/update.py` has a made-up GitHub and made-up keys, which it writes over the points in a copy of the programs.
 
 ## Settings: `config.toml`
 
@@ -1125,6 +1163,8 @@ people may look for by another word gets that word there, not at its page.
 there. The addresses stand in programs that people keep for long, so what is behind them stays: `docs/TROUBLESHOOTING.md`,
 `THIRD_PARTY_NOTICES.md` and `.github/ISSUE_TEMPLATE/problem.yml` keep their names. The browser gets a token of the compositor, as an
 application does (`Stage.let_before`). In a window that is too low the two captions go (`caption_h`), and the page never has to be scrolled.
+Its upper half is about updates (`news.blood`): `news_words` has every sentence and what the button does. The one question whether Yobu may update itself
+is as high as the three rows that come in its place, so that nothing moves, and it is asked once. A click counts for what was drawn, not for what has come since.
 
 **The page Plugins** (`plugins_page.blood`) asks `plugins` when the window opens, when it gets the keyboard, with every
 event `sources`, and when `~/.config/yobu/plugins` or a folder in it changes. That folder is watched only while a page about

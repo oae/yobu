@@ -22,6 +22,7 @@ python3 "$PROJECT_ROOT/scripts/disable-caelestia-clipboard.py" enable
 
 rm -f "$HOME/.local/bin/yobu" "$LIB_HOME/yobu-shelf" "$LIB_HOME/yobu-lens" "$LIB_HOME/yobu-link" "$LIB_HOME/yobu-plug" \
     "$CONFIG_HOME/systemd/user/yobu.service" "$CONFIG_HOME/systemd/user/yobu-ui.service" \
+    "$CONFIG_HOME/systemd/user/yobu-mend.service" "$CONFIG_HOME/systemd/user/graphical-session.target.wants/yobu-mend.service" \
     "$DATA_HOME/applications/yobu.desktop" "$DATA_HOME/icons/hicolor/scalable/apps/yobu.svg" \
     "$DATA_HOME/icons/hicolor/scalable/apps/yobu-tray.svg" "$CACHE_HOME/yobu/fonts" "$CONFIG_HOME/yobu/hyprland.lua"
 # Only the plugins that come with Yobu are here.

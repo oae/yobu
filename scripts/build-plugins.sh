@@ -5,7 +5,8 @@
 # it was before. Run it before `blood check`: without the file nothing compiles. scripts/build.sh does it, too.
 # `build-plugins.sh mac` makes them for a Mac with Apple's chip instead, in build/mac/plugins, and the list in build/mac/shipped.blood.
 # scripts/build-mac.sh takes them from there.
-# The same file says which build this is, for the page About of the settings and `yobu --version`.
+# The same file says which build this is, for the page About of the settings, `yobu --version` and the look for a newer one. With
+# YOBU_TRACK=nightly it is called a nightly build.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -17,11 +18,13 @@ new=$(mktemp)
 trap 'rm -f "$new"' EXIT
 
 # The commit and its day. A + behind it: something has changed since. Without a checkout both are empty, and nobody is told.
-build='' built=''
+build='' built='' time=0
+case ${YOBU_TRACK:=stable} in stable | nightly) ;; *) echo "YOBU_TRACK is stable or nightly" >&2; exit 1 ;; esac
 if [ -e .git ]; then
     here() { git -c safe.directory="$PWD" "$@" 2>/dev/null; }
     build=$(here rev-parse --short=8 HEAD || true)
     built=$(LC_ALL=C here show -s --format=%cd --date=format:'%-d %B %Y' HEAD || true)
+    time=$(here show -s --format=%ct HEAD || echo 0)
     [ -z "$build" ] || [ -z "$(here status --porcelain --untracked-files=no)" ] || build=$build+
 fi
 
@@ -40,12 +43,14 @@ write() {
         printf ']\n'
         printf '%s\n' '/// The commit that this Yobu was built from, and its day. Empty when it was built without a checkout.'
         printf 'pub const BUILD: str = "%s"\npub const BUILD_DAY: str = "%s"\n' "$build" "$built"
+        printf '%s\n' '/// When that commit was made, in seconds since 1970, or 0, and which releases it belongs to.'
+        printf 'pub const BUILD_TIME: i64 = %s\npub const TRACK: str = "%s"\n' "$time" "$YOBU_TRACK"
     } >"$new"
     # The time of a file that stays the same stays, too: nothing is built again because of it.
     cmp -s "$new" "$to" || cp "$new" "$to"
 }
-# One of an older checkout has no number yet.
-grep -q "^pub const BUILD_DAY" "$list" 2>/dev/null || write "$list"
+# One of an older checkout has no number or no track yet.
+grep -q "^pub const TRACK" "$list" 2>/dev/null || write "$list"
 
 if [ ! -x "$stage" ] || [ -n "$(find pkg/base pkg/wire pkg/store pkg/daemon pkg/plug kit plugins workspace.blood -newer "$stage" ! -path "$list" | head -n 1)" ]; then
     blood pkg fetch

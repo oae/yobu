@@ -1,0 +1,435 @@
+/// How Yobu gets a newer version of itself. `yobu-link` asks GitHub and fetches, this looks at the signature and decides, and a program of its
+/// own puts the files in their place: this one is among them. By itself Yobu asks only when the person has switched that on, once a day, and
+/// installs only while nobody uses it.
+namespace yobu.daemon
+
+/// When GitHub is asked next, or a wanted installation tried again.
+const AT_UPDATE: u64 = 13
+/// An installation has this long. After a start: when the clip that was on the clipboard before goes there again.
+const AT_GOING: u64 = 14
+const DAY: i64 = 86400
+/// What was found so long ago is looked up again before it is fetched: the files of Nightly change, and a release may have been taken back.
+const STALE: i64 = 600
+/// A new version that runs for so long has worked, whoever installed it.
+const SETTLED: u64 = 120000000000
+/// Nothing is asked so soon after the start: the network may only be coming up.
+const WARM_UP: u64 = 120000000000
+/// A download may take so long, in microseconds.
+const UPDATE_LIMIT: u64 = 3700000000
+const INSTALL_TIME: u64 = 600000000000
+/// More than a list and its signature need, however they are written.
+const SAYS_MOST: u64 = 262144
+
+/// What has to outlast a start. There is nothing in it about the person, and a number for the clip.
+@derive(std.Json)
+struct Kept {
+    /// When GitHub answered last.
+    checked: i64 = 0
+    /// About which track that was.
+    of: str = ""
+    /// The one question of the page About was seen.
+    asked: bool = false
+    /// The newest release as GitHub had it, while it is newer than this Yobu, and whether the person has seen that there is one.
+    list: str = ""
+    sig: str = ""
+    track: str = ""
+    tag: str = ""
+    seen: bool = false
+    /// The build that is being installed. Whoever starts next and is not that one knows that it did not work.
+    going: str = ""
+    /// The build with which that happened.
+    broken: str = ""
+    /// What was on the clipboard, and whether the page About was open.
+    held: i64 = 0
+    back: bool = false
+}
+struct Updater {
+    kept: Kept = Kept {}
+    /// As `yobu.base.UpdateLook` has them.
+    state: str = ""
+    fault: str = ""
+    /// What is in `kept.list`, its signature being right.
+    offer: Option<yobu.base.Release> = .None
+    /// Our end of the channel to `yobu-link`, -1 without one, and the call to systemd that has no answer yet.
+    fd: i32 = -1
+    serial: u32 = 0
+    inbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The track that was asked about, and whether a person did.
+    track: str = ""
+    by_hand: bool = false
+    /// The person wants it installed as soon as it is here.
+    wish: bool = false
+    /// When this Yobu began.
+    born: u64 = 0
+    /// The number of the download that goes on.
+    number: u64 = 0
+    /// How often nobody answered, and until when nobody is asked again.
+    tries: u32 = 0
+    rest_until: u64 = 0
+}
+
+fn kept_path() -> str needs { std.sys.Env } { "${yobu.base.state_dir()}/updates.json" }
+/// Who puts a newer version in its place.
+fn update_way() -> str needs { std.sys.Process, std.sys.Env } {
+    if std.os.target() is .MacOs { return "mac" }
+    let me = (std.sys.Process.self_path() ?? "").replace("\\", "/")
+    update_way_of(me, std.sys.Env.var("HOME") ?? "")
+}
+fn update_way_of(me: str, home: str) -> str {
+    let tail = "/Programs/Yobu/yobu.exe"
+    let ours = if std.os.windows() { me.len() > tail.len() && std.text.eq_ignore_ascii_case(me[me.floor_char_boundary(me.len() - tail.len())..me.len()], tail) } else { home != "" && me == "$home/.local/bin/yobu" }
+    if ours { "self" } else { "packages" }
+}
+
+/// What the last one has left: whether an installation worked, and what was found.
+fn App.update_begin(mut a: App) needs { Sys } {
+    a.update.born = std.sys.Clock.now()
+    let text = std.sys.Fs.read_text(kept_path()) ?? ""
+    let k = std.json.decode<Kept>(text) catch { std.json.Bad { .. } => Kept {} }
+    a.update.kept = k
+    if a.update.kept.of != a.config.updates.track { a.update.kept.checked = 0 }
+    a.update.offer = a.update_known()
+    a.update.state = if a.update.offer is .Some(_) { "offer" } else if a.update.kept.checked > 0 { "current" } else { "" }
+    if a.update.kept.going != "" {
+        // The new one stays noted until it has worked for a while: when it ends before that, the old one is to know which it was.
+        if !yobu.base.is_build(a.update.kept.going) {
+            say("the update did not start, and the version before it is back")
+            a.update_broken()
+            a.update_fault(if update_came_to("full") { "disk" } else { "broken" })
+        }
+        a.update_save()
+        a.timers.set(AT_GOING, .Some(std.sys.Clock.now() + 2 * SECOND))
+    }
+    a.update_later(WARM_UP)
+}
+fn update_came_to(what: str) -> bool needs { Sys } { std.sys.Fs.exists("${yobu.base.update_dir()}/$what") ?? false }
+/// It is over, and did not work. A build that had its chance is not installed by itself again; one that never started may be.
+fn App.update_broken(mut a: App) needs { Sys } {
+    let going = std.mem.take(mut a.update.kept.going)
+    if update_came_to("started") { a.update.kept.broken = going }
+}
+/// What was found before, if that is still worth something: signed for the track that is meant now, and newer than this Yobu.
+fn App.update_known(a: App) -> Option<yobu.base.Release> needs { Sys } {
+    let k = a.update.kept
+    if k.list == "" || k.track != a.config.updates.track || !yobu.store.signed_by(yobu.base.track_key(k.track), k.list, k.sig) { return .None }
+    let r = (try yobu.base.Release.read(k.list, k.track)).ok()?
+    if r.is_newer() { .Some(r) } else { .None }
+}
+fn App.update_save(a: App) needs { Sys } {
+    yobu.base.secure_dir(yobu.base.state_dir()) ?? ()
+    yobu.base.write_private(kept_path(), std.bytes.of_str(std.json.encode(a.update.kept)).view_of()) ?? ()
+}
+
+/// Sets the clock for the next question, which is not before `soonest` from now. Without the switch there is none.
+fn App.update_later(mut a: App, soonest: u64) needs { Sys } {
+    if !a.config.updates.automatic { a.timers.set(AT_UPDATE, .None); return }
+    let since = wall_seconds() - a.update.kept.checked
+    // A clock that was set back counts as a day that is over.
+    let left: u64 = if since < 0 || since >= DAY { 0 } else { (DAY - since).to_u64() * SECOND }
+    let now = std.sys.Clock.now()
+    a.timers.set(AT_UPDATE, .Some(std.num.max(now + std.num.max(left, soonest), a.update.rest_until)))
+}
+/// The shelf opens. The clock of the timers stands still while the computer sleeps, so a day may be over that they have not seen.
+fn App.update_opens(mut a: App) needs { Sys } { if a.config.updates.automatic && a.update.fd < 0 { a.update_later(20 * SECOND) } }
+/// Time for the next question, or for an installation that was held up.
+fn App.update_due(mut a: App) needs { Sys } {
+    if a.update.state == "ready" && a.update.wish { a.update_install(); return }
+    if a.config.updates.automatic { a.update_ask(false) }
+}
+
+/// The settings have changed.
+fn App.update_adopt(mut a: App, was: yobu.base.UpdatesConfig) needs { Sys } {
+    let now = a.config.updates.clone()
+    if now == was || a.update.state == "going" { return }
+    if now.track != was.track {
+        a.update_drop()
+        a.update.kept.checked = 0
+        a.update.state = ""
+        a.update.fault = ""
+        a.update.rest_until = 0
+    }
+    if now.automatic && (now.track != was.track || !was.automatic) {
+        a.update.kept.asked = true
+        a.update_ask(false)
+    } else if !now.automatic && a.update.fd >= 0 && !a.update.by_hand && !a.update.wish {
+        // What only the switch wanted is not wanted any more.
+        a.update_ends()
+        a.update.state = if a.update.offer is .Some(_) { "offer" } else if a.update.kept.checked > 0 { "current" } else { "" }
+    }
+    a.update_later(0)
+    a.update_save()
+    a.update_told()
+}
+/// Forgets what was found.
+fn App.update_drop(mut a: App) needs { Sys } {
+    a.update_ends()
+    a.update.offer = .None
+    a.update.wish = false
+    a.update.kept.list = ""
+    a.update.kept.sig = ""
+    a.update.kept.tag = ""
+    a.update.kept.seen = false
+}
+fn App.update_ends(mut a: App) needs { Sys } {
+    if a.update.fd >= 0 { a.forget(a.update.fd) }
+    a.update.fd = -1
+    a.update.inbox = std.bytes.Bytes.new()
+}
+
+/// Has GitHub asked what is the newest one.
+fn App.update_ask(mut a: App, by_hand: bool) needs { Sys } {
+    if a.update.state == "going" { return }
+    if a.update.fd >= 0 { if by_hand { a.update.by_hand = true }; return }
+    a.update.by_hand = by_hand
+    a.update.track = a.config.updates.track.clone()
+    a.update_link(yobu.base.UpdateAsk { track: a.update.track.clone() }, "asking")
+}
+/// Has the file of what was found fetched, unless it is there already.
+fn App.update_fetch(mut a: App) needs { Sys } {
+    if a.update.fd >= 0 { return }
+    let .Some(r) = a.update.offer.clone() else { return }
+    let .Some(pack) = r.pack() else { a.update_fault("strange"); return }
+    if a.update_here() { a.update_ready(); return }
+    // An installation that was broken off has left what it had kept. That is put back first, and the next Yobu begins anew.
+    if std.os.linux() && whole_there() {
+        a.update.state = "going"
+        a.timers.set(AT_GOING, .Some(std.sys.Clock.now() + INSTALL_TIME))
+        a.update_told()
+        if (try a.update_start()) is .Err(_) { a.update_stuck() }
+        return
+    }
+    std.sys.Fs.remove_tree(yobu.base.update_dir()) ?? ()
+    a.update.number = (std.sys.Clock.wall().ns / 1000).to_u64()
+    a.update_link(yobu.base.UpdateAsk { track: a.update.kept.track.clone(), tag: a.update.kept.tag.clone(), size: pack.size, number: a.update.number }, "fetching")
+}
+/// Whether the file of what was found lies there, and is the one that was signed.
+fn App.update_here(a: App) -> bool needs { Sys } { a.update_is("${yobu.base.update_dir()}/${yobu.base.pack_name()}") }
+fn App.update_is(a: App, path: str) -> bool needs { Sys } {
+    let .Some(r) = a.update.offer.clone() else { return false }
+    let .Some(pack) = r.pack() else { return false }
+    yobu.store.is_file(path, pack.size, pack.sha256)
+}
+/// Takes what was just fetched, if it is the file that was signed. Nobody writes under this name but this.
+fn App.update_take(a: App) -> bool needs { Sys } {
+    let part = yobu.base.part_path(a.update.number)
+    if a.update_is(part) && (try std.sys.Fs.rename(part, "${yobu.base.update_dir()}/${yobu.base.pack_name()}")) is .Ok(_) { return true }
+    std.sys.Fs.remove(part) ?? ()
+    false
+}
+fn App.update_link(mut a: App, ask: yobu.base.UpdateAsk, state: str) needs { Sys } {
+    let .Ok((fd, serial)) = try a.begin_link("update", std.json.encode(ask)) else { a.update_fault("strange"); return }
+    a.update.fd = fd
+    a.update.serial = serial
+    a.update.state = state.clone()
+    a.update.fault = ""
+    a.watch(fd, LINK, false)
+    a.update_told()
+}
+
+/// Something came from `yobu-link`, or it has ended.
+fn App.on_update(mut a: App) needs { Sys } {
+    let fd = a.update.fd
+    let old = a.update.inbox.len()
+    a.update.inbox.resize(old + 65536, 0)
+    let got = try yobu.wire.read(fd, mut a.update.inbox.slice_mut(old, old + 65536))
+    let n = match got { .Ok(n) => n.to_u64(), .Err(_) => 0 }
+    a.update.inbox.truncate(old + n)
+    if n == 0 {
+        if got is .Err(e) && (e.code == std.os.EAGAIN || e.code == std.os.EINTR) { return }
+        a.update_fault("strange")
+        return
+    }
+    let end = std.bytes.find_byte(a.update.inbox.view_of(), 0, a.update.inbox.len(), '\n')
+    if end == a.update.inbox.len() { if end > SAYS_MOST { a.update_fault("strange") }; return }
+    let said = std.json.decode_bytes<yobu.base.UpdateSays>(a.update.inbox.view_range(0, end)) catch { std.json.Bad { .. } => { a.update_fault("strange"); return } }
+    let asking = a.update.state == "asking"
+    a.update_ends()
+    if said.fault != "" { a.update_fault(said.fault) }
+    else if asking { a.update_found(said) }
+    else if said.over && a.update_take() { a.update_ready() }
+    else { a.update_fault("unsigned") }
+}
+/// The newest release, as GitHub has it. Nothing in it counts before its signature is right.
+fn App.update_found(mut a: App, s: yobu.base.UpdateSays) needs { Sys } {
+    let track = a.update.track.clone()
+    let found: Option<yobu.base.Release> = .None
+    if s.list != "" {
+        if !yobu.store.signed_by(yobu.base.track_key(track), s.list, s.sig) { a.update_fault("unsigned"); return }
+        let .Ok(r) = try yobu.base.Release.read(s.list, track) else { a.update_fault("strange"); return }
+        // The tag only says where to fetch it.
+        if track == "stable" && s.tag != "v${r.version}" { a.update_fault("strange"); return }
+        if r.is_newer() { found = .Some(r) }
+    }
+    a.update.rest_until = 0
+    a.update.kept.checked = wall_seconds()
+    a.update.kept.of = track.clone()
+    let by_hand = a.update.by_hand
+    a.update.by_hand = false
+    a.update.fault = ""
+    if found is .Some(r) {
+        let same = if a.update.offer is .Some(o) { o.build == r.build } else { false }
+        a.update.kept.list = s.list.clone()
+        a.update.kept.sig = s.sig.clone()
+        a.update.kept.track = track.clone()
+        a.update.kept.tag = s.tag.clone()
+        if !same { a.update.kept.seen = false }
+        a.update.offer = .Some(r.clone())
+        a.update.state = "offer"
+        // One that did not start is not tried again by itself, only when the person wants that.
+        if r.build == a.update.kept.broken && !by_hand { a.update.state = "fault"; a.update.fault = "broken" }
+    } else {
+        a.update_drop()
+        a.update.state = "current"
+        std.sys.Fs.remove_tree(yobu.base.update_dir()) ?? ()
+    }
+    a.update_save()
+    a.update_later(0)
+    // A download that fails again and again is tried less and less often, although GitHub answers each time.
+    if a.update.state == "offer" && (a.config.updates.automatic || a.update.wish) && update_way() == "self" { a.update_fetch() } else { a.update.tries = 0 }
+    a.update_told()
+}
+/// The file is here, and it is the one that was signed.
+fn App.update_ready(mut a: App) needs { Sys } {
+    a.update.state = "ready"
+    a.update.fault = ""
+    a.update.tries = 0
+    a.update_told()
+    if a.update.wish { a.update_install() }
+}
+/// It did not work. Nothing was changed, and it is tried again later and later.
+fn App.update_fault(mut a: App, why: str) needs { Sys } {
+    a.update_ends()
+    a.update.state = "fault"
+    a.update.fault = if yobu.base.one_of(yobu.base.UPDATE_FAULTS, why) { why.clone() } else { "strange" }
+    a.update.wish = false
+    a.update.by_hand = false
+    a.update.rest_until = std.sys.Clock.now() + std.num.min(300 * SECOND << std.num.min(a.update.tries, 8).to_u64(), 21600 * SECOND)
+    a.update.tries += 1
+    // The next try begins with the question, whatever this one was about.
+    if a.config.updates.automatic { a.timers.set(AT_UPDATE, .Some(a.update.rest_until)) }
+    a.update_told()
+}
+
+// Installing.
+
+/// What an installation would break off: an answer on its way, something that is being copied or pasted, an application that is starting.
+fn App.update_busy(a: App) -> bool {
+    a.threads.signing || a.answering.fd >= 0 || !a.answering.sends.is_empty() || !a.pastes.is_empty() || a.starting.unit != "" || !a.clip.idle() || a.runner.now is .Some(_)
+}
+/// Nothing has happened for a while. What the person has not asked for waits until the shelf is gone. What a restart would lose also holds it
+/// up: a history that is only in memory, and a text on the clipboard that is no clip.
+fn App.update_rests(mut a: App) needs { Sys } {
+    if a.update.state != "ready" || !a.config.updates.automatic || update_way() != "self" { return }
+    if a.own_peer() != a.peers.len() || a.update_busy() || a.store.memory_only() || a.held == -1 { return }
+    a.update_install()
+}
+fn App.update_install(mut a: App) needs { Sys } {
+    let .Some(r) = a.update.offer.clone() else { return }
+    if a.update_busy() { a.timers.set(AT_UPDATE, .Some(std.sys.Clock.now() + SECOND)); return }
+    // It may have lain there for days.
+    if !a.update_here() { a.update_fault("unsigned"); return }
+    a.rise()
+    for what in ["full", "started"] { std.sys.Fs.remove("${yobu.base.update_dir()}/$what") ?? () }
+    a.update.kept.going = r.build.clone()
+    a.update.kept.held = if std.os.linux() && a.held > 0 { a.held } else { 0 }
+    a.update.kept.back = a.update.wish && a.own_peer() != a.peers.len()
+    a.update.wish = false
+    a.update_save()
+    a.update.state = "going"
+    a.timers.set(AT_UPDATE, .None)
+    a.timers.set(AT_GOING, .Some(std.sys.Clock.now() + INSTALL_TIME))
+    a.update_told()
+    if (try a.update_start()) is .Err(_) { a.update_stuck() }
+}
+/// Starts the program that does it. It lives on when this one is ended.
+fn App.update_start(mut a: App) needs { Sys } fails { yobu.base.Fault } {
+    let no = fault("The installation did not start.")
+    if std.os.target() is .Windows { yobu.wire.leave(yobu.wire.start(["${yobu.base.update_dir()}/${yobu.base.pack_name()}", "quiet"], -1) catch { _ => fail no }, false); return }
+    if a.bus.sock < 0 { fail no }
+    let me = std.sys.Process.self_path() catch { _ => fail no }
+    let unit = app_unit("yobu-update-${yobu.wire.me()}.service", Program { id: "yobu-update", title: "Yobu installs its new version", path: me, words: ["yobu", INSTALL_UPDATE] })
+    a.update.serial = a.bus.call(SYSTEMD, "StartTransientUnit", "ssa(sv)a(sa(sv))", unit.view_of())?
+}
+/// It has not begun, or never came to an end.
+fn App.update_stuck(mut a: App) needs { Sys } {
+    a.timers.set(AT_GOING, .None)
+    a.update_broken()
+    a.update.kept.held = 0
+    a.update.kept.back = false
+    a.update_save()
+    a.update_fault("broken")
+}
+/// Whether `m` is what systemd says to one of the two calls. It only counts when it says no.
+fn App.update_job(mut a: App, m: Msg) -> bool needs { Sys } {
+    if a.update.serial == 0 || m.reply_to != a.update.serial { return false }
+    a.update.serial = 0
+    if m.kind == ERROR { if a.update.state == "going" { a.update_stuck() } else if a.update.fd >= 0 { a.update_fault("strange") } }
+    true
+}
+/// `AT_GOING`. While it is being installed: that takes too long. After the start: what was on the clipboard went with the last Yobu, which had
+/// handed it out, and it goes there again once the history is open, if nothing else has been copied.
+fn App.update_waited(mut a: App) needs { Sys } {
+    if a.update.state == "going" { a.update_stuck(); return }
+    let (now, id) = (std.sys.Clock.now(), a.update.kept.held)
+    if id > 0 {
+        if a.store.memory_only() && now < a.update.born + 300 * SECOND { a.timers.set(AT_GOING, .Some(now + 2 * SECOND)); return }
+        if !a.store.memory_only() && a.clip.is_empty() { let _ = a.take_out(id, "") ?? "" }
+        a.update.kept.held = 0
+        a.update_save()
+    }
+    if now < a.update.born + SETTLED { a.timers.set(AT_GOING, .Some(a.update.born + SETTLED)); return }
+    // Whoever installed it has ended, and does not need what was kept any more.
+    a.update.kept.going = ""
+    a.update_save()
+    if a.update.offer is .None && a.update.fd < 0 { std.sys.Fs.remove_tree(yobu.base.update_dir()) ?? () }
+}
+/// The one that was open at the page About comes back there, with the new version.
+fn App.update_reopen(mut a: App) needs { Sys } {
+    if !std.mem.take(mut a.update.kept.back) { return }
+    a.update_save()
+    let _ = a.shelf("settings", "about", 0) catch { yobu.base.Fault { why } => { say(why); false } }
+}
+
+// The shelf.
+
+/// What the page About shows, and what the person has pressed there. `check`: ask GitHub. `get`: fetch what was found, and install it as soon as it
+/// is here. `asked` and `seen`: the one question, and that there is something new, were seen.
+fn App.update_says(mut a: App, p: yobu.base.Params) -> str needs { Sys } fails { yobu.base.Fault } {
+    match p.action {
+        "look" => {}
+        "check" => a.update_ask(true)
+        "get" => {
+            if update_way() != "self" { fail fault("Yobu was not installed by its own installer, so it cannot replace itself.") }
+            if a.store.memory_only() { fail fault("Your clips are only in memory now, and an update would lose them.") }
+            if yobu.base.one_of(["offer", "fetching", "ready"], a.update.state) {
+                a.update.wish = true
+                if a.update.state == "offer" { if (wall_seconds() - a.update.kept.checked).abs() > STALE { a.update_ask(true) } else { a.update_fetch() } } else if a.update.state == "ready" { a.update_install() }
+            }
+        }
+        "asked" => if !a.update.kept.asked { a.update.kept.asked = true; a.update_save(); a.update_told() }
+        "seen" => if !a.update.kept.seen && a.update.offer is .Some(_) { a.update.kept.seen = true; a.update_save(); a.update_told() }
+        _ => fail fault("There is nothing like that to update.")
+    }
+    std.json.encode(a.update_look())
+}
+fn App.update_look(a: App) -> yobu.base.UpdateLook needs { Sys } {
+    let u = a.update
+    let out = yobu.base.UpdateLook { state: u.state.clone(), fault: u.fault.clone(), checked: u.kept.checked, way: update_way() }
+    out.asks = out.way == "self" && !u.kept.asked && !a.config.updates.automatic
+    if u.offer is .Some(r) {
+        out.label = r.label()
+        out.tag = u.kept.tag.clone()
+        if u.state == "fetching" && r.pack() is .Some(pack) {
+            let have: u64 = match try std.sys.Fs.stat(yobu.base.part_path(u.number)) { .Ok(st) => st.len, .Err(_) => 0 }
+            out.done = std.num.min(have * 100 / pack.size, 100)
+        }
+    }
+    out
+}
+/// Whether the button for the settings has a dot: there is a question, or something new that only the person can install.
+fn App.update_dot(a: App) -> bool needs { Sys } {
+    let new = a.update.offer is .Some(_) && !a.update.kept.seen
+    if update_way() != "self" { new } else { !a.config.updates.automatic && (new || !a.update.kept.asked) }
+}
+fn App.update_event(a: App) -> yobu.base.Event needs { Sys } { yobu.base.Event { event: "update", source: if a.update_dot() { "dot" } else { "" } } }
+fn App.update_told(mut a: App) needs { Sys } { let _ = a.tell(a.update_event()) }

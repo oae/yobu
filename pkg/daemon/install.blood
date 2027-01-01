@@ -1,0 +1,84 @@
+/// `yobu install-update`: puts a fetched version in the place of this one, on Linux. The daemon has systemd start it, outside of its own sandbox
+/// and beside itself, because the daemon is restarted on the way. When the new one does not answer, the old one comes back.
+namespace yobu.daemon
+
+const INSTALL_UPDATE: str = "install-update"
+/// So long the new daemon may take until it answers.
+const ANSWER_TIME: u64 = 40 * SECOND
+
+/// What a program says that ends well.
+fn ran(words: Vec<str>) -> Option<str> needs { Sys } {
+    let c = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut c, words[i].clone()) }
+    c.timeout_ns = 120 * SECOND
+    let end = (try std.sys.run_bytes(c, 65536)).ok()?
+    if end.status is .Code(0) && !end.timed_out { .Some(std.text.from_utf8_lossy(end.stdout.view_of())) } else { .None }
+}
+fn restarted() needs { Sys } { let _ = ran(["systemctl", "--user", "restart", "yobu.service"]) }
+
+fn install_update() needs { Sys } fails { yobu.base.Fault } {
+    let text = std.sys.Fs.read_text(kept_path()) ?? ""
+    let k = std.json.decode<Kept>(text) catch { std.json.Bad { .. } => Kept {} }
+    let dir = yobu.base.update_dir()
+    if whole_there() {
+        // An installation was broken off here. What it had kept comes first.
+        let _ = ran(["sh", "${unpacked()}/install.sh", "back", "$dir/old"])
+        restarted()
+        return
+    }
+    if k.going == "" { fail fault("No update is being installed.") }
+    if (try take_update(k)) is .Err(f) {
+        // The daemon learns from its start that it is still the old one.
+        restarted()
+        fail f
+    }
+    // `started` stays for a while: the new one may still end, and the old one has to know then.
+    for gone in ["new", "old"] { std.sys.Fs.remove_tree("$dir/$gone") ?? () }
+    std.sys.Fs.remove("$dir/${yobu.base.pack_name()}") ?? ()
+}
+/// Everything of the version before is kept, and has not been put back.
+fn whole_there() -> bool needs { std.sys.Fs, std.sys.Env } { std.sys.Fs.exists("${yobu.base.update_dir()}/old/whole") ?? false }
+fn unpacked() -> str needs { std.sys.Env } { "${yobu.base.update_dir()}/new/${yobu.base.pack_name().replace(".tar.gz", "")}" }
+/// Notes for the daemon that starts next how far it came: `full` when it could not be unpacked, `started` when the new version had its chance.
+fn came_to(what: str) needs { Sys } { yobu.base.write_private("${yobu.base.update_dir()}/$what", b"") ?? () }
+fn take_update(k: Kept) needs { Sys } fails { yobu.base.Fault } {
+    // The daemon has looked at all of this. But it is this program that runs what is in there.
+    let bad = fault("The update is not the file that was signed.")
+    if !yobu.store.signed_by(yobu.base.track_key(k.track), k.list, k.sig) { fail bad }
+    let r = yobu.base.Release.read(k.list, k.track)?
+    let .Some(pack) = r.pack() else { fail bad }
+    let dir = yobu.base.update_dir()
+    if r.build != k.going || !r.is_newer() || !yobu.store.is_file("$dir/${pack.name}", pack.size, pack.sha256) { fail bad }
+    let (new, old) = ("$dir/new", "$dir/old")
+    for at in [new.clone(), old.clone()] {
+        std.sys.Fs.remove_tree(at) ?? ()
+        yobu.base.secure_dir(at)?
+    }
+    if ran(["tar", "-xzf", "$dir/${pack.name}", "-C", new.clone()]) is .None { came_to("full"); fail fault("The update could not be unpacked.") }
+    let top = unpacked()
+    let says = ran(["$top/build/yobu", "--version"]) ?? ""
+    if !says.starts_with("yobu ${r.version} (") || !says.contains(r.build) { came_to("started"); fail fault("The update does not run on this computer.") }
+    if ran(["sh", "$top/install.sh", "update", old.clone()]) is .Some(_) {
+        came_to("started")
+        restarted()
+        if answers(r.build) { let _ = ran(["sh", "$top/install.sh", "done", old]); return }
+    }
+    // Nothing is missing there only when everything was kept before the first file was replaced.
+    if whole_there() { let _ = ran(["sh", "$top/install.sh", "back", old]) }
+    fail fault("The new version did not start.")
+}
+/// How often systemd has started the daemon again since it was told to.
+fn restarts() -> u64 needs { Sys } { std.num.parse_u64((ran(["systemctl", "--user", "show", "--property=NRestarts", "--value", "yobu.service"]) ?? "").trim()) ?? 0 }
+/// Whether the daemon of this build is there. One that ends again and again is not waited for.
+fn answers(build: str) -> bool needs { Sys } {
+    let until = std.sys.Clock.now() + ANSWER_TIME
+    let i: u64 = 0
+    while std.sys.Clock.now() < until {
+        std.sys.Clock.sleep(std.time.millis(250))
+        i += 1
+        if i % 8 == 0 && restarts() >= 3 { return false }
+        let line = yobu.base.ask("status", .None) ?? ""
+        if (field_of(line, "build") ?? "").starts_with(build) { return true }
+    }
+    false
+}

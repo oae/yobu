@@ -7,12 +7,13 @@ pub struct Page { pub kind: str, pub url: std.url.Url, pub body: Vec<u8> }
 /// One finished `curl`: `meta` is the status, content type and redirect target, a line each.
 pub struct Hop { pub done: bool, pub meta: str, pub body: Vec<u8> }
 
+/// `patience`: how many seconds it may take in all.
 pub service Curl default Curl.Live {
-    fn run(args: [str], limit: u64) -> Hop fails { yobu.base.Fault }
+    fn run(args: [str], limit: u64, patience: u64) -> Hop fails { yobu.base.Fault }
 }
 
 pub layer Curl.Live: Curl needs { std.sys.Process, std.sys.Env } {
-    fn run(args: [str], limit: u64) -> Hop fails { yobu.base.Fault } {
+    fn run(args: [str], limit: u64, patience: u64) -> Hop fails { yobu.base.Fault } {
         // Windows has its own, which is asked for by its whole name: one that lies beside this program is not it.
         let windows = if std.os.windows() { std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows" } else { "" }
         let c = std.sys.command(if windows == "" { "curl" } else { "$windows/System32/curl.exe" })
@@ -23,7 +24,7 @@ pub layer Curl.Live: Curl needs { std.sys.Process, std.sys.Env } {
         c.env = .Some([if windows == "" { "PATH=/usr/local/bin:/usr/bin:/bin" } else { "SystemRoot=$windows" }, "ADDRESS=${args[args.len() - 1]}"])
         // Windows would ask those who made the certificate about it, at an address that nobody here has checked.
         if windows != "" { std.sys.arg(mut c, "--ssl-no-revoke") }
-        c.timeout_ns = 8000000000
+        c.timeout_ns = (patience + 2) * 1000000000
         let r = std.sys.run_bytes(c, limit) catch { _ => fail yobu.base.Fault { why: "fetch_failed" } }
         if r.truncated { fail yobu.base.Fault { why: "too_large" } }
         Hop { done: !r.timed_out && r.status is .Code(0), meta: std.text.from_utf8_lossy(r.stderr), body: move r.stdout }
@@ -84,17 +85,28 @@ fn pin(host: str) -> str needs { std.sys.Dns } fails { yobu.base.Fault } {
     if best.contains(":") { "[$best]" } else { best }
 }
 
+/// What is asked for, and how: `hosts` are the only ones that it may lead to, if there are any, and with `to` it goes into that file and
+/// not into memory.
+struct Errand { limit: u64, accept: str = "*/*", redirects: u64 = 0, agent: str = "Yobu", patience: u64 = 6, hosts: Vec<str> = [], to: str = "" }
+
 /// GETs `url`, following at most `redirects` hops. Each hop is checked, resolved and pinned again.
 pub fn fetch(url: str, limit: u64, accept: str, redirects: u64) -> Page needs { std.sys.Dns, Curl } fails { yobu.base.Fault } {
+    Errand { limit, accept: accept.clone(), redirects, agent: "Yobu URL Preview/0.1" }.run(url)?
+}
+fn Errand.run(e: Errand, url: str) -> Page needs { std.sys.Dns, Curl } fails { yobu.base.Fault } {
     let at = allowed(url)?
-    for _ in 0..=redirects {
-        let args: [str; 31] = [
+    for _ in 0..=e.redirects {
+        if !e.hosts.is_empty() && !yobu.base.one_of(e.hosts, at.host) { fail yobu.base.Fault { why: "other_host" } }
+        let args: Vec<str> = [
             "--disable", "--globoff", "--silent", "--fail-with-body", "--noproxy", "*", "--proto", "=https", "--proto-redir", "=https"
-            "--connect-timeout", "2", "--max-time", "6", "--max-redirs", "0", "--max-filesize", "$limit"
-            "--header", "Accept: $accept", "--header", "Accept-Encoding: gzip", "--header", "Accept-Language: en", "--user-agent", "Yobu URL Preview/0.1", "--resolve", "${at.host}:443:${pin(at.host)?}"
-            "--write-out", "%{stderr}%{http_code}\n%{content_type}\n%{redirect_url}\n", at.text.clone()
+            "--connect-timeout", if e.to == "" { "2" } else { "10" }, "--max-time", "${e.patience}", "--max-redirs", "0", "--max-filesize", "${e.limit}"
+            "--header", "Accept: ${e.accept}", "--header", if e.to == "" { "Accept-Encoding: gzip" } else { "Accept-Encoding: identity" }, "--header", "Accept-Language: en", "--user-agent", e.agent.clone(), "--resolve", "${at.host}:443:${pin(at.host)?}"
+            "--write-out", "%{stderr}%{http_code}\n%{content_type}\n%{redirect_url}\n%{exitcode}\n"
         ]
-        let hop = Curl.run(args, limit)?
+        // A line that has gone dead does not hold it up until the end.
+        if e.to != "" { for a in ["--speed-limit", "1000", "--speed-time", "30", "--output", e.to.clone()] { args.push(a.clone()) } }
+        args.push(at.text.clone())
+        let hop = Curl.run(args, e.limit, e.patience)?
         let meta = hop.meta.lines()
         let status = std.num.parse_u64(meta.get_cloned(0) ?? "") ?? 0
         let next = meta.get_cloned(2) ?? ""
@@ -104,9 +116,12 @@ pub fn fetch(url: str, limit: u64, accept: str, redirects: u64) -> Page needs { 
             if yobu.base.one_of(X_HOSTS, site(at.host)) { return Page { kind: "", url: move at, body: [] } }
             continue
         }
-        if !hop.done || status < 200 || status > 299 { fail yobu.base.Fault { why: "fetch_failed" } }
+        if !hop.done || status < 200 || status > 299 {
+            // Of a site that somebody has copied a link to nobody wants to know more.
+            fail yobu.base.Fault { why: if e.hosts.is_empty() { "fetch_failed" } else if status == 404 { "not_there" } else if status == 0 { "no_answer" } else if meta.get_cloned(3) == .Some("23") { "disk" } else if meta.get_cloned(3) == .Some("63") { "too_large" } else { "fetch_failed" } }
+        }
         let kind = (meta.get_cloned(1) ?? "").split(";")
-        return Page { kind: std.text.ascii_lower_str((kind.get_cloned(0) ?? "").trim()), url: move at, body: unpacked(move hop.body, limit)? }
+        return Page { kind: std.text.ascii_lower_str((kind.get_cloned(0) ?? "").trim()), url: move at, body: if e.to == "" { unpacked(move hop.body, e.limit)? } else { [] } }
     }
     fail yobu.base.Fault { why: "too_many_redirects" }
 }

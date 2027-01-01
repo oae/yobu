@@ -4,16 +4,22 @@ namespace yobu.shelf
 /// The compositor has done what was said, with or without a token.
 fn Office.heard(mut o: Office, token: str) needs { Sys } fails { std.os.Errno } { o.a.s.token = token.clone(); o.a.take(.Heard)? }
 
+/// The place of a link: three stand in each of the two columns.
+fn Office.way_to(o: Office, key: str) -> Place {
+    for i in 0..o.a.prefs.lines.len() { for n in 0..o.a.prefs.lines[i].names.len() { if o.a.prefs.lines[i].kind == .Link && o.a.prefs.lines[i].names[n] == key { return Place { piece: LINES + i, cell: n + 1 } } } }
+    NOWHERE
+}
+
 fn its_rows_open(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let o = Office.open(dir, 900.0, 680.0)?
     o.click(Place { piece: NAV + ABOUT_PAGE })?
     o.rest()?
     assert o.a.prefs.built == .Some(ABOUT_PAGE) && o.a.prefs.most() == 0.0 && o.a.prefs.about.system == yobu.base.system_name()
     // All rows are of one height, and the whole page is in view.
-    for l in o.a.prefs.lines { if l.kind == .Link { assert l.h == LINK_H && yobu.base.about_link(l.key) is .Some(_) } }
+    for l in o.a.prefs.lines { if l.kind == .Link { assert l.h == LINK_H && l.names.len() == 2; for key in l.names { assert key == "notes" || yobu.base.about_link(key) is .Some(_) } } }
     let _ = o.asked("about")
-    for key in ["releases", "help", "report", "source", "licenses", "sponsor"] {
-        let at = Place { piece: o.line(key), cell: 1 }
+    for key in ["notes", "help", "report", "source", "licenses", "sponsor"] {
+        let at = o.way_to(key)
         o.click(at)?
         // The second half of a double click opens no second one, before the compositor has answered or after.
         o.click(at)?
@@ -28,12 +34,12 @@ fn its_rows_open(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.
         assert o.asked("about").is_empty() && o.a.prefs.error == ""
     }
     // A browser that does not come is told, and the next try takes that away.
-    o.click(Place { piece: o.line("help"), cell: 1 })?
+    o.click(o.way_to("help"))?
     o.heard("")?
     o.refuse = "Couldn’t open this link."
     o.pass(0.1)?
     assert o.a.prefs.error == "Couldn’t open this link."
-    o.click(Place { piece: o.line("help"), cell: 1 })?
+    o.click(o.way_to("help"))?
     o.heard("")?
     o.pass(0.1)?
     assert o.a.prefs.error == ""
@@ -65,7 +71,7 @@ fn its_button_says_how_it_went(dir: str) needs { Sys, std.sys.Clock.TestControl 
 fn the_captions_go_when_it_is_low(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
     let o = Office.open(dir, 900.0, 680.0)?
     o.a.turn_to(ABOUT_PAGE)?
-    for (w, h, captions, tall) in [(900.0f64, 680.0f64, 2u64, 38.0f64), (760.0, 668.0, 2, 32.0), (760.0, 667.0, 0, 0.0), (760.0, 608.0, 0, 0.0), (900.0, 1200.0, 2, 38.0)] {
+    for (w, h, captions, tall) in [(900.0f64, 680.0f64, 2u64, 38.0f64), (760.0, 668.0, 2, 32.0), (760.0, 667.0, 1, 8.0), (760.0, 608.0, 1, 8.0), (900.0, 1200.0, 2, 38.0)] {
         o.size(w, h)?
         o.rest()?
         let n: u64 = 0
@@ -80,13 +86,15 @@ fn the_keys_reach_all_of_it(dir: str) needs { Sys, std.sys.Clock.TestControl } f
     o.a.turn_to(ABOUT_PAGE)?
     o.rest()?
     let _ = o.asked("about")
-    for key in ["releases", "help", "report", "source", "licenses", "sponsor", "sponsor"] { o.press(Key { sym: DOWN })?; o.pass(0.1)?; assert o.a.prefs.focus == Place { piece: o.line(key), cell: 1 } }
+    for key in ["notes", "help", "report", "report"] { o.press(Key { sym: DOWN })?; o.pass(0.1)?; assert o.a.prefs.focus == o.way_to(key) }
+    // To the other column and back, and up and down in it.
+    for (sym, key) in [(RIGHT, "sponsor"), (RIGHT, "sponsor"), (UP, "licenses"), (LEFT, "help"), (RIGHT, "licenses"), (DOWN, "sponsor")] { o.press(Key { sym })?; o.pass(0.1)?; assert o.a.prefs.focus == o.way_to(key) }
     o.press(Key { sym: RETURN })?
     o.heard("")?
     o.pass(0.1)?
     let sent = o.asked("about")
     assert sent.len() == 1 && sent[0].name == "sponsor"
-    for _ in 0..6 { o.press(Key { sym: UP })? }
+    for _ in 0..3 { o.press(Key { sym: UP })? }
     assert o.a.prefs.typing.piece == SEARCH
     o.press(Key { sym: TAB })?
     assert o.a.prefs.focus == Place { piece: o.line("about") }
@@ -94,8 +102,13 @@ fn the_keys_reach_all_of_it(dir: str) needs { Sys, std.sys.Clock.TestControl } f
     o.pass(0.1)?
     let copied = o.asked("about")
     assert copied.len() == 1 && copied[0].action == "copy"
+    // Then the three of the updates, and one column after the other.
+    for at in [Place { piece: o.line("news") }, Place { piece: o.line("automatic") }, Place { piece: o.line("track") }, o.way_to("notes"), o.way_to("help"), o.way_to("report"), o.way_to("source"), o.way_to("licenses"), o.way_to("sponsor"), Place { piece: RESET }] {
+        o.press(Key { sym: TAB })?
+        assert o.a.prefs.focus == at
+    }
     // The words that somebody looks for lead here.
-    for typed in ["version", "about", "troubleshooting", "sponsor", "license", "update"] { o.a.turn_by_list(0)?; o.type_in(typed)?; o.rest()?; assert o.a.prefs.page == ABOUT_PAGE; o.type_in("")? }
+    for typed in ["version", "about", "troubleshooting", "sponsor", "license", "update", "nightly", "update automatically"] { o.a.turn_by_list(0)?; o.type_in(typed)?; o.rest()?; if o.a.prefs.page != ABOUT_PAGE { note("$typed leads to ${o.a.prefs.page}") }; assert o.a.prefs.page == ABOUT_PAGE; o.type_in("")? }
     o.press(Key { sym: ESCAPE })?
 }
 

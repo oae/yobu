@@ -17,7 +17,8 @@ Linux, see [Keys](../README.md#keys).
 To paste for you, Yobu has to press `⌘V` in the program that you came from. macOS wants to be asked for that: the first time that you paste it
 shows where to turn it on, *System Settings, Privacy & Security, Accessibility*. Without it Yobu copies, and you press `⌘V` yourself.
 
-For a newer Yobu, quit the old one from its sign in the menu bar (right click), drag the new one over it and open it. History and settings
+The settings say under *About* when there is a newer Yobu, and *Download* fetches it with your browser ([how](../README.md#updates)). It cannot
+install itself yet. Quit the old one from its sign in the menu bar (right click), drag the new one over it and open it. History and settings
 stay. While Yobu has no certificate, macOS takes each new one for another program: it asks once more whether Yobu may use its key,
 and for Accessibility.
 

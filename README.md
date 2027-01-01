@@ -165,6 +165,21 @@ That takes glibc 2.39 or newer, `curl python cairo pango libxkbcommon xdg-utils`
 `gnome-keyring`, which keeps the key of your history. At the end it says how Hyprland gets to know the shortcut.
 [Installation](docs/INSTALL.md) lists every file it touches, and how to remove it.
 
+### Updates
+
+From version 0.3.0 on Yobu can keep itself up to date. The settings have a page *About* for it, with two ways:
+
+- **Update automatically**, off until you switch it on: once a day Yobu asks GitHub for a newer version, and installs it while nobody uses the shelf.
+- **Check now**, and then **Update**: only when you want it.
+
+Your clips and settings stay. Every version is signed, and one without the right signature is not installed. When a new one does not start, the one
+before it comes back. Yobu sends nothing about you or your clips; GitHub sees your internet address, as with any download.
+
+*Stable* gives you finished versions. *Nightly* is what was built last night from what is being worked on, when all tests passed: newer, and
+with more faults.
+
+On a Mac, and where Yobu came as a package, it only says that there is a newer version.
+
 ### Build it yourself
 
 Yobu is written in [Blood](https://github.com/anomalyco/blood), a pre-alpha language, and builds with exactly version 0.0.26 of its compiler.
@@ -271,7 +286,7 @@ sends the answer you gave. T3 Code lets it answer agents that can do no more tha
 | `yobu` | always, and as the command line tool | capture, encrypted history, search, tray |
 | `yobu-shelf` | from opening until a minute after closing | draws the shelf and the settings window |
 | `yobu-lens` | while there is an image or code to look at | decodes images, runs the models |
-| `yobu-link` | for one link, or while the shelf shows your threads, and only if you allow it | fetches a link's title and picture, or asks T3 Code on this computer |
+| `yobu-link` | for one link, while the shelf shows your threads, or for an update, and only if you allow it | fetches a link's title and picture or a newer Yobu, or asks T3 Code on this computer |
 | `yobu-plug` | for one plugin | runs its code on what it is given, without files, network or anything else |
 
 Something does not work? See [Troubleshooting](docs/TROUBLESHOOTING.md). There are also [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md) and the [plugin SDK](docs/PLUGIN-SDK.md).
