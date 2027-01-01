@@ -2,6 +2,15 @@
 
 This is about Yobu on Linux. For Windows see [Yobu on Windows](WINDOWS.md), for a Mac [Yobu on a Mac](MAC.md).
 
+The short way takes the newest release:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/oae/yobu/main/get.sh | sh
+```
+
+`get.sh` downloads the archive for this machine from GitHub, compares it with the checksum beside it, and runs the `install.sh` that is in it.
+Add `-s -- v0.2.0` behind `sh` for that version, or `-s -- remove` to run its `uninstall.sh` instead. What it downloaded is gone when it ends.
+
 `./install.sh` builds Yobu, unless it is in a release archive, and installs it for the current user. It can be run
 again at any time. Nothing is changed until the programs are there and can start on this machine. All files are then written
 beside the old ones and put in place by a rename, so a full disk or Ctrl+C leaves the version that was there as it was. At the
@@ -64,7 +73,7 @@ when the newer one comes back.
 
 ## Removing it
 
-`./uninstall.sh` removes only the files and marked blocks above, and switches Caelestia's clipboard back on. It does
+`./uninstall.sh`, or the line above with `-s -- remove` behind `sh`, removes only the files and marked blocks above, and switches Caelestia's clipboard back on. It does
 not delete `config.toml`, `~/.local/share/yobu/yobu.db`, its Secret Service key or cliphist data. Pass `--purge` only
 when you intentionally want Yobu's local database removed, with a damaged one that may be kept beside it and the copies of
 plugins that you allowed; the keyring entry must still be removed from the system secrets UI. The folders in

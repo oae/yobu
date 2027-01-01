@@ -146,7 +146,7 @@ times as much.
 |---|---|---|
 | **Windows 10 and 11** | [**Yobu-Setup.exe**](https://github.com/oae/yobu/releases/download/v0.2.0/Yobu-Setup.exe) | Start it, and the shelf opens. No administrator rights. [Yobu on Windows](docs/WINDOWS.md) |
 | **Mac** with Apple's chip, macOS 14 or later | [**Yobu.dmg**](https://github.com/oae/yobu/releases/download/v0.2.0/Yobu.dmg) | Drag it to *Applications* and open it. [Yobu on a Mac](docs/MAC.md) |
-| **Linux** with Hyprland | [**x86-64**](https://github.com/oae/yobu/releases/download/v0.2.0/yobu-linux-x86_64.tar.gz) · [**ARM64**](https://github.com/oae/yobu/releases/download/v0.2.0/yobu-linux-aarch64.tar.gz) | Unpack it and run `install.sh`, see below. |
+| **Linux** with Hyprland | [**x86-64**](https://github.com/oae/yobu/releases/download/v0.2.0/yobu-linux-x86_64.tar.gz) · [**ARM64**](https://github.com/oae/yobu/releases/download/v0.2.0/yobu-linux-aarch64.tar.gz) | One line in a terminal, see below. |
 
 The programs are not signed yet, so Windows and macOS stop the first start. The two guides say in one line how to go on. What is new in each
 version, and a checksum beside each file, is with the [releases](https://github.com/oae/yobu/releases).
@@ -154,10 +154,12 @@ version, and a checksum beside each file, is with the [releases](https://github.
 On Linux:
 
 ```bash
-curl -fLO "https://github.com/oae/yobu/releases/download/v0.2.0/yobu-linux-$(uname -m).tar.gz"
-tar -xzf "yobu-linux-$(uname -m).tar.gz"
-"yobu-linux-$(uname -m)/install.sh"
+curl -fsSL https://raw.githubusercontent.com/oae/yobu/main/get.sh | sh
 ```
+
+It downloads the newest release, compares its checksum and runs the `install.sh` in it, for your user only and without `sudo`. The same line
+again brings a newer version, and `| sh -s -- remove` takes Yobu away. You can [read it](get.sh) first, or unpack the archive and run
+`install.sh` yourself.
 
 That takes glibc 2.39 or newer, `curl python cairo pango libxkbcommon xdg-utils` (their names on Arch) and a Secret Service such as
 `gnome-keyring`, which keeps the key of your history. At the end it says how Hyprland gets to know the shortcut.
