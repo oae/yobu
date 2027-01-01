@@ -25,8 +25,9 @@ pub layer Curl.Live: Curl needs { std.sys.Process, std.sys.Env } {
         // Windows would ask those who made the certificate about it, at an address that nobody here has checked.
         if windows != "" { std.sys.arg(mut c, "--ssl-no-revoke") }
         c.timeout_ns = (patience + 2) * 1000000000
-        let r = std.sys.run_bytes(c, limit) catch { _ => fail yobu.base.Fault { why: "fetch_failed" } }
-        if r.truncated { fail yobu.base.Fault { why: "too_large" } }
+        // The limit is for the body. What curl tells has the address of the next hop in it, and GitHub's are longer than a signature.
+        let r = std.sys.run_bytes(c, std.num.max(limit, 16384)) catch { _ => fail yobu.base.Fault { why: "fetch_failed" } }
+        if r.truncated || r.stdout.len() > limit { fail yobu.base.Fault { why: "too_large" } }
         Hop { done: !r.timed_out && r.status is .Code(0), meta: std.text.from_utf8_lossy(r.stderr), body: move r.stdout }
     }
 }

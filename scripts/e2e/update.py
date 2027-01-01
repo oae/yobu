@@ -32,12 +32,12 @@ class Github:
                 host = self.headers["Host"]
                 here.asked.append(host + self.path)
                 here.seen.append(dict(self.headers))
-                body = here.files.get(self.path.split("/releases", 1)[-1] if host == "github.com" else self.path)
+                body = here.files.get(self.path.split("/releases", 1)[-1] if host == "github.com" else self.path.split("?")[0])
                 if body is not None and host == "github.com" and "/download/" in self.path:
-                    # As GitHub does it: the file lies at another address, for a while.
+                    # As GitHub does it: the file lies at another address, for a while, and that is longer than some of the files.
                     here.files["/made-up/1"] = body
                     self.send_response(302)
-                    self.send_header("Location", "https://release-assets.githubusercontent.com/made-up/1")
+                    self.send_header("Location", "https://release-assets.githubusercontent.com/made-up/1?sig=" + "made%2Bup" * 100)
                     self.send_header("Content-Length", "0")
                     return self.end_headers()
                 self.send_response(200 if body is not None else 404)
