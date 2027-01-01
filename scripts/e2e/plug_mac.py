@@ -117,10 +117,18 @@ with ThreadPoolExecutor(3) as many:
     for does, got in zip(ends, many.map(hostile, ends)):
         ok(f"it ends without an answer: {does}", got == (-24 if does == "hang" else SILENT, b"W"), got)
 
+# Each process has its own list of them, one more or less as macOS has laid its memory out, and says so when it has none with that number.
 pieces = int(hostile("gone 9999")[1][6:].split()[-1])
 ok("something was given back", pieces > 5, pieces)
+
+
+def is_gone(i, got):
+    fewer = re.fullmatch(rb"only (\d+)", got[1][6:]) if got[0] == 0 else None
+    return got == (SILENT, b"W") or fewer and max(5, pieces - 8) < int(fewer[1]) <= i
+
+
 with ThreadPoolExecutor(3) as many:
-    there = [i for i, got in enumerate(many.map(lambda i: hostile(f"gone {i}"), range(pieces))) if got != (SILENT, b"W")]
+    there = [(i, got) for i, got in enumerate(many.map(lambda i: hostile(f"gone {i}"), range(pieces + 8))) if not is_gone(i, got)]
 ok(f"all {pieces} pieces of memory are gone", not there, there)
 got = hostile("room")
 ok("its memory is all its own and empty", got[0] == 0 and got[1].endswith(b"used 0"), got)
