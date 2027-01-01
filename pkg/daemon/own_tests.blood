@@ -206,6 +206,20 @@ test "the shelf: one channel at a time, and one more start for what nobody saw" 
             a.part(1)
             assert a.systemd_says(RETURN) && a.peers.len() == 1
 
+            // One was gone before systemd said that it started, and by then there is the next: that one stays the shelf, whatever is said.
+            for kind in [RETURN, ERROR] {
+                assert !a.shelf("settings", "about", 0)?
+                let first = a.own.starts[0].0
+                a.part(1)
+                assert !a.shelf("show", "", 1)? && a.peers.len() == 2
+                let m = Msg.default()
+                m.kind = kind
+                m.reply_to = first
+                assert a.shelf_job(m) && a.peers.len() == 2 && a.peers[1].own && a.last_told() == "{\"event\":\"show\"}\n" && a.own.told is .Some(_)
+                assert a.systemd_says(RETURN) && a.own.starts.is_empty() && a.shelf("hide", "", 1)?
+                a.part(1)
+            }
+
             // What an old one still waits for is not the new one's.
             assert !a.shelf("show", "", 1)?
             a.peers[1].ended = true
