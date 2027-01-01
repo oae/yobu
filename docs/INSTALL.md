@@ -85,7 +85,7 @@ beside an archive is for `sha256sum --check`.
 
 ### Making a release
 
-1. Set `VERSION` in `pkg/daemon/main.blood` and `RELEASE` in `pkg/base/paths.blood`, commit and push.
+1. Set `RELEASE` in `pkg/base/paths.blood`, commit and push.
 2. Tag that commit and say what is new. The message becomes the text of the release:
 
    ```bash
@@ -99,4 +99,4 @@ beside an archive is for `sha256sum --check`.
 `.github/workflows/release.yml` builds and tests both architectures, the installer for Windows and the application for the
 Mac, installs the archives on Arch, Debian and Fedora,
 runs `scripts/e2e.sh` with the released programs, and publishes only when all of that worked. A tag that does not match
-`VERSION` stops it. *Run workflow* on GitHub does the same without publishing and keeps the archives with the run.
+`RELEASE` stops it. *Run workflow* on GitHub does the same without publishing and keeps the archives with the run.

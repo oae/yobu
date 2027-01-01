@@ -1,6 +1,6 @@
 """Applications from their files to the call to systemd, with the real programs. `t` is e2e.py with its helpers. Every application here is
 made up: the daemon is not told of the folders of this computer."""
-import json, os, re, shutil, socket, statistics, threading, time
+import json, os, re, shutil, socket, statistics, subprocess, threading, time
 import allow, image, systemd
 
 NAME, AT = "yobu/app.yobu.applications", "/tmp/apps"
@@ -106,7 +106,7 @@ def test(t):
     daemon, hypr = daemon_of(t), Hyprland(t)
     shelf = t.Shelf()
     one = first_look(t, shelf)
-    for part in (reading, drawn_only, the_call, windows, not_for_everybody, one_at_a_time, nosy, links, no_second_way):
+    for part in (reading, drawn_only, the_call, windows, not_for_everybody, one_at_a_time, nosy, links, about, no_second_way):
         anew()
         hypr.has()
         systemd.here.job = "done"
@@ -393,6 +393,25 @@ def links(t, shelf, one, hypr):
     systemd.here.job = "failed"
     t.ok("a browser that does not come is told", shelf.refused("action", id=clip["id"], action="open", value="start") == "Couldn’t open this link.")
     shelf.act(clip["id"], "delete")
+
+
+def about(t, shelf, one, hypr):
+    """The page About of the settings: the shelf names a row, and the daemon alone knows what is copied and opened."""
+    systemd.here.apps.clear()
+    for row, address in (("releases", "/releases"), ("help", "/blob/main/docs/TROUBLESHOOTING.md"), ("report", "/issues/new?template=problem.yml"), ("source", ""), ("licenses", "/blob/main/THIRD_PARTY_NOTICES.md")):
+        shelf.ask("about", action="open", name=row, value="token-7")
+        given = systemd.here.apps[-1][2]
+        t.ok("the row " + row, given["ExecStartEx"][0][1] == ["xdg-open", "https://github.com/oae/yobu" + address] and "XDG_ACTIVATION_TOKEN=token-7" in given["Environment"], given)
+    shelf.ask("about", action="open", name="sponsor")
+    t.ok("and the one for the sponsors", systemd.here.apps[-1][2]["ExecStartEx"][0][1] == ["xdg-open", "https://github.com/sponsors/oae"], systemd.here.apps[-1])
+    n = len(systemd.here.apps)
+    for wrong in ({}, {"action": "open"}, {"action": "open", "name": "https://page.test"}, {"action": "open", "name": "../x"}, {"action": "run", "name": "help"}):
+        t.ok(f"nothing else is opened: {wrong}", shelf.refused("about", **wrong) == "Yobu has no such page." and len(systemd.here.apps) == n)
+    shelf.ask("about", action="copy", value="made up by the shelf", name="help")
+    version = subprocess.run([t.BIN + "/yobu", "--version"], capture_output=True, text=True).stdout.strip()
+    number, build, day = re.fullmatch(r"yobu (\S+)(?: \((\S+), (.+)\))?", version).groups()
+    line = t.pasted().decode()
+    t.ok("the copied line says which Yobu this is", re.fullmatch(r"Yobu " + re.escape(number) + r" on \S.{0,59}" + (re.escape(f" · Build {build} · {day}") if build else ""), line), (line, version))
 
 
 def no_second_way(t, shelf, one, hypr):

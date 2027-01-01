@@ -24,7 +24,8 @@ Plugins that come with Yobu are in `assets/plugins/<name>/` when they are lists,
 `scripts/build-plugins.sh` puts both into `build/plugins`, those with code built by `yobu plugin build` and with the image for this
 processor alone: half the size, and half to read. From there they get installed to `plugins/<name>/` beside the siblings, so
 `yobu.base.sibling("plugins/emoji/items.tsv")` finds them in both places. The script then writes the digest of each into
-`pkg/base/shipped.blood` (`SHIPPED`), which git ignores and `yobu` holds. Only `yobu` can build a plugin and tell a digest, so the
+`pkg/base/shipped.blood` (`SHIPPED`), which git ignores and `yobu` holds. The commit and its day stand there too (`BUILD`, `BUILD_DAY`), for
+`yobu --version` and the page About: with a `+` when something has changed since, and empty without a checkout. Only `yobu` can build a plugin and tell a digest, so the
 script builds another one first, `build/stage/yobu`, with the list as it was, and again only when something in it changed. Nothing
 compiles without that file: the script comes before `blood check`, and `scripts/build.sh` calls it. An image is the same file each
 time it is built with the same clang and lld, so building anew asks nobody again. What the tests start is in `build/test-plugins`,
@@ -92,7 +93,7 @@ New:
 - `plugins {}`: which plugins there are (`yobu.base.Plugins`). Everybody may ask for that.
 - What only the shelf's own connection may ask for (`OWN_ONLY` in `pkg/daemon/own.blood`, types in `pkg/base/plugin.blood`):
   `sources`, `source_data`, `entry`, `plugin_look`, `plugin_allow`, `plugin_switch`, `plugin_remove`, `plugin_told`,
-  `plugin_option`, `plugin_forget`, `plugin_failed`, `host_forget`, `run`, `run_result`, `run_end`, `start`. On any other the error is
+  `plugin_option`, `plugin_forget`, `plugin_failed`, `host_forget`, `run`, `run_result`, `run_end`, `start`, those for threads, and `about`. On any other the error is
   "Only Yobu's own window may do this.", before anything of the request is looked at: `dispatch` hands every method it does
   not know to `App.own_request`, whose first line refuses, so one that is added there cannot be forgotten. What they do stands under
   Plugins below.
@@ -1110,7 +1111,7 @@ answered: nothing of it is shown before, and what was typed goes along (`App.wan
 The row of cards ends 20 px from both ends of the panel, wherever it is scrolled to; only the line around the chosen card reaches 6 px
 past that. A card that lies in that gap is not to see, so no key or click means it (`App.row_box`, `App.in_sight`).
 
-The list at the side has General, Themes, Plugins and Search all. The other pages open from a row of the page Plugins or by the
+The list at the side has General, Themes, Plugins, Search all and About. The other pages open from a row of the page Plugins or by the
 search, which knows the words of all of them, also the names of settings that went. A page of its own has the way back at
 its head, and Escape takes it. `PAGES` counts them (`prefs_pages.blood`), and `prefs_tests.blood` has a table of every
 setting there ever was, with its page.
@@ -1118,6 +1119,12 @@ setting there ever was, with its page.
 The line that the words mean is in view, also when it stands below "More" or at the end of its page (`meant`,
 `App.show_found`): by its name first, then by what stands below that and by a few more words (`Line.said`). A new line that
 people may look for by another word gets that word there, not at its page.
+
+**The page About** (`about_page.blood`, `pkg/base/about.blood`) says which Yobu this is, and its rows open pages of the web. The shelf sends
+`about` with the name of a row, never an address or a text: the daemon has both (`about_link`, `about_line`), and opens no other ones from
+there. The addresses stand in programs that people keep for long, so what is behind them stays: `docs/TROUBLESHOOTING.md`,
+`THIRD_PARTY_NOTICES.md` and `.github/ISSUE_TEMPLATE/problem.yml` keep their names. The browser gets a token of the compositor, as an
+application does (`Stage.let_before`). In a window that is too low the two captions go (`caption_h`), and the page never has to be scrolled.
 
 **The page Plugins** (`plugins_page.blood`) asks `plugins` when the window opens, when it gets the keyboard, with every
 event `sources`, and when `~/.config/yobu/plugins` or a folder in it changes. That folder is watched only while a page about

@@ -1,0 +1,114 @@
+/// The page About of the settings: which Yobu this is, and rows that open its pages on the web. The daemon copies the line and opens
+/// the address, and has both itself: nothing but the name of a row goes there.
+namespace yobu.shelf
+
+struct About {
+    system: str = ""
+    /// The button says how the copying went, until then.
+    said: bool = false
+    well: bool = true
+    until: Option<u64> = .None
+    /// The row that was chosen, until the compositor has a token for the browser.
+    opens: str = ""
+}
+
+const LINK_H: f64 = 68.0
+const CAPTION_H: f64 = 38.0
+const SIGN_W: f64 = 58.0
+
+fn link(key: str, label: str, about: str) -> Line { Line { kind: .Link, key: key.clone(), label: label.clone(), about: about.clone(), h: LINK_H } }
+fn caption(label: str) -> Line { Line { kind: .Group, label: label.clone(), h: CAPTION_H } }
+fn about_lines() -> Vec<Line> {
+    [
+        Line { kind: .Sign, key: "about", h: 76.0 }
+        caption("Updates and help")
+        link("releases", "View releases", "Yobu never checks for updates on its own.")
+        link("help", "Troubleshooting", "What to do when something does not work.")
+        link("report", "Report a problem", "Opens a form on GitHub.")
+        caption("Project")
+        link("source", "Source code", "github.com/oae/yobu")
+        link("licenses", "Licenses", "Yobu is free software under GPL-3.0.")
+        link("sponsor", "Support Yobu", "Sponsor @oae on GitHub.")
+    ]
+}
+/// How high the two captions are in a window of this height: what the rest leaves, and nothing when that is too little.
+fn caption_h(window: f64) -> f64 {
+    let room = window - BODY - 76.0 - LINK_H * 6.0 - EDGE - 8.0
+    if room < 64.0 { 0.0 } else { std.num.min((room / 2.0).floor(), CAPTION_H) }
+}
+
+fn App.copy_about(mut a: App) needs { Sys } {
+    if a.talk.wants.contains(.Copied) { return }
+    if !a.send("about", yobu.base.Params { action: "copy" }, .Copied) { a.about_copied(false) }
+}
+fn App.about_copied(mut a: App, well: bool) needs { Sys } {
+    a.prefs.about.said = true
+    a.prefs.about.well = well
+    a.prefs.about.until = .Some(std.sys.Clock.now() + 2 * SECOND)
+    a.prefs.pieces[LINES].stale = true
+    a.prefs.dirty = true
+}
+/// The browser opens behind this window unless it lets it come before. So that is asked for first, as for an application.
+fn App.open_link_of(mut a: App, key: str) needs { Sys } fails { std.os.Errno } {
+    if a.prefs.about.opens != "" || a.talk.wants.contains(.Opened) { return }
+    a.prefs.about.opens = key.clone()
+    a.s.let_before(a.prefs.root)?
+}
+fn App.ask_link(mut a: App) needs { Sys } {
+    let key = std.mem.take(mut a.prefs.about.opens)
+    if key == "" || a.prefs.root == 0 { return }
+    let ask = yobu.base.Params { action: "open", name: key, value: .Some(std.mem.take(mut a.s.token)) }
+    a.blame(if a.send("about", ask, .Opened) { "" } else { NO_DAEMON })
+}
+
+/// Yobu's sign, its number, and the button that copies both.
+fn App.draw_sign(mut a: App, p: Pen, i: u64, r: Rect, t: yobu.base.Colors) -> Vec<Rect> needs { Sys } {
+    p.mark(mut a.look.icons, "sign", rect(IN, 0.0, SIGN_W, SIGN_W), 0xffffffff)
+    let words = Type { px: 14.0, weight: 600, color: t.text }
+    let usual = p.lay("Copy details", words, [])
+    let button = rect(r.w - IN - (usual.w + 60.0).ceil(), (SIGN_W - 40.0) / 2.0, (usual.w + 60.0).ceil(), 40.0)
+    usual.drop()
+    p.fill(button, round(20.0), mix(t.raised, t.hover, a.prefs.lit(i, 0)))
+    let on = a.prefs.pieces[i].on.at
+    if on < 1.0 { a.draw_deed(p, "do-copy", "Copy details", button, words.in_color(alpha(t.text, 1.0 - on))) }
+    if on > 0.0 { a.draw_deed(p, if a.prefs.about.well { "check" } else { "warning" }, if a.prefs.about.well { "Copied" } else { "Copy failed" }, button, words.in_color(alpha(t.text, on))) }
+    let x = IN + SIGN_W + 16.0
+    let wide = button.x - x - 16.0
+    let build = yobu.base.build_line(DOT)
+    let name = p.lay("Yobu ${yobu.base.RELEASE}", Type { px: 22.0, weight: 600, color: t.text }, [])
+    let y = if build == "" { ((SIGN_W - name.h) / 2.0).round() } else { 3.0 + ((30.0 - name.h) / 2.0).round() }
+    p.show(name, x, y)
+    let system = p.lay("on ${a.prefs.about.system}", ABOUT.in_color(t.muted).within(std.num.max(wide - name.w - 10.0, 20.0), 1), [])
+    p.show(system, x + name.w + 10.0, y + name.base() - system.base())
+    system.drop()
+    name.drop()
+    if build != "" { let _ = p.text(build, x, 37.0, NOTE.in_color(t.muted).within(wide, 1)) }
+    [button]
+}
+/// A mark and a word beside it, in the middle of a button.
+fn App.draw_deed(mut a: App, p: Pen, mark: str, words: str, button: Rect, t: Type) needs { Sys } {
+    let l = p.lay(words, t, [])
+    let x = button.x + ((button.w - l.w - 24.0) / 2.0).round()
+    p.mark(mut a.look.icons, mark, rect(x, button.y + 11.0, 18.0, 18.0), t.color)
+    p.show(l, x + 24.0, button.y + (button.h - l.h) / 2.0)
+    l.drop()
+}
+fn App.draw_link(mut a: App, p: Pen, i: u64, line: Line, r: Rect, t: yobu.base.Colors) -> Vec<Rect> needs { Sys } {
+    let ground = rect(0.0, 4.0, r.w, r.h - 7.0)
+    p.fill(rect(IN, 0.0, r.w - IN * 2.0, 1.0), round(0.0), alpha(t.line, 0.5))
+    p.fill(ground, round(16.0), mix(t.card, t.raised, 0.6 * a.prefs.lit(i, 1)))
+    let y = ((r.h + 1.0) / 2.0).round()
+    let tile = rect(IN, y - 20.0, 40.0, 40.0)
+    p.fill(tile, round(12.0), t.raised)
+    let mark = match line.key { "source" => "code", "licenses" => "file", _ => line.key.clone() }
+    p.mark(mut a.look.icons, mark, tile.inset(10.0), if line.key == "sponsor" { heart_on(t.raised) } else { t.soft })
+    p.pair(t, line.label, line.about, rect(ENTRY_X, 1.0, r.w - ENTRY_X - IN - 36.0, r.h - 1.0))
+    p.mark(mut a.look.icons, "do-open", rect(r.w - IN - 20.0, y - 10.0, 20.0, 20.0), t.soft)
+    // As in the rows of the page Plugins: cell 1 is the way to its page.
+    [NO_CELL, ground]
+}
+/// The heart is pink in every theme, in the one of two that shows better there.
+fn heart_on(ground: u32) -> u32 {
+    let (pale, deep) = (0xf49bb1ffu32, 0xb4355bffu32)
+    if yobu.base.contrast(pale, ground) > yobu.base.contrast(deep, ground) { pale } else { deep }
+}

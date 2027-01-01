@@ -36,6 +36,12 @@ static wchar_t *wide(const char *s, int n) {
     MultiByteToWideChar(CP_UTF8, 0, s, n, w, k); w[k] = 0; return w;
 }
 
+/// The build of Windows: 22000 and later call themselves 11. What the usual call says is made up for programs without a manifest.
+int yobu_windows(void) {
+    OSVERSIONINFOW v = { sizeof v }; LONG (WINAPI *ask)(OSVERSIONINFOW *) = (void *)GetProcAddress(GetModuleHandleW(L"ntdll"), "RtlGetVersion");
+    return ask && !ask(&v) ? (int)v.dwBuildNumber : 0;
+}
+
 int yobu_shut(int fd) { return closesocket((SOCKET)fd) ? wrong() : 0; }
 
 /// The number of the program at the other end.

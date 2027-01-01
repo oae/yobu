@@ -7,18 +7,18 @@ const TITLE: u64 = 0
 const PANEL: u64 = 1
 const GLOW: u64 = 2
 const NAV: u64 = 3
-const CLOSE: u64 = 12
-const SEARCH: u64 = 13
-const BANNER: u64 = 14
-const RESET: u64 = 15
-const THUMB: u64 = 16
+const CLOSE: u64 = 13
+const SEARCH: u64 = 14
+const BANNER: u64 = 15
+const RESET: u64 = 16
+const THUMB: u64 = 17
 /// In the place of the pages when the search shows none.
-const BARE: u64 = 17
+const BARE: u64 = 18
 /// Below the page of a plugin that can be allowed: the buttons.
-const VERDICT: u64 = 18
+const VERDICT: u64 = 19
 /// The row of the page Search all that is being moved.
-const LIFTED: u64 = 19
-const LINES: u64 = 20
+const LIFTED: u64 = 20
+const LINES: u64 = 21
 
 /// One drawing in the window, and the cells of it that can be clicked.
 struct Piece {
@@ -135,6 +135,7 @@ pub struct Prefs {
     pub plugins: Installed = Installed {}
     pub one: Viewed = Viewed {}
     priv order: Order = Order {}
+    priv about: About = About {}
     /// What stands below "More" shows.
     priv more: bool = false
     /// How the page Plugins was left for one of its rows: how far it was moved, the row, and whether by the keyboard.
@@ -368,6 +369,8 @@ pub fn App.answer_prefs(mut a: App, want: Want, r: yobu.base.Reply) needs { Sys 
             a.prefs.clips = .Some((s.items, s.memory_only))
             a.words_changed()
         }
+        .Copied => a.about_copied(r.ok)
+        .Opened => if !r.ok { a.blame(why) }
         .Cleared => { a.blame(if r.ok { "" } else { yobu.base.capital(why) }); a.ask_status() }
         _ => {}
     }
@@ -379,7 +382,7 @@ fn App.ask_status(mut a: App) needs { Sys } { if a.prefs.root != 0 && !a.talk.wa
 /// The next moment the window has something to do by itself.
 pub fn Prefs.wake_at(p: Prefs) -> Option<u64> {
     let next: Option<u64> = .None
-    for t in [p.blink_at, p.tally_at, if p.saving || p.loading { .None } else { p.save_at }, p.hold_at, p.gallery.copied_until, p.gallery.dropped_until(), p.plugins.look_at, p.one.wake_at()] {
+    for t in [p.blink_at, p.tally_at, if p.saving || p.loading { .None } else { p.save_at }, p.hold_at, p.gallery.copied_until, p.gallery.dropped_until(), p.plugins.look_at, p.one.wake_at(), p.about.until] {
         if t is .Some(at) { next = .Some(std.num.min(at, next ?? at)) }
     }
     next
@@ -400,6 +403,7 @@ fn App.tend_prefs(mut a: App, now: u64) needs { Sys } fails { std.os.Errno } {
         if a.prefs.conf.clipboard.enabled && !a.talk.wants.contains(.Tally) { let _ = a.send("vision_command", yobu.base.Params { action: "status" }, .Tally) }
     }
     if past(a.prefs.gallery.copied_until, now) { a.prefs.gallery.copied_until = .None; a.prefs.gallery.copied = ""; a.prefs.dirty = true }
+    if past(a.prefs.about.until, now) { a.prefs.about.until = .None; a.prefs.about.said = false; a.prefs.dirty = true }
     if past(a.prefs.gallery.dropped_until(), now) { a.really_drop() }
     if past(a.prefs.plugins.look_at, now) { a.look_into_folder(now) }
     a.mind_order()
@@ -703,9 +707,9 @@ fn App.stops(a: App) -> Vec<Place> {
     for piece in LINES..end {
         if a.prefs.is_off(piece) { continue }
         match a.prefs.kind(piece) {
-            .Switch | .Apps | .Add | .Deed | .More => all.push(Place { piece })
+            .Switch | .Apps | .Add | .Deed | .More | .Sign => all.push(Place { piece })
             // The row itself comes before its switch.
-            .Entry | .Gate | .Rank => for cell in [1u64, 0] { if a.leads(piece, cell) { all.push(Place { piece, cell }) } }
+            .Entry | .Gate | .Rank | .Link => for cell in [1u64, 0] { if a.leads(piece, cell) { all.push(Place { piece, cell }) } }
             .Tiles => for x in a.tile_stops(piece) { all.push(x) }
             .Number => { if a.prefs.lines[piece - LINES].key == "size" { all.push(Place { piece, cell: 3 }) }; all.push(Place { piece, cell: 1 }) }
             .Picks => all.push(Place { piece, cell: a.picked() })
@@ -755,7 +759,7 @@ fn usual_pages() -> Vec<bool> { [i < LISTED for i in 0..PAGES.len()] }
 fn Prefs.home(p: Prefs) -> u64 { if p.page < PAGES.len() && (p.page < LISTED || p.found[p.page]) { p.page } else { PLUGINS_PAGE } }
 fn Prefs.has_cell(p: Prefs, piece: u64, cell: u64) -> bool { cell < p.pieces[piece].cells.len() && p.pieces[piece].cells[cell].w > 0.0 }
 /// Whether the arrows go from one to the next.
-fn Kind.is_row(k: Kind) -> bool { k == .Entry || k == .Rank }
+fn Kind.is_row(k: Kind) -> bool { k == .Entry || k == .Rank || k == .Link }
 fn Kind.is_choice(k: Kind) -> bool { k == .Shapes || k == .Edges || k == .Choice || k == .Picks }
 /// What kind of line a piece is; `Heading`, which does nothing, for the ones that are none.
 fn Prefs.kind(p: Prefs, piece: u64) -> Kind { if piece >= LINES && piece - LINES < p.lines.len() { p.lines[piece - LINES].kind } else { .Heading } }
@@ -885,6 +889,8 @@ fn App.click_line(mut a: App, i: u64, cell: u64) needs { Sys } fails { std.os.Er
         }
         .More => { a.prefs.more = !a.prefs.more; a.words_changed(); return }
         .Deed => { a.do_deed(line)?; return }
+        .Sign => { a.copy_about(); return }
+        .Link => { a.open_link_of(line.key)?; return }
         .Rank => { if cell == 0 { a.turn_rank(line)? } else { a.focus_on(Place { piece: LINES + i, cell })? }; return }
         .Number => {
             let n = line.number(mut a.prefs.conf)
@@ -1011,6 +1017,7 @@ fn App.build_page(mut a: App, now: u64) needs { Sys } {
     a.really_drop()
     a.prefs.gallery = Gallery {}
     a.prefs.order = Order {}
+    a.prefs.about = About { system: if page == ABOUT_PAGE { yobu.base.system_name() } else { "" } }
     if page == THEMES { let _ = a.prefs.gallery.look() }
     if page == ONE_PAGE { a.cut_list() }
     // On the way back from the page of a row every row is where it was.
@@ -1048,6 +1055,7 @@ fn App.says(mut a: App, piece: u64) -> str {
         .Picks => PICKS[a.picked()].1.clone()
         .Rank => "${a.ranks(line)}"
         .More => "${a.prefs.more}"
+        .Sign => "${a.prefs.about.said}"
         .Number => "${line.number(mut a.prefs.conf)} ${line.unit}${if line.key == "size" && amount(mut a.prefs.conf, line.key, .None) == 0 { " auto" } else { "" }}".trim()
         .Shapes | .Edges | .Choice => {
             if line.key == "tone" { return "${if a.row_named(EMOJI) is .Some(x) { x.tone } else { 0 }}" }
@@ -1126,8 +1134,9 @@ pub fn App.step_prefs(mut a: App, now: u64) needs { Sys } fails { std.os.Errno }
     }
     a.prefs.dirty = false
     let other = w.w != a.prefs.w
+    let taller = w.h != a.prefs.h
     if !same { a.ground(w)? }
-    if other { a.relay(); a.prefs.one.seen = []; a.words_changed() }
+    if other { a.relay(); a.prefs.one.seen = []; a.words_changed() } else if taller && a.prefs.page == ABOUT_PAGE { a.words_changed() }
     if a.prefs.loaded && a.prefs.built != .Some(a.prefs.page) && a.fonts_there() { a.build_page(now) }
     a.keep_list()
     a.prefs.told = a.page_colors() != a.look.theme

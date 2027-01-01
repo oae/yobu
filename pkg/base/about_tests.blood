@@ -1,0 +1,26 @@
+namespace yobu.base
+
+test "about: every row of the page has its address, and nothing else has one" {
+    for key in ["releases", "help", "report", "source", "licenses", "sponsor"] { assert about_link(key) is .Some(url) && url.starts_with("https://github.com/") }
+    for key in ["", "Help", "help ", "https://page.test", "..", "copy"] { assert about_link(key) is .None }
+}
+
+test "about: what the system calls itself" {
+    assert linux_name("NAME=\"Arch Linux\"\nPRETTY_NAME=\"Arch Linux\"\nID=arch\n") == .Some("Arch Linux")
+    assert linux_name("PRETTY_NAME='Ubuntu 24.04.1 LTS'") == .Some("Ubuntu 24.04.1 LTS") && linux_name("PRETTY_NAME=Plain") == .Some("Plain")
+    assert linux_name("") is .None && linux_name("PRETTY_NAME=\"\"\n") is .None && linux_name("NAME=Arch") is .None
+    // It stands in one line, and on the clipboard.
+    assert linux_name("PRETTY_NAME=\"A\u{202e}\u{7}B\"") == .Some("AB") && (linux_name("PRETTY_NAME=${"é".repeat(200)}") ?? "") == "é".repeat(60)
+    assert windows_name(26100) == "Windows 11" && windows_name(22000) == "Windows 11" && windows_name(19045) == "Windows 10" && windows_name(0) == "Windows"
+    assert mac_name("<dict><key>ProductName</key>\n<string>macOS</string>\n<key>ProductVersion</key>\n\t<string>15.2</string></dict>") == "macOS 15.2"
+    for odd in ["", "<key>ProductVersion</key>", "<key>ProductVersion</key></string><string>", "<key>ProductVersion</key><string></string>"] { assert mac_name(odd) == "macOS" }
+}
+
+test "about: the line for a message has the number, the system and the build" {
+    provide { yobu.wire.Sock, std.sys.Host } {
+        let line = about_line()
+        assert line.starts_with("Yobu $RELEASE on ${system_name()}") && !line.contains("\n") && system_name().len() > 0
+        assert if BUILD == "" { !line.contains("Build") } else { line.ends_with(" · Build $BUILD · $BUILD_DAY") }
+        assert !std.os.windows() || system_name().starts_with("Windows 1")
+    }
+}

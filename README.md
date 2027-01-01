@@ -272,7 +272,7 @@ sends the answer you gave. T3 Code lets it answer agents that can do no more tha
 | `yobu-link` | for one link, or while the shelf shows your threads, and only if you allow it | fetches a link's title and picture, or asks T3 Code on this computer |
 | `yobu-plug` | for one plugin | runs its code on what it is given, without files, network or anything else |
 
-See [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md) and the [plugin SDK](docs/PLUGIN-SDK.md).
+Something does not work? See [Troubleshooting](docs/TROUBLESHOOTING.md). There are also [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md) and the [plugin SDK](docs/PLUGIN-SDK.md).
 
 ## Development
 

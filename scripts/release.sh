@@ -5,7 +5,8 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-version=$(build/yobu --version)
+# "yobu 0.2.0 (88c0c997, 31 December 2026)"
+version=$(build/yobu --version | cut -d " " -f 1,2)
 [[ -z ${1:-} || $1 == "v${version#yobu }" ]] || { echo "the tag is $1, the programs say '$version'" >&2; exit 1; }
 
 name="yobu-linux-$(uname -m)"

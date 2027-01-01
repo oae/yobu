@@ -1,0 +1,67 @@
+/// What Yobu says about itself: which one this is, on which system, and where its pages are on the web.
+namespace yobu.base
+
+const HOME: str = "https://github.com/oae/yobu"
+
+/// The address of a row on the page About of the settings. No other one is ever opened from there.
+pub fn about_link(key: str) -> Option<str> {
+    .Some(match key {
+        "releases" => "$HOME/releases"
+        "help" => "$HOME/blob/main/docs/TROUBLESHOOTING.md"
+        "report" => "$HOME/issues/new?template=problem.yml"
+        "source" => HOME.clone()
+        "licenses" => "$HOME/blob/main/THIRD_PARTY_NOTICES.md"
+        "sponsor" => "https://github.com/sponsors/oae"
+        _ => return .None
+    })
+}
+
+/// Which build this is, or nothing when nobody noted that. `dot` stands between the number and the day.
+pub fn build_line(dot: str) -> str { if BUILD == "" { "" } else { "Build $BUILD$dot$BUILD_DAY" } }
+/// All of it in one line, for whoever asks which Yobu somebody has.
+pub fn about_line() -> str needs { yobu.wire.Sock, std.sys.Fs } {
+    let build = build_line(" · ")
+    "Yobu $RELEASE on ${system_name()}${if build == "" { "" } else { " · $build" }}"
+}
+
+/// "Arch Linux", "Windows 11", "macOS 15.2".
+pub fn system_name() -> str needs { yobu.wire.Sock, std.sys.Fs } {
+    if std.os.target() is .Windows { return windows_name(yobu.wire.windows_build()) }
+    if std.os.target() is .MacOs { return mac_name(small_file("/System/Library/CoreServices/SystemVersion.plist")) }
+    for path in ["/etc/os-release", "/usr/lib/os-release"] { if linux_name(small_file(path)) is .Some(name) { return name } }
+    "Linux"
+}
+fn small_file(path: str) -> str needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(path, 65536) catch { std.sys.IoError { .. } => return "" }
+    std.text.from_utf8_lossy(raw.view_of())
+}
+fn windows_name(build: i32) -> str { if build >= 22000 { "Windows 11" } else if build > 0 { "Windows 10" } else { "Windows" } }
+fn mac_name(plist: str) -> str {
+    let at = plist.find("<key>ProductVersion</key>") ?? plist.len()
+    let rest = plist[at..plist.len()].clone()
+    let from = rest.find("<string>") ?? rest.len()
+    let to = rest.find("</string>") ?? 0
+    if from + 8 >= to { "macOS" } else { "macOS ${plain_name(rest[from + 8..to].clone())}" }
+}
+/// `PRETTY_NAME` of an os-release file.
+fn linux_name(text: str) -> Option<str> {
+    for line in text.lines() {
+        if !line.starts_with("PRETTY_NAME=") { continue }
+        let name = plain_name(line[12..line.len()].clone())
+        return if name == "" { .None } else { .Some(name) }
+    }
+    .None
+}
+/// Without quotes and signs that nobody sees, and no longer than a name is.
+fn plain_name(raw: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in raw.chars() {
+        let code: u32 = c
+        if n == 60 { break }
+        if c == '"' || c == '\'' || c == '\\' || unseen(code) && code != 32 { continue }
+        out.push_char(c)
+        n += 1
+    }
+    out.trim()
+}

@@ -1,0 +1,123 @@
+/// The page About of the settings.
+namespace yobu.shelf
+
+/// The compositor has done what was said, with or without a token.
+fn Office.heard(mut o: Office, token: str) needs { Sys } fails { std.os.Errno } { o.a.s.token = token.clone(); o.a.take(.Heard)? }
+
+fn its_rows_open(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    o.click(Place { piece: NAV + ABOUT_PAGE })?
+    o.rest()?
+    assert o.a.prefs.built == .Some(ABOUT_PAGE) && o.a.prefs.most() == 0.0 && o.a.prefs.about.system == yobu.base.system_name()
+    // All rows are of one height, and the whole page is in view.
+    for l in o.a.prefs.lines { if l.kind == .Link { assert l.h == LINK_H && yobu.base.about_link(l.key) is .Some(_) } }
+    let _ = o.asked("about")
+    for key in ["releases", "help", "report", "source", "licenses", "sponsor"] {
+        let at = Place { piece: o.line(key), cell: 1 }
+        o.click(at)?
+        // The second half of a double click opens no second one, before the compositor has answered or after.
+        o.click(at)?
+        assert o.asked("about").is_empty()
+        o.heard("token-7")?
+        o.click(at)?
+        o.pass(0.1)?
+        let sent = o.asked("about")
+        assert sent.len() == 1 && sent[0].action == "open" && sent[0].name == key && sent[0].value == .Some("token-7")
+        o.heard("")?
+        o.pass(0.1)?
+        assert o.asked("about").is_empty() && o.a.prefs.error == ""
+    }
+    // A browser that does not come is told, and the next try takes that away.
+    o.click(Place { piece: o.line("help"), cell: 1 })?
+    o.heard("")?
+    o.refuse = "Couldn’t open this link."
+    o.pass(0.1)?
+    assert o.a.prefs.error == "Couldn’t open this link."
+    o.click(Place { piece: o.line("help"), cell: 1 })?
+    o.heard("")?
+    o.pass(0.1)?
+    assert o.a.prefs.error == ""
+}
+
+fn its_button_says_how_it_went(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    o.a.turn_to(ABOUT_PAGE)?
+    o.rest()?
+    let at = Place { piece: o.line("about") }
+    let _ = o.asked("about")
+    let usual = o.painted(at.piece)
+    for (why, well) in [("", true), ("Another program holds the clipboard", false)] {
+        o.refuse = why.clone()
+        o.click(at)?
+        o.click(at)?
+        o.pass(0.5)?
+        let sent = o.asked("about")
+        assert sent.len() == 1 && sent[0].action == "copy" && sent[0].value is .None && sent[0].name == ""
+        assert o.a.prefs.about.said && o.a.prefs.about.well == well && o.painted(at.piece) != usual
+        o.pass(2.5)?
+        o.click(Place { piece: NAV + ABOUT_PAGE })?
+        o.a.point_prefs(-1.0, -1.0)
+        o.rest()?
+        assert !o.a.prefs.about.said && o.a.prefs.about.until is .None && o.painted(at.piece) == usual
+    }
+}
+
+fn the_captions_go_when_it_is_low(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    o.a.turn_to(ABOUT_PAGE)?
+    for (w, h, captions, tall) in [(900.0f64, 680.0f64, 2u64, 38.0f64), (760.0, 668.0, 2, 32.0), (760.0, 667.0, 0, 0.0), (760.0, 608.0, 0, 0.0), (900.0, 1200.0, 2, 38.0)] {
+        o.size(w, h)?
+        o.rest()?
+        let n: u64 = 0
+        for l in o.a.prefs.lines { if l.kind == .Group { n += 1; assert l.h == tall } }
+        assert n == captions && o.a.prefs.most() == 0.0 && o.a.prefs.lines.len() == 7 + captions
+    }
+}
+
+fn the_keys_reach_all_of_it(dir: str) needs { Sys, std.sys.Clock.TestControl } fails { std.os.Errno } {
+    let o = Office.open(dir, 900.0, 680.0)?
+    o.a.turn_by_list(ORDER_PAGE - 1)?
+    o.a.turn_to(ABOUT_PAGE)?
+    o.rest()?
+    let _ = o.asked("about")
+    for key in ["releases", "help", "report", "source", "licenses", "sponsor", "sponsor"] { o.press(Key { sym: DOWN })?; o.pass(0.1)?; assert o.a.prefs.focus == Place { piece: o.line(key), cell: 1 } }
+    o.press(Key { sym: RETURN })?
+    o.heard("")?
+    o.pass(0.1)?
+    let sent = o.asked("about")
+    assert sent.len() == 1 && sent[0].name == "sponsor"
+    for _ in 0..6 { o.press(Key { sym: UP })? }
+    assert o.a.prefs.typing.piece == SEARCH
+    o.press(Key { sym: TAB })?
+    assert o.a.prefs.focus == Place { piece: o.line("about") }
+    o.press(Key { sym: RETURN })?
+    o.pass(0.1)?
+    let copied = o.asked("about")
+    assert copied.len() == 1 && copied[0].action == "copy"
+    // The words that somebody looks for lead here.
+    for typed in ["version", "about", "troubleshooting", "sponsor", "license", "update"] { o.a.turn_by_list(0)?; o.type_in(typed)?; o.rest()?; assert o.a.prefs.page == ABOUT_PAGE; o.type_in("")? }
+    o.press(Key { sym: ESCAPE })?
+}
+
+enum AboutScene { Rows, Button, Low, Reach }
+fn about_at_home(which: AboutScene) needs { Sys } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("y")?
+    defer t.close_quiet()
+    let dir = t.path()
+    let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("XDG_RUNTIME_DIR", dir.clone()), ("XDG_CONFIG_HOME", "$dir/.config"), ("XDG_STATE_HOME", "$dir/.local/state"), ("XDG_DATA_HOME", "$dir/.local/share")])?
+    provide { std.sys.Clock.Test, std.sys.Env.Fixed(env) } {
+        match which { .Rows => its_rows_open(dir)?, .Button => its_button_says_how_it_went(dir)?, .Low => the_captions_go_when_it_is_low(dir)?, .Reach => the_keys_reach_all_of_it(dir)? }
+    }
+}
+test "about: each row asks for its page once, with the token of the compositor" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { about_at_home(.Rows)? }
+}
+test "about: the button says for two seconds how the copying went" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { about_at_home(.Button)? }
+}
+test "about: the whole page is in view in the smallest window, too" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { about_at_home(.Low)? }
+}
+test "about: the keys reach every row and the button, and words lead there" {
+    provide { std.sys.Host, yobu.wire.Sock, std.Unsafe, std.os.Libc, Cairo, Xkb, Posix, std.sys.ProcSys } { about_at_home(.Reach)? }
+}
