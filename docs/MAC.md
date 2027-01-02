@@ -1,6 +1,6 @@
 # Yobu on a Mac
 
-Yobu finds what you copied, starts applications and picks emoji, from one shortcut: [what it can do](../README.md). For macOS 14 and later, on Macs with Apple's chip (M1 and later). [`Yobu.dmg`](https://github.com/oae/yobu/releases/download/v0.2.0/Yobu.dmg)
+Yobu finds what you copied, starts applications and picks emoji, from one shortcut: [what it can do](../README.md). For macOS 14 and later, on Macs with Apple's chip (M1 and later). [`Yobu.dmg`](https://github.com/oae/yobu/releases/download/v0.3.0/Yobu.dmg)
 is all you need.
 
 ## Installing

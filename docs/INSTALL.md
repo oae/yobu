@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/oae/yobu/main/get.sh | sh
 From version 0.3.0 on Yobu can also bring its newer versions itself: [Updates](../README.md#updates). That is the same `install.sh`, but it only
 replaces what is there, switches nothing off in Caelestia, and adds nothing to a Hyprland file without Yobu's block.
 
-Add `-s -- v0.2.0` behind `sh` for that version, or `-s -- remove` to run its `uninstall.sh` instead. What it downloaded is gone when it ends.
+Add `-s -- v0.3.0` behind `sh` for that version, or `-s -- remove` to run its `uninstall.sh` instead. What it downloaded is gone when it ends.
 
 `./install.sh` builds Yobu, unless it is in a release archive, and installs it for the current user. It can be run
 again at any time. Nothing is changed until the programs are there and can start on this machine. All files are then written

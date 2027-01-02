@@ -2,7 +2,7 @@
 # Installs the newest release of Yobu on Linux, for this user only:
 #   curl -fsSL https://raw.githubusercontent.com/oae/yobu/main/get.sh | sh
 # It downloads the archive, compares its checksum and runs the install.sh that is in it. Run it again to get a newer one.
-#   … | sh -s -- v0.2.0     that version
+#   … | sh -s -- v0.3.0     that version
 #   … | sh -s -- remove     takes Yobu away again; settings and history stay
 set -eu
 
@@ -37,7 +37,7 @@ main() {
     case $wanted in
         "" | remove) tag=$(get "$HOME_PAGE/releases.atom" | grep -o '/releases/tag/v[0-9][0-9.]*"' | tr -d '"' | sed 's|.*/||' | sort -Vr | head -n 1) ;;
         v[0-9]*) tag=$wanted ;;
-        *) stop "I do not know \"$wanted\": give a version such as v0.2.0, or remove." ;;
+        *) stop "I do not know \"$wanted\": give a version such as v0.3.0, or remove." ;;
     esac
     [ -n "$tag" ] || stop "GitHub did not say which release is the newest one. Please try again in a moment."
 

@@ -1,6 +1,6 @@
 # Yobu on Windows
 
-Yobu finds what you copied, starts applications and picks emoji, from one shortcut: [what it can do](../README.md). For Windows 10 and 11 on a PC with a 64-bit Intel or AMD processor of the last ten years (AVX2). [`Yobu-Setup.exe`](https://github.com/oae/yobu/releases/download/v0.2.0/Yobu-Setup.exe) is all
+Yobu finds what you copied, starts applications and picks emoji, from one shortcut: [what it can do](../README.md). For Windows 10 and 11 on a PC with a 64-bit Intel or AMD processor of the last ten years (AVX2). [`Yobu-Setup.exe`](https://github.com/oae/yobu/releases/download/v0.3.0/Yobu-Setup.exe) is all
 you need. It wants no administrator and no other program.
 
 ## Installing
