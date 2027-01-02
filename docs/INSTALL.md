@@ -28,6 +28,10 @@ It installs:
 - the desktop entry and two icons, one of them for the tray, in `~/.local/share/`
 - `~/.config/yobu/config.toml`, only if there is none
 
+An update that Yobu brings itself goes to the folder `update` in `~/.local/state/yobu/` and is deleted there when it runs. What it knows about the
+newest version is beside that in `updates.json`. Until the new version has answered, `yobu-mend.service` in `~/.config/systemd/user/` stands ready to
+bring the old one back at the next sign-in.
+
 With Caelestia it also edits, between marked lines or by one entry:
 
 - `~/.config/caelestia/hypr-user.lua`: the `-- BEGIN yobu (managed)` / `-- END yobu (managed)` block with the
@@ -112,8 +116,8 @@ beside an archive is for `sha256sum --check`.
    ```
 
    `KEY` is the private key of the Stable track, and better comes from a password manager through a pipe than from a file. The script fetches the
-   files that were published, looks whether they are from this tag, and puts the signed list beside them. A release that turns out to be bad is
-   taken back by deleting its `yobu-update.json`.
+   files that were published, looks whether they are from this tag, and puts the signed list beside them. To take back a release that turns out to
+   be bad, delete it with its tag: without its `yobu-update.json` no Yobu finds it any more, but `get.sh` takes the highest version that is there.
 4. Put the new version into the download links of `README.md`, `docs/WINDOWS.md` and `docs/MAC.md`. They name it
    because GitHub's links to the latest release leave out pre-releases, and every 0.x is one.
 
@@ -126,4 +130,6 @@ runs `scripts/e2e.sh` with the released programs, and publishes only when all of
 It signs with a key of its own, `YOBU_NIGHTLY_KEY`, a secret of the environment `nightly`, which only `main` may use. So set `RELEASE` to the next
 version soon after a release: whoever has Nightly goes back to Stable with the next one that is newer.
 
-A new key needs a release signed with the old one that has the new point in `pkg/base/updates.blood`.
+A new key for Stable takes two releases. The first is signed with the old key and has the new point in `pkg/base/updates.blood` and a new name for the
+list (`LIST` in `pkg/link/update.blood`, and in the scripts), but is published with a list under the old name. All after it have only the new name:
+a Yobu that knows only the old key passes them over, as if they were not signed yet, and finds the first one, as long as it is among the ten newest.

@@ -25,8 +25,8 @@ rm -f "$HOME/.local/bin/yobu" "$LIB_HOME/yobu-shelf" "$LIB_HOME/yobu-lens" "$LIB
     "$CONFIG_HOME/systemd/user/yobu-mend.service" "$CONFIG_HOME/systemd/user/graphical-session.target.wants/yobu-mend.service" \
     "$DATA_HOME/applications/yobu.desktop" "$DATA_HOME/icons/hicolor/scalable/apps/yobu.svg" \
     "$DATA_HOME/icons/hicolor/scalable/apps/yobu-tray.svg" "$CACHE_HOME/yobu/fonts" "$CONFIG_HOME/yobu/hyprland.lua"
-# Only the plugins that come with Yobu are here.
-rm -rf "$LIB_HOME/plugins"
+# Only the plugins that come with Yobu are here, and there what an update had fetched.
+rm -rf "$LIB_HOME/plugins" "${XDG_STATE_HOME:-"$HOME/.local/state"}/yobu/update"
 [ ! -d "$LIB_HOME" ] || rmdir --ignore-fail-on-non-empty "$LIB_HOME"
 [ ! -L "$CONFIG_HOME/quickshell/yobu" ] || rm "$CONFIG_HOME/quickshell/yobu"
 

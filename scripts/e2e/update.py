@@ -111,6 +111,9 @@ def test(t):
     os.chmod("/tmp/stub/systemctl", 0o755)
     open("/tmp/restarts", "w").write("0")
     env = {**os.environ, "HOME": HOME, "PATH": "/tmp/stub:/usr/bin", "MALLOC_TRIM_THRESHOLD_": "131072", "BLOOD_THREADS": "2", "XDG_DATA_DIRS": "/tmp/nothing"}
+    # Somebody's home is a link to another disk. The system names the program by where it really is.
+    os.mkdir("/tmp/other-disk")
+    os.symlink("/tmp/other-disk", HOME)
     for folder in ["/.config/hypr", "/.local/lib/yobu/plugins"]:
         os.makedirs(HOME + folder)
     os.makedirs("/tmp/first")

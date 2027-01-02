@@ -16,8 +16,8 @@ off meanwhile, the version before it comes back, at the latest when you sign in 
 - **No connection to GitHub**: Yobu tries again by itself when *Update automatically* is on, or press *Check now*.
 - **The update has the wrong signature**: what came is not the file that was released, or not all of it. Press *Check now* and then *Update* again. If it stays like that,
   [report it](#report-a-problem), and do not install the file by hand.
-- **The update did not start**: the new version gave no answer, so the one before it is back. *Check now* and then *Update* try it once
-  more; by itself Yobu waits for the version after it.
+- **The update did not start**: the new version gave no answer or could not be installed, so the one before it is there. *Check now* and then
+  *Update* try it once more; by itself Yobu waits for the version after it, at the latest when the same one has failed twice.
 - **There is no *Update* button**: Yobu only replaces itself where its own installer put it. A package is updated by your package manager, and on a
   Mac you drag the new one over the old one.
 - **It says that your clips are only in memory**: an update would lose them. See [The history is gone after a restart](#the-history-is-gone-after-a-restart).

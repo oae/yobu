@@ -24,13 +24,16 @@ main() {
     esac
     case $machine in x86_64 | aarch64) ;; *) stop "There is no Yobu for this processor ($machine)." ;; esac
     [ "$(id -u)" != 0 ] || stop "Yobu is installed for one user: run this without sudo."
+    wanted=${1:-}
+    needed="curl tar gzip sha256sum systemctl python3 hyprctl"
+    # Who has left Hyprland may want to remove Yobu, too.
+    [ "$wanted" != remove ] || needed=${needed% hyprctl}
     missing=
-    for command in curl tar gzip sha256sum systemctl hyprctl python3; do
+    for command in $needed; do
         command -v "$command" >/dev/null 2>&1 || missing="$missing $command"
     done
     [ -z "$missing" ] || stop "Yobu needs Hyprland and a few programs. Missing here:$missing"
 
-    wanted=${1:-}
     case $wanted in
         "" | remove) tag=$(get "$HOME_PAGE/releases.atom" | grep -o '/releases/tag/v[0-9][0-9.]*"' | tr -d '"' | sed 's|.*/||' | sort -Vr | head -n 1) ;;
         v[0-9]*) tag=$wanted ;;

@@ -297,7 +297,7 @@ the daemon gives it the name that is installed, after its check.
 
 **How.** `kept.going` is written first, and whoever starts next compares it with its own build: that is how it knows whether it worked. The new one
 leaves it there for two minutes (`SETTLED`), so that the old one knows also of a version that ends later. `started` and `full` in the folder
-`update` say how far it came; only a build that was started is `broken`.
+`update` say how far it came. A build that was started is `broken`, and so is one that came to nothing twice (`failed`), unless the disk was full.
 
 - Linux: a unit of systemd runs `yobu install-update`, outside of the daemon's sandbox and beside it. It checks all of it again, unpacks, asks the new
   `yobu` for its version, and runs the new `install.sh update DIR`, which keeps every file that it replaces. If the restarted daemon does not say the

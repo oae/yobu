@@ -78,7 +78,10 @@ if line v0.1.0 || line wrong; then echo "installed what is not there"; exit 1; f
 line
 /home/made-up/.local/bin/yobu --version
 grep -q '/download/v0.10.0/' /tmp/fetched
+# Also for who has left Hyprland.
+mv /tmp/stub/hyprctl /tmp/
 line remove
+mv /tmp/hyprctl /tmp/stub/
 [[ ! -e /home/made-up/.local/bin/yobu && -e /home/made-up/.config/yobu/config.toml ]]
 cp "/tmp/src/dist/$archive.tar.gz" /tmp/whole
 echo damaged >>"/tmp/src/dist/$archive.tar.gz"

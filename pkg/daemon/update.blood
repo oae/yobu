@@ -39,6 +39,8 @@ struct Kept {
     going: str = ""
     /// The build with which that happened.
     broken: str = ""
+    /// One whose installation ended before it was started: a full disk, perhaps, or something that it needs is not here.
+    failed: str = ""
     /// What was on the clipboard, and whether the page About was open.
     held: i64 = 0
     back: bool = false
@@ -70,14 +72,17 @@ struct Updater {
 
 fn kept_path() -> str needs { std.sys.Env } { "${yobu.base.state_dir()}/updates.json" }
 /// Who puts a newer version in its place.
-fn update_way() -> str needs { std.sys.Process, std.sys.Env } {
+fn update_way() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     if std.os.target() is .MacOs { return "mac" }
     let me = (std.sys.Process.self_path() ?? "").replace("\\", "/")
-    update_way_of(me, std.sys.Env.var("HOME") ?? "")
+    // The system names the program by its real folder, and somebody's home may be a link to another disk.
+    let home = std.sys.Env.var("HOME") ?? ""
+    update_way_of(me, if home == "" || std.os.windows() { "" } else { std.sys.Fs.resolve("$home/.local/bin") ?? "" })
 }
-fn update_way_of(me: str, home: str) -> str {
+/// `bin`: where install.sh puts the program. One that is only linked there is somebody else's.
+fn update_way_of(me: str, bin: str) -> str {
     let tail = "/Programs/Yobu/yobu.exe"
-    let ours = if std.os.windows() { me.len() > tail.len() && std.text.eq_ignore_ascii_case(me[me.floor_char_boundary(me.len() - tail.len())..me.len()], tail) } else { home != "" && me == "$home/.local/bin/yobu" }
+    let ours = if std.os.windows() { me.len() > tail.len() && std.text.eq_ignore_ascii_case(me[me.floor_char_boundary(me.len() - tail.len())..me.len()], tail) } else { bin != "" && me == "$bin/yobu" }
     if ours { "self" } else { "packages" }
 }
 
@@ -103,10 +108,11 @@ fn App.update_begin(mut a: App) needs { Sys } {
     a.update_later(WARM_UP)
 }
 fn update_came_to(what: str) -> bool needs { Sys } { std.sys.Fs.exists("${yobu.base.update_dir()}/$what") ?? false }
-/// It is over, and did not work. A build that had its chance is not installed by itself again; one that never started may be.
+/// It is over, and did not work. A build that had its chance is not installed by itself again; one that never started may be, once.
 fn App.update_broken(mut a: App) needs { Sys } {
     let going = std.mem.take(mut a.update.kept.going)
-    if update_came_to("started") { a.update.kept.broken = going }
+    if update_came_to("started") || a.update.kept.failed == going { a.update.kept.broken = going.clone() }
+    a.update.kept.failed = if update_came_to("full") { "" } else { going }
 }
 /// What was found before, if that is still worth something: signed for the track that is meant now, and newer than this Yobu.
 fn App.update_known(a: App) -> Option<yobu.base.Release> needs { Sys } {
